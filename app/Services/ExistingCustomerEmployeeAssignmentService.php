@@ -531,7 +531,7 @@ final class ExistingCustomerEmployeeAssignmentService
                         'errors' => [
                             'user_account_id' => $sameUnit
                                 ? 'This account already has an active pending employee invitation in this business unit. Revoke it before assigning employee access directly.'
-                                : 'This account already has an active pending employee invitation. Revoke it before assigning employee access directly.',
+                                : 'This account already has an active pending employee invitation in another business unit. The issuing business unit\'s administrator must resolve or revoke it before employee access can be assigned directly.',
                         ],
                     ];
                 }
