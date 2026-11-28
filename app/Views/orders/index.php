@@ -17,7 +17,9 @@
   <thead><tr><th>#</th><th>Shop</th><th>Date</th><th>Fulfillment</th><th>Payment</th><th>Status</th><th class="right">Total</th></tr></thead>
   <tbody>
   <?php foreach ($orders as $o):
-    $payMethod = $o['payment_method'] ? strtoupper((string)$o['payment_method']) : '—';
+    $payMethod = !empty($o['payment_method'])
+        ? \App\Services\Payment\SimulatedOrderPaymentService::formatMethodLabel((string)$o['payment_method'], $o['provider_name'] ?? null)
+        : '—';
     $payStatus = $o['payment_status'] ? ucfirst((string)$o['payment_status']) : 'Pending';
   ?>
     <tr>

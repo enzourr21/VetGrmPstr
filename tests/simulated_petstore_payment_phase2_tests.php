@@ -1,0 +1,1436 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * PawCariño — Phase 2 Isolated Regression Suite:
+ * Pet Store Simulated Online Payments (GCash & Maya)
+ *
+ * Strictly database-free (in-memory FakePDO). Zero real DB connections, zero mutations,
+ * zero external network calls, zero dependency on a live HTTP or MySQL server.
+ */
+
+// ---------------------------------------------------------------------------
+// Test helper controller for Router::dispatch() verification
+// ---------------------------------------------------------------------------
+namespace App\Controllers {
+    final class Phase2RouterProbeController
+    {
+        public static array $calls = [];
+        public function showToken(string $token): void { self::$calls[] = ['showToken', $token, gettype($token)]; }
+        public function showOrder(int $id): void { self::$calls[] = ['showOrder', $id, gettype($id)]; }
+    }
+}
+
+namespace {
+    define('APP_ROOT', dirname(__DIR__));
+    function e(mixed $v): string { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); }
+    function money(mixed $v): string { return '₱' . number_format((float)$v, 2); }
+
+    require_once APP_ROOT . '/app/Core/Core.php';
+    spl_autoload_register(static function (string $class): void {
+        if (str_starts_with($class, 'App\\')) {
+            $file = APP_ROOT . '/app/' . str_replace('\\', '/', substr($class, 4)) . '.php';
+            if (is_file($file)) {
+                require_once $file;
+            }
+        }
+    });
+
+    use App\Controllers\OrderController;
+    use App\Core\CSRF;
+    use App\Core\Database;
+    use App\Core\Router;
+    use App\Models\Units;
+    use App\Services\CheckoutHoldService;
+    use App\Services\Payment\SimulatedEWalletGateway;
+    use App\Services\Payment\SimulatedOrderPaymentService;
+    use App\Services\Payment\UnitPaymentConfigService;
+
+    $passed = 0;
+    $failed = 0;
+    $logLines = [];
+
+    function assertTrue(bool $cond, string $message): void
+    {
+        if (!$cond) {
+            throw new RuntimeException($message);
+        }
+    }
+
+    function assertSame(mixed $expected, mixed $actual, string $message): void
+    {
+        if ($expected !== $actual) {
+            throw new RuntimeException($message . ' (expected=' . var_export($expected, true) . ', actual=' . var_export($actual, true) . ')');
+        }
+    }
+
+    function test(string $name, callable $fn): void
+    {
+        global $passed, $failed, $logLines;
+        try {
+            $fn();
+            $passed++;
+            $logLines[] = "[PASS] {$name}";
+        } catch (Throwable $e) {
+            $failed++;
+            $logLines[] = "[FAIL] {$name}: {$e->getMessage()}";
+        }
+    }
+    final class Phase2FakeStmt extends PDOStatement
+    {
+        private array $rows = [];
+        private int $idx = 0;
+        private int $affected = 0;
+
+        public function __construct(private Phase2FakePdo $pdo, private string $sql) {}
+
+        public function execute(?array $params = null): bool
+        {
+            $affected = 0;
+            $this->rows = $this->pdo->runQuery($this->sql, $params ?? [], $affected);
+            $this->affected = $affected;
+            $this->idx = 0;
+            return true;
+        }
+
+        public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
+        {
+            return $this->rows[$this->idx++] ?? false;
+        }
+
+        public function fetchAll(int $mode = PDO::FETCH_DEFAULT, mixed ...$args): array
+        {
+            return $this->rows;
+        }
+
+        public function fetchColumn(int $column = 0): mixed
+        {
+            $row = $this->fetch();
+            if ($row === false) {
+                return false;
+            }
+            $vals = array_values($row);
+            return $vals[$column] ?? false;
+        }
+
+        public function rowCount(): int
+        {
+            return $this->affected;
+        }
+    }
+
+    final class Phase2FakePdo extends PDO
+    {
+        public array $businessUnits = [
+            1 => ['business_unit_id' => 1, 'business_unit_name' => 'Pet Store', 'business_unit_status' => 'active'],
+            2 => ['business_unit_id' => 2, 'business_unit_name' => 'Veterinary Clinic', 'business_unit_status' => 'active'],
+            3 => ['business_unit_id' => 3, 'business_unit_name' => 'Grooming Services', 'business_unit_status' => 'active'],
+        ];
+
+        /** @var array<int, array<string, mixed>> keyed by business_unit_id */
+        public array $businessSettings = [
+            1 => [
+                'setting_id' => 1,
+                'business_unit_id' => 1,
+                'cod_enabled' => 1,
+                'delivery_fee' => 80.00,
+                'gcash_mobile' => null,
+                'gcash_verified' => 0,
+                'gcash_enabled' => 0,
+                'maya_mobile' => null,
+                'maya_verified' => 0,
+                'maya_enabled' => 0,
+            ],
+            2 => [
+                'setting_id' => 2,
+                'business_unit_id' => 2,
+                'cod_enabled' => 0,
+                'delivery_fee' => null,
+                'gcash_mobile' => null,
+                'gcash_verified' => 0,
+                'gcash_enabled' => 1,
+                'maya_mobile' => null,
+                'maya_verified' => 0,
+                'maya_enabled' => 1,
+            ],
+        ];
+
+        /** @var array<int, array<string, mixed>> */
+        public array $sessions = [];
+        public int $nextSessionId = 100;
+
+        /** @var array<int, array<string, mixed>> */
+        public array $attempts = [];
+
+        /** @var array<int, array<string, mixed>> */
+        public array $holds = [];
+
+        /** @var array<int, array<int, array<string, mixed>>> hold_id => items */
+        public array $holdItems = [];
+
+        /** @var array<int, array<string, mixed>> */
+        public array $payments = [];
+        public int $nextPaymentId = 500;
+
+        /** @var array<int, array<string, mixed>> */
+        public array $orders = [];
+        public int $nextOrderId = 500;
+
+        /** @var array<int, array<string, mixed>> */
+        public array $orderItems = [];
+        public int $nextOrderItemId = 700;
+
+        /** @var array<int, array<string, mixed>> */
+        public array $inventory = [
+            10 => ['inventory_id' => 10, 'on_hand' => 20, 'committed' => 0, 'in_transit' => 0],
+        ];
+
+        /** @var array<int, array<string, mixed>> */
+        public array $reservations = [];
+        public int $nextReservationId = 800;
+
+        /** @var array<int, array<string, mixed>> */
+        public array $webhookEvents = [];
+        public int $nextWebhookEventId = 300;
+
+        /** @var array<int, array<string, mixed>> */
+        public array $auditLogs = [];
+
+        /** @var array<int, array<string, mixed>> */
+        public array $customers = [
+            42 => ['customer_id' => 42, 'user_account_id' => 420],
+            99 => ['customer_id' => 99, 'user_account_id' => 990],
+        ];
+
+        public string $nowUtc = '2026-11-29 06:00:00';
+        public bool $failNextPaymentInsert = false;
+        public int $paymentInsertCalls = 0;
+
+        private bool $inTx = false;
+        private ?array $txSnapshot = null;
+        private int $lastInsertIdVal = 0;
+
+        public function __construct() {}
+
+        public function beginTransaction(): bool
+        {
+            $this->inTx = true;
+            $this->txSnapshot = [
+                'sessions' => $this->sessions,
+                'attempts' => $this->attempts,
+                'holds' => $this->holds,
+                'payments' => $this->payments,
+                'orders' => $this->orders,
+                'orderItems' => $this->orderItems,
+                'inventory' => $this->inventory,
+                'reservations' => $this->reservations,
+                'webhookEvents' => $this->webhookEvents,
+                'auditLogs' => $this->auditLogs,
+                'nextSessionId' => $this->nextSessionId,
+                'nextPaymentId' => $this->nextPaymentId,
+                'nextOrderId' => $this->nextOrderId,
+                'nextOrderItemId' => $this->nextOrderItemId,
+                'nextReservationId' => $this->nextReservationId,
+                'nextWebhookEventId' => $this->nextWebhookEventId,
+            ];
+            return true;
+        }
+
+        public function commit(): bool
+        {
+            $this->inTx = false;
+            $this->txSnapshot = null;
+            return true;
+        }
+
+        public function rollBack(): bool
+        {
+            if ($this->txSnapshot !== null) {
+                $this->sessions = $this->txSnapshot['sessions'];
+                $this->attempts = $this->txSnapshot['attempts'];
+                $this->holds = $this->txSnapshot['holds'];
+                $this->payments = $this->txSnapshot['payments'];
+                $this->orders = $this->txSnapshot['orders'];
+                $this->orderItems = $this->txSnapshot['orderItems'];
+                $this->inventory = $this->txSnapshot['inventory'];
+                $this->reservations = $this->txSnapshot['reservations'];
+                $this->webhookEvents = $this->txSnapshot['webhookEvents'];
+                $this->auditLogs = $this->txSnapshot['auditLogs'];
+                $this->nextSessionId = $this->txSnapshot['nextSessionId'];
+                $this->nextPaymentId = $this->txSnapshot['nextPaymentId'];
+                $this->nextOrderId = $this->txSnapshot['nextOrderId'];
+                $this->nextOrderItemId = $this->txSnapshot['nextOrderItemId'];
+                $this->nextReservationId = $this->txSnapshot['nextReservationId'];
+                $this->nextWebhookEventId = $this->txSnapshot['nextWebhookEventId'];
+            }
+            $this->inTx = false;
+            $this->txSnapshot = null;
+            return true;
+        }
+
+        public function inTransaction(): bool
+        {
+            return $this->inTx;
+        }
+
+        public function exec(string $statement): int|false
+        {
+            return 0;
+        }
+
+        public function lastInsertId(?string $name = null): string|false
+        {
+            return (string)$this->lastInsertIdVal;
+        }
+
+        public function prepare(string $query, array $options = []): PDOStatement|false
+        {
+            return new Phase2FakeStmt($this, $query);
+        }
+
+        public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
+        {
+            $stmt = new Phase2FakeStmt($this, $query);
+            $stmt->execute([]);
+            return $stmt;
+        }
+
+        public function seedOrderAttempt(
+            int $attemptId = 50,
+            int $holdId = 70,
+            int $customerId = 42,
+            int $buId = 1,
+            float $amount = 450.00,
+            string $holdExpiresAt = '2026-11-29 06:03:00',
+            string $attemptStatus = 'awaiting_payment',
+            string $holdStatus = 'active'
+        ): void {
+            $this->attempts[$attemptId] = [
+                'attempt_id' => $attemptId,
+                'attempt_token' => str_repeat('a', 64),
+                'customer_id' => $customerId,
+                'business_unit_id' => $buId,
+                'branch_id' => 1,
+                'cart_id' => null,
+                'payment_channel' => 'online',
+                'fulfillment_method' => 'pickup',
+                'subtotal_amount' => $amount,
+                'delivery_fee' => 0.00,
+                'expected_amount' => $amount,
+                'delivery_address_line1' => null,
+                'delivery_address_line2' => null,
+                'delivery_city' => null,
+                'delivery_province' => null,
+                'delivery_postal_code' => null,
+                'notes' => '',
+                'attempt_status' => $attemptStatus,
+                'order_id' => null,
+                'provider_name' => null,
+                'provider_session_id' => null,
+                'provider_checkout_url' => null,
+                'provider_payment_id' => null,
+                'failure_reason' => null,
+                'created_at' => '2026-11-29 06:00:00',
+                'updated_at' => '2026-11-29 06:00:00',
+            ];
+            $this->holds[$holdId] = [
+                'hold_id' => $holdId,
+                'attempt_id' => $attemptId,
+                'customer_id' => $customerId,
+                'business_unit_id' => $buId,
+                'hold_status' => $holdStatus,
+                'created_at' => '2026-11-29 06:00:00',
+                'expires_at' => $holdExpiresAt,
+                'released_at' => null,
+                'release_reason' => null,
+                'converted_at' => null,
+                'converted_order_id' => null,
+            ];
+            $this->holdItems[$holdId] = [
+                [
+                    'hold_item_id' => $holdId * 10,
+                    'inventory_id' => 10,
+                    'business_product_id' => 101,
+                    'business_unit_id' => $buId,
+                    'product_status' => 'active',
+                    'product_name' => 'Premium Dog Kibble 2kg',
+                    'quantity' => 1,
+                    'unit_price' => $amount,
+                    'requires_batch_tracking' => 0,
+                ],
+            ];
+        }
+
+        public function runQuery(string $sql, array $params, int &$affected): array
+        {
+            $norm = preg_replace('/\s+/', ' ', trim($sql)) ?? trim($sql);
+
+            // Units::petStoreId()
+            if (preg_match('/SELECT business_unit_id FROM business_unit WHERE business_unit_name\s*=\s*\?/i', $norm)) {
+                $name = (string)($params[0] ?? '');
+                foreach ($this->businessUnits as $bu) {
+                    if ($bu['business_unit_name'] === $name && $bu['business_unit_status'] === 'active') {
+                        return [['business_unit_id' => $bu['business_unit_id']]];
+                    }
+                }
+                return [];
+            }
+
+            // Units::find()
+            if (preg_match('/FROM business_unit WHERE business_unit_id\s*=\s*\?/i', $norm)) {
+                $id = (int)($params[0] ?? 0);
+                return isset($this->businessUnits[$id]) ? [$this->businessUnits[$id]] : [];
+            }
+
+            // UTC_TIMESTAMP() helper
+            if (stripos($norm, 'SELECT DATE_FORMAT(UTC_TIMESTAMP()') === 0 || stripos($norm, 'SELECT UTC_TIMESTAMP()') === 0) {
+                return [['now_utc' => $this->nowUtc]];
+            }
+
+            // business_settings lookup (UnitPaymentConfigService & CheckoutHoldService)
+            if (preg_match('/FROM business_settings WHERE business_unit_id\s*=\s*\?/i', $norm)) {
+                $buId = (int)($params[0] ?? 0);
+                return isset($this->businessSettings[$buId]) ? [$this->businessSettings[$buId]] : [];
+            }
+
+            // Customer auth status check (Controller::requireCustomer)
+            if (stripos($norm, 'FROM user_account ua JOIN customer c ON c.user_account_id=ua.user_account_id') !== false) {
+                $uid = (int)($params[0] ?? 0);
+                $cid = (int)($params[1] ?? 0);
+                if (isset($this->customers[$cid]) && (int)$this->customers[$cid]['user_account_id'] === $uid) {
+                    return [[1]];
+                }
+                return [];
+            }
+
+            // Customer user_account lookup
+            if (preg_match('/SELECT user_account_id FROM customer WHERE customer_id\s*=\s*\?/i', $norm)) {
+                $cid = (int)($params[0] ?? 0);
+                return isset($this->customers[$cid]) ? [['user_account_id' => $this->customers[$cid]['user_account_id']]] : [];
+            }
+
+            // Cart lookups for OrderController::place() error re-render
+            if (stripos($norm, 'FROM shopping_cart') !== false || stripos($norm, 'INSERT INTO shopping_cart') !== false) {
+                return [['cart_id' => 1]];
+            }
+            if (stripos($norm, 'FROM cart_item') !== false) {
+                return [];
+            }
+
+            // Active hold check for customer + unit
+            if (stripos($norm, 'FROM inventory_hold ih JOIN checkout_attempt ca') !== false) {
+                return [];
+            }
+
+            // Audit::record()
+            if (stripos($norm, 'INSERT INTO audit_log') === 0) {
+                $this->auditLogs[] = $params;
+                $affected = 1;
+                return [];
+            }
+
+            // INSERT INTO online_payment_session
+            if (stripos($norm, 'INSERT INTO online_payment_session') === 0) {
+                $id = ++$this->nextSessionId;
+                $this->lastInsertIdVal = $id;
+                $this->sessions[$id] = [
+                    'session_id' => $id,
+                    'session_token' => (string)$params[0],
+                    'target_type' => 'order_attempt',
+                    'attempt_id' => (int)$params[1],
+                    'appointment_id' => null,
+                    'business_unit_id' => (int)$params[2],
+                    'customer_id' => (int)$params[3],
+                    'payment_method' => (string)$params[4],
+                    'provider_name' => (string)$params[5],
+                    'provider_session_id' => (string)$params[6],
+                    'provider_payment_id' => null,
+                    'amount' => (float)$params[7],
+                    'currency' => (string)$params[8],
+                    'session_status' => 'pending',
+                    'page_loaded_at' => null,
+                    'expires_at' => (string)$params[9],
+                    'consumed_at' => null,
+                    'created_at' => $this->nowUtc,
+                    'updated_at' => $this->nowUtc,
+                ];
+                $affected = 1;
+                return [];
+            }
+
+            // UPDATE online_payment_session (various mutations)
+            if (stripos($norm, 'UPDATE online_payment_session') === 0) {
+                $affected = 0;
+                // Expire stale pending sessions for attempt
+                if (stripos($norm, "WHERE target_type = 'order_attempt' AND attempt_id = ? AND session_status = 'pending' AND expires_at <= UTC_TIMESTAMP()") !== false) {
+                    $attemptId = (int)$params[0];
+                    foreach ($this->sessions as &$s) {
+                        if ($s['attempt_id'] === $attemptId && $s['session_status'] === 'pending' && $s['expires_at'] <= $this->nowUtc) {
+                            $s['session_status'] = 'expired';
+                            $affected++;
+                        }
+                    }
+                    return [];
+                }
+                // releaseHoldInternal sync
+                if (stripos($norm, "WHERE target_type = 'order_attempt' AND attempt_id = ? AND session_status = 'pending'") !== false) {
+                    $targetStatus = (string)$params[0];
+                    $attemptId = (int)$params[2];
+                    foreach ($this->sessions as &$s) {
+                        if ($s['attempt_id'] === $attemptId && $s['session_status'] === 'pending') {
+                            $s['session_status'] = $targetStatus;
+                            $affected++;
+                        }
+                    }
+                    return [];
+                }
+                // Atomic claim pending -> completed
+                if (stripos($norm, "SET session_status = 'completed', provider_payment_id = ?, consumed_at = UTC_TIMESTAMP()") !== false) {
+                    $provPayId = (string)$params[0];
+                    $sid = (int)$params[1];
+                    if (isset($this->sessions[$sid]) && $this->sessions[$sid]['session_status'] === 'pending' && $this->sessions[$sid]['consumed_at'] === null) {
+                        $this->sessions[$sid]['session_status'] = 'completed';
+                        $this->sessions[$sid]['provider_payment_id'] = $provPayId;
+                        $this->sessions[$sid]['consumed_at'] = $this->nowUtc;
+                        $affected = 1;
+                    }
+                    return [];
+                }
+                // Compensating failure transition
+                if (stripos($norm, "SET session_status = 'failed', consumed_at = NULL") !== false) {
+                    $sid = (int)$params[0];
+                    $provPayId = (string)$params[1];
+                    if (isset($this->sessions[$sid]) && $this->sessions[$sid]['provider_payment_id'] === $provPayId && $this->sessions[$sid]['session_status'] === 'completed') {
+                        $this->sessions[$sid]['session_status'] = 'failed';
+                        $this->sessions[$sid]['consumed_at'] = null;
+                        $affected = 1;
+                    }
+                    return [];
+                }
+                // Mark expired by session_id
+                if (stripos($norm, "SET session_status = 'expired'") !== false) {
+                    $sid = (int)$params[0];
+                    if (isset($this->sessions[$sid]) && $this->sessions[$sid]['session_status'] === 'pending') {
+                        $this->sessions[$sid]['session_status'] = 'expired';
+                        $affected = 1;
+                    }
+                    return [];
+                }
+                // Mark cancelled by session_id
+                if (stripos($norm, "SET session_status = 'cancelled'") !== false) {
+                    $sid = (int)$params[0];
+                    if (isset($this->sessions[$sid]) && $this->sessions[$sid]['session_status'] === 'pending') {
+                        $this->sessions[$sid]['session_status'] = 'cancelled';
+                        $affected = 1;
+                    }
+                    return [];
+                }
+                // page_loaded_at telemetry
+                if (stripos($norm, 'SET page_loaded_at = COALESCE(page_loaded_at, UTC_TIMESTAMP())') !== false) {
+                    $sid = (int)$params[0];
+                    if (isset($this->sessions[$sid]) && $this->sessions[$sid]['session_status'] === 'pending') {
+                        $this->sessions[$sid]['page_loaded_at'] ??= $this->nowUtc;
+                        $affected = 1;
+                    }
+                    return [];
+                }
+                return [];
+            }
+
+            // SELECT online_payment_session by provider_session_id (SimulatedEWalletGateway::verifyPaymentCapture)
+            if (stripos($norm, 'FROM online_payment_session WHERE provider_session_id = ?') !== false) {
+                $psid = (string)$params[0];
+                $pname = (string)$params[1];
+                foreach ($this->sessions as $s) {
+                    if ($s['provider_session_id'] === $psid && $s['provider_name'] === $pname) {
+                        return [$s];
+                    }
+                }
+                return [];
+            }
+
+            // Joined SELECT online_payment_session by session_token (load, claim, cancel)
+            if (stripos($norm, 'FROM online_payment_session ops') !== false && stripos($norm, 'WHERE ops.session_token = ?') !== false) {
+                $hash = (string)$params[0];
+                foreach ($this->sessions as $s) {
+                    if ($s['session_token'] !== $hash) {
+                        continue;
+                    }
+                    $att = $this->attempts[$s['attempt_id']] ?? null;
+                    $hold = null;
+                    foreach ($this->holds as $h) {
+                        if ($h['attempt_id'] === $s['attempt_id']) {
+                            $hold = $h;
+                            break;
+                        }
+                    }
+                    $bu = $this->businessUnits[$s['business_unit_id']] ?? ['business_unit_name' => 'Pet Store'];
+                    $secRem = max(0, strtotime($s['expires_at'] . ' UTC') - strtotime($this->nowUtc . ' UTC'));
+                    return [[
+                        'session_id' => $s['session_id'],
+                        'target_type' => $s['target_type'],
+                        'attempt_id' => $s['attempt_id'],
+                        'business_unit_id' => $s['business_unit_id'],
+                        'customer_id' => $s['customer_id'],
+                        'payment_method' => $s['payment_method'],
+                        'provider_name' => $s['provider_name'],
+                        'provider_session_id' => $s['provider_session_id'],
+                        'provider_payment_id' => $s['provider_payment_id'],
+                        'amount' => $s['amount'],
+                        'currency' => $s['currency'],
+                        'session_status' => $s['session_status'],
+                        'page_loaded_at' => $s['page_loaded_at'],
+                        'expires_at' => $s['expires_at'],
+                        'consumed_at' => $s['consumed_at'],
+                        'is_session_expired' => ($s['expires_at'] <= $this->nowUtc) ? 1 : 0,
+                        'seconds_remaining' => $secRem,
+                        'attempt_token' => $att['attempt_token'] ?? '',
+                        'attempt_customer_id' => $att['customer_id'] ?? null,
+                        'attempt_business_unit_id' => $att['business_unit_id'] ?? null,
+                        'fulfillment_method' => $att['fulfillment_method'] ?? 'pickup',
+                        'subtotal_amount' => $att['subtotal_amount'] ?? $s['amount'],
+                        'delivery_fee' => $att['delivery_fee'] ?? 0.0,
+                        'expected_amount' => $att['expected_amount'] ?? $s['amount'],
+                        'attempt_status' => $att['attempt_status'] ?? '',
+                        'order_id' => $att['order_id'] ?? null,
+                        'hold_id' => $hold['hold_id'] ?? null,
+                        'hold_status' => $hold['hold_status'] ?? null,
+                        'hold_expires_at' => $hold['expires_at'] ?? null,
+                        'is_hold_expired' => ($hold !== null && $hold['expires_at'] <= $this->nowUtc) ? 1 : 0,
+                        'business_unit_name' => $bu['business_unit_name'],
+                    ]];
+                }
+                return [];
+            }
+
+            // Hold items lookup (both loadHoldInventoryIdsForAttempt and holdItems by hold_id)
+            if (stripos($norm, 'SELECT DISTINCT ihi.inventory_id, bp.requires_batch_tracking FROM inventory_hold_item ihi') !== false) {
+                $attemptId = (int)($params[0] ?? 0);
+                foreach ($this->holds as $h) {
+                    if ($h['attempt_id'] === $attemptId) {
+                        return $this->holdItems[$h['hold_id']] ?? [];
+                    }
+                }
+                return [];
+            }
+            if (stripos($norm, 'FROM inventory_hold_item ihi') !== false) {
+                $holdId = (int)($params[0] ?? 0);
+                return $this->holdItems[$holdId] ?? [];
+            }
+
+            // Locate / lock checkout_attempt (CheckoutHoldService::handleVerifiedPaymentCapture)
+            if (preg_match('/SELECT \* FROM checkout_attempt WHERE attempt_id\s*=\s*\?/i', $norm)) {
+                $aid = (int)($params[0] ?? 0);
+                return isset($this->attempts[$aid]) ? [$this->attempts[$aid]] : [];
+            }
+            if (preg_match('/SELECT \* FROM checkout_attempt WHERE attempt_token\s*=\s*\?/i', $norm)) {
+                $tok = (string)($params[0] ?? '');
+                foreach ($this->attempts as $a) {
+                    if ($a['attempt_token'] === $tok) {
+                        return [$a];
+                    }
+                }
+                return [];
+            }
+
+            // Lock inventory rows
+            if (stripos($norm, 'FROM inventory WHERE inventory_id IN') !== false) {
+                $rows = [];
+                foreach ($params as $id) {
+                    $iid = (int)$id;
+                    if (isset($this->inventory[$iid])) {
+                        $rows[] = $this->inventory[$iid];
+                    }
+                }
+                return $rows;
+            }
+
+            // Lock inventory_hold by attempt_id
+            if (stripos($norm, 'FROM inventory_hold WHERE attempt_id = ? FOR UPDATE') !== false) {
+                $aid = (int)($params[0] ?? 0);
+                foreach ($this->holds as $h) {
+                    if ($h['attempt_id'] === $aid) {
+                        $h['is_unexpired'] = ($h['expires_at'] > $this->nowUtc) ? 1 : 0;
+                        return [$h];
+                    }
+                }
+                return [];
+            }
+
+            // Active held quantities for other holds
+            if (stripos($norm, 'SUM(ihi.quantity) AS held_qty') !== false) {
+                return [];
+            }
+
+            // Webhook event deduplication
+            if (stripos($norm, 'INSERT IGNORE INTO payment_webhook_event') === 0) {
+                $key = (string)$params[0] . '|' . (string)$params[1];
+                if (isset($this->webhookEvents[$key])) {
+                    $affected = 0;
+                    return [];
+                }
+                $eid = ++$this->nextWebhookEventId;
+                $this->lastInsertIdVal = $eid;
+                $this->webhookEvents[$key] = ['event_id' => $eid];
+                $affected = 1;
+                return [];
+            }
+            if (stripos($norm, 'UPDATE payment_webhook_event') === 0) {
+                $affected = 1;
+                return [];
+            }
+
+            // Duplicate provider payment check
+            if (stripos($norm, 'FROM payment WHERE provider_name = ? AND provider_payment_id = ?') !== false) {
+                $pn = (string)$params[0];
+                $ppid = (string)$params[1];
+                foreach ($this->payments as $p) {
+                    if ($p['provider_name'] === $pn && $p['provider_payment_id'] === $ppid && in_array($p['payment_status'], ['completed', 'refunded'], true)) {
+                        return [$p];
+                    }
+                }
+                return [];
+            }
+
+            // INSERT INTO customer_order
+            if (stripos($norm, 'INSERT INTO customer_order') === 0) {
+                $oid = ++$this->nextOrderId;
+                $this->lastInsertIdVal = $oid;
+                $this->orders[$oid] = ['order_id' => $oid, 'customer_id' => (int)$params[0], 'business_unit_id' => (int)$params[1], 'total_amount' => (float)$params[4]];
+                $affected = 1;
+                return [];
+            }
+
+            // INSERT INTO order_item
+            if (stripos($norm, 'INSERT INTO order_item') === 0) {
+                $oiid = ++$this->nextOrderItemId;
+                $this->lastInsertIdVal = $oiid;
+                $this->orderItems[$oiid] = ['order_item_id' => $oiid, 'order_id' => (int)$params[0], 'business_product_id' => (int)$params[1], 'quantity' => (int)$params[2]];
+                $affected = 1;
+                return [];
+            }
+
+            // INSERT INTO inventory_reservation
+            if (stripos($norm, 'INSERT INTO inventory_reservation') === 0) {
+                $rid = ++$this->nextReservationId;
+                $this->lastInsertIdVal = $rid;
+                $this->reservations[$rid] = ['reservation_id' => $rid, 'order_item_id' => (int)$params[0], 'inventory_id' => (int)$params[1], 'reserved_quantity' => (int)$params[3]];
+                $affected = 1;
+                return [];
+            }
+
+            // UPDATE inventory SET committed = committed + ?
+            if (stripos($norm, 'UPDATE inventory SET committed = committed + ?') === 0) {
+                $delta = (int)$params[0];
+                $iid = (int)$params[1];
+                if (isset($this->inventory[$iid])) {
+                    $this->inventory[$iid]['committed'] += $delta;
+                    $affected = 1;
+                }
+                return [];
+            }
+
+            // UPDATE inventory_hold SET hold_status = 'converted'
+            if (stripos($norm, "UPDATE inventory_hold SET hold_status = 'converted'") === 0) {
+                $hid = (int)$params[3];
+                if (isset($this->holds[$hid])) {
+                    $this->holds[$hid]['hold_status'] = 'converted';
+                    $this->holds[$hid]['converted_at'] = (string)$params[0];
+                    $this->holds[$hid]['converted_order_id'] = (int)$params[1];
+                    $affected = 1;
+                }
+                return [];
+            }
+
+            // UPDATE checkout_attempt SET attempt_status = 'completed'
+            if (stripos($norm, "UPDATE checkout_attempt SET attempt_status = 'completed'") === 0) {
+                $aid = (int)$params[5];
+                if (isset($this->attempts[$aid])) {
+                    $this->attempts[$aid]['attempt_status'] = 'completed';
+                    $this->attempts[$aid]['order_id'] = (int)$params[0];
+                    $this->attempts[$aid]['provider_name'] = (string)$params[1];
+                    $this->attempts[$aid]['provider_payment_id'] = (string)$params[2];
+                    $affected = 1;
+                }
+                return [];
+            }
+
+            // Existing completed payment check
+            if (stripos($norm, "FROM payment WHERE attempt_id = ? AND payment_type = 'payment' AND payment_status = 'completed'") !== false) {
+                $attemptId = (int)$params[0];
+                foreach ($this->payments as $p) {
+                    if ($p['attempt_id'] === $attemptId && $p['payment_type'] === 'payment' && $p['payment_status'] === 'completed') {
+                        return [$p];
+                    }
+                }
+                return [];
+            }
+
+            // cancelActiveHoldByCustomer queries
+            if (stripos($norm, 'FROM checkout_attempt ca LEFT JOIN inventory_hold ih ON ih.attempt_id = ca.attempt_id WHERE ca.attempt_id = ? AND ca.customer_id = ?') !== false) {
+                $attId = (int)$params[0];
+                $cid = (int)$params[1];
+                $att = $this->attempts[$attId] ?? null;
+                if (!$att || $att['customer_id'] !== $cid) {
+                    return [];
+                }
+                $hold = null;
+                foreach ($this->holds as $h) {
+                    if ($h['attempt_id'] === $attId) {
+                        $hold = $h;
+                        break;
+                    }
+                }
+                return [[
+                    'attempt_id' => $att['attempt_id'],
+                    'business_unit_id' => $att['business_unit_id'],
+                    'attempt_status' => $att['attempt_status'],
+                    'hold_id' => $hold['hold_id'] ?? null,
+                    'hold_status' => $hold['hold_status'] ?? null,
+                ]];
+            }
+
+            // releaseHoldInternal queries
+            if (stripos($norm, 'SELECT attempt_id FROM inventory_hold WHERE hold_id = ?') !== false) {
+                $hid = (int)$params[0];
+                return isset($this->holds[$hid]) ? [['attempt_id' => $this->holds[$hid]['attempt_id']]] : [];
+            }
+            if (stripos($norm, 'SELECT attempt_id, attempt_status FROM checkout_attempt WHERE attempt_id = ? FOR UPDATE') !== false) {
+                $aid = (int)$params[0];
+                return isset($this->attempts[$aid]) ? [['attempt_id' => $aid, 'attempt_status' => $this->attempts[$aid]['attempt_status']]] : [];
+            }
+            if (stripos($norm, 'FROM inventory_hold WHERE hold_id = ? FOR UPDATE') !== false) {
+                $hid = (int)$params[0];
+                if (!isset($this->holds[$hid])) {
+                    return [];
+                }
+                $h = $this->holds[$hid];
+                $h['is_expired_now'] = ($h['expires_at'] <= $this->nowUtc) ? 1 : 0;
+                return [$h];
+            }
+            if (stripos($norm, 'UPDATE inventory_hold SET hold_status = ?') === 0) {
+                $hid = (int)$params[3];
+                if (isset($this->holds[$hid]) && $this->holds[$hid]['hold_status'] === 'active') {
+                    $this->holds[$hid]['hold_status'] = (string)$params[0];
+                    $this->holds[$hid]['released_at'] = (string)$params[1];
+                    $this->holds[$hid]['release_reason'] = (string)$params[2];
+                    $affected = 1;
+                }
+                return [];
+            }
+            if (stripos($norm, 'UPDATE checkout_attempt SET attempt_status = ?') === 0) {
+                $aid = (int)$params[3];
+                if (isset($this->attempts[$aid])) {
+                    $this->attempts[$aid]['attempt_status'] = (string)$params[0];
+                    $this->attempts[$aid]['failure_reason'] ??= (string)$params[1];
+                    $affected = 1;
+                }
+                return [];
+            }
+
+            // Capture simulation support (payment insert check)
+            if (stripos($norm, 'INSERT INTO payment') === 0) {
+                $this->paymentInsertCalls++;
+                if ($this->failNextPaymentInsert) {
+                    throw new RuntimeException('SQLSTATE[HY000]: SecretDBDetail_SimulatedFailure');
+                }
+                $pid = ++$this->nextPaymentId;
+                $this->payments[$pid] = [
+                    'payment_id' => $pid,
+                    'order_id' => (int)$params[0],
+                    'attempt_id' => (int)$params[1],
+                    'payment_type' => 'payment',
+                    'amount' => (float)$params[2],
+                    'payment_method' => (string)$params[3],
+                    'payment_status' => 'completed',
+                    'provider_name' => (string)$params[4],
+                    'provider_payment_id' => (string)$params[5],
+                    'collection_channel' => 'online_gateway',
+                    'collected_by_employee_id' => null,
+                    'collected_at' => (string)($params[6] ?? $this->nowUtc),
+                ];
+                $affected = 1;
+                return [];
+            }
+
+            return [];
+        }
+    }
+
+    function injectFakeDb(PDO $pdo): void
+    {
+        $ref = new ReflectionProperty(Database::class, 'pdo');
+        $ref->setValue(null, $pdo);
+    }
+
+    function resetUnitsCache(): void
+    {
+        // Units::petStoreId() queries business_unit dynamically through Database::pdo().
+    }
+
+    function renderViewFile(string $relativeView, array $data): string
+    {
+        extract($data, EXTR_SKIP);
+        ob_start();
+        require APP_ROOT . '/app/Views/' . $relativeView . '.php';
+        return (string)ob_get_clean();
+    }
+
+    // -----------------------------------------------------------------------
+    // 1. Router::dispatch() {token} string dispatch vs numeric {id}
+    // -----------------------------------------------------------------------
+    test('Router dispatches {token} as 64-hex string and keeps {id} as int', static function (): void {
+        \App\Controllers\Phase2RouterProbeController::$calls = [];
+        $router = new Router();
+        $router->get('/payments/simulate/{token}', 'Phase2RouterProbeController', 'showToken');
+        $router->get('/orders/{id}', 'Phase2RouterProbeController', 'showOrder');
+
+        $token = bin2hex(random_bytes(32));
+        $router->dispatch('/payments/simulate/' . $token, 'GET');
+        $router->dispatch('/orders/42', 'GET');
+
+        assertSame(2, count(\App\Controllers\Phase2RouterProbeController::$calls), 'Expected 2 dispatched routes');
+        assertSame(['showToken', $token, 'string'], \App\Controllers\Phase2RouterProbeController::$calls[0], 'Token must dispatch intact as string');
+        assertSame(['showOrder', 42, 'integer'], \App\Controllers\Phase2RouterProbeController::$calls[1], 'Numeric ID must dispatch as integer');
+    });
+
+    // -----------------------------------------------------------------------
+    // 2. SimulatedEWalletGateway: disabled wallet, non-Pet-Store rejection,
+    //    distinct providers, SHA-256 token hashing, zero raw-token persistence
+    // -----------------------------------------------------------------------
+    test('SimulatedEWalletGateway rejects disabled wallet and non-Pet-Store unit', static function (): void {
+        $db = new Phase2FakePdo();
+        injectFakeDb($db);
+        resetUnitsCache();
+
+        $cfg = new UnitPaymentConfigService($db);
+        $gcashGw = new SimulatedEWalletGateway($db, 'gcash', $cfg);
+
+        // Disabled GCash on Pet Store
+        $threw = false;
+        try {
+            $gcashGw->createCheckoutSession([
+                'attempt_id' => 50,
+                'business_unit_id' => 1,
+                'customer_id' => 42,
+                'amount' => 450.00,
+                'currency' => 'PHP',
+                'expires_at_utc' => '2026-11-29 06:03:00',
+            ]);
+        } catch (RuntimeException $e) {
+            $threw = str_contains($e->getMessage(), 'disabled');
+        }
+        assertTrue($threw, 'Disabled GCash must throw RuntimeException');
+        assertSame(0, count($db->sessions), 'Disabled wallet must not insert online_payment_session');
+
+        // Enabled GCash on Vet Clinic (Unit 2) must be rejected by Pet Store order gateway
+        $threwNonPetStore = false;
+        try {
+            $gcashGw->createCheckoutSession([
+                'attempt_id' => 51,
+                'business_unit_id' => 2,
+                'customer_id' => 42,
+                'amount' => 450.00,
+                'currency' => 'PHP',
+                'expires_at_utc' => '2026-11-29 06:03:00',
+            ]);
+        } catch (RuntimeException $e) {
+            $threwNonPetStore = str_contains($e->getMessage(), 'Pet Store');
+        }
+        assertTrue($threwNonPetStore, 'Non-Pet-Store unit must be rejected by Phase 2 order checkout gateway');
+        assertSame(0, count($db->sessions), 'Non-Pet-Store attempt must not insert session');
+    });
+
+    test('SimulatedEWalletGateway stores only SHA-256 hash, uses distinct provider names, and makes no external calls', static function (): void {
+        $db = new Phase2FakePdo();
+        $db->businessSettings[1]['gcash_enabled'] = 1;
+        $db->businessSettings[1]['maya_enabled'] = 1;
+        injectFakeDb($db);
+        resetUnitsCache();
+
+        $cfg = new UnitPaymentConfigService($db);
+
+        $gcashGw = new SimulatedEWalletGateway($db, 'gcash', $cfg);
+        $gcashRes = $gcashGw->createCheckoutSession([
+            'attempt_id' => 50,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 450.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+
+        assertSame('simulated_gcash', $gcashRes['provider_name'], 'GCash provider must be simulated_gcash');
+        assertTrue($gcashRes['skip_persisting_checkout_url'] === true, 'Must instruct CheckoutHoldService not to persist raw URL');
+        $rawGcashToken = $gcashRes['raw_session_token'];
+        assertTrue(SimulatedOrderPaymentService::isValidRawToken($rawGcashToken), 'Raw token must be 64-hex CSPRNG');
+        assertSame('/payments/simulate/' . $rawGcashToken, $gcashRes['checkout_url'], 'Checkout URL must point to simulation route');
+
+        $storedGcash = reset($db->sessions);
+        assertSame(hash('sha256', $rawGcashToken), $storedGcash['session_token'], 'DB must store SHA-256 hash of token');
+        assertTrue($storedGcash['session_token'] !== $rawGcashToken, 'Raw token must never be stored in DB');
+        assertSame('gcash', $storedGcash['payment_method'], 'Stored payment_method must be gcash');
+        assertSame('simulated_gcash', $storedGcash['provider_name'], 'Stored provider_name must be simulated_gcash');
+
+        // Confirm raw token is not in audit logs
+        $auditDump = json_encode($db->auditLogs);
+        assertTrue(!str_contains((string)$auditDump, $rawGcashToken), 'Audit logs must never include raw token');
+
+        // Verify Maya uses distinct simulated_maya provider
+        $mayaGw = new SimulatedEWalletGateway($db, 'maya', $cfg);
+        $mayaRes = $mayaGw->createCheckoutSession([
+            'attempt_id' => 51,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 299.50,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        assertSame('simulated_maya', $mayaRes['provider_name'], 'Maya provider must be simulated_maya');
+        assertTrue($mayaRes['raw_session_token'] !== $rawGcashToken, 'Each session must have a unique token');
+
+        // Verify local-only capture verification & webhook rejection
+        $verified = $gcashGw->verifyPaymentCapture($gcashRes['provider_session_id']);
+        assertSame('pending', $verified['status'], 'Uncompleted session must verify as pending locally');
+        $webhookRejected = false;
+        try {
+            $gcashGw->parseAndVerifyWebhook('{}', []);
+        } catch (RuntimeException $e) {
+            $webhookRejected = str_contains($e->getMessage(), 'external webhooks');
+        }
+        assertTrue($webhookRejected, 'Simulated gateway must reject external webhooks locally');
+    });
+
+    // -----------------------------------------------------------------------
+    // 3. SimulatedOrderPaymentService::loadSessionForCustomer() (GET)
+    // -----------------------------------------------------------------------
+    test('GET loadSessionForCustomer enforces ownership, target, amount, expiry, wallet toggle, and never captures', static function (): void {
+        $db = new Phase2FakePdo();
+        $db->businessSettings[1]['gcash_enabled'] = 1;
+        $db->seedOrderAttempt(50, 70, 42, 1, 450.00, '2026-11-29 06:03:00');
+        injectFakeDb($db);
+        resetUnitsCache();
+
+        $cfg = new UnitPaymentConfigService($db);
+        $holdService = new CheckoutHoldService($db);
+        $gw = new SimulatedEWalletGateway($db, 'gcash', $cfg);
+        $created = $gw->createCheckoutSession([
+            'attempt_id' => 50,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 450.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $rawToken = $created['raw_session_token'];
+        $service = new SimulatedOrderPaymentService($db, $cfg, $holdService);
+
+        // Invalid token format -> 404
+        $badFmt = $service->loadSessionForCustomer('not-a-valid-token', 42);
+        assertSame(404, $badFmt['status'], 'Malformed token must return 404');
+
+        // Unknown valid-format token -> 404
+        $unknown = $service->loadSessionForCustomer(str_repeat('f', 64), 42);
+        assertSame(404, $unknown['status'], 'Unknown token must return 404');
+
+        // Wrong customer -> 403
+        $wrongOwner = $service->loadSessionForCustomer($rawToken, 99);
+        assertSame(403, $wrongOwner['status'], 'Different customer must receive 403');
+        assertSame('forbidden', $wrongOwner['state'], 'Wrong customer state must be forbidden');
+
+        // Owner loads valid pending session -> 200 pending, records page_loaded_at, zero captures
+        $loaded = $service->loadSessionForCustomer($rawToken, 42);
+        assertSame(200, $loaded['status'], 'Owner GET must return 200');
+        assertSame('pending', $loaded['state'], 'Active session must load as pending');
+        assertSame('GCash (Simulated)', $loaded['session']['method_label'], 'Method label must identify GCash (Simulated)');
+        assertSame(0, $db->paymentInsertCalls, 'GET must never trigger payment capture');
+        $sid = array_key_first($db->sessions);
+        assertTrue($db->sessions[$sid]['page_loaded_at'] !== null, 'GET should record page_loaded_at');
+        assertSame('pending', $db->sessions[$sid]['session_status'], 'GET must leave session pending');
+
+        // Amount mismatch -> 422
+        $db->attempts[50]['expected_amount'] = 999.00;
+        $mismatch = $service->loadSessionForCustomer($rawToken, 42);
+        assertSame(422, $mismatch['status'], 'Amount mismatch must return 422');
+        $db->attempts[50]['expected_amount'] = 450.00;
+
+        // Wallet disabled after session creation -> disabled state
+        $db->businessSettings[1]['gcash_enabled'] = 0;
+        $disabled = $service->loadSessionForCustomer($rawToken, 42);
+        assertSame('disabled', $disabled['state'], 'Disabling wallet must block pending session');
+        $db->businessSettings[1]['gcash_enabled'] = 1;
+
+        // Server-side UTC expiration -> transitions pending to expired
+        $db->nowUtc = '2026-11-29 06:04:00';
+        $expired = $service->loadSessionForCustomer($rawToken, 42);
+        assertSame('expired', $expired['state'], 'Past UTC expiry must return expired');
+        assertSame('expired', $db->sessions[$sid]['session_status'], 'Expired GET must normalize session_status to expired');
+        assertSame(0, $db->paymentInsertCalls, 'Expired GET must never trigger capture');
+    });
+
+    // -----------------------------------------------------------------------
+    // 4. SimulatedOrderPaymentService::completeSessionByCustomer()
+    // -----------------------------------------------------------------------
+    test('POST completeSessionByCustomer enforces ownership, expiry, wallet toggle, atomic single-capture, and replay protection', static function (): void {
+        $db = new Phase2FakePdo();
+        $db->businessSettings[1]['gcash_enabled'] = 1;
+        $db->seedOrderAttempt(50, 70, 42, 1, 450.00, '2026-11-29 06:03:00');
+        injectFakeDb($db);
+        resetUnitsCache();
+
+        $cfg = new UnitPaymentConfigService($db);
+        $holdService = new CheckoutHoldService($db);
+        $gw = new SimulatedEWalletGateway($db, 'gcash', $cfg);
+        $created = $gw->createCheckoutSession([
+            'attempt_id' => 50,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 450.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $rawToken = $created['raw_session_token'];
+        $service = new SimulatedOrderPaymentService($db, $cfg, $holdService);
+
+        // Wrong customer cannot complete
+        $forbid = $service->completeSessionByCustomer($rawToken, 99, 990);
+        assertSame(403, $forbid['status'], 'Wrong customer completion must return 403');
+        assertSame(0, $db->paymentInsertCalls, 'Wrong customer must not invoke capture');
+
+        // Wallet disabled blocks completion
+        $db->businessSettings[1]['gcash_enabled'] = 0;
+        $dis = $service->completeSessionByCustomer($rawToken, 42, 420);
+        assertSame(422, $dis['status'], 'Disabled wallet must return 422 on completion');
+        assertSame(0, $db->paymentInsertCalls, 'Disabled wallet must not invoke capture');
+        $db->businessSettings[1]['gcash_enabled'] = 1;
+
+        // First valid completion succeeds atomically through REAL CheckoutHoldService::handleVerifiedPaymentCapture()
+        $ok = $service->completeSessionByCustomer($rawToken, 42, 420);
+        assertTrue($ok['ok'] === true, 'Valid explicit completion must succeed');
+        assertSame(501, $ok['order_id'], 'Must return created order_id');
+        assertSame('gcash', $ok['payment_method'], 'Must record payment_method = gcash');
+        assertSame('simulated_gcash', $ok['provider_name'], 'Must record provider_name = simulated_gcash');
+        assertSame(1, $db->paymentInsertCalls, 'Capture must insert payment exactly once');
+        assertSame(1, $db->inventory[10]['committed'], 'Stock must be committed via real OrderReservationService');
+        assertSame('converted', $db->holds[70]['hold_status'], 'Hold must transition to converted');
+        assertSame('completed', $db->attempts[50]['attempt_status'], 'Attempt must transition to completed');
+
+        // Verify payment row recorded with online_gateway and NULL employee
+        $paymentRow = reset($db->payments);
+        assertSame('online_gateway', $paymentRow['collection_channel'], 'Simulated payment must use online_gateway channel');
+        assertSame(null, $paymentRow['collected_by_employee_id'], 'Online payment must have NULL collected_by_employee_id');
+        assertTrue(!empty($paymentRow['collected_at']), 'Online payment must record collected_at');
+        assertSame('simulated_gcash', $paymentRow['provider_name'], 'Payment row must store simulated_gcash');
+
+        // Second (duplicate/replay) completion must return 409 already_completed and NEVER capture twice
+        $replay = $service->completeSessionByCustomer($rawToken, 42, 420);
+        assertTrue($replay['ok'] === false, 'Replay completion must not succeed a second time');
+        assertSame(409, $replay['status'], 'Replay must return 409');
+        assertSame('already_completed', $replay['state'], 'Replay state must be already_completed');
+        assertSame(501, $replay['order_id'], 'Replay must resolve existing order_id');
+        assertSame(1, $db->paymentInsertCalls, 'Replay must never invoke capture again');
+
+        // Even a fresh pending session row for an already-paid attempt must be blocked by completed payment check
+        $secondCreated = $gw->createCheckoutSession([
+            'attempt_id' => 50,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 450.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $secondAttempt = $service->completeSessionByCustomer($secondCreated['raw_session_token'], 42, 420);
+        assertSame(409, $secondAttempt['status'], 'Second session for already-paid attempt must return 409');
+        assertSame('already_completed', $secondAttempt['state'], 'Second session must report already_completed');
+        assertSame(1, $db->paymentInsertCalls, 'Existing completed payment must prevent double capture');
+    });
+
+    test('POST completeSessionByCustomer rejects expired session with 410 and compensates safely on capture exception', static function (): void {
+        $db = new Phase2FakePdo();
+        $db->businessSettings[1]['maya_enabled'] = 1;
+        $db->seedOrderAttempt(60, 80, 42, 1, 320.00, '2026-11-29 06:03:00');
+        injectFakeDb($db);
+        resetUnitsCache();
+
+        $cfg = new UnitPaymentConfigService($db);
+        $holdService = new CheckoutHoldService($db);
+        $gw = new SimulatedEWalletGateway($db, 'maya', $cfg);
+        $created = $gw->createCheckoutSession([
+            'attempt_id' => 60,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 320.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $rawToken = $created['raw_session_token'];
+        $service = new SimulatedOrderPaymentService($db, $cfg, $holdService);
+
+        // Expired session -> 410
+        $db->nowUtc = '2026-11-29 06:05:00';
+        $expRes = $service->completeSessionByCustomer($rawToken, 42, 420);
+        assertSame(410, $expRes['status'], 'Expired session completion must return 410');
+        assertSame('expired', $expRes['state'], 'Expired session state must be expired');
+        assertSame(0, $db->paymentInsertCalls, 'Expired session must never invoke capture');
+
+        // Fresh attempt where INSERT INTO payment throws inside real CheckoutHoldService -> rollback + compensating failed state & zero exception leak
+        $db->nowUtc = '2026-11-29 06:00:00';
+        $db->seedOrderAttempt(61, 81, 42, 1, 320.00, '2026-11-29 06:03:00');
+        $created2 = $gw->createCheckoutSession([
+            'attempt_id' => 61,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 320.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $db->failNextPaymentInsert = true;
+        $failRes = $service->completeSessionByCustomer($created2['raw_session_token'], 42, 420);
+        assertSame(500, $failRes['status'], 'Capture exception must return 500');
+        assertSame('failed', $failRes['state'], 'Capture exception must set state=failed');
+        assertTrue(!str_contains((string)$failRes['error'], 'SQLSTATE'), 'Must never leak SQLSTATE');
+        assertTrue(!str_contains((string)$failRes['error'], 'SecretDBDetail'), 'Must never leak internal exception text');
+        assertSame(0, count($db->orders), 'Rolled-back capture must leave zero orders');
+        assertSame(0, $db->inventory[10]['committed'], 'Rolled-back capture must leave committed inventory unchanged');
+
+        // Confirm compensating update set session_status=failed and consumed_at=NULL
+        $lastSession = end($db->sessions);
+        assertSame('failed', $lastSession['session_status'], 'Compensating update must mark session failed');
+        assertSame(null, $lastSession['consumed_at'], 'Compensating update must clear consumed_at');
+    });
+
+    // -----------------------------------------------------------------------
+    // 5. SimulatedOrderPaymentService::cancelSessionByCustomer()
+    // -----------------------------------------------------------------------
+    test('POST cancelSessionByCustomer enforces ownership and releases active hold', static function (): void {
+        $db = new Phase2FakePdo();
+        $db->businessSettings[1]['gcash_enabled'] = 1;
+        $db->seedOrderAttempt(55, 75, 42, 1, 199.00, '2026-11-29 06:03:00');
+        injectFakeDb($db);
+        resetUnitsCache();
+
+        $cfg = new UnitPaymentConfigService($db);
+        $gw = new SimulatedEWalletGateway($db, 'gcash', $cfg);
+        $created = $gw->createCheckoutSession([
+            'attempt_id' => 55,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 199.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $rawToken = $created['raw_session_token'];
+        $service = new SimulatedOrderPaymentService($db, $cfg, new CheckoutHoldService($db));
+
+        // Wrong customer gets 403
+        $forbid = $service->cancelSessionByCustomer($rawToken, 99, 990);
+        assertSame(403, $forbid['status'], 'Wrong customer cannot cancel session');
+        assertSame('active', $db->holds[75]['hold_status'], 'Hold must remain active after unauthorized cancel');
+
+        // Owner cancels -> session cancelled & hold released
+        $cancelled = $service->cancelSessionByCustomer($rawToken, 42, 420);
+        assertTrue($cancelled['ok'] === true, 'Owner cancel must succeed');
+        assertSame('cancelled', $cancelled['state'], 'Cancel state must be cancelled');
+        $sid = array_key_first($db->sessions);
+        assertSame('cancelled', $db->sessions[$sid]['session_status'], 'Session must transition to cancelled');
+        assertSame('released', $db->holds[75]['hold_status'], 'Associated inventory hold must be released');
+    });
+
+    // -----------------------------------------------------------------------
+    // 6. OrderController::place() rejects disabled wallets, legacy 'online',
+    //    and non-Pet-Store online checkout server-side
+    // -----------------------------------------------------------------------
+    test('OrderController::place rejects disabled wallets, legacy online, and non-Pet-Store unit with 422', static function (): void {
+        $db = new Phase2FakePdo();
+        $db->businessSettings[1]['cod_enabled'] = 1;
+        $db->businessSettings[1]['gcash_enabled'] = 0;
+        $db->businessSettings[1]['maya_enabled'] = 0;
+        injectFakeDb($db);
+        resetUnitsCache();
+
+        $_SESSION = [
+            'user_id' => 420,
+            'customer_id' => 42,
+            'roles' => ['CUSTOMER'],
+        ];
+        $csrf = CSRF::token();
+
+        $runPlace = static function (int $bu, string $method) use ($csrf): array {
+            $_POST = [
+                'csrf_token' => $csrf,
+                'fulfillment_method' => 'pickup',
+                'payment_method' => $method,
+                'checkout_token' => bin2hex(random_bytes(8)),
+                'notes' => '',
+            ];
+            http_response_code(200);
+            ob_start();
+            $ctrl = new OrderController();
+            $ctrl->place($bu);
+            $html = (string)ob_get_clean();
+            return [http_response_code(), $html];
+        };
+
+        // Crafted POST for disabled GCash on Pet Store
+        [$code1, $html1] = $runPlace(1, 'gcash');
+        assertSame(422, $code1, 'Disabled GCash POST must return 422');
+        assertTrue(str_contains($html1, 'GCash (Simulated) online payment is not enabled'), 'Must show clear disabled GCash message');
+
+        // Crafted POST for disabled Maya on Pet Store
+        [$code2, $html2] = $runPlace(1, 'maya');
+        assertSame(422, $code2, 'Disabled Maya POST must return 422');
+        assertTrue(str_contains($html2, 'Maya (Simulated) online payment is not enabled'), 'Must show clear disabled Maya message');
+
+        // Crafted POST for legacy 'online'
+        [$code3, $html3] = $runPlace(1, 'online');
+        assertSame(422, $code3, 'Legacy online payment_method must return 422');
+        assertTrue(str_contains($html3, 'Choose a valid enabled payment method'), 'Legacy online must be rejected');
+
+        // Crafted POST for Vet Clinic (Unit 2) even though Unit 2 has gcash_enabled=1
+        [$code4, $html4] = $runPlace(2, 'gcash');
+        assertSame(422, $code4, 'Non-Pet-Store online product checkout must return 422 in Phase 2');
+        assertTrue(str_contains($html4, 'only available for Pet Store orders'), 'Non-Pet-Store error must explain Pet Store scope');
+        assertSame(0, count($db->sessions), 'Rejected checkout POSTs must create zero payment sessions');
+    });
+
+    // -----------------------------------------------------------------------
+    // 7. View contracts: checkout options, simulation disclosure, no fake QR,
+    //    no auto-countdown, order labels
+    // -----------------------------------------------------------------------
+    test('Checkout view displays ONLY enabled payment methods with explicit simulation labeling', static function (): void {
+        $_SESSION = $_SESSION ?? [];
+        CSRF::token();
+
+        $baseData = [
+            'unit' => ['business_unit_id' => 1, 'business_unit_name' => 'Pet Store'],
+            'items' => [['product_name' => 'Dog Toy', 'selling_price' => 150.0, 'quantity' => 1, 'available' => 10]],
+            'subtotal' => 150.0,
+            'total' => 150.0,
+            'amounts' => ['subtotal_amount' => 150.0, 'delivery_fee' => 0.0, 'total_amount' => 150.0],
+            'addr' => [],
+            'errors' => [],
+            'activeHold' => null,
+            'checkoutToken' => 'tok123',
+            'minStockThreshold' => 3,
+            'holdMinutes' => 3,
+            'old' => [],
+        ];
+
+        // COD only
+        $htmlCodOnly = renderViewFile('shop/checkout', $baseData + [
+            'paymentSettings' => ['cod_enabled' => true, 'gcash_enabled' => false, 'maya_enabled' => false, 'online_enabled' => false, 'delivery_fee' => 80.0, 'delivery_fee_configured' => true],
+        ]);
+        assertTrue(str_contains($htmlCodOnly, 'value="cod"'), 'COD-only must show cod radio');
+        assertTrue(!str_contains($htmlCodOnly, 'value="gcash"'), 'COD-only must hide gcash radio');
+        assertTrue(!str_contains($htmlCodOnly, 'value="maya"'), 'COD-only must hide maya radio');
+        assertTrue(!str_contains($htmlCodOnly, 'value="online"'), 'Must never render legacy generic online radio');
+
+        // COD + GCash enabled, Maya disabled
+        $htmlGcash = renderViewFile('shop/checkout', $baseData + [
+            'paymentSettings' => ['cod_enabled' => true, 'gcash_enabled' => true, 'maya_enabled' => false, 'online_enabled' => true, 'delivery_fee' => 80.0, 'delivery_fee_configured' => true],
+        ]);
+        assertTrue(str_contains($htmlGcash, 'value="gcash"'), 'Enabled GCash must render gcash radio');
+        assertTrue(str_contains($htmlGcash, 'GCash (Simulated)'), 'Enabled GCash must label GCash (Simulated)');
+        assertTrue(!str_contains($htmlGcash, 'value="maya"'), 'Disabled Maya must not render maya radio');
+
+        // GCash + Maya enabled, COD disabled
+        $htmlWallets = renderViewFile('shop/checkout', $baseData + [
+            'paymentSettings' => ['cod_enabled' => false, 'gcash_enabled' => true, 'maya_enabled' => true, 'online_enabled' => true, 'delivery_fee' => 80.0, 'delivery_fee_configured' => true],
+        ]);
+        assertTrue(!str_contains($htmlWallets, 'value="cod"'), 'Disabled COD must not render cod radio');
+        assertTrue(str_contains($htmlWallets, 'value="gcash"'), 'Must render gcash radio');
+        assertTrue(str_contains($htmlWallets, 'value="maya"'), 'Must render maya radio');
+        assertTrue(str_contains($htmlWallets, 'Maya (Simulated)'), 'Enabled Maya must label Maya (Simulated)');
+    });
+
+    test('Simulation view enforces explicit confirmation, clear disclosure, NO fake QR, and NO auto-countdown', static function (): void {
+        $_SESSION = $_SESSION ?? [];
+        CSRF::token();
+        $token = str_repeat('b', 64);
+
+        $session = [
+            'session_id' => 101,
+            'attempt_id' => 50,
+            'attempt_reference' => 'aaaaaaaaaaaaaaaa',
+            'business_unit_id' => 1,
+            'business_unit_name' => 'Pet Store',
+            'payment_method' => 'gcash',
+            'provider_name' => 'simulated_gcash',
+            'method_label' => 'GCash (Simulated)',
+            'fulfillment_method' => 'pickup',
+            'subtotal_amount' => 450.00,
+            'delivery_fee' => 0.00,
+            'amount' => 450.00,
+            'currency' => 'PHP',
+            'session_status' => 'pending',
+            'expires_at' => '2026-11-29 06:03:00',
+            'seconds_remaining' => 170,
+            'order_id' => null,
+            'items' => [['product_name' => 'Dog Kibble', 'unit_price' => 450.00, 'quantity' => 1]],
+        ];
+
+        $pendingHtml = renderViewFile('payments/simulate', [
+            'token' => $token,
+            'state' => 'pending',
+            'session' => $session,
+            'orderId' => null,
+            'errorMessage' => null,
+        ]);
+
+        assertTrue(str_contains($pendingHtml, 'GCash (Simulated)'), 'Must identify GCash (Simulated)');
+        assertTrue(str_contains($pendingHtml, 'Simulation only — no real money will be transferred.'), 'Must display explicit simulation disclosure');
+        assertTrue(str_contains($pendingHtml, 'Complete Simulated Payment'), 'Must render explicit Complete Simulated Payment button');
+        assertTrue(str_contains($pendingHtml, '/payments/simulate/' . $token . '/complete'), 'Must POST to /complete endpoint');
+        assertTrue(str_contains($pendingHtml, '/payments/simulate/' . $token . '/cancel'), 'Must POST to /cancel endpoint');
+        assertTrue(!str_contains(strtolower($pendingHtml), '<svg'), 'Must NOT contain fake SVG QR code');
+        assertTrue(!str_contains(strtolower($pendingHtml), 'qr code'), 'Must NOT claim a QR code exists');
+        assertTrue(!str_contains($pendingHtml, 'setInterval') && !str_contains($pendingHtml, 'setTimeout'), 'Must NOT auto-submit via countdown timer');
+
+        // Terminal states must never render the Complete Simulated Payment action
+        foreach (['completed', 'expired', 'cancelled', 'failed', 'disabled'] as $terminal) {
+            $termHtml = renderViewFile('payments/simulate', [
+                'token' => $token,
+                'state' => $terminal,
+                'session' => $session,
+                'orderId' => $terminal === 'completed' ? 501 : null,
+                'errorMessage' => null,
+            ]);
+            assertTrue(!str_contains($termHtml, 'Complete Simulated Payment'), "State '{$terminal}' must not show completion button");
+        }
+    });
+
+    test('Order detail view clearly labels simulated GCash and Maya payments', static function (): void {
+        $baseOrder = [
+            'order_id' => 501,
+            'business_unit_name' => 'Pet Store',
+            'order_date' => '2026-11-29 06:01:00',
+            'order_status' => 'confirmed',
+            'fulfillment_method' => 'pickup',
+            'subtotal_amount' => 450.0,
+            'delivery_fee' => 0.0,
+            'total_amount' => 450.0,
+            'notes' => '',
+            'payment_status' => 'completed',
+        ];
+        $lines = [['product_name' => 'Dog Kibble', 'unit_price' => 450.0, 'quantity' => 1]];
+
+        $gcashHtml = renderViewFile('orders/show', [
+            'o' => $baseOrder + ['payment_method' => 'gcash', 'provider_name' => 'simulated_gcash'],
+            'lines' => $lines,
+        ]);
+        assertTrue(str_contains($gcashHtml, 'GCash (Simulated)'), 'Order detail must show GCash (Simulated)');
+        assertTrue(str_contains($gcashHtml, 'Simulated online payment completed — no real money was transferred.'), 'Order detail must disclose simulated payment');
+
+        $mayaHtml = renderViewFile('orders/show', [
+            'o' => $baseOrder + ['payment_method' => 'maya', 'provider_name' => 'simulated_maya'],
+            'lines' => $lines,
+        ]);
+        assertTrue(str_contains($mayaHtml, 'Maya (Simulated)'), 'Order detail must show Maya (Simulated)');
+    });
+
+    foreach ($logLines as $line) {
+        echo $line . "\n";
+    }
+    echo "\n=== Phase 2 Simulated Pet Store Payment Summary: {$passed} passed, {$failed} failed ===\n";
+    exit($failed > 0 ? 1 : 0);
+}

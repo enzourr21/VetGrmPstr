@@ -76,6 +76,9 @@ $r->get('/checkout/attempts/{id}', 'OrderController', 'checkoutSession');
 $r->post('/checkout/attempts/{id}/cancel', 'OrderController', 'cancelCheckoutHold');
 $r->get('/orders', 'OrderController', 'index');
 $r->get('/orders/{id}', 'OrderController', 'show');
+$r->get('/payments/simulate/{token}', 'PaymentSimulationController', 'show');
+$r->post('/payments/simulate/{token}/complete', 'PaymentSimulationController', 'complete');
+$r->post('/payments/simulate/{token}/cancel', 'PaymentSimulationController', 'cancel');
 
 // Staff & Employee Workspace
 $r->get('/staff/login', 'StaffController', 'loginForm');

@@ -5,6 +5,12 @@ $holdActive = !empty($attempt['is_hold_currently_active']);
 $holdStatus = (string)($attempt['hold_status'] ?? '');
 $attStatus = (string)$attempt['attempt_status'];
 $secondsRemaining = (int)($attempt['seconds_remaining'] ?? 0);
+$providerName = (string)($attempt['provider_name'] ?? '');
+$isSimulatedProvider = str_starts_with($providerName, 'simulated_');
+$providerLabel = $isSimulatedProvider
+    ? \App\Services\Payment\SimulatedOrderPaymentService::formatMethodLabel(null, $providerName)
+    : ($providerName !== '' ? $providerName : 'Online Payment');
+$simUrl = !empty($simulatedPaymentUrl) ? (string)$simulatedPaymentUrl : null;
 ?>
 <a class="breadcrumb-link" href="/checkout/<?= $buId ?>"><span class="arrow-back" aria-hidden="true">&larr;</span> Back to <?= e($attempt['business_unit_name']) ?> checkout</a>
 <div class="page-header">
@@ -28,6 +34,7 @@ $secondsRemaining = (int)($attempt['seconds_remaining'] ?? 0);
 <div class="card" style="margin-bottom: 1.5rem;">
   <p>
     <strong>Shop:</strong> <?= e($attempt['business_unit_name']) ?><br>
+    <strong>Payment Method:</strong> <?= e($providerLabel) ?><br>
     <strong>Fulfillment:</strong> <?= e(ucfirst((string)$attempt['fulfillment_method'])) ?><br>
     <strong>Checkout Status:</strong> <span class="meta-label"><?= e(ucwords(str_replace('_', ' ', $attStatus))) ?></span><br>
     <?php if (!empty($attempt['hold_created_at']) && !empty($attempt['hold_expires_at'])): ?>
@@ -41,8 +48,12 @@ $secondsRemaining = (int)($attempt['seconds_remaining'] ?? 0);
 
   <?php if ($holdActive): ?>
     <p class="notice" style="margin-top: 0.75rem;">
-      Your items are temporarily held for <strong>3 minutes</strong>. No customer order is confirmed until online payment capture is verified server-side.
-      Online payment provider integration is pending selection; browser redirects are never treated as proof of payment.
+      Your items are temporarily held for <strong>3 minutes</strong>. No customer order is confirmed until payment is verified server-side.
+      <?php if ($isSimulatedProvider): ?>
+        <strong>Simulation only — no real money will be transferred.</strong>
+      <?php else: ?>
+        Online payment provider integration is pending selection; browser redirects are never treated as proof of payment.
+      <?php endif; ?>
     </p>
   <?php elseif ($attStatus === 'reconciliation_required'): ?>
     <p class="notice" style="margin-top: 0.75rem;">
@@ -74,13 +85,18 @@ $secondsRemaining = (int)($attempt['seconds_remaining'] ?? 0);
   </tfoot>
 </table>
 
-<div class="row" style="margin-top: 1.25rem; justify-content: space-between;">
+<div class="row" style="margin-top: 1.25rem; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem;">
   <a class="btn secondary" href="/cart/<?= $buId ?>">Return to cart</a>
   <?php if ($holdActive): ?>
-    <form method="post" action="/checkout/attempts/<?= $attemptId ?>/cancel" class="inline">
-      <?= \App\Core\CSRF::field() ?>
-      <button class="btn danger" type="submit">Cancel Checkout &amp; Release Hold</button>
-    </form>
+    <div class="row" style="gap: 0.75rem; flex-wrap: wrap;">
+      <?php if ($simUrl !== null): ?>
+        <a class="btn" href="<?= e($simUrl) ?>">Continue to <?= e($providerLabel) ?></a>
+      <?php endif; ?>
+      <form method="post" action="/checkout/attempts/<?= $attemptId ?>/cancel" class="inline">
+        <?= \App\Core\CSRF::field() ?>
+        <button class="btn danger" type="submit">Cancel Checkout &amp; Release Hold</button>
+      </form>
+    </div>
   <?php else: ?>
     <a class="btn" href="/checkout/<?= $buId ?>">Start new checkout</a>
   <?php endif; ?>

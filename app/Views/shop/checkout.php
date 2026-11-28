@@ -1,14 +1,23 @@
 <?php
 $codEnabled = !empty($paymentSettings['cod_enabled']);
-$onlineEnabled = !empty($paymentSettings['online_enabled']);
-$selectedFulfillment = $old['fulfillment_method'] ?? 'pickup';
-$defaultPayment = $codEnabled ? 'cod' : ($onlineEnabled ? 'online' : '');
-$selectedPayment = $old['payment_method'] ?? $defaultPayment;
-if ($selectedPayment === 'cod' && !$codEnabled) {
-    $selectedPayment = $onlineEnabled ? 'online' : '';
+$gcashEnabled = !empty($paymentSettings['gcash_enabled']);
+$mayaEnabled = !empty($paymentSettings['maya_enabled']);
+$onlineEnabled = $gcashEnabled || $mayaEnabled;
+$enabledMethods = [];
+if ($codEnabled) {
+    $enabledMethods[] = 'cod';
 }
-if ($selectedPayment === 'online' && !$onlineEnabled) {
-    $selectedPayment = $codEnabled ? 'cod' : '';
+if ($gcashEnabled) {
+    $enabledMethods[] = 'gcash';
+}
+if ($mayaEnabled) {
+    $enabledMethods[] = 'maya';
+}
+$selectedFulfillment = $old['fulfillment_method'] ?? 'pickup';
+$defaultPayment = $enabledMethods[0] ?? '';
+$selectedPayment = (string)($old['payment_method'] ?? $defaultPayment);
+if (!in_array($selectedPayment, $enabledMethods, true)) {
+    $selectedPayment = $defaultPayment;
 }
 $minThreshold = (int)($minStockThreshold ?? 3);
 $holdMins = (int)($holdMinutes ?? 3);
@@ -20,7 +29,7 @@ $deliveryFee = ($selectedFulfillment === 'pickup')
     ? 0.0
     : (($deliveryFeeConfigured && $configuredDeliveryFee !== null) ? $configuredDeliveryFee : null);
 $finalTotal = ($deliveryFee !== null) ? round($subtotalAmount + $deliveryFee, 2) : null;
-$noPaymentAvailable = !$codEnabled && !$onlineEnabled;
+$noPaymentAvailable = count($enabledMethods) === 0;
 $submitBlocked = $noPaymentAvailable || ($selectedFulfillment === 'delivery' && !$deliveryFeeConfigured);
 ?>
 <a class="breadcrumb-link" href="/cart/<?= (int)$unit['business_unit_id'] ?>"><span class="arrow-back" aria-hidden="true">&larr;</span> Back to <?= e($unit['business_unit_name']) ?> cart</a>
@@ -95,9 +104,9 @@ $submitBlocked = $noPaymentAvailable || ($selectedFulfillment === 'delivery' && 
 <p class="notice">
   Online purchases require at least <strong><?= $minThreshold ?> units</strong> in available stock before checkout is accepted.
   <?php if ($onlineEnabled): ?>
-    <strong>Online Payment</strong> places a <strong><?= $holdMins ?>-minute temporary stock hold</strong> while awaiting server-side payment verification;
+    <strong>Simulated Online Payment</strong> places a <strong><?= $holdMins ?>-minute temporary stock hold</strong> and opens a simulated confirmation page (simulation only — no real money will be transferred);
   <?php else: ?>
-    <strong>Online Payment</strong> is currently unavailable because no payment provider is configured;
+    <strong>Online Payment</strong> is currently disabled for this shop;
   <?php endif; ?>
   <strong>Cash on Delivery (COD)</strong> immediately confirms your order and reserves stock without a temporary hold.
   <?php if (!$deliveryFeeConfigured): ?>
@@ -157,25 +166,30 @@ $submitBlocked = $noPaymentAvailable || ($selectedFulfillment === 'delivery' && 
           </span>
         </label>
       <?php endif; ?>
-      <label class="check" style="margin: 0;<?= !$onlineEnabled ? ' opacity: 0.6; cursor: not-allowed;' : '' ?>">
-        <input type="radio" name="payment_method" value="online" <?= $selectedPayment === 'online' ? 'checked' : '' ?> <?= !$onlineEnabled ? 'disabled' : '' ?>>
-        <span>
-          <strong>Online Payment</strong>
-          <?php if (!$onlineEnabled): ?>
-            <span class="meta-label">Unavailable</span>
-          <?php endif; ?><br>
-          <span class="caption">
-            <?php if ($onlineEnabled): ?>
-              Hold stock for <?= $holdMins ?> minutes and proceed to online payment verification
-            <?php else: ?>
-              Currently unavailable (no online payment provider is configured yet)
-            <?php endif; ?>
+      <?php if ($gcashEnabled): ?>
+        <label class="check" style="margin: 0;">
+          <input type="radio" name="payment_method" value="gcash" <?= $selectedPayment === 'gcash' ? 'checked' : '' ?>>
+          <span>
+            <strong>GCash (Simulated)</strong> <span class="meta-label">Simulated</span><br>
+            <span class="caption">Hold stock for <?= $holdMins ?> minutes and complete simulated GCash payment (simulation only — no real money will be transferred)</span>
           </span>
-        </span>
-      </label>
+        </label>
+      <?php endif; ?>
+      <?php if ($mayaEnabled): ?>
+        <label class="check" style="margin: 0;">
+          <input type="radio" name="payment_method" value="maya" <?= $selectedPayment === 'maya' ? 'checked' : '' ?>>
+          <span>
+            <strong>Maya (Simulated)</strong> <span class="meta-label">Simulated</span><br>
+            <span class="caption">Hold stock for <?= $holdMins ?> minutes and complete simulated Maya payment (simulation only — no real money will be transferred)</span>
+          </span>
+        </label>
+      <?php endif; ?>
     </div>
     <?php if (!$codEnabled): ?>
       <p class="caption muted" style="margin-top: 0.45rem;">Cash on Delivery is currently disabled for <?= e($unit['business_unit_name']) ?>.</p>
+    <?php endif; ?>
+    <?php if (!$onlineEnabled): ?>
+      <p class="caption muted" style="margin-top: 0.45rem;">Online wallets (GCash / Maya) are currently disabled for <?= e($unit['business_unit_name']) ?>.</p>
     <?php endif; ?>
     <?php if ($noPaymentAvailable): ?>
       <p class="flash flash-error" role="alert" style="margin-top: 0.65rem;">No payment method is currently available for this shop. Please contact the store.</p>

@@ -43,7 +43,9 @@ interface OnlinePaymentGatewayInterface
      *   configured:bool,
      *   provider_name:string,
      *   provider_session_id:?string,
-     *   checkout_url:?string
+     *   checkout_url:?string,
+     *   raw_session_token?:string,
+     *   skip_persisting_checkout_url?:bool
      * }
      * @throws RuntimeException if session creation fails at a configured provider
      */

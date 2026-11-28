@@ -9,6 +9,9 @@ use App\Core\Session;
 use App\Models\Cart;
 use App\Models\Units;
 use App\Services\CheckoutHoldService;
+use App\Services\Payment\SimulatedEWalletGateway;
+use App\Services\Payment\SimulatedOrderPaymentService;
+use App\Services\Payment\UnitPaymentConfigService;
 use RuntimeException;
 
 final class OrderController extends Controller
@@ -26,7 +29,7 @@ final class OrderController extends Controller
         $c = $this->db->prepare('SELECT address_line1, address_line2, city, province, postal_code FROM customer WHERE customer_id=?');
         $c->execute([$cid]);
         $checkoutService = new CheckoutHoldService($this->db);
-        $paymentSettings = $checkoutService->getUnitPaymentSettings($bu);
+        $paymentSettings = $this->resolveCheckoutPaymentSettings($checkoutService, $bu);
         $subtotal = Cart::total($items);
 
         $this->render('shop/checkout', [
@@ -54,7 +57,8 @@ final class OrderController extends Controller
         $unit = Units::find($bu) ?? $this->notFound();
 
         $checkoutService = new CheckoutHoldService($this->db);
-        $paymentSettings = $checkoutService->getUnitPaymentSettings($bu);
+        $unitPayService = new UnitPaymentConfigService($this->db);
+        $paymentSettings = $this->resolveCheckoutPaymentSettings($checkoutService, $bu, $unitPayService);
 
         $method = $this->post('fulfillment_method');
         $paymentMethod = strtolower($this->post('payment_method'));
@@ -69,12 +73,19 @@ final class OrderController extends Controller
         if (!in_array($method, ['pickup', 'delivery'], true)) {
             $errors[] = 'Choose pickup or delivery.';
         }
-        if (!in_array($paymentMethod, ['cod', 'online'], true)) {
-            $errors[] = 'Choose a valid payment method.';
-        } elseif ($paymentMethod === 'cod' && !$paymentSettings['cod_enabled']) {
-            $errors[] = 'Cash on Delivery is not enabled for this shop.';
-        } elseif ($paymentMethod === 'online' && !$paymentSettings['online_enabled']) {
-            $errors[] = 'Online payment is currently unavailable because no payment provider is configured.';
+        if ($paymentMethod === 'cod') {
+            if (empty($paymentSettings['cod_enabled'])) {
+                $errors[] = 'Cash on Delivery is not enabled for this shop.';
+            }
+        } elseif (in_array($paymentMethod, UnitPaymentConfigService::SUPPORTED_WALLETS, true)) {
+            $walletLabel = UnitPaymentConfigService::labelForWallet($paymentMethod);
+            if ($bu !== Units::petStoreId()) {
+                $errors[] = 'Simulated online product checkout is only available for Pet Store orders.';
+            } elseif (empty($paymentSettings[$paymentMethod . '_enabled'])) {
+                $errors[] = "{$walletLabel} (Simulated) online payment is not enabled for this shop.";
+            }
+        } else {
+            $errors[] = 'Choose a valid enabled payment method.';
         }
         if ($method === 'delivery') {
             if ($addr['address_line1'] === '' || mb_strlen($addr['address_line1']) > 255) $errors[] = 'Enter a delivery address.';
@@ -107,6 +118,7 @@ final class OrderController extends Controller
                     $this->redirect("/orders/{$orderId}");
                 }
 
+                $gateway = new SimulatedEWalletGateway($this->db, $paymentMethod, $unitPayService);
                 $result = $checkoutService->initiateOnlineCheckoutHold(
                     $cid,
                     $bu,
@@ -114,12 +126,29 @@ final class OrderController extends Controller
                     $method,
                     $addr,
                     $notes,
-                    $checkoutToken
+                    $checkoutToken,
+                    $gateway
                 );
-                if (empty($result['idempotent_replay'])) {
-                    Session::flash('info', 'Temporary 3-minute stock hold created while awaiting online payment verification.');
+
+                $attemptId = (int)($result['attempt_id'] ?? 0);
+                $redirectUrl = (string)($result['redirect_url'] ?? "/checkout/attempts/{$attemptId}");
+                if (!empty($result['raw_session_token']) && $attemptId > 0) {
+                    $this->rememberSimulatedToken($attemptId, (string)$result['raw_session_token']);
+                } elseif (!empty($result['idempotent_replay']) && $attemptId > 0 && $redirectUrl === "/checkout/attempts/{$attemptId}") {
+                    $remembered = $this->getRememberedSimulatedToken($attemptId);
+                    if ($remembered !== null) {
+                        $redirectUrl = '/payments/simulate/' . $remembered;
+                    }
                 }
-                $this->redirect((string)$result['redirect_url']);
+
+                if (empty($result['idempotent_replay'])) {
+                    $label = SimulatedOrderPaymentService::formatMethodLabel($paymentMethod, $gateway->providerName());
+                    Session::flash(
+                        'info',
+                        "Temporary 3-minute stock hold created. Complete your {$label} payment to confirm your order (simulation only — no real money will be transferred)."
+                    );
+                }
+                $this->redirect($redirectUrl);
             } catch (RuntimeException $e) {
                 $errors[] = $e->getMessage();
                 $code = $e->getCode();
@@ -170,10 +199,15 @@ final class OrderController extends Controller
             $this->redirect('/orders/' . (int)$attempt['order_id']);
         }
 
+        $rememberedToken = !empty($attempt['is_hold_currently_active'])
+            ? $this->getRememberedSimulatedToken($attemptId)
+            : null;
+
         $this->render('shop/checkout_session', [
             'title' => 'Online Checkout Hold #' . $attemptId,
             'attempt' => $attempt,
             'items' => $attempt['items'],
+            'simulatedPaymentUrl' => $rememberedToken !== null ? ('/payments/simulate/' . $rememberedToken) : null,
         ]);
     }
 
@@ -185,6 +219,7 @@ final class OrderController extends Controller
 
         try {
             $res = $checkoutService->cancelActiveHoldByCustomer($attemptId, $cid, $uid);
+            $this->forgetRememberedSimulatedToken($attemptId);
             if ($res['released']) {
                 Session::flash('info', 'Your online checkout hold has been cancelled and the held stock was released.');
             } else {
@@ -208,6 +243,7 @@ final class OrderController extends Controller
                     o.subtotal_amount, o.delivery_fee, o.total_amount,
                     bu.business_unit_name,
                     p.payment_method,
+                    p.provider_name,
                     CASE WHEN COALESCE(ps.has_refunded, 0) = 1 THEN 'refunded' ELSE p.payment_status END AS payment_status
              FROM customer_order o
              JOIN business_unit bu ON bu.business_unit_id=o.business_unit_id
@@ -225,6 +261,7 @@ final class OrderController extends Controller
         $s = $this->db->prepare(
             "SELECT o.*, bu.business_unit_name,
                     p.payment_method,
+                    p.provider_name,
                     CASE WHEN COALESCE(ps.has_refunded, 0) = 1 THEN 'refunded' ELSE p.payment_status END AS payment_status
              FROM customer_order o
              JOIN business_unit bu ON bu.business_unit_id=o.business_unit_id
@@ -236,6 +273,92 @@ final class OrderController extends Controller
         $i = $this->db->prepare('SELECT oi.quantity, oi.unit_price, p.product_name FROM order_item oi JOIN business_product bp ON bp.business_product_id=oi.business_product_id JOIN product p ON p.product_id=bp.product_id WHERE oi.order_id=? ORDER BY oi.order_item_id');
         $i->execute([$id]);
         $this->render('orders/show', ['title' => 'Order #' . $id, 'o' => $o, 'lines' => $i->fetchAll()]);
+    }
+
+    /**
+     * Resolve authoritative per-unit payment settings for product checkout.
+     * Phase 2 enables simulated GCash/Maya strictly for Pet Store orders based on UnitPaymentConfigService.
+     *
+     * @return array{
+     *   cod_enabled:bool,
+     *   gcash_enabled:bool,
+     *   maya_enabled:bool,
+     *   online_enabled:bool,
+     *   enabled_wallets:array<int, string>,
+     *   delivery_fee:?float,
+     *   delivery_fee_configured:bool
+     * }
+     */
+    private function resolveCheckoutPaymentSettings(
+        CheckoutHoldService $checkoutService,
+        int $bu,
+        ?UnitPaymentConfigService $unitPayService = null
+    ): array {
+        $base = $checkoutService->getUnitPaymentSettings($bu);
+        $unitConfig = ($unitPayService ?? new UnitPaymentConfigService($this->db))->getForUnit($bu);
+        $isPetStore = ($bu === Units::petStoreId());
+
+        $codEnabled = $isPetStore && !empty($unitConfig['cod_enabled']);
+        $gcashEnabled = $isPetStore && !empty($unitConfig['gcash_enabled']);
+        $mayaEnabled = $isPetStore && !empty($unitConfig['maya_enabled']);
+        $enabledWallets = [];
+        if ($gcashEnabled) {
+            $enabledWallets[] = UnitPaymentConfigService::WALLET_GCASH;
+        }
+        if ($mayaEnabled) {
+            $enabledWallets[] = UnitPaymentConfigService::WALLET_MAYA;
+        }
+
+        return [
+            'cod_enabled' => $codEnabled,
+            'gcash_enabled' => $gcashEnabled,
+            'maya_enabled' => $mayaEnabled,
+            'online_enabled' => $gcashEnabled || $mayaEnabled,
+            'enabled_wallets' => $enabledWallets,
+            'delivery_fee' => $base['delivery_fee'],
+            'delivery_fee_configured' => $base['delivery_fee_configured'],
+        ];
+    }
+
+    private function rememberSimulatedToken(int $attemptId, string $rawToken): void
+    {
+        if ($attemptId <= 0 || !SimulatedOrderPaymentService::isValidRawToken($rawToken)) {
+            return;
+        }
+        $tokens = Session::get('sim_payment_tokens', []);
+        if (!is_array($tokens)) {
+            $tokens = [];
+        }
+        $tokens[$attemptId] = $rawToken;
+        if (count($tokens) > 20) {
+            $tokens = array_slice($tokens, -20, null, true);
+        }
+        Session::set('sim_payment_tokens', $tokens);
+    }
+
+    private function getRememberedSimulatedToken(int $attemptId): ?string
+    {
+        if ($attemptId <= 0) {
+            return null;
+        }
+        $tokens = Session::get('sim_payment_tokens', []);
+        if (!is_array($tokens) || !isset($tokens[$attemptId])) {
+            return null;
+        }
+        $candidate = (string)$tokens[$attemptId];
+        return SimulatedOrderPaymentService::isValidRawToken($candidate) ? $candidate : null;
+    }
+
+    private function forgetRememberedSimulatedToken(int $attemptId): void
+    {
+        if ($attemptId <= 0) {
+            return;
+        }
+        $tokens = Session::get('sim_payment_tokens', []);
+        if (is_array($tokens) && isset($tokens[$attemptId])) {
+            unset($tokens[$attemptId]);
+            Session::set('sim_payment_tokens', $tokens);
+        }
     }
 
     private function paymentSummaryJoinSql(): string

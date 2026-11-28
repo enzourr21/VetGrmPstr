@@ -1,5 +1,9 @@
 <?php
-$payMethod = !empty($o['payment_method']) ? strtoupper((string)$o['payment_method']) : 'Pending';
+$providerName = (string)($o['provider_name'] ?? '');
+$isSimulatedPayment = str_starts_with($providerName, 'simulated_');
+$payMethod = !empty($o['payment_method'])
+    ? \App\Services\Payment\SimulatedOrderPaymentService::formatMethodLabel((string)$o['payment_method'], $providerName)
+    : 'Pending';
 $payStatus = !empty($o['payment_status']) ? ucfirst((string)$o['payment_status']) : 'Pending';
 $deliveryFee = (float)($o['delivery_fee'] ?? 0.0);
 $subtotalAmount = isset($o['subtotal_amount']) && $o['subtotal_amount'] !== null
@@ -44,6 +48,8 @@ $subtotalAmount = isset($o['subtotal_amount']) && $o['subtotal_amount'] !== null
 
 <?php if (($o['payment_method'] ?? '') === 'cod' && ($o['payment_status'] ?? '') === 'pending'): ?>
   <p class="muted" style="margin-top: 1rem;">Stock is reserved for this Cash on Delivery order. Payment will be collected upon handover.</p>
+<?php elseif (($o['payment_status'] ?? '') === 'completed' && $isSimulatedPayment): ?>
+  <p class="muted" style="margin-top: 1rem;">Simulated online payment completed — no real money was transferred. Stock is reserved for fulfillment.</p>
 <?php elseif (($o['payment_status'] ?? '') === 'completed'): ?>
   <p class="muted" style="margin-top: 1rem;">Payment has been verified and stock is reserved for fulfillment.</p>
 <?php endif; ?>

@@ -693,6 +693,9 @@ final class CheckoutHoldService
                 'cancel_return_url' => "/checkout/attempts/{$holdResult['attempt_id']}",
             ]);
 
+            $persistedCheckoutUrl = !empty($session['skip_persisting_checkout_url'])
+                ? null
+                : ($session['checkout_url'] ?? null);
             $upd = $this->db->prepare(
                 "UPDATE checkout_attempt
                  SET provider_name = ?, provider_session_id = ?, provider_checkout_url = ?, updated_at = UTC_TIMESTAMP()
@@ -701,13 +704,16 @@ final class CheckoutHoldService
             $upd->execute([
                 $session['provider_name'],
                 $session['provider_session_id'],
-                $session['checkout_url'],
+                $persistedCheckoutUrl,
                 $holdResult['attempt_id'],
             ]);
 
             if (!empty($session['checkout_url'])) {
                 $holdResult['provider_configured'] = true;
                 $holdResult['redirect_url'] = (string)$session['checkout_url'];
+            }
+            if (!empty($session['raw_session_token'])) {
+                $holdResult['raw_session_token'] = (string)$session['raw_session_token'];
             }
         } catch (Throwable $e) {
             // Provider session creation failed after hold commit: release the hold safely so stock is freed immediately.
@@ -1018,10 +1024,10 @@ final class CheckoutHoldService
             );
 
             $payStmt = $this->db->prepare(
-                "INSERT INTO payment (order_id, attempt_id, payment_type, amount, payment_date, payment_method, payment_status, provider_name, provider_payment_id)
-                 VALUES (?, ?, 'payment', ?, NOW(), ?, 'completed', ?, ?)"
+                "INSERT INTO payment (order_id, attempt_id, payment_type, amount, payment_date, payment_method, payment_status, provider_name, provider_payment_id, collection_channel, collected_by_employee_id, collected_at)
+                 VALUES (?, ?, 'payment', ?, NOW(), ?, 'completed', ?, ?, 'online_gateway', NULL, ?)"
             );
-            $payStmt->execute([$orderId, $attemptId, $capturedAmount, $paymentMethod, $providerName, $providerPaymentId]);
+            $payStmt->execute([$orderId, $attemptId, $capturedAmount, $paymentMethod, $providerName, $providerPaymentId, $nowUtc]);
 
             $releaseReason = $wasExpired
                 ? 'reconciled_after_expiry'
@@ -1412,6 +1418,15 @@ final class CheckoutHoldService
                      WHERE attempt_id = ?"
                 )->execute([$targetAttemptStatus, mb_substr($failureReason, 0, 255), $nowUtc, $attemptId]);
             }
+
+            $sessionTargetStatus = $targetHoldStatus === 'expired' ? 'expired' : 'cancelled';
+            $this->db->prepare(
+                "UPDATE online_payment_session
+                 SET session_status = ?, updated_at = ?
+                 WHERE target_type = 'order_attempt'
+                   AND attempt_id = ?
+                   AND session_status = 'pending'"
+            )->execute([$sessionTargetStatus, $nowUtc, $attemptId]);
 
             $resolvedActor = $actorUserId ?? $this->lookupCustomerUserAccountId((int)$hold['customer_id']);
             Audit::record(

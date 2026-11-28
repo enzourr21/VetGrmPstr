@@ -131,11 +131,20 @@ final class Router
     {
         $path = rtrim((string)parse_url($uri, PHP_URL_PATH), '/') ?: '/';
         foreach ($this->routes[$method] ?? [] as [$pattern, $class, $action]) {
-            $re = '#^' . preg_replace('/\{(\w+)\}/', '(?P<$1>[0-9]+)', $pattern) . '$#';
+            $re = '#^' . preg_replace_callback('/\{(\w+)\}/', static function (array $matches): string {
+                $name = $matches[1];
+                return $name === 'token' ? "(?P<{$name}>[A-Za-z0-9_-]+)" : "(?P<{$name}>[0-9]+)";
+            }, $pattern) . '$#';
             if (preg_match($re, $path, $m)) {
-                $params = array_values(array_filter($m, 'is_string', ARRAY_FILTER_USE_KEY));
+                $args = [];
+                foreach ($m as $key => $val) {
+                    if (!is_string($key)) {
+                        continue;
+                    }
+                    $args[] = $key === 'token' ? (string)$val : (int)$val;
+                }
                 $cls = "App\\Controllers\\$class";
-                (new $cls())->$action(...array_map('intval', $params));
+                (new $cls())->$action(...$args);
                 return;
             }
         }
