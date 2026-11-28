@@ -268,41 +268,62 @@ $crossUnitPet = $http->get('/sysadmin?unit_id=1');
 check('Grooming SysAdmin cannot access Pet Store overview (scoped to Grooming)', str_contains($crossUnitPet['body'], 'Grooming Services'));
 
 // Test employee creation invitation flow in Grooming
-$testEmail = 'grooming.test.worker.' . time() . '@vetgrpet.local';
-$createRes = $http->post('/sysadmin/employees', [
-    'csrf_token' => $http->csrf($empPage['body']),
-    'full_name' => 'Maya Lin',
-    'email' => $testEmail,
-    'position' => 'Master Stylist',
-    'roles' => [], // Should automatically assign STYLIST_WORKSPACE and BATHER_WORKSPACE
-]);
-check('Creating employee with Master Stylist returns 302 redirect', $createRes['status'] === 302);
+$testEmail = 'grooming.test.worker.' . bin2hex(random_bytes(4)) . '@vetgrpet.local';
+$createdInv = false;
+try {
+    $createRes = $http->post('/sysadmin/employees', [
+        'csrf_token' => $http->csrf($empPage['body']),
+        'full_name' => 'Maya Lin',
+        'email' => $testEmail,
+        'position' => 'Master Stylist',
+        'roles' => [], // Should automatically assign STYLIST_WORKSPACE and BATHER_WORKSPACE
+    ]);
+    check('Creating employee with Master Stylist returns 302 redirect', $createRes['status'] === 302);
 
-// Verify created invitation (decoupled: zero user_account/employee rows prior to acceptance)
-$createdInv = $pdo->query(
-    "SELECT ei.invitation_id, ei.user_account_id, ei.employee_id, ei.position_name, ei.status,
-            (SELECT GROUP_CONCAT(r.role_name ORDER BY r.role_name)
-             FROM employee_invitation_role eir
-             JOIN role r ON r.role_id = eir.role_id
-             WHERE eir.invitation_id = ei.invitation_id) as roles
-     FROM employee_invitation ei
-     WHERE ei.invited_email = '$testEmail'
-     ORDER BY ei.invitation_id DESC LIMIT 1"
-)->fetch();
-$prematureUa = (int)$pdo->query("SELECT COUNT(*) FROM user_account WHERE email = '$testEmail'")->fetchColumn();
-check('Created invitation position_name saved as Master Stylist', ($createdInv['position_name'] ?? '') === 'Master Stylist');
-check('Decoupled invitation stores no user_account or employee prior to acceptance', $createdInv && $createdInv['user_account_id'] === null && $createdInv['employee_id'] === null && $createdInv['status'] === 'pending' && $prematureUa === 0);
-$createdRoles = explode(',', (string)($createdInv['roles'] ?? ''));
-check('Master Stylist automatically assigned both STYLIST_WORKSPACE and BATHER_WORKSPACE on invitation',
-    in_array('STYLIST_WORKSPACE', $createdRoles, true) && in_array('BATHER_WORKSPACE', $createdRoles, true)
-);
+    // Verify created invitation (decoupled: zero user_account/employee rows prior to acceptance)
+    $invStmt = $pdo->prepare(
+        "SELECT ei.invitation_id, ei.user_account_id, ei.employee_id, ei.position_name, ei.status,
+                (SELECT GROUP_CONCAT(r.role_name ORDER BY r.role_name)
+                 FROM employee_invitation_role eir
+                 JOIN role r ON r.role_id = eir.role_id
+                 WHERE eir.invitation_id = ei.invitation_id) as roles
+         FROM employee_invitation ei
+         WHERE ei.invited_email = ?
+         ORDER BY ei.invitation_id DESC LIMIT 1"
+    );
+    $invStmt->execute([$testEmail]);
+    $createdInv = $invStmt->fetch();
 
-// Cleanup test invitation & audit record
-if ($createdInv) {
-    $iid = (int)$createdInv['invitation_id'];
-    $pdo->exec("DELETE FROM audit_log WHERE target_type = 'employee_invitation' AND target_id = $iid");
-    $pdo->exec("DELETE FROM employee_invitation_role WHERE invitation_id = $iid");
-    $pdo->exec("DELETE FROM employee_invitation WHERE invitation_id = $iid");
+    $uaStmt = $pdo->prepare("SELECT COUNT(*) FROM user_account WHERE email = ?");
+    $uaStmt->execute([$testEmail]);
+    $prematureUa = (int)$uaStmt->fetchColumn();
+
+    check('Created invitation position_name saved as Master Stylist', ($createdInv['position_name'] ?? '') === 'Master Stylist');
+    check('Decoupled invitation stores no user_account or employee prior to acceptance', $createdInv && $createdInv['user_account_id'] === null && $createdInv['employee_id'] === null && $createdInv['status'] === 'pending' && $prematureUa === 0);
+    $createdRoles = explode(',', (string)($createdInv['roles'] ?? ''));
+    check('Master Stylist automatically assigned both STYLIST_WORKSPACE and BATHER_WORKSPACE on invitation',
+        in_array('STYLIST_WORKSPACE', $createdRoles, true) && in_array('BATHER_WORKSPACE', $createdRoles, true)
+    );
+} finally {
+    // Cleanup test invitation & audit record even if an exception occurs mid-suite
+    $invIds = [];
+    if (is_array($createdInv) && !empty($createdInv['invitation_id'])) {
+        $invIds[] = (int)$createdInv['invitation_id'];
+    } else {
+        $findCleanup = $pdo->prepare("SELECT invitation_id FROM employee_invitation WHERE invited_email = ?");
+        $findCleanup->execute([$testEmail]);
+        foreach ($findCleanup->fetchAll(PDO::FETCH_COLUMN) as $foundId) {
+            $invIds[] = (int)$foundId;
+        }
+    }
+    foreach (array_unique($invIds) as $iid) {
+        if ($iid <= 0) {
+            continue;
+        }
+        $pdo->prepare("DELETE FROM audit_log WHERE target_type = 'employee_invitation' AND target_id = ?")->execute([$iid]);
+        $pdo->prepare("DELETE FROM employee_invitation_role WHERE invitation_id = ?")->execute([$iid]);
+        $pdo->prepare("DELETE FROM employee_invitation WHERE invitation_id = ?")->execute([$iid]);
+    }
 }
 
 echo "\n" . ($failed === 0 ? "ALL $total ASSERTIONS PASSED!" : "FAILED: $failed of $total assertions failed.") . "\n";

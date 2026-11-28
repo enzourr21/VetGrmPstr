@@ -76,5 +76,10 @@ WHERE r.role_name IN ('TECHNICIAN', 'VETERINARY_TECHNICIAN_WORKSPACE');
 
 INSERT IGNORE INTO role_permission (role_id, permission_id)
 SELECT r.role_id, p.permission_id
+FROM role r JOIN permission p ON p.permission_code IN ('appointment.view')
+WHERE r.role_name IN ('STYLIST_WORKSPACE', 'BATHER_WORKSPACE');
+
+INSERT IGNORE INTO role_permission (role_id, permission_id)
+SELECT r.role_id, p.permission_id
 FROM role r JOIN permission p
 WHERE r.role_name = 'SUPER_ADMINISTRATOR';

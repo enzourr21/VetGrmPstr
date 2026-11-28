@@ -131,10 +131,12 @@ INSERT IGNORE INTO account_role (user_account_id, role_id, business_unit_id)
 SELECT ua.user_account_id, r.role_id, bu.business_unit_id
 FROM (
   SELECT 'elena.vance@staff.sample.vetgrpet' AS email, 'VETERINARIAN' AS rname, 'Veterinary Clinic' AS uname
+  UNION ALL SELECT 'elena.vance@staff.sample.vetgrpet', 'VETERINARIAN_WORKSPACE', 'Veterinary Clinic'
   UNION ALL SELECT 'marcus.chen@staff.sample.vetgrpet', 'BUSINESS_MANAGER', 'Grooming Services'
   UNION ALL SELECT 'claire.dubois@staff.sample.vetgrpet', 'BUSINESS_MANAGER', 'Veterinary Clinic'
   UNION ALL SELECT 'david.reyes@staff.sample.vetgrpet', 'BUSINESS_MANAGER', 'Pet Store'
   UNION ALL SELECT 'hannah.kim@staff.sample.vetgrpet', 'NURSE', 'Veterinary Clinic'
+  UNION ALL SELECT 'hannah.kim@staff.sample.vetgrpet', 'VETERINARY_NURSE_WORKSPACE', 'Veterinary Clinic'
   UNION ALL SELECT 'owen.bennett@staff.sample.vetgrpet', 'RECEPTIONIST', 'Grooming Services'
   UNION ALL SELECT 'owen.bennett@staff.sample.vetgrpet', 'STYLIST_WORKSPACE', 'Grooming Services'
   UNION ALL SELECT 'owen.bennett@staff.sample.vetgrpet', 'BATHER_WORKSPACE', 'Grooming Services'

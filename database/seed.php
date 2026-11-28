@@ -23,5 +23,6 @@ foreach (provisionUnitSystemAdmins($pdo) as $line) {
 }
 
 require_once __DIR__ . '/seed_vet_appointments.php';
+seedVetSampleAppointments($pdo);
 
 echo "Done.\n";
