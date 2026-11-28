@@ -1351,6 +1351,7 @@
         document.body.classList.add('has-modal-open');
         dlg.showModal();
         validateEmployeeModal();
+        validateAssignExistingModal();
         var closeBtn = dlg.querySelector('[data-modal-close]');
         if (closeBtn && typeof closeBtn.focus === 'function') {
           setTimeout(function () { closeBtn.focus(); }, 40);
@@ -1441,6 +1442,212 @@
     });
   }
 
+  // ---- Existing-Customer Direct Assignment Modal (Tabs, Lookup & Validation) --
+  function validateAssignExistingModal() {
+    var assignForm = document.getElementById('assign-existing-customer-form');
+    if (!assignForm) return;
+    var submitBtn = document.getElementById('assign-emp-submit-btn') || assignForm.querySelector('button[type="submit"]');
+    if (!submitBtn) return;
+
+    var uidInput = document.getElementById('assign-cust-user-id');
+    var posSelect = assignForm.querySelector('select[name="position"]');
+    var chips = assignForm.querySelector('[data-role-chips]');
+
+    var uidVal = uidInput ? uidInput.value.trim() : '';
+    var uidValid = /^[1-9][0-9]*$/.test(uidVal);
+    var posValid = posSelect ? posSelect.value.trim().length > 0 : false;
+    var roleChips = chips ? chips.querySelectorAll('[data-role-chip]') : [];
+    var rolesValid = roleChips.length > 0;
+
+    var allValid = uidValid && posValid && rolesValid;
+    if (allValid) {
+      submitBtn.removeAttribute('disabled');
+      submitBtn.disabled = false;
+    } else {
+      submitBtn.setAttribute('disabled', 'disabled');
+      submitBtn.disabled = true;
+    }
+  }
+
+  (function initEmployeeModalTabsAndLookup() {
+    var modal = document.getElementById('add-employee-modal');
+    if (!modal) return;
+
+    var tabButtons = modal.querySelectorAll('[data-emp-modal-tab]');
+    tabButtons.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var target = btn.getAttribute('data-emp-modal-tab');
+        tabButtons.forEach(function (b) {
+          var active = b.getAttribute('data-emp-modal-tab') === target;
+          b.classList.toggle('is-active', active);
+          b.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        var invitePanel = document.getElementById('emp-panel-invite');
+        var assignPanel = document.getElementById('emp-panel-assign');
+        if (invitePanel) invitePanel.hidden = (target !== 'invite');
+        if (assignPanel) assignPanel.hidden = (target !== 'assign');
+        validateEmployeeModal();
+        validateAssignExistingModal();
+      });
+    });
+
+    var assignForm = document.getElementById('assign-existing-customer-form');
+    if (!assignForm) return;
+
+    var searchInput = document.getElementById('assign-cust-search');
+    var lookupWrap = document.getElementById('assign-cust-lookup-wrap');
+    var statusEl = document.getElementById('assign-cust-status');
+    var resultsEl = document.getElementById('assign-cust-results');
+    var selectedCard = document.getElementById('assign-cust-selected');
+    var selectedNameEl = document.getElementById('assign-cust-selected-name');
+    var selectedEmailEl = document.getElementById('assign-cust-selected-email');
+    var clearBtn = document.getElementById('assign-cust-clear');
+    var uidInput = document.getElementById('assign-cust-user-id');
+    var nameHidden = document.getElementById('assign-cust-name-hidden');
+    var emailHidden = document.getElementById('assign-cust-email-hidden');
+
+    var lookupUrl = searchInput ? (searchInput.getAttribute('data-customer-lookup-url') || '') : '';
+    var debounceTimer = null;
+    var activeController = null;
+
+    function setStatus(msg) {
+      if (statusEl) statusEl.textContent = msg;
+    }
+
+    function clearResults() {
+      if (!resultsEl) return;
+      resultsEl.innerHTML = '';
+      resultsEl.hidden = true;
+    }
+
+    function selectCustomer(c) {
+      if (!c || !uidInput) return;
+      uidInput.value = String(c.user_account_id);
+      if (nameHidden) nameHidden.value = String(c.full_name || '');
+      if (emailHidden) emailHidden.value = String(c.email || '');
+      if (selectedNameEl) selectedNameEl.textContent = String(c.full_name || ('Account #' + c.user_account_id));
+      if (selectedEmailEl) selectedEmailEl.textContent = String(c.email || '');
+      if (selectedCard) selectedCard.hidden = false;
+      if (lookupWrap) lookupWrap.hidden = true;
+      clearResults();
+      validateAssignExistingModal();
+    }
+
+    if (clearBtn) {
+      clearBtn.addEventListener('click', function () {
+        if (uidInput) uidInput.value = '';
+        if (nameHidden) nameHidden.value = '';
+        if (emailHidden) emailHidden.value = '';
+        if (selectedCard) selectedCard.hidden = true;
+        if (lookupWrap) lookupWrap.hidden = false;
+        if (searchInput) {
+          searchInput.value = '';
+          searchInput.focus();
+        }
+        clearResults();
+        setStatus('Type at least 2 characters to find eligible customer accounts. You must select a result from the list.');
+        validateAssignExistingModal();
+      });
+    }
+
+    if (searchInput && lookupUrl) {
+      searchInput.addEventListener('input', function () {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        if (activeController && typeof activeController.abort === 'function') {
+          activeController.abort();
+          activeController = null;
+        }
+        var q = searchInput.value.trim();
+        if (q.length < 2) {
+          clearResults();
+          setStatus('Type at least 2 characters to find eligible customer accounts. You must select a result from the list.');
+          return;
+        }
+        setStatus('Searching eligible customers...');
+        debounceTimer = setTimeout(function () {
+          var sep = lookupUrl.indexOf('?') === -1 ? '?' : '&';
+          var url = lookupUrl + sep + 'q=' + encodeURIComponent(q);
+          var opts = { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' };
+          if (typeof AbortController === 'function') {
+            activeController = new AbortController();
+            opts.signal = activeController.signal;
+          }
+          fetch(url, opts)
+            .then(function (resp) {
+              return resp.json().catch(function () { return null; }).then(function (data) {
+                return { status: resp.status, ok: resp.ok, data: data };
+              });
+            })
+            .then(function (res) {
+              activeController = null;
+              if (!res.ok || !res.data || !res.data.ok) {
+                clearResults();
+                var errMsg = (res.data && res.data.error)
+                  ? String(res.data.error)
+                  : (res.status === 429 ? 'Too many searches. Please wait a moment and try again.' : 'Unable to search customer accounts right now.');
+                setStatus(errMsg);
+                return;
+              }
+              var list = Array.isArray(res.data.customers) ? res.data.customers : [];
+              if (!list.length) {
+                clearResults();
+                setStatus('No eligible existing customer accounts matched your search.');
+                return;
+              }
+              if (resultsEl) {
+                resultsEl.innerHTML = '';
+                list.forEach(function (cust) {
+                  var itemBtn = document.createElement('button');
+                  itemBtn.type = 'button';
+                  itemBtn.className = 'customer-lookup-option';
+                  itemBtn.setAttribute('role', 'option');
+                  var title = document.createElement('strong');
+                  title.textContent = String(cust.full_name || '');
+                  var sub = document.createElement('span');
+                  sub.textContent = String(cust.email || '');
+                  itemBtn.appendChild(title);
+                  itemBtn.appendChild(sub);
+                  itemBtn.addEventListener('click', function () {
+                    selectCustomer(cust);
+                  });
+                  resultsEl.appendChild(itemBtn);
+                });
+                resultsEl.hidden = false;
+              }
+              setStatus(list.length === 1 ? '1 eligible customer found. Select to continue.' : list.length + ' eligible customers found. Select one to continue.');
+            })
+            .catch(function (err) {
+              if (err && err.name === 'AbortError') return;
+              clearResults();
+              setStatus('Unable to search customer accounts right now.');
+            });
+        }, 250);
+      });
+    }
+
+    assignForm.addEventListener('input', validateAssignExistingModal);
+    assignForm.addEventListener('change', validateAssignExistingModal);
+    assignForm.addEventListener('submit', function (ev) {
+      if (assignForm._submitting) {
+        ev.preventDefault();
+        return;
+      }
+      var submitBtn = document.getElementById('assign-emp-submit-btn') || assignForm.querySelector('button[type="submit"]');
+      if (submitBtn) {
+        if (submitBtn.disabled) {
+          ev.preventDefault();
+          return;
+        }
+        assignForm._submitting = true;
+        submitBtn.disabled = true;
+        submitBtn.setAttribute('data-original-text', submitBtn.textContent);
+        submitBtn.textContent = 'Assigning Employee Access...';
+      }
+    });
+
+    validateAssignExistingModal();
+  })();
+
   document.querySelectorAll('dialog.modal').forEach(function (dlg) {
     dlg.querySelectorAll('[data-modal-close]').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -1470,10 +1677,24 @@
     });
   });
 
-  // ---- Add Role picker (employee creation) -----------------------------
+  // ---- Add Role picker (employee invitation & existing-customer assignment) --
+  var sharedRoleDlg = document.getElementById('role-modal');
+  if (sharedRoleDlg && !sharedRoleDlg._rolePickerBound) {
+    sharedRoleDlg._rolePickerBound = true;
+    sharedRoleDlg.querySelectorAll('[data-role-option]').forEach(function (o) {
+      o.addEventListener('click', function () {
+        if (sharedRoleDlg._activeRolePicker) {
+          sharedRoleDlg._activeRolePicker.addChip(o.getAttribute('data-role-option'), false);
+          sharedRoleDlg._activeRolePicker.sync();
+        }
+        sharedRoleDlg.close();
+      });
+    });
+  }
+
   document.querySelectorAll('[data-role-picker]').forEach(function (root) {
     var addBtn = root.querySelector('[data-role-add]');
-    var dlg = root.querySelector('#role-modal');
+    var dlg = root.querySelector('#role-modal') || sharedRoleDlg;
     var chips = root.querySelector('[data-role-chips]');
     var emptyHint = root.querySelector('[data-role-empty]');
     var posSelect = root.querySelector('select[name="position"]');
@@ -1495,13 +1716,14 @@
     }
     function sync() {
       var sel = selected();
-      if (dlg) {
+      if (dlg && (!dlg._activeRolePicker || dlg._activeRolePicker === pickerApi)) {
         dlg.querySelectorAll('[data-role-option]').forEach(function (o) {
           o.disabled = sel.indexOf(o.getAttribute('data-role-option')) !== -1;
         });
       }
       if (emptyHint) emptyHint.hidden = sel.length > 0;
       validateEmployeeModal();
+      validateAssignExistingModal();
     }
     function addChip(name, isAuto) {
       if (selected().indexOf(name) !== -1) {
@@ -1534,6 +1756,11 @@
       chip.appendChild(rm);
       chips.appendChild(chip);
     }
+
+    var pickerApi = {
+      addChip: addChip,
+      sync: sync
+    };
 
     function updateAutoRole(isInitial) {
       if (!posSelect) return;
@@ -1574,6 +1801,7 @@
 
     if (addBtn && dlg) {
       addBtn.addEventListener('click', function () {
+        dlg._activeRolePicker = pickerApi;
         sync();
         if (typeof dlg.showModal === 'function') {
           dlg._triggerBtn = addBtn;
@@ -1584,13 +1812,6 @@
             setTimeout(function () { closeBtn.focus(); }, 40);
           }
         }
-      });
-      dlg.querySelectorAll('[data-role-option]').forEach(function (o) {
-        o.addEventListener('click', function () {
-          addChip(o.getAttribute('data-role-option'), false);
-          sync();
-          dlg.close();
-        });
       });
     }
 
@@ -1603,6 +1824,7 @@
     });
     sync();
     validateEmployeeModal();
+    validateAssignExistingModal();
   });
 
   // ---- Collapsible role cards (Pet Store Roles & Permissions) ----------

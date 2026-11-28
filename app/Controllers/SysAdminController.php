@@ -10,6 +10,7 @@ use App\Models\AdminAccountService;
 use App\Models\Audit;
 use App\Models\Units;
 use App\Services\EmployeeInvitationService;
+use App\Services\ExistingCustomerEmployeeAssignmentService;
 
 final class SysAdminController extends Controller
 {
@@ -68,8 +69,16 @@ final class SysAdminController extends Controller
     }
 
     /** Shared view data for the employees page (and the Pet Store dashboard employee form). */
-    private function employeesData(int $unitId, string $unitName, bool $isSuper, array $errors = [], array $old = []): array
-    {
+    private function employeesData(
+        int $unitId,
+        string $unitName,
+        bool $isSuper,
+        array $errors = [],
+        array $old = [],
+        array $assignErrors = [],
+        array $assignOld = [],
+        string $activeModalTab = 'invite'
+    ): array {
         $all = $this->unitEmployees($unitId);
         $invitations = EmployeeInvitationService::listUnitInvitations($this->db, $unitId);
         return [
@@ -88,6 +97,9 @@ final class SysAdminController extends Controller
             'assignableRoles' => AdminAccountService::assignableRolesForUnit($unitName),
             'errors' => $errors,
             'old' => $old,
+            'assignErrors' => $assignErrors,
+            'assignOld' => $assignOld,
+            'activeModalTab' => $activeModalTab,
         ];
     }
 
@@ -167,9 +179,17 @@ final class SysAdminController extends Controller
     }
 
     /** Render the unit employees page with consistent pagination and view state. */
-    private function renderEmployeesPage(int $unitId, string $unitName, bool $isSuper, array $errors = [], array $old = []): void
-    {
-        $data = $this->employeesData($unitId, $unitName, $isSuper, $errors, $old);
+    private function renderEmployeesPage(
+        int $unitId,
+        string $unitName,
+        bool $isSuper,
+        array $errors = [],
+        array $old = [],
+        array $assignErrors = [],
+        array $assignOld = [],
+        string $activeModalTab = 'invite'
+    ): void {
+        $data = $this->employeesData($unitId, $unitName, $isSuper, $errors, $old, $assignErrors, $assignOld, $activeModalTab);
         if ($this->isPetStore($unitName)) {
             $perPage = 6;
             $all = $data['allEmployees'];
@@ -248,6 +268,112 @@ final class SysAdminController extends Controller
         } else {
             Session::flash('error', "Employee invitation was created for {$input['email']}, but the invitation email could not be submitted right now. You can retry sending it from Pending Invitations.");
         }
+        $this->redirect('/sysadmin/employees' . $this->suffix($isSuper, $unitId));
+    }
+
+    /**
+     * Authenticated, business-unit-authorized JSON lookup of eligible existing customer accounts
+     * for direct employee assignment. Never exposes credentials or enumerates non-customer accounts.
+     */
+    public function searchEligibleCustomers(?int $routeUnitId = null): void
+    {
+        [$actorUid, , $unitId] = $this->requireSystemAdmin($routeUnitId);
+
+        if (!headers_sent()) {
+            header('Content-Type: application/json; charset=UTF-8');
+            header('Cache-Control: no-store, no-cache, must-revalidate');
+            header('Pragma: no-cache');
+        }
+
+        // Session-scoped sliding-window throttle: max 30 lookups per 60 seconds
+        $nowTs = time();
+        $recentTs = array_values(array_filter(
+            (array)Session::get('_eligible_customer_lookup_ts', []),
+            static fn($ts): bool => is_int($ts) && ($nowTs - $ts) < 60
+        ));
+        if (count($recentTs) >= 30) {
+            http_response_code(429);
+            echo json_encode([
+                'ok' => false,
+                'error' => 'Too many customer searches. Please wait a moment and try again.',
+                'customers' => [],
+            ], JSON_THROW_ON_ERROR);
+            return;
+        }
+        $recentTs[] = $nowTs;
+        Session::set('_eligible_customer_lookup_ts', $recentTs);
+
+        $q = is_string($_GET['q'] ?? null) ? trim($_GET['q']) : '';
+        $res = (new ExistingCustomerEmployeeAssignmentService($this->db))
+            ->searchEligibleCustomers($actorUid, $unitId, $q, ExistingCustomerEmployeeAssignmentService::LOOKUP_DEFAULT_LIMIT);
+
+        http_response_code((int)$res['status']);
+        $payload = [
+            'ok' => (bool)$res['ok'],
+            'customers' => $res['customers'],
+        ];
+        if (isset($res['error'])) {
+            $payload['error'] = (string)$res['error'];
+        }
+        echo json_encode($payload, JSON_THROW_ON_ERROR);
+    }
+
+    /**
+     * Directly assign an existing eligible customer account as an employee within the authorized unit.
+     * Does not create an invitation, send email, create a user_account, or modify credentials.
+     */
+    public function assignExistingCustomer(?int $routeUnitId = null): void
+    {
+        [$actorUid, , $unitId, $unitName, $isSuper] = $this->requireSystemAdmin($routeUnitId);
+        CSRF::check();
+
+        $rawRoles = $_POST['roles'] ?? ($_POST['role_ids'] ?? []);
+        if (!is_array($rawRoles)) {
+            $rawRoles = $rawRoles !== '' ? [$rawRoles] : [];
+        }
+        $position = $this->post('position');
+
+        if ($position !== '') {
+            $initRoles = AdminAccountService::initialRolesForPosition($position, $unitName);
+            foreach (array_reverse($initRoles) as $initRole) {
+                if (!in_array($initRole, $rawRoles, true)) {
+                    array_unshift($rawRoles, $initRole);
+                }
+            }
+        }
+
+        $input = [
+            'user_account_id' => $this->post('user_account_id'),
+            'business_unit_id' => $unitId,
+            'position' => $position,
+            'roles' => $rawRoles,
+        ];
+
+        $res = (new ExistingCustomerEmployeeAssignmentService($this->db))
+            ->assignExistingCustomerToUnit($actorUid, $unitId, $input);
+
+        if (!$res['ok']) {
+            if (!empty($res['actor_unauthorized']) || ($res['status'] ?? 422) === 403) {
+                $this->forbidden((string)($res['errors']['general'] ?? $res['errors']['business_unit_id'] ?? 'You are not authorized to assign employees for this business unit.'));
+            }
+            $errStatus = in_array((int)($res['status'] ?? 422), [409, 422, 503], true) ? (int)$res['status'] : 422;
+            http_response_code($errStatus);
+            $firstErr = reset($res['errors']) ?: 'Could not assign existing customer account. Please check the form errors.';
+            Session::flash('error', (string)$firstErr);
+            $assignOld = [
+                'user_account_id' => $this->post('user_account_id'),
+                'selected_customer_name' => $this->post('selected_customer_name'),
+                'selected_customer_email' => $this->post('selected_customer_email'),
+                'position' => $position,
+                'roles' => $rawRoles,
+            ];
+            $this->renderEmployeesPage($unitId, $unitName, $isSuper, [], [], $res['errors'] ?? [], $assignOld, 'assign');
+            return;
+        }
+
+        $fullName = (string)($res['full_name'] ?? 'Customer');
+        $email = (string)($res['email'] ?? '');
+        Session::flash('success', "Directly assigned {$fullName} ({$email}) as an employee in {$unitName}. Existing login credentials and customer history remain unchanged.");
         $this->redirect('/sysadmin/employees' . $this->suffix($isSuper, $unitId));
     }
 

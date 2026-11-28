@@ -496,7 +496,10 @@ test('Live rendering of sysadmin/employees.php separates Pending & Expired Invit
     // Invitation #101 (pending, submitted) & #102 (pending, failed; no retired Existing Customer badge)
     assertTrue(str_contains($invCards[101], '/sysadmin/invitations/101/resend?unit_id=1') && str_contains($invCards[101], '/sysadmin/invitations/101/revoke?unit_id=1') && str_contains($invCards[101], 'Email sent'), 'Inv #101 actions & delivery badge missing');
     assertTrue(str_contains($invCards[102], 'Delivery failed') && !str_contains($invCards[102], 'Existing Customer'), 'Inv #102 must show Delivery failed without retired Existing Customer badge');
-    assertTrue(!str_contains($htmlSuper, 'Existing Customer'), 'employees.php must not render retired Existing Customer badge anywhere');
+    foreach ($invCards as $invIdKey => $invCardHtml) {
+        assertTrue(!str_contains($invCardHtml, 'Existing Customer'), "Invitation card #{$invIdKey} must not render retired Existing Customer badge");
+    }
+    assertTrue(!str_contains($htmlSuper, '<span class="status neutral">Existing Customer</span>'), 'employees.php must not render retired Existing Customer status badge');
     // Invitation #103 (expired): Resend only, NO Revoke
     assertTrue(str_contains($invCards[103], 'Invitation Expired') && str_contains($invCards[103], '/sysadmin/invitations/103/resend?unit_id=1') && !str_contains($invCards[103], 'Revoke Invitation'), 'Expired Inv #103 must show Resend only');
 

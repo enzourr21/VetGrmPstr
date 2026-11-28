@@ -44,6 +44,7 @@ final class Audit
     /** Administrative activity types shown in the System Administrator Activity Log (code => label). */
     public const ADMIN_ACTIVITY_TYPES = [
         'employee.created' => 'Employee account created',
+        'employee.assigned_existing_customer' => 'Existing customer assigned as employee',
         'sysadmin.created' => 'Employee account created',
         'employee.activated' => 'Account activated',
         'employee.deactivated' => 'Account deactivated',
@@ -65,7 +66,7 @@ final class Audit
 
     /** Filter-dropdown groups: key => [label, codes]. */
     public const ADMIN_ACTIVITY_FILTERS = [
-        'account_created' => ['Employee account created', ['employee.created', 'sysadmin.created']],
+        'account_created' => ['Employee account created', ['employee.created', 'employee.assigned_existing_customer', 'sysadmin.created']],
         'account_status' => ['Account activated / deactivated / reactivated', ['employee.activated', 'employee.deactivated', 'employee.reactivated']],
         'role' => ['Role assigned / removed', ['role.assigned', 'role.removed', 'sysadmin.roles_updated']],
         'position_changed' => ['Employee default position changed', ['employee.position_changed']],
