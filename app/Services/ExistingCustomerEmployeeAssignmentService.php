@@ -300,25 +300,25 @@ final class ExistingCustomerEmployeeAssignmentService
         $resolvedRoleNames = [];
         if (!$rawRoles) {
             $errors['roles'] = 'Select at least one system role for this employee.';
-        } else {
-            $allRoles = $this->db->query('SELECT role_id, role_name FROM role')->fetchAll(PDO::FETCH_ASSOC);
-            $byId = [];
-            $byName = [];
-            foreach ($allRoles as $r) {
-                $byId[(string)$r['role_id']] = $r;
-                $byName[strtoupper((string)$r['role_name'])] = $r;
+        } elseif ($unitName !== '') {
+            $assignableRoles = AdminAccountService::assignableRolesForUnit($unitName, $this->db);
+            $allowedById = [];
+            $allowedByName = [];
+            foreach ($assignableRoles as $r) {
+                $allowedById[(string)$r['role_id']] = $r;
+                $allowedByName[strtoupper((string)$r['role_name'])] = $r;
             }
             foreach ($rawRoles as $rv) {
                 $norm = AdminAccountService::normalizeRoleName($rv);
                 $rObj = ctype_digit($rv)
-                    ? ($byId[$rv] ?? null)
-                    : ($byName[$norm] ?? ($byName[strtoupper($rv)] ?? null));
+                    ? ($allowedById[$rv] ?? null)
+                    : ($allowedByName[$norm] ?? ($allowedByName[strtoupper($rv)] ?? null));
                 if (!$rObj) {
-                    $errors['roles'] = 'One or more selected roles do not exist.';
+                    $errors['roles'] = "The role '{$rv}' is not an assignable role for {$unitName}.";
                     break;
                 }
                 $rName = (string)$rObj['role_name'];
-                $compatErr = AdminAccountService::validateRoleCompatibility($rName, $unitName !== '' ? $unitName : null);
+                $compatErr = AdminAccountService::validateRoleCompatibility($rName, $unitName);
                 if ($compatErr !== null) {
                     $errors['roles'] = $compatErr;
                     break;

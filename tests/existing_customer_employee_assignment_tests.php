@@ -871,11 +871,27 @@ test('Rejects suspended, inactive, non-customer, privileged/Super Admin, existin
     $rBadPos1 = $svc->assignExistingCustomerToUnit(2, 1, ['user_account_id' => 20, 'position' => 'Retired Clerk', 'roles' => ['RECEPTIONIST']]);
     $rBadPos2 = $svc->assignExistingCustomerToUnit(2, 1, ['user_account_id' => 20, 'position' => 'Veterinarian (DVM)', 'roles' => ['RECEPTIONIST']]);
     $rSuperRole = $svc->assignExistingCustomerToUnit(2, 1, ['user_account_id' => 20, 'position' => 'Receptionist', 'roles' => ['SUPER_ADMINISTRATOR']]);
+    $rSuperRoleId = $svc->assignExistingCustomerToUnit(2, 1, ['user_account_id' => 20, 'position' => 'Receptionist', 'roles' => ['1']]);
     $rCrossRole = $svc->assignExistingCustomerToUnit(2, 1, ['user_account_id' => 20, 'position' => 'Receptionist', 'roles' => ['VETERINARIAN_WORKSPACE']]);
+    $rCrossRoleId = $svc->assignExistingCustomerToUnit(2, 1, ['user_account_id' => 20, 'position' => 'Receptionist', 'roles' => ['7']]);
     assertTrue(!$rBadPos1['ok'] && $rBadPos1['status'] === 422 && isset($rBadPos1['errors']['position']), 'Inactive position must fail 422');
     assertTrue(!$rBadPos2['ok'] && $rBadPos2['status'] === 422 && isset($rBadPos2['errors']['position']), 'Other-unit position must fail 422');
     assertTrue(!$rSuperRole['ok'] && $rSuperRole['status'] === 422 && isset($rSuperRole['errors']['roles']), 'SUPER_ADMINISTRATOR role must fail 422');
+    assertTrue(!$rSuperRoleId['ok'] && $rSuperRoleId['status'] === 422 && isset($rSuperRoleId['errors']['roles']), 'SUPER_ADMINISTRATOR role ID must fail 422');
     assertTrue(!$rCrossRole['ok'] && $rCrossRole['status'] === 422 && isset($rCrossRole['errors']['roles']), 'Cross-unit role must fail 422');
+    assertTrue(!$rCrossRoleId['ok'] && $rCrossRoleId['status'] === 422 && isset($rCrossRoleId['errors']['roles']), 'Cross-unit role ID must fail 422');
+
+    // 9. Forged non-assignable existing roles (e.g., CUSTOMER / LOYALTY_MEMBER by name or role_id, solo or mixed with valid roles) -> 422
+    $rForgedCustName = $svc->assignExistingCustomerToUnit(2, 1, ['user_account_id' => 20, 'position' => 'Receptionist', 'roles' => ['CUSTOMER']]);
+    $rForgedCustId = $svc->assignExistingCustomerToUnit(2, 1, ['user_account_id' => 20, 'position' => 'Receptionist', 'roles' => ['90']]);
+    $rForgedMixed = $svc->assignExistingCustomerToUnit(2, 1, ['user_account_id' => 20, 'position' => 'Receptionist', 'roles' => ['RECEPTIONIST', 'CUSTOMER']]);
+    $rForgedLoyaltyName = $svc->assignExistingCustomerToUnit(2, 1, ['user_account_id' => 20, 'position' => 'Receptionist', 'roles' => ['LOYALTY_MEMBER']]);
+    $rForgedLoyaltyId = $svc->assignExistingCustomerToUnit(2, 1, ['user_account_id' => 20, 'position' => 'Receptionist', 'roles' => ['91']]);
+    assertTrue(!$rForgedCustName['ok'] && $rForgedCustName['status'] === 422 && isset($rForgedCustName['errors']['roles']), 'Forged CUSTOMER role name must be rejected 422');
+    assertTrue(!$rForgedCustId['ok'] && $rForgedCustId['status'] === 422 && isset($rForgedCustId['errors']['roles']), 'Forged CUSTOMER role ID (90) must be rejected 422');
+    assertTrue(!$rForgedMixed['ok'] && $rForgedMixed['status'] === 422 && isset($rForgedMixed['errors']['roles']), 'Mixed valid + forged CUSTOMER role must be rejected 422');
+    assertTrue(!$rForgedLoyaltyName['ok'] && $rForgedLoyaltyName['status'] === 422 && isset($rForgedLoyaltyName['errors']['roles']), 'Forged LOYALTY_MEMBER role name must be rejected 422');
+    assertTrue(!$rForgedLoyaltyId['ok'] && $rForgedLoyaltyId['status'] === 422 && isset($rForgedLoyaltyId['errors']['roles']), 'Forged LOYALTY_MEMBER role ID (91) must be rejected 422');
 
     // Assert zero mutations and zero leaked locks across all rejections
     assertTrue(
@@ -992,6 +1008,21 @@ test('Successful direct assignment preserves user_account, customer, and all exi
         'roles' => ['RECEPTIONIST'],
     ]);
     assertTrue(!$dup['ok'] && $dup['status'] === 409, 'Second assignment attempt for same customer must fail 409');
+
+    // Valid unit role submitted by numeric role_id ('5' = INVENTORY_MANAGER) plus auto position role (DELIVERY_PERSONNEL) succeeds on customer #21
+    $byIdRes = $svc->assignExistingCustomerToUnit(2, 1, [
+        'user_account_id' => 21,
+        'business_unit_id' => 1,
+        'position' => 'Delivery Personnel',
+        'roles' => ['5'],
+    ]);
+    assertTrue(
+        $byIdRes['ok'] === true
+        && $byIdRes['status'] === 201
+        && in_array('DELIVERY_PERSONNEL', $byIdRes['roles'], true)
+        && in_array('INVENTORY_MANAGER', $byIdRes['roles'], true),
+        'Valid assignable role ID (5) plus automatic position role (DELIVERY_PERSONNEL) must succeed'
+    );
 });
 
 test('Transaction atomicity: failures during account_role insert or audit_log insert roll back all changes and release advisory lock', function () use ($fixedNow) {
