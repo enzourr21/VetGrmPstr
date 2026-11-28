@@ -499,7 +499,10 @@ $isDefaultReport = ($reportPath === '');
 if ($isDefaultReport) {
     $reportPath = __DIR__ . '/TEST_REPORT.md';
 }
-file_put_contents($reportPath, $md);
 $reportLabel = $isDefaultReport ? 'tests/TEST_REPORT.md' : $reportPath;
+if (file_put_contents($reportPath, $md) === false) {
+    fwrite(STDERR, "ERROR: Failed to write acceptance test report to '{$reportLabel}'.\n");
+    exit(1);
+}
 echo "\n" . ($failed === 0 ? 'ALL 17 SCENARIOS PASSED' : "$failed SCENARIO(S) FAILED") . "\nReport: {$reportLabel}\n";
 exit($failed === 0 ? 0 : 1);
