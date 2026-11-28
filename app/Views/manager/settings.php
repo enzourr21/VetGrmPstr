@@ -309,127 +309,207 @@ require __DIR__ . '/_nav.php';
 </section>
 
 <!-- SECTION 4: TRANSACTION SETTINGS -->
+<?php
+  $isPetStoreUnit = ((int)$unitId === \App\Models\Units::petStoreId());
+  $gcashEnabled = isset($paymentConfig)
+      ? !empty($paymentConfig['gcash_enabled'])
+      : !empty($settings['gcash_enabled']);
+  $mayaEnabled = isset($paymentConfig)
+      ? !empty($paymentConfig['maya_enabled'])
+      : !empty($settings['maya_enabled']);
+  $codEnabled = isset($paymentConfig)
+      ? !empty($paymentConfig['cod_enabled'])
+      : !empty($settings['cod_enabled']);
+  $paymentSettingAction = (!empty($isSuper) && !empty($_SERVER['REQUEST_URI']) && str_contains((string)$_SERVER['REQUEST_URI'], '/manager/units/'))
+      ? '/manager/units/' . (int)$unitId . '/settings/payment'
+      : '/manager/settings/payment' . $unitQuery;
+?>
 <section class="card settings-section-card" id="transaction-settings-section">
   <div class="settings-card-head">
     <div>
       <h2 class="settings-card-title">4. Transaction Settings</h2>
-      <p class="caption muted" style="margin: 0.15rem 0 0 0;">Supported <?= e($unitName) ?> payment gateways: GCash, Maya, and Cash on Delivery (COD). E-wallets require server-side OTP verification.</p>
+      <?php if ($isPetStoreUnit): ?>
+        <p class="caption muted" style="margin: 0.15rem 0 0 0;">Configure <?= e($unitName) ?> payment methods: Simulated GCash, Simulated Maya, and Cash on Delivery (COD). Online payment toggles apply strictly to <?= e($unitName) ?> and remain simulated until a real provider is integrated.</p>
+      <?php else: ?>
+        <p class="caption muted" style="margin: 0.15rem 0 0 0;">Configure <?= e($unitName) ?> online payment methods: Simulated GCash and Simulated Maya. Settings apply strictly to <?= e($unitName) ?>, remain simulated until a real provider is integrated, and unlock for customers only after receptionist appointment confirmation.</p>
+      <?php endif; ?>
     </div>
   </div>
 
   <div class="settings-gateways-grid">
-    <!-- GCASH SETUP FORM -->
-    <div class="settings-gateway-card">
+    <!-- GCASH ONLINE PAYMENT (SIMULATED) -->
+    <div class="settings-gateway-card" id="gcash-settings-card">
       <div>
         <div class="row" style="justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
-          <h3 style="margin: 0; font-size: 1.05rem; font-weight: 700; color: #005ce6;">GCash Gateway</h3>
-          <span class="status <?= !empty($settings['gcash_verified']) ? 'ok' : 'neutral' ?>" id="gcash-badge">
-            <?= !empty($settings['gcash_verified']) ? 'Verified' : 'Unverified' ?>
+          <h3 style="margin: 0; font-size: 1.05rem; font-weight: 700; color: #005ce6;">GCash (Simulated)</h3>
+          <span class="status <?= $gcashEnabled ? 'ok' : 'neutral' ?>" id="gcash-toggle-badge">
+            <?= $gcashEnabled ? 'Enabled (Simulated)' : 'Disabled' ?>
           </span>
         </div>
         <p class="caption muted" style="margin: 0 0 1rem 0; line-height: 1.45; font-size: 0.82rem;">
-          Enter mobile number, request OTP, verify code, then confirm merchant configuration.
+          Simulated GCash online payment for <?= e($unitName) ?>. No real payment gateway or merchant funds are connected yet.
         </p>
 
-        <form method="post" action="/manager/settings/payment<?= $unitQuery ?>" id="gcash-setup-form">
+        <form method="post" action="<?= e($paymentSettingAction) ?>" id="gcash-toggle-form">
           <?= \App\Core\CSRF::field() ?>
-          <input type="hidden" name="service_type" value="gcash">
+          <input type="hidden" name="service_type" value="gcash_toggle">
+          <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
+          <input type="hidden" name="gcash_enabled" value="0">
 
-          <div class="field" style="margin-bottom: 0.85rem;">
-            <label for="gcash-mobile" style="display: block; font-weight: 600; font-size: 0.84rem; margin-bottom: 0.3rem;">GCash Mobile Number *</label>
-            <div class="row" style="gap: 0.4rem; align-items: stretch; flex-wrap: nowrap;">
-              <input id="gcash-mobile" name="mobile_number" type="tel" value="<?= e($settings['gcash_mobile'] ?? '') ?>" placeholder="0917XXXXXXX" style="flex: 1 1 auto; min-width: 120px; height: 38px;" required>
-              <button type="button" class="btn secondary btn-sm" id="gcash-send-otp-btn" style="height: 38px; padding: 0 0.85rem; font-size: 0.82rem; font-weight: 600; white-space: nowrap; flex-shrink: 0;" disabled>Send OTP</button>
-            </div>
-            <div id="gcash-otp-notice" class="caption" style="margin-top: 0.35rem; color: var(--primary, #0284c7); font-size: 0.78rem; min-height: 1.15rem;"></div>
-          </div>
+          <label style="display: flex; gap: 0.65rem; align-items: center; cursor: pointer; padding: 0.85rem 1rem; background: var(--surface, #ffffff); border: 1px solid var(--line, #e2e8f0); border-radius: var(--radius-sm, 6px); margin-bottom: 1rem; user-select: none;">
+            <input type="checkbox" id="gcash-enabled-checkbox" name="gcash_enabled" value="1" <?= $gcashEnabled ? 'checked' : '' ?> style="width: 18px; height: 18px; accent-color: var(--brand-emerald, #10b981); cursor: pointer;">
+            <span style="font-weight: 600; font-size: 0.88rem; color: var(--ink);">Enable Simulated GCash for <?= e($unitName) ?></span>
+          </label>
 
-          <div class="field" style="margin-bottom: 0;">
-            <label for="gcash-otp" style="display: block; font-weight: 600; font-size: 0.84rem; margin-bottom: 0.3rem;">6-Digit OTP *</label>
-            <div class="row" style="gap: 0.4rem; align-items: stretch; flex-wrap: nowrap;">
-              <input id="gcash-otp" name="otp" type="text" maxlength="6" placeholder="6-digit code" style="flex: 1 1 auto; min-width: 120px; height: 38px;" disabled autocomplete="off">
-              <button type="button" class="btn secondary btn-sm" id="gcash-verify-otp-btn" style="height: 38px; padding: 0 0.85rem; font-size: 0.82rem; font-weight: 600; white-space: nowrap; flex-shrink: 0;" disabled>Verify OTP</button>
-            </div>
-            <div id="gcash-verify-status" class="caption" style="margin-top: 0.35rem; font-size: 0.78rem; min-height: 1.15rem;"></div>
-          </div>
-
-          <!-- Hidden confirmation flag (server checks OTP verification table regardless) -->
-          <input type="hidden" id="gcash-is-verified" name="is_verified" value="<?= !empty($settings['gcash_verified']) ? '1' : '0' ?>">
-
-          <div style="margin-top: 1.25rem;">
-            <button type="submit" class="btn primary" id="gcash-confirm-btn" style="width: 100%; height: 40px; font-weight: 600;" <?= empty($settings['gcash_verified']) ? 'disabled' : '' ?>>
-              Confirm GCash Setup
-            </button>
-          </div>
+          <button type="submit" class="btn primary" id="gcash-toggle-submit-btn" style="width: 100%; height: 40px; font-weight: 600;">
+            Update GCash Status
+          </button>
         </form>
+
+        <details style="margin-top: 1rem; padding-top: 0.85rem; border-top: 1px solid var(--line, #e2e8f0);">
+          <summary class="caption muted" style="cursor: pointer; font-weight: 600; font-size: 0.8rem; display: flex; justify-content: space-between; align-items: center;">
+            <span>Merchant Mobile OTP Setup (Optional)</span>
+            <span class="status <?= !empty($settings['gcash_verified']) ? 'ok' : 'neutral' ?>" id="gcash-badge">
+              <?= !empty($settings['gcash_verified']) ? 'Verified' : 'Unverified' ?>
+            </span>
+          </summary>
+          <p class="caption muted" style="margin: 0.65rem 0 0.85rem 0; line-height: 1.45; font-size: 0.8rem;">
+            Optional merchant mobile number verification for future live provider integration.
+          </p>
+
+          <form method="post" action="<?= e($paymentSettingAction) ?>" id="gcash-setup-form">
+            <?= \App\Core\CSRF::field() ?>
+            <input type="hidden" name="service_type" value="gcash">
+            <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
+
+            <div class="field" style="margin-bottom: 0.85rem;">
+              <label for="gcash-mobile" style="display: block; font-weight: 600; font-size: 0.84rem; margin-bottom: 0.3rem;">GCash Mobile Number *</label>
+              <div class="row" style="gap: 0.4rem; align-items: stretch; flex-wrap: nowrap;">
+                <input id="gcash-mobile" name="mobile_number" type="tel" value="<?= e($settings['gcash_mobile'] ?? '') ?>" placeholder="0917XXXXXXX" style="flex: 1 1 auto; min-width: 120px; height: 38px;" required>
+                <button type="button" class="btn secondary btn-sm" id="gcash-send-otp-btn" style="height: 38px; padding: 0 0.85rem; font-size: 0.82rem; font-weight: 600; white-space: nowrap; flex-shrink: 0;" disabled>Send OTP</button>
+              </div>
+              <div id="gcash-otp-notice" class="caption" style="margin-top: 0.35rem; color: var(--primary, #0284c7); font-size: 0.78rem; min-height: 1.15rem;"></div>
+            </div>
+
+            <div class="field" style="margin-bottom: 0;">
+              <label for="gcash-otp" style="display: block; font-weight: 600; font-size: 0.84rem; margin-bottom: 0.3rem;">6-Digit OTP *</label>
+              <div class="row" style="gap: 0.4rem; align-items: stretch; flex-wrap: nowrap;">
+                <input id="gcash-otp" name="otp" type="text" maxlength="6" placeholder="6-digit code" style="flex: 1 1 auto; min-width: 120px; height: 38px;" disabled autocomplete="off">
+                <button type="button" class="btn secondary btn-sm" id="gcash-verify-otp-btn" style="height: 38px; padding: 0 0.85rem; font-size: 0.82rem; font-weight: 600; white-space: nowrap; flex-shrink: 0;" disabled>Verify OTP</button>
+              </div>
+              <div id="gcash-verify-status" class="caption" style="margin-top: 0.35rem; font-size: 0.78rem; min-height: 1.15rem;"></div>
+            </div>
+
+            <!-- Hidden confirmation flag (server checks OTP verification table regardless) -->
+            <input type="hidden" id="gcash-is-verified" name="is_verified" value="<?= !empty($settings['gcash_verified']) ? '1' : '0' ?>">
+
+            <div style="margin-top: 1rem;">
+              <button type="submit" class="btn secondary" id="gcash-confirm-btn" style="width: 100%; height: 38px; font-weight: 600;" <?= empty($settings['gcash_verified']) ? 'disabled' : '' ?>>
+                Confirm GCash Setup
+              </button>
+            </div>
+          </form>
+        </details>
       </div>
     </div>
 
-    <!-- MAYA SETUP FORM -->
-    <div class="settings-gateway-card">
+    <!-- MAYA ONLINE PAYMENT (SIMULATED) -->
+    <div class="settings-gateway-card" id="maya-settings-card">
       <div>
         <div class="row" style="justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
-          <h3 style="margin: 0; font-size: 1.05rem; font-weight: 700; color: #16a34a;">Maya Gateway</h3>
-          <span class="status <?= !empty($settings['maya_verified']) ? 'ok' : 'neutral' ?>" id="maya-badge">
-            <?= !empty($settings['maya_verified']) ? 'Verified' : 'Unverified' ?>
+          <h3 style="margin: 0; font-size: 1.05rem; font-weight: 700; color: #16a34a;">Maya (Simulated)</h3>
+          <span class="status <?= $mayaEnabled ? 'ok' : 'neutral' ?>" id="maya-toggle-badge">
+            <?= $mayaEnabled ? 'Enabled (Simulated)' : 'Disabled' ?>
           </span>
         </div>
         <p class="caption muted" style="margin: 0 0 1rem 0; line-height: 1.45; font-size: 0.82rem;">
-          Separate merchant account. Enter mobile number, request OTP, verify code, then confirm.
+          Simulated Maya online payment for <?= e($unitName) ?>. No real payment gateway or merchant funds are connected yet.
         </p>
 
-        <form method="post" action="/manager/settings/payment<?= $unitQuery ?>" id="maya-setup-form">
+        <form method="post" action="<?= e($paymentSettingAction) ?>" id="maya-toggle-form">
           <?= \App\Core\CSRF::field() ?>
-          <input type="hidden" name="service_type" value="maya">
+          <input type="hidden" name="service_type" value="maya_toggle">
+          <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
+          <input type="hidden" name="maya_enabled" value="0">
 
-          <div class="field" style="margin-bottom: 0.85rem;">
-            <label for="maya-mobile" style="display: block; font-weight: 600; font-size: 0.84rem; margin-bottom: 0.3rem;">Maya Mobile Number *</label>
-            <div class="row" style="gap: 0.4rem; align-items: stretch; flex-wrap: nowrap;">
-              <input id="maya-mobile" name="mobile_number" type="tel" value="<?= e($settings['maya_mobile'] ?? '') ?>" placeholder="0918XXXXXXX" style="flex: 1 1 auto; min-width: 120px; height: 38px;" required>
-              <button type="button" class="btn secondary btn-sm" id="maya-send-otp-btn" style="height: 38px; padding: 0 0.85rem; font-size: 0.82rem; font-weight: 600; white-space: nowrap; flex-shrink: 0;" disabled>Send OTP</button>
-            </div>
-            <div id="maya-otp-notice" class="caption" style="margin-top: 0.35rem; color: var(--primary, #0284c7); font-size: 0.78rem; min-height: 1.15rem;"></div>
-          </div>
+          <label style="display: flex; gap: 0.65rem; align-items: center; cursor: pointer; padding: 0.85rem 1rem; background: var(--surface, #ffffff); border: 1px solid var(--line, #e2e8f0); border-radius: var(--radius-sm, 6px); margin-bottom: 1rem; user-select: none;">
+            <input type="checkbox" id="maya-enabled-checkbox" name="maya_enabled" value="1" <?= $mayaEnabled ? 'checked' : '' ?> style="width: 18px; height: 18px; accent-color: var(--brand-emerald, #10b981); cursor: pointer;">
+            <span style="font-weight: 600; font-size: 0.88rem; color: var(--ink);">Enable Simulated Maya for <?= e($unitName) ?></span>
+          </label>
 
-          <div class="field" style="margin-bottom: 0;">
-            <label for="maya-otp" style="display: block; font-weight: 600; font-size: 0.84rem; margin-bottom: 0.3rem;">6-Digit OTP *</label>
-            <div class="row" style="gap: 0.4rem; align-items: stretch; flex-wrap: nowrap;">
-              <input id="maya-otp" name="otp" type="text" maxlength="6" placeholder="6-digit code" style="flex: 1 1 auto; min-width: 120px; height: 38px;" disabled autocomplete="off">
-              <button type="button" class="btn secondary btn-sm" id="maya-verify-otp-btn" style="height: 38px; padding: 0 0.85rem; font-size: 0.82rem; font-weight: 600; white-space: nowrap; flex-shrink: 0;" disabled>Verify OTP</button>
-            </div>
-            <div id="maya-verify-status" class="caption" style="margin-top: 0.35rem; font-size: 0.78rem; min-height: 1.15rem;"></div>
-          </div>
-
-          <input type="hidden" id="maya-is-verified" name="is_verified" value="<?= !empty($settings['maya_verified']) ? '1' : '0' ?>">
-
-          <div style="margin-top: 1.25rem;">
-            <button type="submit" class="btn primary" id="maya-confirm-btn" style="width: 100%; height: 40px; font-weight: 600;" <?= empty($settings['maya_verified']) ? 'disabled' : '' ?>>
-              Confirm Maya Setup
-            </button>
-          </div>
+          <button type="submit" class="btn primary" id="maya-toggle-submit-btn" style="width: 100%; height: 40px; font-weight: 600;">
+            Update Maya Status
+          </button>
         </form>
+
+        <details style="margin-top: 1rem; padding-top: 0.85rem; border-top: 1px solid var(--line, #e2e8f0);">
+          <summary class="caption muted" style="cursor: pointer; font-weight: 600; font-size: 0.8rem; display: flex; justify-content: space-between; align-items: center;">
+            <span>Merchant Mobile OTP Setup (Optional)</span>
+            <span class="status <?= !empty($settings['maya_verified']) ? 'ok' : 'neutral' ?>" id="maya-badge">
+              <?= !empty($settings['maya_verified']) ? 'Verified' : 'Unverified' ?>
+            </span>
+          </summary>
+          <p class="caption muted" style="margin: 0.65rem 0 0.85rem 0; line-height: 1.45; font-size: 0.8rem;">
+            Optional separate merchant mobile number verification for future live provider integration.
+          </p>
+
+          <form method="post" action="<?= e($paymentSettingAction) ?>" id="maya-setup-form">
+            <?= \App\Core\CSRF::field() ?>
+            <input type="hidden" name="service_type" value="maya">
+            <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
+
+            <div class="field" style="margin-bottom: 0.85rem;">
+              <label for="maya-mobile" style="display: block; font-weight: 600; font-size: 0.84rem; margin-bottom: 0.3rem;">Maya Mobile Number *</label>
+              <div class="row" style="gap: 0.4rem; align-items: stretch; flex-wrap: nowrap;">
+                <input id="maya-mobile" name="mobile_number" type="tel" value="<?= e($settings['maya_mobile'] ?? '') ?>" placeholder="0918XXXXXXX" style="flex: 1 1 auto; min-width: 120px; height: 38px;" required>
+                <button type="button" class="btn secondary btn-sm" id="maya-send-otp-btn" style="height: 38px; padding: 0 0.85rem; font-size: 0.82rem; font-weight: 600; white-space: nowrap; flex-shrink: 0;" disabled>Send OTP</button>
+              </div>
+              <div id="maya-otp-notice" class="caption" style="margin-top: 0.35rem; color: var(--primary, #0284c7); font-size: 0.78rem; min-height: 1.15rem;"></div>
+            </div>
+
+            <div class="field" style="margin-bottom: 0;">
+              <label for="maya-otp" style="display: block; font-weight: 600; font-size: 0.84rem; margin-bottom: 0.3rem;">6-Digit OTP *</label>
+              <div class="row" style="gap: 0.4rem; align-items: stretch; flex-wrap: nowrap;">
+                <input id="maya-otp" name="otp" type="text" maxlength="6" placeholder="6-digit code" style="flex: 1 1 auto; min-width: 120px; height: 38px;" disabled autocomplete="off">
+                <button type="button" class="btn secondary btn-sm" id="maya-verify-otp-btn" style="height: 38px; padding: 0 0.85rem; font-size: 0.82rem; font-weight: 600; white-space: nowrap; flex-shrink: 0;" disabled>Verify OTP</button>
+              </div>
+              <div id="maya-verify-status" class="caption" style="margin-top: 0.35rem; font-size: 0.78rem; min-height: 1.15rem;"></div>
+            </div>
+
+            <input type="hidden" id="maya-is-verified" name="is_verified" value="<?= !empty($settings['maya_verified']) ? '1' : '0' ?>">
+
+            <div style="margin-top: 1rem;">
+              <button type="submit" class="btn secondary" id="maya-confirm-btn" style="width: 100%; height: 38px; font-weight: 600;" <?= empty($settings['maya_verified']) ? 'disabled' : '' ?>>
+                Confirm Maya Setup
+              </button>
+            </div>
+          </form>
+        </details>
       </div>
     </div>
 
-    <!-- CASH ON DELIVERY (COD) -->
-    <div class="settings-gateway-card">
+    <?php if ($isPetStoreUnit): ?>
+    <!-- CASH ON DELIVERY (COD — PET STORE ONLY) -->
+    <div class="settings-gateway-card" id="cod-settings-card">
       <div>
         <div class="row" style="justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
           <h3 style="margin: 0; font-size: 1.05rem; font-weight: 700; color: var(--ink, #1f2937);">Cash on Delivery</h3>
-          <span class="status <?= !empty($settings['cod_enabled']) ? 'ok' : 'neutral' ?>">
-            <?= !empty($settings['cod_enabled']) ? 'Enabled' : 'Disabled' ?>
+          <span class="status <?= $codEnabled ? 'ok' : 'neutral' ?>" id="cod-toggle-badge">
+            <?= $codEnabled ? 'Enabled' : 'Disabled' ?>
           </span>
         </div>
         <p class="caption muted" style="margin: 0 0 1rem 0; line-height: 1.45; font-size: 0.82rem;">
-          COD allows customers to pay in cash upon physical receipt. Does not require e-wallet mobile number or OTP verification.
+          COD allows Pet Store customers to pay in cash upon physical receipt. Does not require e-wallet mobile number or OTP verification.
         </p>
 
-        <form method="post" action="/manager/settings/payment<?= $unitQuery ?>">
+        <form method="post" action="<?= e($paymentSettingAction) ?>" id="cod-toggle-form">
           <?= \App\Core\CSRF::field() ?>
           <input type="hidden" name="service_type" value="cod">
+          <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
+          <input type="hidden" name="cod_enabled" value="0">
 
           <label style="display: flex; gap: 0.65rem; align-items: center; cursor: pointer; padding: 0.85rem 1rem; background: var(--surface, #ffffff); border: 1px solid var(--line, #e2e8f0); border-radius: var(--radius-sm, 6px); margin-bottom: 1.5rem; user-select: none;">
-            <input type="checkbox" name="cod_enabled" value="1" <?= !empty($settings['cod_enabled']) ? 'checked' : '' ?> style="width: 18px; height: 18px; accent-color: var(--brand-emerald, #10b981); cursor: pointer;">
+            <input type="checkbox" name="cod_enabled" value="1" <?= $codEnabled ? 'checked' : '' ?> style="width: 18px; height: 18px; accent-color: var(--brand-emerald, #10b981); cursor: pointer;">
             <span style="font-weight: 600; font-size: 0.88rem; color: var(--ink);">Enable Cash on Delivery for <?= e($unitName) ?></span>
           </label>
 
@@ -439,6 +519,7 @@ require __DIR__ . '/_nav.php';
         </form>
       </div>
     </div>
+    <?php endif; ?>
   </div>
 
   <?php if ((int)$unitId === \App\Models\Units::petStoreId()):

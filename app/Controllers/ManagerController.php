@@ -11,6 +11,7 @@ use App\Models\InventoryAccessKey;
 use App\Models\OtpService;
 use App\Models\Units;
 use App\Services\OrderPaymentService;
+use App\Services\Payment\UnitPaymentConfigService;
 use PDO;
 use RuntimeException;
 
@@ -5011,20 +5012,18 @@ final class ManagerController extends Controller
         // Exclusively Business Manager
         [, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
 
+        $paymentConfigService = new UnitPaymentConfigService($this->db);
         $setStmt = $this->db->prepare('SELECT * FROM business_settings WHERE business_unit_id = ?');
         $setStmt->execute([$unitId]);
         $settings = $setStmt->fetch() ?: [];
 
         if (empty($settings)) {
-            $defaultEmail = strtolower(str_replace(' ', '', $unitName)) . '@vetgrpet.local';
-            $insSet = $this->db->prepare(
-                'INSERT IGNORE INTO business_settings (business_unit_id, business_name, business_email, contact_number, cod_enabled)
-                 VALUES (?, ?, ?, ?, 1)'
-            );
-            $insSet->execute([$unitId, 'VETGRPET ' . $unitName, $defaultEmail, '09175550100']);
+            $paymentConfigService->ensureUnitSettingsRow((int)$unitId, $unitName);
             $setStmt->execute([$unitId]);
             $settings = $setStmt->fetch() ?: [];
         }
+
+        $paymentConfig = $paymentConfigService->getForUnit((int)$unitId);
 
         $hrsStmt = $this->db->prepare('SELECT * FROM operating_hours WHERE business_unit_id = ? ORDER BY day_of_week ASC');
         $hrsStmt->execute([$unitId]);
@@ -5064,6 +5063,7 @@ final class ManagerController extends Controller
             'isSuper' => $isSuper,
             'allUnits' => $isSuper ? Units::all() : [],
             'settings' => $settings,
+            'paymentConfig' => $paymentConfig,
             'operatingHours' => $operatingHours,
             'canManageCodAutoVerify' => $canManageCodAutoVerify,
         ]);
@@ -5176,22 +5176,85 @@ final class ManagerController extends Controller
         exit;
     }
 
-    public function updatePaymentSettings(): void
+    public function updatePaymentSettings(?int $routeUnitId = null): void
     {
-        [$uid, , $unitId] = $this->checkBusinessManager();
+        [$uid, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
         CSRF::check();
 
+        if (isset($_POST['business_unit_id']) && trim((string)$_POST['business_unit_id']) !== '') {
+            $rawPostedUnit = trim((string)$_POST['business_unit_id']);
+            $postedUnitId = ctype_digit($rawPostedUnit) ? (int)$rawPostedUnit : -1;
+            if ($postedUnitId !== (int)$unitId) {
+                $this->forbidden('Access denied: you cannot modify another business unit\'s payment settings.');
+            }
+        }
+
+        if ($routeUnitId !== null) {
+            $redirectUrl = "/manager/units/{$routeUnitId}/settings";
+        } elseif ($isSuper || isset($_GET['unit_id'])) {
+            $redirectUrl = '/manager/settings?unit_id=' . (int)$unitId;
+        } else {
+            $redirectUrl = '/manager/settings';
+        }
+
         $service = trim((string)($_POST['service_type'] ?? ''));
+        $paymentConfigService = new UnitPaymentConfigService($this->db);
+
+        if (in_array($service, ['gcash_toggle', 'maya_toggle'], true)) {
+            $wallet = $service === 'gcash_toggle'
+                ? UnitPaymentConfigService::WALLET_GCASH
+                : UnitPaymentConfigService::WALLET_MAYA;
+            $field = $wallet === UnitPaymentConfigService::WALLET_GCASH ? 'gcash_enabled' : 'maya_enabled';
+            $rawToggle = $_POST[$field] ?? '0';
+            if (!is_string($rawToggle) && !is_int($rawToggle)) {
+                $this->flash('error', 'Invalid online payment toggle value.');
+                $this->redirect($redirectUrl);
+            }
+            $normalizedToggle = trim((string)$rawToggle);
+            if ($normalizedToggle !== '0' && $normalizedToggle !== '1') {
+                $this->flash('error', 'Invalid online payment toggle value.');
+                $this->redirect($redirectUrl);
+            }
+            $enabled = ($normalizedToggle === '1');
+            $res = $paymentConfigService->updateOnlineWalletToggle((int)$unitId, $wallet, $enabled, (int)$uid, $unitName);
+            if (!$res['ok']) {
+                $this->flash('error', (string)($res['error'] ?? 'Could not update online payment configuration.'));
+                $this->redirect($redirectUrl);
+            }
+            $walletLabel = UnitPaymentConfigService::labelForWallet($wallet);
+            $this->flash(
+                'success',
+                "{$walletLabel} (Simulated) online payment " . ($enabled ? 'enabled' : 'disabled') . " for {$unitName}."
+            );
+            $this->redirect($redirectUrl);
+        }
 
         if ($service === 'cod') {
-            $codEnabled = !empty($_POST['cod_enabled']) ? 1 : 0;
-            $stmt = $this->db->prepare('UPDATE business_settings SET cod_enabled = ? WHERE business_unit_id = ?');
-            $stmt->execute([$codEnabled, $unitId]);
-
-            Audit::log('payment_setting.update', 'Updated Cash on Delivery to ' . ($codEnabled ? 'enabled' : 'disabled'), $unitId, null, null, $uid);
+            if ((int)$unitId !== Units::petStoreId()) {
+                $this->forbidden('Cash on Delivery configuration is only available for Pet Store.');
+            }
+            $rawCod = $_POST['cod_enabled'] ?? '0';
+            if (!is_string($rawCod) && !is_int($rawCod)) {
+                $this->flash('error', 'Invalid Cash on Delivery toggle value.');
+                $this->redirect($redirectUrl);
+            }
+            $normalizedCod = trim((string)$rawCod);
+            if ($normalizedCod !== '0' && $normalizedCod !== '1') {
+                $this->flash('error', 'Invalid Cash on Delivery toggle value.');
+                $this->redirect($redirectUrl);
+            }
+            $codEnabled = ($normalizedCod === '1');
+            $res = $paymentConfigService->updateCodEnabled((int)$unitId, $codEnabled, (int)$uid, $unitName);
+            if (!$res['ok']) {
+                if (($res['status'] ?? 422) === 403) {
+                    $this->forbidden((string)($res['error'] ?? 'Cash on Delivery configuration is only available for Pet Store.'));
+                }
+                $this->flash('error', (string)($res['error'] ?? 'Could not update Cash on Delivery configuration.'));
+                $this->redirect($redirectUrl);
+            }
 
             $this->flash('success', 'Cash on Delivery configuration updated.');
-            $this->redirect('/manager/settings');
+            $this->redirect($redirectUrl);
         }
 
         if (in_array($service, ['gcash', 'maya'], true)) {
@@ -5200,8 +5263,10 @@ final class ManagerController extends Controller
             // Server-side validation: Confirm action MUST be rejected if OTP verification has not succeeded!
             if (!OtpService::isVerified($unitId, $service, $mobile)) {
                 $this->flash('error', 'Cannot confirm ' . strtoupper($service) . ' setup: Mobile number has not been verified with a valid OTP.');
-                $this->redirect('/manager/settings');
+                $this->redirect($redirectUrl);
             }
+
+            $paymentConfigService->ensureUnitSettingsRow((int)$unitId, $unitName);
 
             if ($service === 'gcash') {
                 $stmt = $this->db->prepare('UPDATE business_settings SET gcash_mobile = ?, gcash_verified = 1 WHERE business_unit_id = ?');
@@ -5214,11 +5279,11 @@ final class ManagerController extends Controller
             Audit::log('payment_gateway.verified', "Verified and confirmed " . strtoupper($service) . " ($mobile)", $unitId, null, null, $uid);
 
             $this->flash('success', strtoupper($service) . ' merchant payment gateway confirmed and enabled.');
-            $this->redirect('/manager/settings');
+            $this->redirect($redirectUrl);
         }
 
         $this->flash('error', 'Invalid payment configuration request.');
-        $this->redirect('/manager/settings');
+        $this->redirect($redirectUrl);
     }
 
     public function updateOverlapSettings(?int $routeUnitId = null): void
