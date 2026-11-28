@@ -471,12 +471,27 @@ abstract class Controller
     protected function requireStaff(string $permission, int $unitId): int
     {
         $uid = Session::get('user_id');
-        $eid = Session::get('employee_id');
-        if (!$uid || !$eid) {
+        if (!$uid) {
             $this->redirect('/staff/login');
         }
 
-        $baseContext = Session::get('base_context', 'employee');
+        $rawEid = Session::get('employee_id');
+        $eid = 0;
+        if (is_int($rawEid) && $rawEid > 0) {
+            $eid = $rawEid;
+        } elseif (is_string($rawEid) && ctype_digit($rawEid)) {
+            $normalizedEid = ltrim($rawEid, '0');
+            $maxIntStr = (string)PHP_INT_MAX;
+            if (
+                $normalizedEid !== ''
+                && (strlen($normalizedEid) < strlen($maxIntStr)
+                    || (strlen($normalizedEid) === strlen($maxIntStr) && strcmp($normalizedEid, $maxIntStr) <= 0))
+            ) {
+                $eid = (int)$normalizedEid;
+            }
+        }
+
+        $baseContext = Session::get('base_context', $eid > 0 ? 'employee' : 'customer');
         $activeContext = Session::get('active_context', $baseContext);
         $authMethod = Session::get('auth_method', 'email');
         if ($baseContext !== 'employee' || $activeContext === 'customer' || $authMethod === 'username') {
@@ -488,9 +503,13 @@ abstract class Controller
             'Your employee account must complete invitation activation before accessing staff workspaces.'
         );
 
+        if ($eid <= 0) {
+            $this->forbidden('An active employee session is required to access staff endpoints.');
+        }
+
         // Super Administrator has unrestricted access without requiring additional roles
         if ($this->isSuperAdmin()) {
-            return (int)$eid;
+            return $eid;
         }
 
         $s = $this->db->prepare('SELECT 1 FROM user_account ua
@@ -503,6 +522,6 @@ abstract class Controller
         if (!$s->fetchColumn()) {
             $this->forbidden();
         }
-        return (int)$eid;
+        return $eid;
     }
 }

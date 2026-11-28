@@ -1233,5 +1233,35 @@ PHP;
     }
 });
 
+test('Priority 3 guidance: main login view and direct assignment flash clarify email vs username behavior without altering credentials', function () {
+    $origSession = $_SESSION;
+    try {
+        $_SESSION = ['csrf' => bin2hex(random_bytes(16))];
+        $email = '';
+        $emailUnlocked = false;
+        $errors = [];
+
+        ob_start();
+        require dirname(__DIR__) . '/app/Views/auth/login.php';
+        $loginHtml = (string)ob_get_clean();
+
+        assertTrue(str_contains($loginHtml, '<section class="auth-shell">') && str_contains($loginHtml, '<div class="auth-card">'), 'Main login view must preserve .auth-shell and .auth-card structure');
+        assertTrue(str_contains($loginHtml, '<p class="muted auth-lead">'), 'Main login view must use existing .muted.auth-lead helper styling');
+        assertTrue(stripos($loginHtml, 'email address') !== false && stripos($loginHtml, 'authorized employee workspace') !== false, 'Main login view must explain that employees must sign in with email to access their authorized employee workspace');
+        assertTrue(stripos($loginHtml, 'username') !== false && stripos($loginHtml, 'customer-only session') !== false, 'Main login view must explain that username login always creates a customer-only session');
+        assertTrue(stripos($loginHtml, 'switch to the customer interface') !== false, 'Main login view must explain that employees can still access the customer interface after email login');
+    } finally {
+        $_SESSION = $origSession;
+    }
+
+    $sysCtrl = (string)file_get_contents(dirname(__DIR__) . '/app/Controllers/SysAdminController.php');
+    assertTrue(
+        str_contains($sysCtrl, 'Existing login credentials and customer history remain unchanged')
+        && str_contains($sysCtrl, 'sign in with their email address to access employee workspaces')
+        && str_contains($sysCtrl, 'username login remains customer-only'),
+        'Direct existing-customer assignment success flash must state that existing credentials remain unchanged and employee access requires email login'
+    );
+});
+
 echo "\nResults: {$passed} passed, {$failed} failed.\n";
 exit($failed === 0 ? 0 : 1);

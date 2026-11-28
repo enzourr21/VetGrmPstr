@@ -149,6 +149,15 @@ $version = (string)$pdo->query('SELECT VERSION()')->fetchColumn();
 $sqlMode = (string)$pdo->query('SELECT @@sql_mode')->fetchColumn();
 echo "Connected to {$actualDb} on MySQL {$version} (sql_mode={$sqlMode})\n";
 
+if (!str_starts_with($version, '8.4.')) {
+    fwrite(STDERR, "Refusing to run: expected MySQL 8.4.x, found '{$version}'.\n");
+    exit(3);
+}
+if (!str_contains($sqlMode, 'STRICT_TRANS_TABLES') && !str_contains($sqlMode, 'STRICT_ALL_TABLES')) {
+    fwrite(STDERR, "Refusing to run: MySQL strict mode (STRICT_TRANS_TABLES or STRICT_ALL_TABLES) is required, got '{$sqlMode}'.\n");
+    exit(3);
+}
+
 $passed = 0;
 $failed = 0;
 $check = static function (string $label, bool $cond, string $detail = '') use (&$passed, &$failed): void {
@@ -161,11 +170,7 @@ $check = static function (string $label, bool $cond, string $detail = '') use (&
     }
 };
 
-$check(
-    'Preflight: MySQL 8.4 and STRICT_TRANS_TABLES/STRICT_ALL_TABLES active',
-    str_starts_with($version, '8.4.') && (str_contains($sqlMode, 'STRICT_TRANS_TABLES') || str_contains($sqlMode, 'STRICT_ALL_TABLES')),
-    "version={$version}, sql_mode={$sqlMode}"
-);
+$check('Preflight: MySQL 8.4 and STRICT_TRANS_TABLES/STRICT_ALL_TABLES active', true);
 
 // Check 1: PDO::prepare() returns custom PDOStatement subclass with native MySQL prepares
 $selStmt = $pdo->prepare('SELECT ? AS probe_val');

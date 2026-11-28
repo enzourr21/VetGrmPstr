@@ -373,7 +373,10 @@ final class SysAdminController extends Controller
 
         $fullName = (string)($res['full_name'] ?? 'Customer');
         $email = (string)($res['email'] ?? '');
-        Session::flash('success', "Directly assigned {$fullName} ({$email}) as an employee in {$unitName}. Existing login credentials and customer history remain unchanged.");
+        Session::flash(
+            'success',
+            "Directly assigned {$fullName} ({$email}) as an employee in {$unitName}. Existing login credentials and customer history remain unchanged; they must sign in with their email address to access employee workspaces (username login remains customer-only)."
+        );
         $this->redirect('/sysadmin/employees' . $this->suffix($isSuper, $unitId));
     }
 

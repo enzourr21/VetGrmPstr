@@ -579,6 +579,28 @@ final class FakeAcceptancePdo extends PDO
             ]];
         }
 
+        // 15. Core::requireStaff permission check for non-Super-Admin active staff
+        if (str_contains($sql, 'JOIN role_permission rp') && str_contains($sql, 'p.permission_code=?')) {
+            $unitId = (int)$params[0];
+            $permCode = (string)$params[1];
+            $uid = (int)$params[2];
+            $eid = (int)$params[3];
+            $u = $this->users[$uid] ?? null;
+            $e = $this->employees[$eid] ?? null;
+            if (
+                $u && ($u['account_status'] ?? '') === 'active'
+                && $e && (int)$e['user_account_id'] === $uid && ($e['employee_status'] ?? '') === 'active'
+                && $permCode === 'appointment.view'
+            ) {
+                foreach ($this->accountRoles as $ar) {
+                    if ((int)$ar['user_account_id'] === $uid && (int)$ar['business_unit_id'] === $unitId) {
+                        return [['1' => 1]];
+                    }
+                }
+            }
+            return [];
+        }
+
         throw new RuntimeException("Unexpected SQL in FakeAcceptancePdo: {$sql}");
     }
 
@@ -635,9 +657,17 @@ final class GuardRedirectException extends RuntimeException {}
 
 final class GuardHarnessController extends Controller
 {
+    public int $isSuperAdminCalls = 0;
+
     public function __construct(PDO $db)
     {
         $this->db = $db;
+    }
+
+    protected function isSuperAdmin(): bool
+    {
+        $this->isSuperAdminCalls++;
+        return parent::isSuperAdmin();
     }
 
     protected function forbidden(string $message = 'You do not have access to this page.'): never
@@ -1409,6 +1439,143 @@ PHP;
     assertTrue(!str_contains($html, 'action="/logout"'), 'CSRF 419 error page must not render logout controls');
     assertTrue(!str_contains($html, 'Admin queued flash must stay untouched on 419'), 'CSRF 419 error page must not display or drain queued admin flash');
     assertTrue($result['session_unchanged'] === true && $result['session'] === $expectedSession, 'CSRF 419 failure must preserve complete $_SESSION snapshot and queued flash messages');
+});
+
+test('Priority 3 Core::requireStaff enforces HTTP 403 for customer-only and username sessions while redirecting guests', function () {
+    ['pdo' => $pdo] = makeAcceptanceFixture();
+    setDatabasePdoForTest($pdo);
+    $ctrl = new GuardHarnessController($pdo);
+
+    try {
+        // 1. Unauthenticated guest still redirects to /staff/login
+        $_SESSION = [];
+        $redirectedTo = null;
+        try {
+            $ctrl->callRequireStaff('appointment.view', 1);
+        } catch (GuardRedirectException $e) {
+            $redirectedTo = $e->getMessage();
+        }
+        assertTrue($redirectedTo === '/staff/login', 'Unauthenticated guest hitting requireStaff() must redirect to /staff/login');
+
+        // 2. Customer-only email session (employee_id = null) receives 403 Forbidden (not 302)
+        $_SESSION = [
+            'user_id' => 13,
+            'customer_id' => 13,
+            'employee_id' => null,
+            'base_context' => 'customer',
+            'active_context' => 'customer',
+            'auth_method' => 'email',
+            'is_super_admin' => false,
+        ];
+        assertForbidden(fn() => $ctrl->callRequireStaff('appointment.view', 1), 'Customer-only email session must receive HTTP 403 from requireStaff()');
+
+        // 3. Employee/Super Admin signed in via username (customer-only session, employee_id = null) receives 403 Forbidden
+        $_SESSION = [
+            'user_id' => 1,
+            'customer_id' => 1,
+            'employee_id' => null,
+            'base_context' => 'customer',
+            'active_context' => 'customer',
+            'auth_method' => 'username',
+            'is_super_admin' => false,
+        ];
+        assertForbidden(fn() => $ctrl->callRequireStaff('appointment.view', 1), 'Username login session must receive HTTP 403 from requireStaff()');
+
+        // 4. Email-authenticated employee currently in Customer interface receives 403 Forbidden
+        $_SESSION = [
+            'user_id' => 1,
+            'customer_id' => 1,
+            'employee_id' => 1,
+            'base_context' => 'employee',
+            'active_context' => 'customer',
+            'auth_method' => 'email',
+            'is_super_admin' => true,
+        ];
+        assertForbidden(fn() => $ctrl->callRequireStaff('appointment.view', 1), 'Employee in customer active_context must receive HTTP 403 from requireStaff()');
+
+        // 5. Email-authenticated non-Super-Admin with missing, oversized, nonnumeric, or unsupported employee_id receives 403 Forbidden
+        $oversizedBeyondMax = (string)PHP_INT_MAX . '0'; // strictly more digits than PHP_INT_MAX
+        $maxPlusOne = substr((string)PHP_INT_MAX, 0, -1) . ((int)substr((string)PHP_INT_MAX, -1) + 1); // PHP_INT_MAX + 1 (same digit count)
+        $invalidEids = [
+            null,
+            0,
+            -3,
+            '',
+            '0',
+            '000',
+            '-1',
+            '+1',
+            ' 1',
+            'invalid',
+            '1.5',
+            $maxPlusOne,
+            $oversizedBeyondMax,
+            '99999999999999999999999999',
+            true,
+            1.5,
+            [1],
+            new stdClass(),
+        ];
+        foreach ($invalidEids as $badEid) {
+            $_SESSION = [
+                'user_id' => 13,
+                'employee_id' => $badEid,
+                'base_context' => 'employee',
+                'active_context' => 'employee',
+                'auth_method' => 'email',
+                'is_super_admin' => false,
+            ];
+            $ctrl->isSuperAdminCalls = 0;
+            assertForbidden(fn() => $ctrl->callRequireStaff('appointment.view', 1), 'Authenticated non-Super-Admin with invalid/oversized employee_id must receive HTTP 403 from requireStaff()');
+            assertTrue($ctrl->isSuperAdminCalls === 0, 'Invalid/oversized employee_id must fail before reaching isSuperAdmin() for non-Super-Admin');
+        }
+
+        // 6. Email-authenticated ordinary employee with valid positive int and numeric string IDs passes
+        foreach ([13, '13'] as $validEmpEid) {
+            $_SESSION = [
+                'user_id' => 13,
+                'employee_id' => $validEmpEid,
+                'base_context' => 'employee',
+                'active_context' => 'employee',
+                'auth_method' => 'email',
+                'is_super_admin' => false,
+            ];
+            assertTrue($ctrl->callRequireStaff('appointment.view', 1) === 13, 'Ordinary active employee with valid positive integer or numeric string employee_id must pass requireStaff()');
+        }
+
+        // 7. Email-authenticated Super Admin with missing, invalid, or oversized employee_id receives 403 Forbidden and never reaches isSuperAdmin()
+        foreach ($invalidEids as $badSuperEid) {
+            $_SESSION = [
+                'user_id' => 1,
+                'employee_id' => $badSuperEid,
+                'base_context' => 'employee',
+                'active_context' => 'employee',
+                'auth_method' => 'email',
+                'is_super_admin' => true,
+            ];
+            $ctrl->isSuperAdminCalls = 0;
+            assertForbidden(fn() => $ctrl->callRequireStaff('appointment.view', 1), 'Super Admin with invalid/oversized employee_id must receive HTTP 403 from requireStaff()');
+            assertTrue($ctrl->isSuperAdminCalls === 0, 'Super Admin with invalid/oversized employee_id must be rejected before isSuperAdmin() bypass');
+        }
+
+        // 8. Email-authenticated Super Admin with valid positive int and numeric string employee_id in employee context passes
+        foreach ([1, '1'] as $validSuperEid) {
+            $_SESSION = [
+                'user_id' => 1,
+                'employee_id' => $validSuperEid,
+                'base_context' => 'employee',
+                'active_context' => 'employee',
+                'auth_method' => 'email',
+                'is_super_admin' => true,
+            ];
+            $ctrl->isSuperAdminCalls = 0;
+            assertTrue($ctrl->callRequireStaff('appointment.view', 1) === 1, 'Email-authenticated Super Admin with valid positive integer or numeric string employee_id must pass requireStaff()');
+            assertTrue($ctrl->isSuperAdminCalls === 1, 'Super Admin with valid employee_id must reach isSuperAdmin() check');
+        }
+    } finally {
+        $_SESSION = [];
+        setDatabasePdoForTest(null);
+    }
 });
 
 echo "\nResults: {$passed} passed, {$failed} failed.\n";

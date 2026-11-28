@@ -13,6 +13,7 @@
     </div>
 
     <h1>Sign in to PawCariño</h1>
+    <p class="muted auth-lead">Employees must sign in with their email address to access their authorized employee workspace and can still switch to the customer interface afterward. Signing in with a username always creates a customer-only session.</p>
 
     <form method="post" action="/login" data-progressive-login novalidate>
       <?= \App\Core\CSRF::field() ?>

@@ -304,7 +304,7 @@ try {
     $A->get('/appointments/' . $aid);
     check(7, 'customer sees the updated status', $A->has('Confirmed'));
     $A->get('/staff/appointments');
-    check(7, 'a customer cannot open the staff area', $A->path() === '/staff/login');
+    check(7, 'a customer cannot open the staff area (403)', $A->code === 403);
     $A->req('POST', "/staff/appointments/$aid/status", ['csrf_token' => $A->csrf(), 'status' => 'Cancelled']);
     check(7, 'a customer cannot change appointment status', scalar($pdo, 'SELECT st.status_name FROM appointment a JOIN appointment_status st ON st.appointment_status_id=a.appointment_status_id WHERE a.appointment_id=?', [$aid]) === 'Confirmed');
 
