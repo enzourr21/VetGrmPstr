@@ -8,7 +8,16 @@
  */
 require_once dirname(__DIR__) . '/config/database.php';
 
-const BASE = 'http://127.0.0.1:8080';
+$expectedTestDb = trim((string)(getenv('PAWCARINO_TEST_DB') ?: ''));
+if ($expectedTestDb !== '') {
+    $actualDb = (string)$pdo->query('SELECT DATABASE()')->fetchColumn();
+    if ($actualDb !== $expectedTestDb) {
+        fwrite(STDERR, "ABORT: Connected to database '{$actualDb}', expected PAWCARINO_TEST_DB='{$expectedTestDb}'.\n");
+        exit(1);
+    }
+}
+
+define('BASE', rtrim((string)(getenv('APP_TEST_URL') ?: 'http://127.0.0.1:8080'), '/'));
 
 final class Client
 {
@@ -485,6 +494,12 @@ foreach ($results as $n => $rows) {
     }
 }
 if (!$anyFail) $md .= "None.\n";
-file_put_contents(__DIR__ . '/TEST_REPORT.md', $md);
-echo "\n" . ($failed === 0 ? 'ALL 17 SCENARIOS PASSED' : "$failed SCENARIO(S) FAILED") . "\nReport: tests/TEST_REPORT.md\n";
+$reportPath = trim((string)(getenv('TEST_REPORT_PATH') ?: ''));
+$isDefaultReport = ($reportPath === '');
+if ($isDefaultReport) {
+    $reportPath = __DIR__ . '/TEST_REPORT.md';
+}
+file_put_contents($reportPath, $md);
+$reportLabel = $isDefaultReport ? 'tests/TEST_REPORT.md' : $reportPath;
+echo "\n" . ($failed === 0 ? 'ALL 17 SCENARIOS PASSED' : "$failed SCENARIO(S) FAILED") . "\nReport: {$reportLabel}\n";
 exit($failed === 0 ? 0 : 1);

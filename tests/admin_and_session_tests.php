@@ -23,6 +23,14 @@ use App\Core\Database;
 
 $base = getenv('APP_TEST_URL') ?: 'http://127.0.0.1:8080';
 $pdo  = Database::pdo();
+$expectedTestDb = trim((string)(getenv('PAWCARINO_TEST_DB') ?: ''));
+if ($expectedTestDb !== '') {
+    $actualDb = (string)$pdo->query('SELECT DATABASE()')->fetchColumn();
+    if ($actualDb !== $expectedTestDb) {
+        fwrite(STDERR, "ABORT: Connected to database '{$actualDb}', expected PAWCARINO_TEST_DB='{$expectedTestDb}'.\n");
+        exit(1);
+    }
+}
 $results = [];
 $failed  = 0;
 

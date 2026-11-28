@@ -18,6 +18,30 @@ $database = $env['DB_DATABASE'];
 $username = $env['DB_USERNAME'];
 $password = $env['DB_PASSWORD'];
 
+$testDbOverrideRaw = getenv('PAWCARINO_TEST_DB');
+$testDbOverride = $testDbOverrideRaw === false ? '' : trim((string)$testDbOverrideRaw);
+if ($testDbOverride !== '') {
+    $fileAppEnv = strtolower(trim((string)($env['APP_ENV'] ?? '')));
+    $procAppEnvRaw = getenv('APP_ENV');
+    $procAppEnv = $procAppEnvRaw === false ? '' : strtolower(trim((string)$procAppEnvRaw));
+    $effectiveAppEnv = $procAppEnv !== '' ? $procAppEnv : ($fileAppEnv !== '' ? $fileAppEnv : 'local');
+    if (
+        in_array($effectiveAppEnv, ['production', 'prod'], true)
+        || in_array($fileAppEnv, ['production', 'prod'], true)
+    ) {
+        throw new RuntimeException('Refusing PAWCARINO_TEST_DB override in production environment.');
+    }
+
+    $allowedTestDatabases = ['vetgrpet_test_regression'];
+    if (!in_array($testDbOverride, $allowedTestDatabases, true)) {
+        throw new RuntimeException(
+            "Refusing PAWCARINO_TEST_DB override '{$testDbOverride}': only 'vetgrpet_test_regression' is allowed."
+        );
+    }
+
+    $database = $testDbOverride;
+}
+
 try {
     $pdo = new PDO(
         "mysql:host=$host;port=$port;dbname=$database;charset=utf8mb4",
