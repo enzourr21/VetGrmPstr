@@ -38,13 +38,14 @@ final class PaymentSimulationController extends Controller
             ? (string)($sessionData['method_label'] ?? 'Simulated Online Payment')
             : 'Simulated Online Payment';
 
-        $this->render('payments/simulate', [
+        $this->renderStandalone('payments/simulate', [
             'title' => $methodLabel,
             'token' => $token,
             'state' => (string)($res['state'] ?? 'failed'),
             'session' => $sessionData,
             'orderId' => $res['order_id'] ?? ($sessionData['order_id'] ?? null),
             'errorMessage' => $res['error'] ?? null,
+            'justPaid' => (($_GET['paid'] ?? '') === '1'),
         ]);
     }
 
@@ -69,7 +70,7 @@ final class PaymentSimulationController extends Controller
                 'success',
                 "Order #{$orderId} confirmed via {$label}. Simulation only — no real money was transferred."
             );
-            $this->redirect("/orders/{$orderId}");
+            $this->redirect('/payments/simulate/' . rawurlencode($token) . '?paid=1');
         }
 
         $status = (int)($res['status'] ?? 409);
@@ -82,8 +83,10 @@ final class PaymentSimulationController extends Controller
 
         if (($res['state'] ?? '') === 'already_completed' && !empty($res['order_id'])) {
             $orderId = (int)$res['order_id'];
+            $attemptId = (int)($res['attempt_id'] ?? 0);
+            $this->forgetRememberedToken($attemptId);
             Session::flash('info', "This simulated payment was already completed for Order #{$orderId}.");
-            $this->redirect("/orders/{$orderId}");
+            $this->redirect('/payments/simulate/' . rawurlencode($token) . '?paid=1');
         }
 
         if (($res['state'] ?? '') === 'reconciliation_required' && !empty($res['attempt_id'])) {
@@ -102,13 +105,14 @@ final class PaymentSimulationController extends Controller
             : (string)($res['state'] ?? $viewRes['state'] ?? 'failed');
 
         http_response_code($status);
-        $this->render('payments/simulate', [
+        $this->renderStandalone('payments/simulate', [
             'title' => $methodLabel,
             'token' => $token,
             'state' => $renderState,
             'session' => $sessionData,
             'orderId' => $res['order_id'] ?? ($viewRes['order_id'] ?? null),
             'errorMessage' => (string)($res['error'] ?? 'This simulated payment session could not be completed.'),
+            'justPaid' => false,
         ]);
     }
 

@@ -7871,3 +7871,71 @@ body:has(.grooming-weekly-calendar-card) .scenic-rail {
     display: none !important;
   }
 }
+
+/* ---- Products page live add-to-cart feedback toast -------------------- */
+.cart-toast {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  z-index: 950;
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  max-width: min(440px, calc(100vw - 2rem));
+  padding: 0.8rem 1rem;
+  border-radius: 0.75rem;
+  background: var(--surface, #ffffff);
+  color: var(--ink, #17212b);
+  border: 1px solid var(--brand, #0d6e57);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+  font-size: 0.9rem;
+  font-weight: 500;
+  opacity: 0;
+  transform: translateY(10px) scale(0.98);
+  transition: opacity var(--dur-ui, 200ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+              transform var(--dur-ui, 200ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.cart-toast.is-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.cart-toast.is-error {
+  border-color: var(--err, #b4232a);
+}
+
+.cart-toast-msg {
+  flex: 1 1 auto;
+}
+
+.cart-toast-link {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 0.35rem 0.7rem;
+  border-radius: 0.45rem;
+  background: var(--brand, #0d6e57);
+  color: #ffffff;
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast, 160ms) ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cart-toast-link:hover {
+    filter: brightness(1.08);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cart-toast {
+    transform: none;
+    transition: opacity 180ms ease;
+  }
+  .cart-toast.is-visible {
+    transform: none;
+  }
+}

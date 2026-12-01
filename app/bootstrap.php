@@ -22,7 +22,7 @@ function e(mixed $v): string
 
 function money(mixed $v): string
 {
-    return '$' . number_format((float)$v, 2);
+    return '₱' . number_format((float)$v, 2);
 }
 
 function peso(mixed $v): string

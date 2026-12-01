@@ -178,6 +178,12 @@ abstract class Controller
         self::renderStatic($view, $data);
     }
 
+    protected function renderStandalone(string $view, array $data = []): void
+    {
+        extract($data, EXTR_SKIP);
+        require dirname(__DIR__) . "/Views/$view.php";
+    }
+
     protected function redirect(string $url): never
     {
         $code = http_response_code();

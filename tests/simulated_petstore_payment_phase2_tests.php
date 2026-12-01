@@ -2175,7 +2175,7 @@ namespace {
         assertTrue(str_contains($htmlWallets, 'Maya (Simulated)'), 'Enabled Maya must label Maya (Simulated)');
     });
 
-    test('Simulation view enforces explicit confirmation, clear disclosure, NO fake QR, and NO auto-countdown', static function (): void {
+    test('Standalone GCash/Maya gateway view renders branded QR, 5s CSRF auto-refresh, and completed return prompt without leaking raw token', static function (): void {
         $_SESSION = $_SESSION ?? [];
         CSRF::token();
         $token = str_repeat('b', 64);
@@ -2198,10 +2198,11 @@ namespace {
             'expires_at' => '2026-11-29 06:03:00',
             'seconds_remaining' => 170,
             'order_id' => null,
+            'provider_payment_id' => null,
             'items' => [['product_name' => 'Dog Kibble', 'unit_price' => 450.00, 'quantity' => 1]],
         ];
 
-        $pendingHtml = renderViewFile('payments/simulate', [
+        $pendingGcash = renderViewFile('payments/simulate', [
             'token' => $token,
             'state' => 'pending',
             'session' => $session,
@@ -2209,25 +2210,59 @@ namespace {
             'errorMessage' => null,
         ]);
 
-        assertTrue(str_contains($pendingHtml, 'GCash (Simulated)'), 'Must identify GCash (Simulated)');
-        assertTrue(str_contains($pendingHtml, 'Simulation only — no real money will be transferred.'), 'Must display explicit simulation disclosure');
-        assertTrue(str_contains($pendingHtml, 'Complete Simulated Payment'), 'Must render explicit Complete Simulated Payment button');
-        assertTrue(str_contains($pendingHtml, '/payments/simulate/' . $token . '/complete'), 'Must POST to /complete endpoint');
-        assertTrue(str_contains($pendingHtml, '/payments/simulate/' . $token . '/cancel'), 'Must POST to /cancel endpoint');
-        assertTrue(!str_contains(strtolower($pendingHtml), '<svg'), 'Must NOT contain fake SVG QR code');
-        assertTrue(!str_contains(strtolower($pendingHtml), 'qr code'), 'Must NOT claim a QR code exists');
-        assertTrue(!str_contains($pendingHtml, 'setInterval') && !str_contains($pendingHtml, 'setTimeout'), 'Must NOT auto-submit via countdown timer');
+        assertTrue(str_contains($pendingGcash, '<!DOCTYPE html>'), 'Must render standalone gateway page');
+        assertTrue(str_contains($pendingGcash, 'GCash'), 'Must render GCash branding');
+        assertTrue(str_contains($pendingGcash, 'Log in to GCash and scan this QR with the QR Scanner.'), 'Must render GCash QR instruction');
+        assertTrue(str_contains($pendingGcash, 'class="gw-qr-svg"'), 'Must render deterministic SVG QR code');
+        assertTrue(str_contains($pendingGcash, 'Simulation only — no real money will be transferred.'), 'Must display explicit simulation disclosure');
+        assertTrue(str_contains($pendingGcash, '/payments/simulate/' . $token . '/complete'), 'Must POST to /complete endpoint');
+        assertTrue(str_contains($pendingGcash, '/payments/simulate/' . $token . '/cancel'), 'Must POST to /cancel endpoint');
+        assertTrue(str_contains($pendingGcash, 'gw-auto-complete-form') && str_contains($pendingGcash, 'var totalSeconds = 5;'), 'Must auto-submit CSRF form after 5 seconds');
 
-        // Terminal states must never render the Complete Simulated Payment action
-        foreach (['completed', 'expired', 'cancelled', 'failed', 'disabled'] as $terminal) {
+        // Maya variant adapts branding & colors
+        $mayaSession = $session;
+        $mayaSession['payment_method'] = 'maya';
+        $mayaSession['provider_name'] = 'simulated_maya';
+        $mayaSession['method_label'] = 'Maya (Simulated)';
+        $pendingMaya = renderViewFile('payments/simulate', [
+            'token' => $token,
+            'state' => 'pending',
+            'session' => $mayaSession,
+            'orderId' => null,
+            'errorMessage' => null,
+        ]);
+        assertTrue(str_contains($pendingMaya, 'data-gateway-wallet="maya"'), 'Maya view must activate Maya wallet theme');
+        assertTrue(str_contains($pendingMaya, 'Log in to Maya and scan this QR with the QR Scanner.'), 'Must render Maya QR instruction');
+        assertTrue(str_contains($pendingMaya, '#00d170'), 'Maya view must apply Maya green accent');
+
+        // Completed state shows Payment Successful + Return to PawCariño CTA and NEVER auto-submits again
+        $completedSession = $session;
+        $completedSession['session_status'] = 'completed';
+        $completedSession['order_id'] = 501;
+        $completedSession['provider_payment_id'] = 'SIM-GCASH-ABCDEF';
+        $completedHtml = renderViewFile('payments/simulate', [
+            'token' => $token,
+            'state' => 'completed',
+            'session' => $completedSession,
+            'orderId' => 501,
+            'errorMessage' => null,
+        ]);
+        assertTrue(str_contains($completedHtml, 'Payment Successful!'), 'Completed state must show Payment Successful!');
+        assertTrue(str_contains($completedHtml, 'Return to PawCariño (Order #501)'), 'Completed state must prompt user to return to PawCariño');
+        assertTrue(str_contains($completedHtml, 'href="/orders/501"'), 'Completed CTA must link to confirmed order');
+        assertTrue(!str_contains($completedHtml, 'gw-auto-complete-form'), 'Completed state must NOT render auto-complete form');
+
+        // Other terminal states must never render the auto-complete form
+        foreach (['expired', 'cancelled', 'failed', 'disabled'] as $terminal) {
             $termHtml = renderViewFile('payments/simulate', [
                 'token' => $token,
                 'state' => $terminal,
                 'session' => $session,
-                'orderId' => $terminal === 'completed' ? 501 : null,
+                'orderId' => null,
                 'errorMessage' => null,
             ]);
-            assertTrue(!str_contains($termHtml, 'Complete Simulated Payment'), "State '{$terminal}' must not show completion button");
+            assertTrue(!str_contains($termHtml, 'gw-auto-complete-form'), "State '{$terminal}' must not render auto-complete form");
+            assertTrue(str_contains($termHtml, 'Return to PawCariño'), "State '{$terminal}' must offer return link");
         }
     });
 

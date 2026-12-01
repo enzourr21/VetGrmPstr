@@ -49,17 +49,17 @@ SELECT * FROM (
   UNION ALL SELECT 'Cat Feather Toy', '[SAMPLE] Interactive wand toy.', 'Toys'
 ) t WHERE NOT EXISTS (SELECT 1 FROM product p WHERE p.product_name = t.n);
 
--- Business-unit listings: shampoo is sold by both Grooming and Pet Store at different prices.
+-- Business-unit listings: shampoo is sold by both Grooming and Pet Store at different prices (PHP).
 INSERT IGNORE INTO business_product (business_unit_id, product_id, selling_price, product_status)
 SELECT bu.business_unit_id, p.product_id, v.price, 'active'
 FROM (
-  SELECT 'Grooming Services' AS unit, 'Oatmeal Pet Shampoo 250ml' AS pname, 12.50 AS price, 40 AS stock
-  UNION ALL SELECT 'Grooming Services', 'Deshedding Brush', 18.00, 15
-  UNION ALL SELECT 'Grooming Services', 'Nail Clippers', 9.75, 3
-  UNION ALL SELECT 'Grooming Services', 'Leave-in Conditioner Spray', 11.00, 0
-  UNION ALL SELECT 'Pet Store', 'Oatmeal Pet Shampoo 250ml', 13.50, 25
-  UNION ALL SELECT 'Pet Store', 'Adult Dog Kibble 2kg', 24.00, 30
-  UNION ALL SELECT 'Pet Store', 'Cat Feather Toy', 5.50, 50
+  SELECT 'Grooming Services' AS unit, 'Oatmeal Pet Shampoo 250ml' AS pname, 229.00 AS price, 40 AS stock
+  UNION ALL SELECT 'Grooming Services', 'Deshedding Brush', 299.00, 15
+  UNION ALL SELECT 'Grooming Services', 'Nail Clippers', 185.00, 3
+  UNION ALL SELECT 'Grooming Services', 'Leave-in Conditioner Spray', 220.00, 0
+  UNION ALL SELECT 'Pet Store', 'Oatmeal Pet Shampoo 250ml', 249.00, 25
+  UNION ALL SELECT 'Pet Store', 'Adult Dog Kibble 2kg', 380.00, 30
+  UNION ALL SELECT 'Pet Store', 'Cat Feather Toy', 89.00, 50
 ) v
 JOIN business_unit bu ON bu.business_unit_name = v.unit
 JOIN product p ON p.product_name = v.pname;

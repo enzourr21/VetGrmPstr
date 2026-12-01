@@ -990,7 +990,7 @@
       var petCount = Object.keys(petsSelected).length;
       var nextMsg = count === 0
         ? 'Select at least one grooming service for your pet(s) below.'
-        : count + ' service' + (count === 1 ? '' : 's') + ' selected across ' + petCount + ' pet' + (petCount === 1 ? '' : 's') + ' · Est. ' + mins + ' mins · $' + total.toFixed(2);
+        : count + ' service' + (count === 1 ? '' : 's') + ' selected across ' + petCount + ' pet' + (petCount === 1 ? '' : 's') + ' · Est. ' + mins + ' mins · ₱' + total.toFixed(2);
       animateTextSwap(summaryText, nextMsg);
     };
     checkboxes.forEach(function (cb) {
@@ -1011,6 +1011,20 @@
     var feeNoteEl = summaryBox ? summaryBox.querySelector('[data-checkout-delivery-note]') : null;
     var totalEl = summaryBox ? summaryBox.querySelector('[data-checkout-total]') : null;
     var radios = checkoutForm.querySelectorAll('input[name="fulfillment_method"]');
+    var paymentRadios = checkoutForm.querySelectorAll('input[name="payment_method"]');
+
+    var updatePaymentButtonLabel = function () {
+      if (!submitBtn) return;
+      var selPay = checkoutForm.querySelector('input[name="payment_method"]:checked');
+      var val = selPay ? selPay.value : '';
+      if (val === 'gcash') {
+        submitBtn.textContent = 'Pay with GCash';
+      } else if (val === 'maya') {
+        submitBtn.textContent = 'Pay with Maya';
+      } else {
+        submitBtn.textContent = 'Place order';
+      }
+    };
 
     var updateFulfillment = function () {
       var selected = checkoutForm.querySelector('input[name="fulfillment_method"]:checked');
@@ -1059,7 +1073,125 @@
     radios.forEach(function (r) {
       r.addEventListener('change', updateFulfillment);
     });
+    paymentRadios.forEach(function (r) {
+      r.addEventListener('change', updatePaymentButtonLabel);
+    });
     updateFulfillment();
+    updatePaymentButtonLabel();
+
+    // Open temporary GCash / Maya payment gateway link in a new tab synchronously on submit
+    checkoutForm.addEventListener('submit', function (ev) {
+      var selPay = checkoutForm.querySelector('input[name="payment_method"]:checked');
+      var payVal = selPay ? selPay.value : '';
+      if (payVal !== 'gcash' && payVal !== 'maya') {
+        return;
+      }
+      ev.preventDefault();
+      if (checkoutForm._submitting) {
+        return;
+      }
+      checkoutForm._submitting = true;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = payVal === 'maya' ? 'Opening Maya…' : 'Opening GCash…';
+      }
+
+      var existingErrBox = checkoutForm.parentNode
+        ? checkoutForm.parentNode.querySelector('[data-checkout-ajax-errors]')
+        : null;
+      if (existingErrBox) {
+        existingErrBox.remove();
+      }
+
+      // Open the new window synchronously during the user's click/submit gesture so popup blockers allow it
+      var gwWin = null;
+      try {
+        gwWin = window.open('about:blank', '_blank');
+        if (gwWin && gwWin.document) {
+          var bg = payVal === 'maya' ? '#091b18' : '#0057e7';
+          var brand = payVal === 'maya' ? 'Maya' : 'GCash';
+          gwWin.document.open();
+          gwWin.document.write(
+            '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>Connecting to ' + brand + '…</title>' +
+            '<style>body{margin:0;min-height:100vh;display:flex;flex-direction:column;font-family:system-ui,sans-serif;background:#eceff4;color:#1b2a4a}' +
+            '.h{height:96px;background:' + bg + ';display:flex;align-items:center;justify-content:center;color:#fff;font-size:1.4rem;font-weight:700}' +
+            '.b{margin:48px auto;background:#fff;padding:28px 36px;border-radius:10px;box-shadow:0 8px 24px rgba(15,23,42,.08);text-align:center;font-weight:600}</style>' +
+            '</head><body><div class="h">' + brand + '</div><div class="b">Preparing your secure ' + brand + ' payment link…</div></body></html>'
+          );
+          gwWin.document.close();
+        }
+      } catch (e) {
+        gwWin = null;
+      }
+
+      var showCheckoutErrors = function (errs) {
+        var list = Array.isArray(errs) && errs.length ? errs : ['Could not start online checkout. Please try again.'];
+        var wrap = document.createElement('div');
+        wrap.setAttribute('data-checkout-ajax-errors', '1');
+        list.forEach(function (msg) {
+          var el = document.createElement('div');
+          el.className = 'flash flash-error';
+          el.setAttribute('role', 'alert');
+          el.textContent = String(msg);
+          wrap.appendChild(el);
+        });
+        if (checkoutForm.parentNode) {
+          checkoutForm.parentNode.insertBefore(wrap, checkoutForm);
+        }
+        wrap.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'nearest' });
+      };
+
+      var body = new URLSearchParams(new FormData(checkoutForm));
+      fetch(checkoutForm.getAttribute('action'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Accept': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest'
+        },
+        body: body.toString()
+      })
+        .then(function (resp) {
+          return resp.json().catch(function () {
+            return { ok: false, errors: ['Unexpected response from server. Please try again.'] };
+          });
+        })
+        .then(function (data) {
+          if (data && typeof data.csrf_token === 'string' && data.csrf_token !== '') {
+            var csrfInp = checkoutForm.querySelector('input[name="csrf_token"]');
+            if (csrfInp) csrfInp.value = data.csrf_token;
+          }
+
+          if (data && data.ok && data.redirect_url) {
+            if (gwWin && !gwWin.closed) {
+              gwWin.location.href = data.redirect_url;
+              if (data.attempt_url) {
+                window.location.href = data.attempt_url;
+                return;
+              }
+            }
+            window.location.href = data.redirect_url;
+            return;
+          }
+
+          if (gwWin && !gwWin.closed) {
+            try { gwWin.close(); } catch (e) {}
+          }
+          checkoutForm._submitting = false;
+          updateFulfillment();
+          updatePaymentButtonLabel();
+          showCheckoutErrors(data ? data.errors : null);
+        })
+        .catch(function () {
+          if (gwWin && !gwWin.closed) {
+            try { gwWin.close(); } catch (e) {}
+          }
+          checkoutForm._submitting = false;
+          updateFulfillment();
+          updatePaymentButtonLabel();
+          showCheckoutErrors(['Network error while connecting to checkout. Please try again.']);
+        });
+    });
   }
 
   // ---- Dynamic Business-Unit Position & Role Filtering (Super Admin) ---
@@ -3668,13 +3800,60 @@
       }
     }
 
-    function showUnitFeedback(unitId, message, isError) {
+    var productsToastEl = productsRoot.querySelector('[data-products-toast]');
+    var productsToastTimer = null;
+
+    function showPageCartToast(unitId, message, isError, cartCount) {
+      if (!productsToastEl) return;
+      if (productsToastTimer !== null) {
+        clearTimeout(productsToastTimer);
+        productsToastTimer = null;
+      }
+      productsToastEl.textContent = '';
+      var msgSpan = document.createElement('span');
+      msgSpan.className = 'cart-toast-msg';
+      msgSpan.textContent = message;
+      productsToastEl.appendChild(msgSpan);
+
+      if (!isError && unitId > 0) {
+        var actions = document.createElement('span');
+        actions.className = 'cart-toast-actions';
+        var cartLink = document.createElement('a');
+        cartLink.className = 'cart-toast-link';
+        cartLink.href = '/cart/' + unitId;
+        cartLink.textContent = typeof cartCount === 'number' && cartCount > 0
+          ? 'View cart (' + cartCount + ')'
+          : 'View cart';
+        actions.appendChild(cartLink);
+        productsToastEl.appendChild(actions);
+      }
+
+      productsToastEl.classList.toggle('is-error', !!isError);
+      productsToastEl.removeAttribute('hidden');
+      productsToastEl.classList.add('is-visible');
+
+      productsToastTimer = setTimeout(function () {
+        productsToastEl.classList.remove('is-visible');
+        setTimeout(function () {
+          if (!productsToastEl.classList.contains('is-visible')) {
+            productsToastEl.setAttribute('hidden', 'hidden');
+          }
+        }, 200);
+      }, 4500);
+    }
+
+    function showUnitFeedback(unitId, message, isError, cartCount) {
       var box = productsRoot.querySelector('[data-unit-modal-feedback="' + unitId + '"]');
-      if (!box) return;
-      box.textContent = message;
-      box.classList.remove('flash-info', 'flash-success', 'flash-error');
-      box.classList.add(isError ? 'flash-error' : 'flash-success');
-      box.removeAttribute('hidden');
+      if (box) {
+        box.textContent = message;
+        box.classList.remove('flash-info', 'flash-success', 'flash-error');
+        box.classList.add(isError ? 'flash-error' : 'flash-success');
+        box.removeAttribute('hidden');
+      }
+      var parentModal = box ? box.closest('dialog.modal') : null;
+      if (!parentModal || !parentModal.open) {
+        showPageCartToast(unitId, message, isError, cartCount);
+      }
     }
 
     // Clicking a business card opens that unit's product modal
@@ -3799,7 +3978,21 @@
               var nextCount = typeof data.count === 'number' ? data.count : 0;
               updateUnitCheckoutControls(unitId, nextCount);
               var prodName = form.getAttribute('data-product-name') || 'Item';
-              showUnitFeedback(unitId, 'Added ' + prodName + ' to your cart.', false);
+              var unitName = form.getAttribute('data-unit-name') || '';
+              var toastMsg = unitName
+                ? 'Added ' + prodName + ' to your ' + unitName + ' cart.'
+                : 'Added ' + prodName + ' to your cart.';
+              showUnitFeedback(unitId, toastMsg, false, nextCount);
+              var btnTextSpan = submitBtn.querySelector('span');
+              if (btnTextSpan) {
+                var origText = btnTextSpan.getAttribute('data-orig-label') || btnTextSpan.textContent;
+                btnTextSpan.setAttribute('data-orig-label', origText);
+                btnTextSpan.textContent = 'Added!';
+                clearTimeout(submitBtn._addedTimer);
+                submitBtn._addedTimer = setTimeout(function () {
+                  btnTextSpan.textContent = origText;
+                }, 1500);
+              }
               if (qtyInput && qtyInput.type !== 'hidden') qtyInput.value = '1';
               return;
             }
@@ -4129,7 +4322,7 @@
         var gCount = sceneEl.querySelector('[data-how-groom-count]');
         var gTotal = sceneEl.querySelector('[data-how-groom-total]');
         if (gCount) gCount.textContent = '0 services';
-        if (gTotal) gTotal.textContent = '$0.00';
+        if (gTotal) gTotal.textContent = '₱0.00';
       }
     }
 
@@ -4438,7 +4631,7 @@
             var gTotal = sceneEl.querySelector('[data-how-groom-total]');
             if (s1) s1.classList.add('is-selected');
             if (gCount) gCount.textContent = '1 service';
-            if (gTotal) gTotal.textContent = '$55.00';
+            if (gTotal) gTotal.textContent = '₱55.00';
           });
         }, 800);
 
@@ -4453,7 +4646,7 @@
             var gTotal = sceneEl.querySelector('[data-how-groom-total]');
             if (s2) s2.classList.add('is-selected');
             if (gCount) gCount.textContent = '2 services';
-            if (gTotal) gTotal.textContent = '$63.00';
+            if (gTotal) gTotal.textContent = '₱63.00';
           });
         }, 1640);
 

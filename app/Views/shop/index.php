@@ -173,7 +173,7 @@ $unitImageById = [
     <div class="overview-card-footer">
       <span class="price"><?= money($p['selling_price']) ?></span>
       <?php if ($signedIn): ?>
-        <form method="post" action="/cart/<?= $buId ?>/add" class="row" data-unit-add-cart-form data-unit-id="<?= $buId ?>" data-product-name="<?= e($p['product_name']) ?>">
+        <form method="post" action="/cart/<?= $buId ?>/add" class="row" data-unit-add-cart-form data-unit-id="<?= $buId ?>" data-unit-name="<?= e($p['business_unit_name']) ?>" data-product-name="<?= e($p['product_name']) ?>">
           <?= \App\Core\CSRF::field() ?>
           <input type="hidden" name="business_product_id" value="<?= $bpId ?>">
           <input class="qty" type="number" name="quantity" value="1" min="1" max="99" aria-label="Quantity for <?= e($p['product_name']) ?>">
@@ -196,4 +196,5 @@ $unitImageById = [
 <?php endforeach; ?>
 </div>
 <?php endif; ?>
+<div class="cart-toast" data-products-toast role="status" aria-live="polite" hidden></div>
 </div>

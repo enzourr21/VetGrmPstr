@@ -567,7 +567,7 @@ $businessUnitCards = [
                       </div>
                       <div class="how-product-name">Adult Dog Kibble 2kg</div>
                       <div class="how-product-foot">
-                        <span class="how-price tabular">$24.00</span>
+                        <span class="how-price tabular">₱380.00</span>
                         <span class="how-mock-btn" data-how-target="store-add">
                           <span class="how-btn-idle">Add to cart</span>
                           <span class="how-btn-done">Added &#10003;</span>
@@ -582,7 +582,7 @@ $businessUnitCards = [
                       </div>
                       <div class="how-product-name">Oatmeal Pet Shampoo</div>
                       <div class="how-product-foot">
-                        <span class="how-price tabular">$14.50</span>
+                        <span class="how-price tabular">₱249.00</span>
                         <span class="how-mock-btn is-muted">Add to cart</span>
                       </div>
                     </div>
@@ -597,17 +597,17 @@ $businessUnitCards = [
                   <div class="how-checkout-summary">
                     <div class="how-checkout-line">
                       <span>Adult Dog Kibble 2kg &times; 1</span>
-                      <strong class="tabular">$24.00</strong>
+                      <strong class="tabular">₱380.00</strong>
                     </div>
                     <div class="how-checkout-options">
-                      <span class="how-option-choice is-picked">Branch Pickup &middot; $0.00</span>
+                      <span class="how-option-choice is-picked">Branch Pickup &middot; ₱0.00</span>
                       <span class="how-option-choice is-picked">Cash on Delivery</span>
                     </div>
                   </div>
                   <div class="how-checkout-foot">
                     <div class="how-total-pair">
                       <span class="how-total-label">Total</span>
-                      <strong class="how-price tabular">$24.00</strong>
+                      <strong class="how-price tabular">₱380.00</strong>
                     </div>
                     <span class="how-mock-btn" data-how-target="store-place">Place Order</span>
                   </div>
@@ -619,7 +619,7 @@ $businessUnitCards = [
                   </div>
                   <div class="how-done-title">Order #1042 Confirmed</div>
                   <div class="how-done-meta">Pet Store &middot; Branch Pickup &middot; Stock reserved</div>
-                  <div class="how-done-note tabular">Total $24.00 &middot; COD</div>
+                  <div class="how-done-note tabular">Total ₱380.00 &middot; COD</div>
                 </div>
               </div>
 
@@ -650,21 +650,21 @@ $businessUnitCards = [
                     <div class="how-vet-row" data-how-target="vet-service">
                       <div class="how-vet-row-main">
                         <span class="how-vet-name">Comprehensive Wellness Exam</span>
-                        <span class="how-vet-sub tabular">30 min &middot; $48.00</span>
+                        <span class="how-vet-sub tabular">30 min &middot; ₱48.00</span>
                       </div>
                       <span class="how-radio"></span>
                     </div>
                     <div class="how-vet-row">
                       <div class="how-vet-row-main">
                         <span class="how-vet-name">Core Vaccination Visit</span>
-                        <span class="how-vet-sub tabular">20 min &middot; $38.00</span>
+                        <span class="how-vet-sub tabular">20 min &middot; ₱38.00</span>
                       </div>
                       <span class="how-radio"></span>
                     </div>
                     <div class="how-vet-row">
                       <div class="how-vet-row-main">
                         <span class="how-vet-name">Diagnostic Wellness Panel</span>
-                        <span class="how-vet-sub tabular">35 min &middot; $85.00</span>
+                        <span class="how-vet-sub tabular">35 min &middot; ₱85.00</span>
                       </div>
                       <span class="how-radio"></span>
                     </div>
@@ -723,7 +723,7 @@ $businessUnitCards = [
                         <span class="how-check-box"></span>
                         <div class="how-groom-info">
                           <span class="how-groom-name">Full Grooming</span>
-                          <span class="how-groom-meta tabular">90 min &middot; $55.00</span>
+                          <span class="how-groom-meta tabular">90 min &middot; ₱55.00</span>
                         </div>
                       </div>
 
@@ -731,7 +731,7 @@ $businessUnitCards = [
                         <span class="how-check-box"></span>
                         <div class="how-groom-info">
                           <span class="how-groom-name">Basic Bath &amp; Dry</span>
-                          <span class="how-groom-meta tabular">45 min &middot; $25.00</span>
+                          <span class="how-groom-meta tabular">45 min &middot; ₱25.00</span>
                         </div>
                       </div>
 
@@ -739,7 +739,7 @@ $businessUnitCards = [
                         <span class="how-check-box"></span>
                         <div class="how-groom-info">
                           <span class="how-groom-name">Nail Trim</span>
-                          <span class="how-groom-meta tabular">15 min &middot; $8.00</span>
+                          <span class="how-groom-meta tabular">15 min &middot; ₱8.00</span>
                         </div>
                       </div>
                     </div>
@@ -752,7 +752,7 @@ $businessUnitCards = [
                       </div>
                       <div class="how-tray-summary">
                         <span data-how-groom-count>0 services</span>
-                        <strong class="tabular" data-how-groom-total>$0.00</strong>
+                        <strong class="tabular" data-how-groom-total>₱0.00</strong>
                       </div>
                       <span class="how-mock-btn how-mock-btn-full" data-how-target="groom-submit">Submit request</span>
                     </div>
@@ -765,7 +765,7 @@ $businessUnitCards = [
                   </div>
                   <div class="how-done-title">Grooming Request Sent</div>
                   <div class="how-done-meta">Bella &middot; Full Grooming + Nail Trim &middot; Sat 10:00 AM</div>
-                  <div class="how-done-note is-pending tabular">Est. $63.00 &middot; Pending review</div>
+                  <div class="how-done-note is-pending tabular">Est. ₱63.00 &middot; Pending review</div>
                 </div>
               </div>
 

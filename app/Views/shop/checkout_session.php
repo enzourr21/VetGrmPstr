@@ -91,9 +91,9 @@ $canResumeSim = !empty($canResumeSimulatedPayment) || ($holdActive && $isSimulat
   <?php if ($holdActive): ?>
     <div class="row" style="gap: 0.75rem; flex-wrap: wrap;">
       <?php if ($simUrl !== null): ?>
-        <a class="btn" href="<?= e($simUrl) ?>">Continue to <?= e($providerLabel) ?></a>
+        <a class="btn" href="<?= e($simUrl) ?>" target="_blank" rel="opener">Open <?= e($providerLabel) ?> Payment Link</a>
       <?php elseif ($canResumeSim): ?>
-        <form method="post" action="/checkout/attempts/<?= $attemptId ?>/resume" class="inline">
+        <form method="post" action="/checkout/attempts/<?= $attemptId ?>/resume" class="inline" target="_blank">
           <?= \App\Core\CSRF::field() ?>
           <button class="btn" type="submit">Resume <?= e($providerLabel) ?> Payment</button>
         </form>

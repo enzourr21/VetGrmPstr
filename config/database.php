@@ -32,10 +32,10 @@ if ($testDbOverride !== '') {
         throw new RuntimeException('Refusing PAWCARINO_TEST_DB override in production environment.');
     }
 
-    $allowedTestDatabases = ['vetgrpet_test_regression'];
+    $allowedTestDatabases = ['vetgrpet_test_regression', 'vetgrpet_test_phase2_mysql'];
     if (!in_array($testDbOverride, $allowedTestDatabases, true)) {
         throw new RuntimeException(
-            "Refusing PAWCARINO_TEST_DB override '{$testDbOverride}': only 'vetgrpet_test_regression' is allowed."
+            "Refusing PAWCARINO_TEST_DB override '{$testDbOverride}': only allowlisted local test databases are permitted."
         );
     }
 

@@ -50,10 +50,27 @@ final class OrderController extends Controller
         ]);
     }
 
+    private function wantsJson(): bool
+    {
+        $accept = $_SERVER['HTTP_ACCEPT'] ?? '';
+        $xhr = $_SERVER['HTTP_X_REQUESTED_WITH'] ?? '';
+        return str_contains($accept, 'application/json') || strtolower($xhr) === 'xmlhttprequest';
+    }
+
+    private function jsonResponse(array $payload, int $status = 200): never
+    {
+        $payload['csrf_token'] = CSRF::token();
+        http_response_code($status);
+        header('Content-Type: application/json; charset=UTF-8');
+        echo json_encode($payload);
+        exit;
+    }
+
     public function place(int $bu): void
     {
         [$uid, $cid] = $this->requireCustomer();
         CSRF::check();
+        $wantsJson = $this->wantsJson();
         $unit = Units::find($bu) ?? $this->notFound();
 
         $checkoutService = new CheckoutHoldService($this->db);
@@ -158,8 +175,18 @@ final class OrderController extends Controller
                     $label = SimulatedOrderPaymentService::formatMethodLabel($paymentMethod, $gateway->providerName());
                     Session::flash(
                         'info',
-                        "Temporary 3-minute stock hold created. Complete your {$label} payment to confirm your order (simulation only — no real money will be transferred)."
+                        "Temporary 3-minute stock hold created. Complete your {$label} payment in the opened gateway window (simulation only — no real money will be transferred)."
                     );
+                }
+                if ($wantsJson) {
+                    $this->jsonResponse([
+                        'ok' => true,
+                        'redirect_url' => $redirectUrl,
+                        'attempt_url' => "/checkout/attempts/{$attemptId}",
+                        'attempt_id' => $attemptId,
+                        'payment_method' => $paymentMethod,
+                        'idempotent_replay' => !empty($result['idempotent_replay']),
+                    ], 200);
                 }
                 $this->redirect($redirectUrl);
             } catch (RuntimeException $e) {
@@ -169,6 +196,14 @@ final class OrderController extends Controller
                     $httpErrorCode = 409;
                 }
             }
+        }
+
+        if ($wantsJson) {
+            $this->jsonResponse([
+                'ok' => false,
+                'errors' => $errors,
+                'status' => $httpErrorCode,
+            ], $httpErrorCode);
         }
 
         http_response_code($httpErrorCode);
