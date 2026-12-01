@@ -202,6 +202,7 @@ final class InterfaceSwitcherService
         $position = (string)($ctx['position'] ?? '');
         $isLeadVet = self::isLeadVetPosition($position);
         $inStaffArea = (str_starts_with($curPath, '/staff') || $curPath === '/workspace') && $activeContext !== 'customer';
+        $inVetWorkspaceArea = str_starts_with($curPath, '/vetclinic/vet') && $activeContext !== 'customer';
 
         $menu = [];
 
@@ -323,7 +324,11 @@ final class InterfaceSwitcherService
 
             $vetWorkspaceMatched = false;
             foreach ($vetWorkspaceCandidates as $cand) {
-                $isActive = $inStaffArea && $currentUnitId === self::UNIT_VET_CLINIC && (
+                $isVetRoleTarget = ($cand['target'] === 'vetclinic-lead-vet' || $cand['target'] === 'vetclinic-associate-vet');
+                $inCandidateArea = $isVetRoleTarget
+                    ? ($inVetWorkspaceArea || ($inStaffArea && $currentUnitId === self::UNIT_VET_CLINIC))
+                    : ($inStaffArea && $currentUnitId === self::UNIT_VET_CLINIC);
+                $isActive = $inCandidateArea && (
                     $activeWorkspaceInterface === $cand['target']
                     || ($activeWorkspaceInterface === '' && !$vetWorkspaceMatched)
                 );

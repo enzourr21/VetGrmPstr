@@ -1,0 +1,2229 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Models\Audit;
+use PDO;
+use RuntimeException;
+
+/**
+ * Veterinary Clinic clinical workflow service.
+ *
+ * Shared identically by Lead Vet and Associate Vet (authorized veterinarians in Unit 2).
+ * Enforces:
+ * - Strict business_unit_id = 2 isolation.
+ * - Medical-record lifecycle (IN_PROGRESS -> AWAITING_TEST_RESULTS / FINALIZED -> REVISED).
+ * - Immutable finalized-record snapshots & revision history (never silently overwrites finalized data).
+ * - Zero automatic treatment-to-billing linkage.
+ * - Transactional writes paired with Audit::record().
+ */
+final class VeterinarianClinicalService
+{
+    public const UNIT_ID = 2;
+
+    public const RECORD_STATUSES = [
+        'IN_PROGRESS',
+        'AWAITING_TEST_RESULTS',
+        'FINALIZED',
+        'REVISED',
+    ];
+
+    public const DIAGNOSTIC_CATEGORIES = [
+        'BLOOD_WORK' => 'Blood Work',
+        'URINALYSIS' => 'Urinalysis',
+        'IMAGING' => 'Imaging',
+        'CYTOLOGY' => 'Cytology',
+        'PARASITOLOGY' => 'Parasitology',
+        'MICROBIOLOGY' => 'Microbiology',
+        'CARDIOLOGY' => 'Cardiology',
+        'OTHER' => 'Other',
+    ];
+
+    public const DIAGNOSTIC_STATUSES = [
+        'PENDING',
+        'IN_PROGRESS',
+        'COMPLETED',
+        'CANCELLED',
+    ];
+
+    public const TREATMENT_TYPES = [
+        'PROCEDURE' => 'Procedure',
+        'MEDICATION_ADMINISTERED' => 'Medication Administered',
+        'VACCINATION' => 'Vaccination',
+        'FLUID_THERAPY' => 'Fluid Therapy',
+        'WOUND_CARE' => 'Wound Care',
+        'DENTAL' => 'Dental',
+        'SURGICAL' => 'Surgical',
+        'OTHER' => 'Other',
+    ];
+
+    public const TREATMENT_STATUSES = [
+        'PLANNED',
+        'IN_PROGRESS',
+        'ADMINISTERED',
+        'DISCONTINUED',
+    ];
+
+    public const RX_STATUSES = [
+        'ACTIVE',
+        'COMPLETED',
+        'DISCONTINUED',
+    ];
+
+    public const HYDRATION_OPTIONS = [
+        'Adequate (Euhydrated)',
+        'Mild dehydration (~5%)',
+        'Moderate dehydration (6–8%)',
+        'Severe dehydration (>10%)',
+    ];
+
+    public const CRT_OPTIONS = [
+        '< 2 seconds (Normal)',
+        '2–3 seconds (Borderline)',
+        '> 3 seconds (Prolonged)',
+    ];
+
+    public const MUCOUS_MEMBRANE_OPTIONS = [
+        'Pink & moist',
+        'Pale',
+        'Tacky / Dry',
+        'Injected / Hyperemic',
+        'Icteric (Yellow)',
+        'Cyanotic',
+    ];
+
+    public const RX_ROUTES = [
+        'Oral (PO)',
+        'Topical',
+        'Ophthalmic (Eye)',
+        'Otic (Ear)',
+        'Subcutaneous (SC)',
+        'Intramuscular (IM)',
+        'Intravenous (IV)',
+        'Inhaled',
+        'Other',
+    ];
+
+    /**
+     * Format a human-readable age from a pet's date_of_birth.
+     */
+    public static function formatAge(?string $dob): string
+    {
+        if ($dob === null || trim($dob) === '') {
+            return 'Age unknown';
+        }
+        try {
+            $birth = new \DateTimeImmutable($dob);
+            $now = new \DateTimeImmutable('today');
+            if ($birth > $now) {
+                return 'Age unknown';
+            }
+            $diff = $birth->diff($now);
+            if ($diff->y >= 1) {
+                return $diff->y . ' yr' . ($diff->y === 1 ? '' : 's')
+                    . ($diff->m > 0 ? ', ' . $diff->m . ' mo' : '');
+            }
+            if ($diff->m >= 1) {
+                return $diff->m . ' mo' . ($diff->m === 1 ? '' : 's');
+            }
+            $weeks = max(1, (int)floor($diff->d / 7));
+            return $weeks . ' wk' . ($weeks === 1 ? '' : 's');
+        } catch (\Throwable) {
+            return 'Age unknown';
+        }
+    }
+
+    /**
+     * Label helper for record status.
+     */
+    public static function statusLabel(string $status): string
+    {
+        return match ($status) {
+            'IN_PROGRESS' => 'In Progress',
+            'AWAITING_TEST_RESULTS' => 'Awaiting Test Results',
+            'FINALIZED' => 'Finalized',
+            'REVISED' => 'Revised',
+            'PENDING' => 'Pending',
+            'COMPLETED' => 'Completed',
+            'CANCELLED' => 'Cancelled',
+            'ACTIVE' => 'Active',
+            'DISCONTINUED' => 'Discontinued',
+            'PLANNED' => 'Planned',
+            'ADMINISTERED' => 'Administered',
+            default => ucwords(strtolower(str_replace('_', ' ', $status))),
+        };
+    }
+
+    // =========================================================================
+    // 1. OVERVIEW DASHBOARD
+    // =========================================================================
+
+    public static function getOverviewData(PDO $db, ?int $vetEmpId, bool $isSuper): array
+    {
+        $today = date('Y-m-d');
+
+        // 1. Today's assigned appointments (or all Unit 2 appointments today for Super Admin without vet assignment)
+        $apptSql = "SELECT a.appointment_id, a.preferred_date, a.preferred_time,
+                           a.appointment_begin, a.appointment_end, a.notes,
+                           st.status_name,
+                           c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
+                           c.phone AS customer_phone
+                    FROM appointment a
+                    JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+                    JOIN customer c ON c.customer_id = a.customer_id
+                    WHERE a.business_unit_id = ?
+                      AND a.appointment_type = 'medical'
+                      AND a.preferred_date = ?
+                      AND st.status_name NOT IN ('Cancelled', 'Rejected')";
+        $apptParams = [self::UNIT_ID, $today];
+        if (!$isSuper && $vetEmpId !== null) {
+            $apptSql .= " AND EXISTS (
+                            SELECT 1 FROM appointment_pet ap
+                            JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
+                            WHERE ap.appointment_id = a.appointment_id
+                              AND ps.performer_employee_id = ?
+                          )";
+            $apptParams[] = $vetEmpId;
+        }
+        $apptSql .= " ORDER BY CASE WHEN st.status_name = 'In Progress' THEN 0 WHEN st.status_name = 'Confirmed' THEN 1 ELSE 2 END,
+                               COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') ASC,
+                               a.appointment_id ASC";
+        $apptStmt = $db->prepare($apptSql);
+        $apptStmt->execute($apptParams);
+        $todayAppointments = [];
+        foreach ($apptStmt->fetchAll() as $row) {
+            $todayAppointments[] = self::hydrateAppointment($db, $row);
+        }
+
+        // 2. In-progress & awaiting-results medical records
+        $recStmt = $db->prepare(
+            "SELECT mr.medical_record_id, mr.record_number, mr.consultation_date, mr.record_status,
+                    mr.chief_complaint, mr.updated_at, mr.attending_employee_id, mr.pet_id,
+                    p.pet_name, p.species, p.breed,
+                    CONCAT(c.first_name, ' ', c.last_name) AS owner_name,
+                    CONCAT(e.first_name, ' ', e.last_name) AS attending_name,
+                    (SELECT COUNT(*) FROM medical_diagnostic_test mdt
+                     WHERE mdt.medical_record_id = mr.medical_record_id
+                       AND mdt.status IN ('PENDING', 'IN_PROGRESS')) AS pending_tests_count
+             FROM medical_record mr
+             JOIN pet p ON p.pet_id = mr.pet_id
+             JOIN customer c ON c.customer_id = mr.customer_id
+             LEFT JOIN employee e ON e.employee_id = mr.attending_employee_id
+             WHERE mr.business_unit_id = ?
+               AND mr.record_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')
+             ORDER BY (mr.attending_employee_id = ?) DESC, mr.updated_at DESC
+             LIMIT 8"
+        );
+        $recStmt->execute([self::UNIT_ID, $vetEmpId ?? 0]);
+        $inProgressRecords = $recStmt->fetchAll();
+
+        // 3. Pending diagnostic results
+        $diagStmt = $db->prepare(
+            "SELECT mdt.diagnostic_test_id, mdt.medical_record_id, mdt.test_name, mdt.test_category,
+                    mdt.status, mdt.ordered_at, mdt.is_abnormal, mdt.pet_id,
+                    mr.record_number, p.pet_name, p.species,
+                    CONCAT(c.first_name, ' ', c.last_name) AS owner_name
+             FROM medical_diagnostic_test mdt
+             JOIN medical_record mr ON mr.medical_record_id = mdt.medical_record_id
+             JOIN pet p ON p.pet_id = mdt.pet_id
+             JOIN customer c ON c.customer_id = mr.customer_id
+             WHERE mdt.business_unit_id = ?
+               AND mdt.status IN ('PENDING', 'IN_PROGRESS')
+             ORDER BY mdt.ordered_at ASC
+             LIMIT 8"
+        );
+        $diagStmt->execute([self::UNIT_ID]);
+        $pendingDiagnostics = $diagStmt->fetchAll();
+
+        // 4. Patients requiring attention
+        $attentionPatients = [];
+        $seenAttentionKeys = [];
+
+        // 4a. Abnormal completed diagnostics not yet reviewed
+        $abnStmt = $db->prepare(
+            "SELECT mdt.diagnostic_test_id, mdt.medical_record_id, mdt.test_name, mdt.result_recorded_at,
+                    mr.record_number, p.pet_id, p.pet_name, p.species,
+                    CONCAT(c.first_name, ' ', c.last_name) AS owner_name
+             FROM medical_diagnostic_test mdt
+             JOIN medical_record mr ON mr.medical_record_id = mdt.medical_record_id
+             JOIN pet p ON p.pet_id = mdt.pet_id
+             JOIN customer c ON c.customer_id = mr.customer_id
+             WHERE mdt.business_unit_id = ?
+               AND mdt.status = 'COMPLETED'
+               AND mdt.is_abnormal = 1
+               AND mdt.reviewed_at IS NULL
+             ORDER BY mdt.result_recorded_at DESC
+             LIMIT 6"
+        );
+        $abnStmt->execute([self::UNIT_ID]);
+        foreach ($abnStmt->fetchAll() as $ab) {
+            $k = 'abn_' . $ab['diagnostic_test_id'];
+            $seenAttentionKeys[$k] = true;
+            $attentionPatients[] = [
+                'priority' => 'high',
+                'reason' => 'Abnormal result unreviewed: ' . $ab['test_name'],
+                'pet_id' => (int)$ab['pet_id'],
+                'pet_name' => $ab['pet_name'],
+                'species' => $ab['species'],
+                'owner_name' => $ab['owner_name'],
+                'record_id' => (int)$ab['medical_record_id'],
+                'record_number' => $ab['record_number'],
+                'url' => '/vetclinic/vet/diagnostics?status=COMPLETED&abnormal=1',
+                'action_label' => 'Review result',
+            ];
+        }
+
+        // 4b. Charts in AWAITING_TEST_RESULTS where all ordered diagnostics are now COMPLETED
+        $readyStmt = $db->prepare(
+            "SELECT mr.medical_record_id, mr.record_number, mr.pet_id, p.pet_name, p.species,
+                    CONCAT(c.first_name, ' ', c.last_name) AS owner_name
+             FROM medical_record mr
+             JOIN pet p ON p.pet_id = mr.pet_id
+             JOIN customer c ON c.customer_id = mr.customer_id
+             WHERE mr.business_unit_id = ?
+               AND mr.record_status = 'AWAITING_TEST_RESULTS'
+               AND EXISTS (
+                   SELECT 1 FROM medical_diagnostic_test t1
+                   WHERE t1.medical_record_id = mr.medical_record_id AND t1.status = 'COMPLETED'
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM medical_diagnostic_test t2
+                   WHERE t2.medical_record_id = mr.medical_record_id AND t2.status IN ('PENDING', 'IN_PROGRESS')
+               )
+             ORDER BY mr.updated_at ASC
+             LIMIT 6"
+        );
+        $readyStmt->execute([self::UNIT_ID]);
+        foreach ($readyStmt->fetchAll() as $rd) {
+            $attentionPatients[] = [
+                'priority' => 'medium',
+                'reason' => 'All diagnostics completed — ready to review & finalize',
+                'pet_id' => (int)$rd['pet_id'],
+                'pet_name' => $rd['pet_name'],
+                'species' => $rd['species'],
+                'owner_name' => $rd['owner_name'],
+                'record_id' => (int)$rd['medical_record_id'],
+                'record_number' => $rd['record_number'],
+                'url' => '/vetclinic/vet/medical-records/' . (int)$rd['medical_record_id'],
+                'action_label' => 'Open chart',
+            ];
+        }
+
+        // 4c. Today's In Progress consultations needing clinical charting
+        foreach ($todayAppointments as $ta) {
+            if (($ta['status_name'] ?? '') === 'In Progress') {
+                $firstPet = $ta['pets'][0] ?? null;
+                $recId = (int)($ta['medical_record_id'] ?? 0);
+                $attentionPatients[] = [
+                    'priority' => 'medium',
+                    'reason' => $recId > 0 ? 'Consultation in progress — chart open' : 'Consultation in progress — no chart started yet',
+                    'pet_id' => $firstPet ? (int)$firstPet['pet_id'] : 0,
+                    'pet_name' => $ta['pet_summary'],
+                    'species' => $firstPet ? (string)($firstPet['species'] ?? '') : '',
+                    'owner_name' => $ta['customer_name'],
+                    'record_id' => $recId,
+                    'record_number' => (string)($ta['record_number'] ?? ''),
+                    'url' => $recId > 0
+                        ? '/vetclinic/vet/medical-records/' . $recId
+                        : '/vetclinic/vet/appointments/' . (int)$ta['appointment_id'],
+                    'action_label' => $recId > 0 ? 'Continue chart' : 'Open consultation',
+                ];
+            }
+        }
+
+        // 5. Recent clinical activity from audit_log (strictly Unit 2 clinical actions)
+        $actStmt = $db->prepare(
+            "SELECT al.log_id, al.action_code, al.target_type, al.target_id, al.summary, al.created_at,
+                    COALESCE(CONCAT(e.first_name, ' ', e.last_name), ua.email, 'Veterinarian') AS actor_name
+             FROM audit_log al
+             LEFT JOIN user_account ua ON ua.user_account_id = al.actor_user_id
+             LEFT JOIN employee e ON e.user_account_id = ua.user_account_id
+             WHERE al.business_unit_id = ?
+               AND al.action_code LIKE 'vetclinic.clinical.%'
+             ORDER BY al.created_at DESC, al.log_id DESC
+             LIMIT 10"
+        );
+        $actStmt->execute([self::UNIT_ID]);
+        $recentActivity = [];
+        foreach ($actStmt->fetchAll() as $actRow) {
+            $tType = (string)($actRow['target_type'] ?? '');
+            $tId = (int)($actRow['target_id'] ?? 0);
+            $actRow['target_url'] = match (true) {
+                $tType === 'medical_record' && $tId > 0 => '/vetclinic/vet/medical-records/' . $tId,
+                $tType === 'appointment' && $tId > 0 => '/vetclinic/vet/appointments/' . $tId,
+                $tType === 'medical_diagnostic_test' => '/vetclinic/vet/diagnostics',
+                $tType === 'medical_prescription' => '/vetclinic/vet/prescriptions',
+                default => null,
+            };
+            $recentActivity[] = $actRow;
+        }
+
+        // 6. Summary counts
+        $counts = [
+            'today_appointments' => count($todayAppointments),
+            'in_progress_records' => (int)$db->query("SELECT COUNT(*) FROM medical_record WHERE business_unit_id = 2 AND record_status = 'IN_PROGRESS'")->fetchColumn(),
+            'awaiting_results_records' => (int)$db->query("SELECT COUNT(*) FROM medical_record WHERE business_unit_id = 2 AND record_status = 'AWAITING_TEST_RESULTS'")->fetchColumn(),
+            'pending_diagnostics' => (int)$db->query("SELECT COUNT(*) FROM medical_diagnostic_test WHERE business_unit_id = 2 AND status IN ('PENDING', 'IN_PROGRESS')")->fetchColumn(),
+            'active_prescriptions' => (int)$db->query("SELECT COUNT(*) FROM medical_prescription WHERE business_unit_id = 2 AND rx_status = 'ACTIVE'")->fetchColumn(),
+            'attention_count' => count($attentionPatients),
+        ];
+
+        return [
+            'today_appointments' => $todayAppointments,
+            'attention_patients' => array_slice($attentionPatients, 0, 8),
+            'in_progress_records' => $inProgressRecords,
+            'pending_diagnostics' => $pendingDiagnostics,
+            'recent_activity' => $recentActivity,
+            'counts' => $counts,
+        ];
+    }
+
+    // =========================================================================
+    // 2. APPOINTMENTS (ASSIGNED TO VETERINARIAN)
+    // =========================================================================
+
+    public static function listAppointments(PDO $db, ?int $vetEmpId, bool $isSuper, array $filters = []): array
+    {
+        $viewMode = ($filters['view'] ?? 'list') === 'calendar' ? 'calendar' : 'list';
+        $statusFilter = trim((string)($filters['status'] ?? ''));
+        $search = trim((string)($filters['q'] ?? ''));
+        $dateRange = trim((string)($filters['range'] ?? 'upcoming'));
+
+        // Build 7-day calendar window when in calendar view
+        $weekStartParam = trim((string)($filters['start'] ?? ''));
+        if ($weekStartParam !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $weekStartParam)) {
+            $startDt = new \DateTimeImmutable($weekStartParam);
+        } else {
+            $today = new \DateTimeImmutable('today');
+            $dow = (int)$today->format('N'); // 1=Mon .. 7=Sun
+            $startDt = $today->modify('-' . ($dow - 1) . ' days');
+        }
+        $endDt = $startDt->modify('+6 days');
+        $weekDays = [];
+        for ($i = 0; $i < 7; $i++) {
+            $d = $startDt->modify("+$i days");
+            $iso = $d->format('Y-m-d');
+            $weekDays[] = [
+                'date' => $iso,
+                'dow' => $d->format('D'),
+                'day_num' => $d->format('j'),
+                'month_short' => $d->format('M'),
+                'is_today' => $iso === date('Y-m-d'),
+            ];
+        }
+
+        $sql = "SELECT a.appointment_id, a.business_unit_id, a.preferred_date, a.preferred_time,
+                       a.appointment_begin, a.appointment_end, a.notes, a.created_at,
+                       st.status_name,
+                       c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
+                       c.phone AS customer_phone, ua.email AS customer_email,
+                       si.invoice_status
+                FROM appointment a
+                JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+                JOIN customer c ON c.customer_id = a.customer_id
+                LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
+                LEFT JOIN service_invoice si ON si.appointment_id = a.appointment_id
+                WHERE a.business_unit_id = ?
+                  AND a.appointment_type = 'medical'";
+        $params = [self::UNIT_ID];
+
+        if (!$isSuper && $vetEmpId !== null) {
+            $sql .= " AND EXISTS (
+                        SELECT 1 FROM appointment_pet ap
+                        JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
+                        WHERE ap.appointment_id = a.appointment_id
+                          AND ps.performer_employee_id = ?
+                      )";
+            $params[] = $vetEmpId;
+        }
+
+        if ($viewMode === 'calendar') {
+            $sql .= " AND a.preferred_date BETWEEN ? AND ?";
+            $params[] = $startDt->format('Y-m-d');
+            $params[] = $endDt->format('Y-m-d');
+        } else {
+            if ($dateRange === 'today') {
+                $sql .= " AND a.preferred_date = CURDATE()";
+            } elseif ($dateRange === 'upcoming') {
+                $sql .= " AND a.preferred_date >= CURDATE() AND st.status_name NOT IN ('Cancelled', 'Rejected')";
+            } elseif ($dateRange === 'past') {
+                $sql .= " AND a.preferred_date < CURDATE()";
+            }
+        }
+
+        if ($statusFilter !== '') {
+            $sql .= " AND st.status_name = ?";
+            $params[] = $statusFilter;
+        }
+
+        if ($search !== '') {
+            $like = '%' . $search . '%';
+            $sql .= " AND (
+                        CONCAT(c.first_name, ' ', c.last_name) LIKE ?
+                        OR a.notes LIKE ?
+                        OR CAST(a.appointment_id AS CHAR) LIKE ?
+                        OR EXISTS (
+                            SELECT 1 FROM appointment_pet ap2
+                            JOIN pet p2 ON p2.pet_id = ap2.pet_id
+                            WHERE ap2.appointment_id = a.appointment_id AND p2.pet_name LIKE ?
+                        )
+                      )";
+            array_push($params, $like, $like, $like, $like);
+        }
+
+        $sql .= $dateRange === 'past'
+            ? " ORDER BY a.preferred_date DESC, COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') DESC"
+            : " ORDER BY a.preferred_date ASC, COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') ASC, a.appointment_id ASC";
+
+        $stmt = $db->prepare($sql);
+        $stmt->execute($params);
+        $rows = [];
+        $byDate = [];
+        foreach ($weekDays as $wd) {
+            $byDate[$wd['date']] = [];
+        }
+        foreach ($stmt->fetchAll() as $raw) {
+            $hydrated = self::hydrateAppointment($db, $raw);
+            $rows[] = $hydrated;
+            $dKey = (string)$hydrated['preferred_date'];
+            if (isset($byDate[$dKey])) {
+                $byDate[$dKey][] = $hydrated;
+            }
+        }
+
+        return [
+            'view_mode' => $viewMode,
+            'appointments' => $rows,
+            'week_days' => $weekDays,
+            'by_date' => $byDate,
+            'week_start' => $startDt->format('Y-m-d'),
+            'prev_week' => $startDt->modify('-7 days')->format('Y-m-d'),
+            'next_week' => $startDt->modify('+7 days')->format('Y-m-d'),
+            'today_week' => (new \DateTimeImmutable('today'))->modify('-' . (((int)(new \DateTimeImmutable('today'))->format('N')) - 1) . ' days')->format('Y-m-d'),
+            'range_label' => $startDt->format('M j') . ' – ' . $endDt->format('M j, Y'),
+        ];
+    }
+
+    /**
+     * Fetch single appointment detail with strict unit & assignment check.
+     * Returns ['ok' => bool, 'code' => int, 'appointment' => ?array, 'error' => ?string]
+     */
+    public static function getAppointmentDetail(PDO $db, int $appointmentId, ?int $vetEmpId, bool $isSuper): array
+    {
+        $stmt = $db->prepare(
+            "SELECT a.appointment_id, a.business_unit_id, a.preferred_date, a.preferred_time,
+                    a.appointment_begin, a.appointment_end, a.notes, a.created_at,
+                    st.status_name,
+                    c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
+                    c.phone AS customer_phone, ua.email AS customer_email,
+                    si.invoice_id, si.invoice_status, si.total_amount AS invoice_total
+             FROM appointment a
+             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+             JOIN customer c ON c.customer_id = a.customer_id
+             LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
+             LEFT JOIN service_invoice si ON si.appointment_id = a.appointment_id
+             WHERE a.appointment_id = ? AND a.business_unit_id = ? AND a.appointment_type = 'medical'
+             LIMIT 1"
+        );
+        $stmt->execute([$appointmentId, self::UNIT_ID]);
+        $row = $stmt->fetch();
+        if (!$row) {
+            return ['ok' => false, 'code' => 404, 'appointment' => null, 'error' => 'Appointment not found.'];
+        }
+
+        if (!$isSuper && $vetEmpId !== null) {
+            $chk = $db->prepare(
+                "SELECT 1 FROM appointment_pet ap
+                 JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
+                 WHERE ap.appointment_id = ? AND ps.performer_employee_id = ? LIMIT 1"
+            );
+            $chk->execute([$appointmentId, $vetEmpId]);
+            if (!$chk->fetchColumn()) {
+                return ['ok' => false, 'code' => 403, 'appointment' => null, 'error' => 'You are not assigned to this veterinary appointment.'];
+            }
+        }
+
+        $hydrated = self::hydrateAppointment($db, $row);
+
+        // Fetch medical records associated with this appointment
+        $mrStmt = $db->prepare(
+            "SELECT mr.medical_record_id, mr.record_number, mr.pet_id, mr.record_status,
+                    mr.consultation_date, mr.chief_complaint, mr.updated_at,
+                    p.pet_name
+             FROM medical_record mr
+             JOIN pet p ON p.pet_id = mr.pet_id
+             WHERE mr.appointment_id = ? AND mr.business_unit_id = ?
+             ORDER BY mr.medical_record_id DESC"
+        );
+        $mrStmt->execute([$appointmentId, self::UNIT_ID]);
+        $hydrated['medical_records'] = $mrStmt->fetchAll();
+
+        // Map pet_id -> existing record for quick button
+        $recordsByPet = [];
+        foreach ($hydrated['medical_records'] as $mr) {
+            $pid = (int)$mr['pet_id'];
+            if (!isset($recordsByPet[$pid])) {
+                $recordsByPet[$pid] = $mr;
+            }
+        }
+        $hydrated['records_by_pet'] = $recordsByPet;
+
+        return ['ok' => true, 'code' => 200, 'appointment' => $hydrated, 'error' => null];
+    }
+
+    /**
+     * Veterinarian-authorized consultation progression ONLY:
+     * Confirmed -> In Progress, In Progress -> Completed.
+     * Preserves Receptionist-only scheduling/approval and Billing separation.
+     */
+    public static function updateConsultationStatus(
+        PDO $db,
+        int $appointmentId,
+        string $targetStatus,
+        int $actorUserId,
+        ?int $vetEmpId,
+        bool $isSuper
+    ): array {
+        $allowedTransitions = [
+            'Confirmed' => ['In Progress'],
+            'In Progress' => ['Completed'],
+        ];
+
+        $detail = self::getAppointmentDetail($db, $appointmentId, $vetEmpId, $isSuper);
+        if (!$detail['ok']) {
+            return $detail;
+        }
+        $appt = $detail['appointment'];
+        $currentStatus = (string)$appt['status_name'];
+
+        if (!in_array($targetStatus, $allowedTransitions[$currentStatus] ?? [], true)) {
+            return [
+                'ok' => false,
+                'code' => 422,
+                'error' => "Appointment #$appointmentId cannot transition from $currentStatus to $targetStatus from the Veterinarian Workspace.",
+            ];
+        }
+
+        $statusIdStmt = $db->prepare('SELECT appointment_status_id FROM appointment_status WHERE status_name = ? LIMIT 1');
+        $statusIdStmt->execute([$targetStatus]);
+        $targetStatusId = (int)$statusIdStmt->fetchColumn();
+        if ($targetStatusId <= 0) {
+            return ['ok' => false, 'code' => 500, 'error' => 'Target appointment status is not configured.'];
+        }
+
+        $db->beginTransaction();
+        try {
+            if ($targetStatus === 'In Progress') {
+                $db->prepare(
+                    "UPDATE appointment
+                     SET appointment_status_id = ?, appointment_begin = COALESCE(appointment_begin, NOW()), updated_at = NOW()
+                     WHERE appointment_id = ? AND business_unit_id = ?"
+                )->execute([$targetStatusId, $appointmentId, self::UNIT_ID]);
+            } else {
+                $db->prepare(
+                    "UPDATE appointment
+                     SET appointment_status_id = ?, appointment_end = NOW(), updated_at = NOW()
+                     WHERE appointment_id = ? AND business_unit_id = ?"
+                )->execute([$targetStatusId, $appointmentId, self::UNIT_ID]);
+
+                // Mark assigned performed_service rows as completed (does NOT generate invoices or trigger payment)
+                if ($vetEmpId !== null && !$isSuper) {
+                    $db->prepare(
+                        "UPDATE performed_service ps
+                         JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+                         SET ps.performed_status = 'completed', ps.updated_at = NOW()
+                         WHERE ap.appointment_id = ? AND ps.performer_employee_id = ? AND ps.performed_status = 'pending'"
+                    )->execute([$appointmentId, $vetEmpId]);
+                } else {
+                    $db->prepare(
+                        "UPDATE performed_service ps
+                         JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+                         SET ps.performed_status = 'completed', ps.updated_at = NOW()
+                         WHERE ap.appointment_id = ? AND ps.performed_status = 'pending'"
+                    )->execute([$appointmentId]);
+                }
+            }
+
+            Audit::record(
+                $db,
+                'vetclinic.clinical.consultation_status',
+                "Updated consultation #$appointmentId status from $currentStatus to $targetStatus.",
+                self::UNIT_ID,
+                $actorUserId,
+                $vetEmpId,
+                $currentStatus,
+                $targetStatus,
+                'appointment',
+                $appointmentId
+            );
+            $db->commit();
+            return ['ok' => true, 'code' => 200, 'error' => null];
+        } catch (\Throwable $e) {
+            $db->rollBack();
+            return ['ok' => false, 'code' => 500, 'error' => 'Unable to update consultation status: ' . $e->getMessage()];
+        }
+    }
+
+    private static function hydrateAppointment(PDO $db, array $row): array
+    {
+        $apptId = (int)$row['appointment_id'];
+        $notesRaw = (string)($row['notes'] ?? '');
+        $notesJson = json_decode($notesRaw, true);
+        $isGuest = is_array($notesJson) && !empty($notesJson['walk_in']) && ($notesJson['customer_type'] ?? '') === 'guest';
+
+        if ($isGuest) {
+            $row['customer_name'] = trim((string)($notesJson['customer_name'] ?? 'Walk-in Guest'));
+            $row['customer_phone'] = trim((string)($notesJson['customer_phone'] ?? ''));
+            $row['clinical_notes_clean'] = trim((string)($notesJson['reason'] ?? ($notesJson['notes'] ?? '')));
+        } else {
+            $row['clinical_notes_clean'] = is_array($notesJson)
+                ? trim((string)($notesJson['reason'] ?? ($notesJson['notes'] ?? '')))
+                : $notesRaw;
+        }
+
+        // Pets
+        $petStmt = $db->prepare(
+            "SELECT p.pet_id, p.pet_name, p.species, p.breed, p.sex, p.date_of_birth, p.weight_kg, p.image_url, ap.appointment_pet_id
+             FROM appointment_pet ap
+             JOIN pet p ON p.pet_id = ap.pet_id
+             WHERE ap.appointment_id = ?
+             ORDER BY ap.appointment_pet_id ASC"
+        );
+        $petStmt->execute([$apptId]);
+        $pets = $petStmt->fetchAll();
+        $row['pets'] = $pets;
+        $petNames = array_map(static fn(array $p): string => (string)$p['pet_name'], $pets);
+        $row['pet_summary'] = $petNames !== [] ? implode(', ', $petNames) : 'Unassigned Patient';
+
+        // Services & assigned clinicians
+        $svcStmt = $db->prepare(
+            "SELECT s.service_id, s.service_name, s.estimated_duration_minutes,
+                    ps.performed_service_id, ps.performed_status, ps.performer_employee_id,
+                    CONCAT(e.first_name, ' ', e.last_name) AS performer_name, e.position AS performer_position
+             FROM appointment_pet ap
+             LEFT JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
+             LEFT JOIN requested_pet_service rps ON rps.appointment_pet_id = ap.appointment_pet_id
+             JOIN service s ON s.service_id = COALESCE(ps.service_id, rps.service_id)
+             LEFT JOIN employee e ON e.employee_id = ps.performer_employee_id
+             WHERE ap.appointment_id = ?
+             ORDER BY s.service_id ASC"
+        );
+        $svcStmt->execute([$apptId]);
+        $services = $svcStmt->fetchAll();
+        $serviceNames = [];
+        $clinicians = [];
+        $totalDuration = 0;
+        $seenSvc = [];
+        foreach ($services as $sv) {
+            $sid = (int)$sv['service_id'];
+            if (!isset($seenSvc[$sid])) {
+                $seenSvc[$sid] = true;
+                $serviceNames[] = (string)$sv['service_name'];
+                $totalDuration += max(15, (int)($sv['estimated_duration_minutes'] ?? 30));
+            }
+            if (!empty($sv['performer_name'])) {
+                $cLabel = trim((string)$sv['performer_name']);
+                if (!in_array($cLabel, $clinicians, true)) {
+                    $clinicians[] = $cLabel;
+                }
+            }
+        }
+        $row['services'] = $services;
+        $row['services_summary'] = $serviceNames !== [] ? implode(', ', $serviceNames) : 'Clinical Consultation';
+        $row['assigned_clinicians'] = $clinicians;
+        $row['duration_minutes'] = $totalDuration > 0 ? $totalDuration : 30;
+
+        // Linked medical record summary (latest for this appointment)
+        $mrStmt = $db->prepare(
+            "SELECT medical_record_id, record_number, record_status
+             FROM medical_record
+             WHERE appointment_id = ? AND business_unit_id = ?
+             ORDER BY medical_record_id DESC LIMIT 1"
+        );
+        $mrStmt->execute([$apptId, self::UNIT_ID]);
+        $mr = $mrStmt->fetch();
+        $row['medical_record_id'] = $mr ? (int)$mr['medical_record_id'] : null;
+        $row['record_number'] = $mr ? (string)$mr['record_number'] : null;
+        $row['record_status'] = $mr ? (string)$mr['record_status'] : null;
+
+        // Time formatting
+        $startTimeRaw = !empty($row['appointment_begin'])
+            ? date('H:i:s', strtotime((string)$row['appointment_begin']))
+            : ((string)($row['preferred_time'] ?? '09:00:00'));
+        $row['formatted_date'] = date('M j, Y', strtotime((string)$row['preferred_date']));
+        $row['formatted_time'] = date('g:i A', strtotime($startTimeRaw));
+
+        return $row;
+    }
+
+    // =========================================================================
+    // 3. PATIENTS (VETERINARY CLINIC DIRECTORY & PROFILE)
+    // =========================================================================
+
+    public static function listPatients(PDO $db, string $scope = 'clinic', string $q = '', string $species = ''): array
+    {
+        $scope = $scope === 'all' ? 'all' : 'clinic';
+        $q = trim($q);
+        $species = trim($species);
+
+        $sql = "SELECT p.pet_id, p.pet_name, p.species, p.breed, p.sex, p.date_of_birth,
+                       p.weight_kg, p.color_markings, p.image_url, p.notes, p.pet_status,
+                       c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS owner_name,
+                       c.phone AS owner_phone, ua.email AS owner_email,
+                       (SELECT COUNT(*) FROM medical_record mr WHERE mr.pet_id = p.pet_id AND mr.business_unit_id = 2) AS record_count,
+                       (SELECT MAX(mr.consultation_date) FROM medical_record mr WHERE mr.pet_id = p.pet_id AND mr.business_unit_id = 2) AS last_record_date,
+                       (SELECT COUNT(*) FROM medical_diagnostic_test mdt WHERE mdt.pet_id = p.pet_id AND mdt.business_unit_id = 2 AND mdt.status IN ('PENDING','IN_PROGRESS')) AS pending_diagnostics,
+                       (SELECT COUNT(*) FROM medical_prescription mp WHERE mp.pet_id = p.pet_id AND mp.business_unit_id = 2 AND mp.rx_status = 'ACTIVE') AS active_prescriptions,
+                       (SELECT COUNT(DISTINCT a.appointment_id)
+                        FROM appointment_pet ap
+                        JOIN appointment a ON a.appointment_id = ap.appointment_id
+                        WHERE ap.pet_id = p.pet_id AND a.business_unit_id = 2) AS vet_visit_count
+                FROM pet p
+                JOIN customer c ON c.customer_id = p.customer_id
+                LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
+                WHERE p.pet_status <> 'inactive'";
+        $params = [];
+
+        if ($scope === 'clinic') {
+            $sql .= " AND (
+                        EXISTS (SELECT 1 FROM medical_record mr2 WHERE mr2.pet_id = p.pet_id AND mr2.business_unit_id = 2)
+                        OR EXISTS (
+                            SELECT 1 FROM appointment_pet ap2
+                            JOIN appointment a2 ON a2.appointment_id = ap2.appointment_id
+                            WHERE ap2.pet_id = p.pet_id AND a2.business_unit_id = 2
+                        )
+                      )";
+        }
+
+        if ($q !== '') {
+            $like = '%' . $q . '%';
+            $sql .= " AND (
+                        p.pet_name LIKE ?
+                        OR p.breed LIKE ?
+                        OR p.species LIKE ?
+                        OR CONCAT(c.first_name, ' ', c.last_name) LIKE ?
+                        OR c.phone LIKE ?
+                      )";
+            array_push($params, $like, $like, $like, $like, $like);
+        }
+
+        if ($species !== '') {
+            $sql .= " AND p.species = ?";
+            $params[] = $species;
+        }
+
+        $sql .= " ORDER BY (last_record_date IS NULL) ASC, last_record_date DESC, p.pet_name ASC LIMIT 120";
+        $stmt = $db->prepare($sql);
+        $stmt->execute($params);
+        $patients = $stmt->fetchAll();
+
+        // Counts for scope tabs
+        $clinicCount = (int)$db->query(
+            "SELECT COUNT(*) FROM pet p
+             WHERE p.pet_status <> 'inactive'
+               AND (
+                 EXISTS (SELECT 1 FROM medical_record mr WHERE mr.pet_id = p.pet_id AND mr.business_unit_id = 2)
+                 OR EXISTS (SELECT 1 FROM appointment_pet ap JOIN appointment a ON a.appointment_id = ap.appointment_id WHERE ap.pet_id = p.pet_id AND a.business_unit_id = 2)
+               )"
+        )->fetchColumn();
+        $allCount = (int)$db->query("SELECT COUNT(*) FROM pet WHERE pet_status <> 'inactive'")->fetchColumn();
+        $speciesList = $db->query("SELECT DISTINCT species FROM pet WHERE pet_status <> 'inactive' AND species <> '' ORDER BY species ASC")->fetchAll(PDO::FETCH_COLUMN);
+
+        return [
+            'patients' => $patients,
+            'clinic_count' => $clinicCount,
+            'all_count' => $allCount,
+            'species_list' => $speciesList,
+        ];
+    }
+
+    public static function getPatientProfile(PDO $db, int $petId): ?array
+    {
+        $stmt = $db->prepare(
+            "SELECT p.*, c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS owner_name,
+                    c.phone AS owner_phone, ua.email AS owner_email
+             FROM pet p
+             JOIN customer c ON c.customer_id = p.customer_id
+             LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
+             WHERE p.pet_id = ? LIMIT 1"
+        );
+        $stmt->execute([$petId]);
+        $pet = $stmt->fetch();
+        if (!$pet) {
+            return null;
+        }
+
+        // Medical records (strictly Unit 2)
+        $mrStmt = $db->prepare(
+            "SELECT mr.*, CONCAT(e.first_name, ' ', e.last_name) AS attending_name, e.position AS attending_position,
+                    (SELECT COUNT(*) FROM medical_diagnostic_test t WHERE t.medical_record_id = mr.medical_record_id) AS diagnostic_count,
+                    (SELECT COUNT(*) FROM medical_prescription rx WHERE rx.medical_record_id = mr.medical_record_id) AS prescription_count
+             FROM medical_record mr
+             LEFT JOIN employee e ON e.employee_id = mr.attending_employee_id
+             WHERE mr.pet_id = ? AND mr.business_unit_id = ?
+             ORDER BY mr.consultation_date DESC, mr.medical_record_id DESC"
+        );
+        $mrStmt->execute([$petId, self::UNIT_ID]);
+        $records = $mrStmt->fetchAll();
+
+        // Previous Veterinary Clinic consultations (strictly Unit 2 — never Grooming!)
+        $apptStmt = $db->prepare(
+            "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.notes, st.status_name,
+                    (SELECT GROUP_CONCAT(DISTINCT s.service_name SEPARATOR ', ')
+                     FROM appointment_pet ap2
+                     LEFT JOIN performed_service ps ON ps.appointment_pet_id = ap2.appointment_pet_id
+                     LEFT JOIN requested_pet_service rps ON rps.appointment_pet_id = ap2.appointment_pet_id
+                     JOIN service s ON s.service_id = COALESCE(ps.service_id, rps.service_id)
+                     WHERE ap2.appointment_id = a.appointment_id) AS services_summary
+             FROM appointment_pet ap
+             JOIN appointment a ON a.appointment_id = ap.appointment_id
+             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+             WHERE ap.pet_id = ? AND a.business_unit_id = ?
+             ORDER BY a.preferred_date DESC, a.appointment_id DESC
+             LIMIT 30"
+        );
+        $apptStmt->execute([$petId, self::UNIT_ID]);
+        $appointments = $apptStmt->fetchAll();
+
+        // Diagnostics for this pet (Unit 2)
+        $diagStmt = $db->prepare(
+            "SELECT mdt.*, mr.record_number
+             FROM medical_diagnostic_test mdt
+             JOIN medical_record mr ON mr.medical_record_id = mdt.medical_record_id
+             WHERE mdt.pet_id = ? AND mdt.business_unit_id = ?
+             ORDER BY mdt.ordered_at DESC
+             LIMIT 30"
+        );
+        $diagStmt->execute([$petId, self::UNIT_ID]);
+        $diagnostics = $diagStmt->fetchAll();
+
+        // Prescriptions for this pet (Unit 2)
+        $rxStmt = $db->prepare(
+            "SELECT mp.*, mr.record_number,
+                    CONCAT(e.first_name, ' ', e.last_name) AS prescriber_name
+             FROM medical_prescription mp
+             JOIN medical_record mr ON mr.medical_record_id = mp.medical_record_id
+             LEFT JOIN employee e ON e.employee_id = mp.prescribed_by_employee_id
+             WHERE mp.pet_id = ? AND mp.business_unit_id = ?
+             ORDER BY mp.issued_at DESC
+             LIMIT 30"
+        );
+        $rxStmt->execute([$petId, self::UNIT_ID]);
+        $prescriptions = $rxStmt->fetchAll();
+
+        // Latest vitals snapshot from most recent chart with measurements
+        $latestVitals = null;
+        foreach ($records as $r) {
+            if ($r['weight_kg'] !== null || $r['temperature_c'] !== null || $r['heart_rate_bpm'] !== null) {
+                $latestVitals = $r;
+                break;
+            }
+        }
+
+        return [
+            'pet' => $pet,
+            'age_label' => self::formatAge($pet['date_of_birth'] ?? null),
+            'medical_records' => $records,
+            'appointments' => $appointments,
+            'diagnostics' => $diagnostics,
+            'prescriptions' => $prescriptions,
+            'latest_vitals' => $latestVitals,
+        ];
+    }
+
+    public static function searchPatients(PDO $db, string $q = '', int $limit = 25): array
+    {
+        $q = trim($q);
+        $sql = "SELECT p.pet_id, p.pet_name, p.species, p.breed, p.weight_kg,
+                       c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS owner_name, c.phone AS owner_phone
+                FROM pet p
+                JOIN customer c ON c.customer_id = p.customer_id
+                WHERE p.pet_status = 'active'";
+        $params = [];
+        if ($q !== '') {
+            $like = '%' . $q . '%';
+            $sql .= " AND (p.pet_name LIKE ? OR p.species LIKE ? OR p.breed LIKE ? OR CONCAT(c.first_name, ' ', c.last_name) LIKE ?)";
+            array_push($params, $like, $like, $like, $like);
+        }
+        $sql .= " ORDER BY p.pet_name ASC LIMIT " . max(1, min(50, $limit));
+        $stmt = $db->prepare($sql);
+        $stmt->execute($params);
+        return $stmt->fetchAll();
+    }
+
+    // =========================================================================
+    // 4. MEDICAL RECORDS LIFECYCLE & IMMUTABLE REVISIONS
+    // =========================================================================
+
+    public static function listMedicalRecords(PDO $db, array $filters = [], ?int $vetEmpId = null): array
+    {
+        $status = trim((string)($filters['status'] ?? ''));
+        if (!in_array($status, self::RECORD_STATUSES, true)) {
+            $status = '';
+        }
+        $q = trim((string)($filters['q'] ?? ''));
+        $petId = (int)($filters['pet_id'] ?? 0);
+        $dateFrom = trim((string)($filters['date_from'] ?? ''));
+        $dateTo = trim((string)($filters['date_to'] ?? ''));
+        $mineOnly = !empty($filters['mine']) && $vetEmpId !== null;
+
+        // Global Unit 2 status counts
+        $counts = [
+            'total' => 0,
+            'IN_PROGRESS' => 0,
+            'AWAITING_TEST_RESULTS' => 0,
+            'FINALIZED' => 0,
+            'REVISED' => 0,
+        ];
+        $cntStmt = $db->query(
+            "SELECT record_status, COUNT(*) AS cnt
+             FROM medical_record
+             WHERE business_unit_id = 2
+             GROUP BY record_status"
+        );
+        foreach ($cntStmt->fetchAll() as $cRow) {
+            $st = (string)$cRow['record_status'];
+            $n = (int)$cRow['cnt'];
+            if (isset($counts[$st])) {
+                $counts[$st] = $n;
+            }
+            $counts['total'] += $n;
+        }
+
+        $sql = "SELECT mr.medical_record_id, mr.record_number, mr.appointment_id, mr.pet_id,
+                       mr.consultation_date, mr.record_status, mr.chief_complaint,
+                       mr.soap_assessment, mr.revision_count, mr.finalized_at, mr.last_revised_at,
+                       mr.updated_at, mr.attending_employee_id,
+                       p.pet_name, p.species, p.breed,
+                       CONCAT(c.first_name, ' ', c.last_name) AS owner_name,
+                       CONCAT(e.first_name, ' ', e.last_name) AS attending_name,
+                       (SELECT COUNT(*) FROM medical_diagnostic_test t WHERE t.medical_record_id = mr.medical_record_id AND t.status IN ('PENDING','IN_PROGRESS')) AS pending_diagnostics,
+                       (SELECT COUNT(*) FROM medical_prescription rx WHERE rx.medical_record_id = mr.medical_record_id) AS rx_count
+                FROM medical_record mr
+                JOIN pet p ON p.pet_id = mr.pet_id
+                JOIN customer c ON c.customer_id = mr.customer_id
+                LEFT JOIN employee e ON e.employee_id = mr.attending_employee_id
+                WHERE mr.business_unit_id = ?";
+        $params = [self::UNIT_ID];
+
+        if ($status !== '') {
+            $sql .= " AND mr.record_status = ?";
+            $params[] = $status;
+        }
+        if ($petId > 0) {
+            $sql .= " AND mr.pet_id = ?";
+            $params[] = $petId;
+        }
+        if ($mineOnly) {
+            $sql .= " AND mr.attending_employee_id = ?";
+            $params[] = $vetEmpId;
+        }
+        if ($dateFrom !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) {
+            $sql .= " AND mr.consultation_date >= ?";
+            $params[] = $dateFrom;
+        }
+        if ($dateTo !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
+            $sql .= " AND mr.consultation_date <= ?";
+            $params[] = $dateTo;
+        }
+        if ($q !== '') {
+            $like = '%' . $q . '%';
+            $sql .= " AND (
+                        mr.record_number LIKE ?
+                        OR p.pet_name LIKE ?
+                        OR CONCAT(c.first_name, ' ', c.last_name) LIKE ?
+                        OR mr.chief_complaint LIKE ?
+                        OR mr.soap_assessment LIKE ?
+                      )";
+            array_push($params, $like, $like, $like, $like, $like);
+        }
+
+        $sql .= " ORDER BY CASE mr.record_status
+                    WHEN 'IN_PROGRESS' THEN 0
+                    WHEN 'AWAITING_TEST_RESULTS' THEN 1
+                    WHEN 'REVISED' THEN 2
+                    ELSE 3
+                  END ASC, mr.consultation_date DESC, mr.medical_record_id DESC
+                  LIMIT 150";
+        $stmt = $db->prepare($sql);
+        $stmt->execute($params);
+
+        return [
+            'records' => $stmt->fetchAll(),
+            'counts' => $counts,
+        ];
+    }
+
+    public static function getMedicalRecordDetail(PDO $db, int $recordId): ?array
+    {
+        $stmt = $db->prepare(
+            "SELECT mr.*,
+                    p.pet_name, p.species, p.breed, p.sex, p.date_of_birth, p.weight_kg AS pet_baseline_weight,
+                    p.color_markings, p.image_url AS pet_image_url, p.notes AS pet_notes,
+                    c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS owner_name,
+                    c.phone AS owner_phone, ua_c.email AS owner_email,
+                    CONCAT(att.first_name, ' ', att.last_name) AS attending_name, att.position AS attending_position,
+                    CONCAT(fin.first_name, ' ', fin.last_name) AS finalized_by_name, fin.position AS finalized_by_position,
+                    CONCAT(rev.first_name, ' ', rev.last_name) AS revised_by_name, rev.position AS revised_by_position,
+                    a.preferred_date AS appt_date, a.preferred_time AS appt_time, ast.status_name AS appt_status
+             FROM medical_record mr
+             JOIN pet p ON p.pet_id = mr.pet_id
+             JOIN customer c ON c.customer_id = mr.customer_id
+             LEFT JOIN user_account ua_c ON ua_c.user_account_id = c.user_account_id
+             LEFT JOIN employee att ON att.employee_id = mr.attending_employee_id
+             LEFT JOIN employee fin ON fin.employee_id = mr.finalized_by_employee_id
+             LEFT JOIN employee rev ON rev.employee_id = mr.last_revised_by_employee_id
+             LEFT JOIN appointment a ON a.appointment_id = mr.appointment_id
+             LEFT JOIN appointment_status ast ON ast.appointment_status_id = a.appointment_status_id
+             WHERE mr.medical_record_id = ? AND mr.business_unit_id = ?
+             LIMIT 1"
+        );
+        $stmt->execute([$recordId, self::UNIT_ID]);
+        $record = $stmt->fetch();
+        if (!$record) {
+            return null;
+        }
+
+        $record['pet_age'] = self::formatAge($record['date_of_birth'] ?? null);
+
+        // Diagnostics
+        $dStmt = $db->prepare(
+            "SELECT mdt.*,
+                    CONCAT(ord.first_name, ' ', ord.last_name) AS ordered_by_name,
+                    CONCAT(rec.first_name, ' ', rec.last_name) AS recorded_by_name,
+                    CONCAT(rvw.first_name, ' ', rvw.last_name) AS reviewed_by_name
+             FROM medical_diagnostic_test mdt
+             LEFT JOIN employee ord ON ord.employee_id = mdt.ordered_by_employee_id
+             LEFT JOIN employee rec ON rec.employee_id = mdt.result_recorded_by_employee_id
+             LEFT JOIN employee rvw ON rvw.employee_id = mdt.reviewed_by_employee_id
+             WHERE mdt.medical_record_id = ? AND mdt.business_unit_id = ?
+             ORDER BY mdt.ordered_at DESC, mdt.diagnostic_test_id DESC"
+        );
+        $dStmt->execute([$recordId, self::UNIT_ID]);
+        $diagnostics = $dStmt->fetchAll();
+
+        // Treatments (strictly clinical — no billing linkage)
+        $tStmt = $db->prepare(
+            "SELECT mt.*, CONCAT(e.first_name, ' ', e.last_name) AS administered_by_name
+             FROM medical_treatment mt
+             LEFT JOIN employee e ON e.employee_id = mt.administered_by_employee_id
+             WHERE mt.medical_record_id = ? AND mt.business_unit_id = ?
+             ORDER BY mt.created_at DESC, mt.treatment_id DESC"
+        );
+        $tStmt->execute([$recordId, self::UNIT_ID]);
+        $treatments = $tStmt->fetchAll();
+
+        // Prescriptions
+        $rxStmt = $db->prepare(
+            "SELECT mp.*, CONCAT(e.first_name, ' ', e.last_name) AS prescriber_name, e.position AS prescriber_position
+             FROM medical_prescription mp
+             LEFT JOIN employee e ON e.employee_id = mp.prescribed_by_employee_id
+             WHERE mp.medical_record_id = ? AND mp.business_unit_id = ?
+             ORDER BY mp.issued_at DESC, mp.prescription_id DESC"
+        );
+        $rxStmt->execute([$recordId, self::UNIT_ID]);
+        $prescriptions = $rxStmt->fetchAll();
+
+        // Immutable Revision History (newest first; Revision #0 is always the original finalized record)
+        $revStmt = $db->prepare(
+            "SELECT r.*,
+                    COALESCE(CONCAT(e.first_name, ' ', e.last_name), ua.email, 'Veterinarian') AS actor_name,
+                    e.position AS actor_position
+             FROM medical_record_revision r
+             LEFT JOIN employee e ON e.employee_id = r.actor_employee_id
+             LEFT JOIN user_account ua ON ua.user_account_id = r.actor_user_id
+             WHERE r.medical_record_id = ?
+             ORDER BY r.revision_number DESC"
+        );
+        $revStmt->execute([$recordId]);
+        $revisions = [];
+        foreach ($revStmt->fetchAll() as $rev) {
+            $rev['snapshot'] = json_decode((string)$rev['snapshot_json'], true) ?: [];
+            $rev['changed_fields'] = !empty($rev['changed_fields_json'])
+                ? (json_decode((string)$rev['changed_fields_json'], true) ?: [])
+                : [];
+            $revisions[] = $rev;
+        }
+
+        return [
+            'record' => $record,
+            'diagnostics' => $diagnostics,
+            'treatments' => $treatments,
+            'prescriptions' => $prescriptions,
+            'revisions' => $revisions,
+        ];
+    }
+
+    /**
+     * Validate and normalize clinical measurement & SOAP input fields.
+     *
+     * @return array{ok:bool, errors:array<string,string>, data:array<string,mixed>}
+     */
+    public static function parseClinicalInput(array $input): array
+    {
+        $errors = [];
+        $data = [];
+
+        // Numeric measurements (optional on draft, bounded when supplied)
+        $weightRaw = trim((string)($input['weight_kg'] ?? ''));
+        if ($weightRaw === '') {
+            $data['weight_kg'] = null;
+        } elseif (!is_numeric($weightRaw) || (float)$weightRaw < 0.05 || (float)$weightRaw > 250.0) {
+            $errors['weight_kg'] = 'Weight must be between 0.05 and 250 kg.';
+        } else {
+            $data['weight_kg'] = number_format((float)$weightRaw, 2, '.', '');
+        }
+
+        $tempRaw = trim((string)($input['temperature_c'] ?? ''));
+        if ($tempRaw === '') {
+            $data['temperature_c'] = null;
+        } elseif (!is_numeric($tempRaw) || (float)$tempRaw < 32.0 || (float)$tempRaw > 44.0) {
+            $errors['temperature_c'] = 'Temperature must be between 32.0 and 44.0 °C.';
+        } else {
+            $data['temperature_c'] = number_format((float)$tempRaw, 1, '.', '');
+        }
+
+        $hrRaw = trim((string)($input['heart_rate_bpm'] ?? ''));
+        if ($hrRaw === '') {
+            $data['heart_rate_bpm'] = null;
+        } elseif (!ctype_digit($hrRaw) || (int)$hrRaw < 20 || (int)$hrRaw > 350) {
+            $errors['heart_rate_bpm'] = 'Heart rate must be a whole number between 20 and 350 bpm.';
+        } else {
+            $data['heart_rate_bpm'] = (int)$hrRaw;
+        }
+
+        $rrRaw = trim((string)($input['respiratory_rate_rpm'] ?? ''));
+        if ($rrRaw === '') {
+            $data['respiratory_rate_rpm'] = null;
+        } elseif (!ctype_digit($rrRaw) || (int)$rrRaw < 4 || (int)$rrRaw > 180) {
+            $errors['respiratory_rate_rpm'] = 'Respiratory rate must be a whole number between 4 and 180 rpm.';
+        } else {
+            $data['respiratory_rate_rpm'] = (int)$rrRaw;
+        }
+
+        $bcsRaw = trim((string)($input['body_condition_score'] ?? ''));
+        if ($bcsRaw === '') {
+            $data['body_condition_score'] = null;
+        } elseif (!ctype_digit($bcsRaw) || (int)$bcsRaw < 1 || (int)$bcsRaw > 9) {
+            $errors['body_condition_score'] = 'Body condition score must be between 1 and 9.';
+        } else {
+            $data['body_condition_score'] = (int)$bcsRaw;
+        }
+
+        $data['hydration_status'] = self::nullableTrim($input['hydration_status'] ?? '', 80);
+        $data['crt_seconds'] = self::nullableTrim($input['crt_seconds'] ?? '', 40);
+        $data['mucous_membranes'] = self::nullableTrim($input['mucous_membranes'] ?? '', 80);
+        $data['physical_notes'] = self::nullableTrim($input['physical_notes'] ?? '', 4000);
+
+        $data['chief_complaint'] = self::nullableTrim($input['chief_complaint'] ?? '', 255);
+        $data['soap_subjective'] = self::nullableTrim($input['soap_subjective'] ?? '', 8000);
+        $data['soap_objective'] = self::nullableTrim($input['soap_objective'] ?? '', 8000);
+        $data['soap_assessment'] = self::nullableTrim($input['soap_assessment'] ?? '', 8000);
+        $data['soap_plan'] = self::nullableTrim($input['soap_plan'] ?? '', 8000);
+
+        return ['ok' => $errors === [], 'errors' => $errors, 'data' => $data];
+    }
+
+    public static function createMedicalRecord(PDO $db, array $input, int $actorUserId, ?int $vetEmpId): array
+    {
+        $petId = (int)($input['pet_id'] ?? 0);
+        $appointmentId = (int)($input['appointment_id'] ?? 0);
+        $consultationDate = trim((string)($input['consultation_date'] ?? date('Y-m-d')));
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $consultationDate)) {
+            $consultationDate = date('Y-m-d');
+        }
+
+        if ($petId <= 0) {
+            return ['ok' => false, 'errors' => ['pet_id' => 'Please select a patient.']];
+        }
+
+        $petStmt = $db->prepare("SELECT pet_id, customer_id, pet_name, weight_kg FROM pet WHERE pet_id = ? AND pet_status <> 'inactive' LIMIT 1");
+        $petStmt->execute([$petId]);
+        $pet = $petStmt->fetch();
+        if (!$pet) {
+            return ['ok' => false, 'errors' => ['pet_id' => 'Selected patient was not found or is inactive.']];
+        }
+
+        $appointmentPetId = null;
+        $validAppointmentId = null;
+        if ($appointmentId > 0) {
+            $aStmt = $db->prepare("SELECT appointment_id, preferred_date FROM appointment WHERE appointment_id = ? AND business_unit_id = ? AND appointment_type = 'medical' LIMIT 1");
+            $aStmt->execute([$appointmentId, self::UNIT_ID]);
+            $appt = $aStmt->fetch();
+            if (!$appt) {
+                return ['ok' => false, 'errors' => ['appointment_id' => 'Linked Veterinary Clinic appointment not found.']];
+            }
+            $validAppointmentId = (int)$appt['appointment_id'];
+            $apStmt = $db->prepare('SELECT appointment_pet_id FROM appointment_pet WHERE appointment_id = ? AND pet_id = ? LIMIT 1');
+            $apStmt->execute([$validAppointmentId, $petId]);
+            $apId = (int)$apStmt->fetchColumn();
+            if ($apId > 0) {
+                $appointmentPetId = $apId;
+            }
+        }
+
+        $parsed = self::parseClinicalInput($input);
+        if (!$parsed['ok']) {
+            return ['ok' => false, 'errors' => $parsed['errors']];
+        }
+        $d = $parsed['data'];
+        if ($d['weight_kg'] === null && $pet['weight_kg'] !== null && (float)$pet['weight_kg'] > 0) {
+            $d['weight_kg'] = number_format((float)$pet['weight_kg'], 2, '.', '');
+        }
+
+        $initialStatus = (($input['record_status'] ?? 'IN_PROGRESS') === 'AWAITING_TEST_RESULTS')
+            ? 'AWAITING_TEST_RESULTS'
+            : 'IN_PROGRESS';
+
+        $db->beginTransaction();
+        try {
+            $tmpNum = 'MR-TMP-' . bin2hex(random_bytes(5));
+            $ins = $db->prepare(
+                "INSERT INTO medical_record (
+                    record_number, business_unit_id, appointment_id, appointment_pet_id,
+                    pet_id, customer_id, attending_employee_id, consultation_date, record_status,
+                    weight_kg, temperature_c, heart_rate_bpm, respiratory_rate_rpm,
+                    hydration_status, crt_seconds, mucous_membranes, body_condition_score, physical_notes,
+                    chief_complaint, soap_subjective, soap_objective, soap_assessment, soap_plan,
+                    created_by_user_id, updated_by_user_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            );
+            $ins->execute([
+                $tmpNum, self::UNIT_ID, $validAppointmentId, $appointmentPetId,
+                (int)$pet['pet_id'], (int)$pet['customer_id'], $vetEmpId, $consultationDate, $initialStatus,
+                $d['weight_kg'], $d['temperature_c'], $d['heart_rate_bpm'], $d['respiratory_rate_rpm'],
+                $d['hydration_status'], $d['crt_seconds'], $d['mucous_membranes'], $d['body_condition_score'], $d['physical_notes'],
+                $d['chief_complaint'], $d['soap_subjective'], $d['soap_objective'], $d['soap_assessment'], $d['soap_plan'],
+                $actorUserId, $actorUserId,
+            ]);
+            $newId = (int)$db->lastInsertId();
+            $recordNumber = 'MR-' . str_pad((string)$newId, 5, '0', STR_PAD_LEFT);
+            $db->prepare('UPDATE medical_record SET record_number = ? WHERE medical_record_id = ?')
+                ->execute([$recordNumber, $newId]);
+
+            Audit::record(
+                $db,
+                'vetclinic.clinical.record_created',
+                "Created medical record $recordNumber for patient {$pet['pet_name']}.",
+                self::UNIT_ID,
+                $actorUserId,
+                $vetEmpId,
+                null,
+                $initialStatus,
+                'medical_record',
+                $newId
+            );
+            $db->commit();
+            return ['ok' => true, 'medical_record_id' => $newId, 'record_number' => $recordNumber];
+        } catch (\Throwable $e) {
+            $db->rollBack();
+            return ['ok' => false, 'errors' => ['general' => 'Failed to create medical record: ' . $e->getMessage()]];
+        }
+    }
+
+    /**
+     * Save edits to an active (IN_PROGRESS or AWAITING_TEST_RESULTS) medical record.
+     * Strictly refuses direct overwrites on FINALIZED or REVISED records.
+     */
+    public static function saveDraft(PDO $db, int $recordId, array $input, int $actorUserId, ?int $vetEmpId): array
+    {
+        $parsed = self::parseClinicalInput($input);
+        if (!$parsed['ok']) {
+            return ['ok' => false, 'code' => 422, 'errors' => $parsed['errors']];
+        }
+        $d = $parsed['data'];
+        $targetStatus = (($input['record_status'] ?? '') === 'AWAITING_TEST_RESULTS')
+            ? 'AWAITING_TEST_RESULTS'
+            : 'IN_PROGRESS';
+
+        $db->beginTransaction();
+        try {
+            $lock = $db->prepare('SELECT * FROM medical_record WHERE medical_record_id = ? AND business_unit_id = ? FOR UPDATE');
+            $lock->execute([$recordId, self::UNIT_ID]);
+            $row = $lock->fetch();
+            if (!$row) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+            }
+            if (in_array((string)$row['record_status'], ['FINALIZED', 'REVISED'], true)) {
+                $db->rollBack();
+                return [
+                    'ok' => false,
+                    'code' => 409,
+                    'errors' => ['general' => 'Finalized medical records cannot be overwritten directly. Submit an authorized revision with a documented reason.'],
+                ];
+            }
+
+            $up = $db->prepare(
+                "UPDATE medical_record
+                 SET record_status = ?,
+                     attending_employee_id = COALESCE(attending_employee_id, ?),
+                     weight_kg = ?, temperature_c = ?, heart_rate_bpm = ?, respiratory_rate_rpm = ?,
+                     hydration_status = ?, crt_seconds = ?, mucous_membranes = ?, body_condition_score = ?, physical_notes = ?,
+                     chief_complaint = ?, soap_subjective = ?, soap_objective = ?, soap_assessment = ?, soap_plan = ?,
+                     updated_by_user_id = ?, updated_at = NOW()
+                 WHERE medical_record_id = ? AND business_unit_id = ?"
+            );
+            $up->execute([
+                $targetStatus,
+                $vetEmpId,
+                $d['weight_kg'], $d['temperature_c'], $d['heart_rate_bpm'], $d['respiratory_rate_rpm'],
+                $d['hydration_status'], $d['crt_seconds'], $d['mucous_membranes'], $d['body_condition_score'], $d['physical_notes'],
+                $d['chief_complaint'], $d['soap_subjective'], $d['soap_objective'], $d['soap_assessment'], $d['soap_plan'],
+                $actorUserId,
+                $recordId, self::UNIT_ID,
+            ]);
+
+            Audit::record(
+                $db,
+                'vetclinic.clinical.record_saved',
+                "Saved clinical chart {$row['record_number']} ({$targetStatus}).",
+                self::UNIT_ID,
+                $actorUserId,
+                $vetEmpId,
+                (string)$row['record_status'],
+                $targetStatus,
+                'medical_record',
+                $recordId
+            );
+            $db->commit();
+            return ['ok' => true, 'code' => 200, 'status' => $targetStatus];
+        } catch (\Throwable $e) {
+            $db->rollBack();
+            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to save medical record: ' . $e->getMessage()]];
+        }
+    }
+
+    /**
+     * Finalize an active medical record and persist Revision #0 (immutable original snapshot).
+     */
+    public static function finalizeRecord(PDO $db, int $recordId, array $input, int $actorUserId, ?int $vetEmpId): array
+    {
+        $parsed = self::parseClinicalInput($input);
+        if (!$parsed['ok']) {
+            return ['ok' => false, 'code' => 422, 'errors' => $parsed['errors']];
+        }
+        $d = $parsed['data'];
+
+        // Clinical completeness requirements for finalization
+        $errors = [];
+        if ($d['chief_complaint'] === null && $d['soap_subjective'] === null) {
+            $errors['soap_subjective'] = 'Enter a chief complaint or subjective clinical history before finalizing.';
+        }
+        if ($d['soap_assessment'] === null) {
+            $errors['soap_assessment'] = 'Clinical Assessment (A) is required to finalize a medical record.';
+        }
+        if ($d['soap_plan'] === null) {
+            $errors['soap_plan'] = 'Clinical Plan (P) is required to finalize a medical record.';
+        }
+        if ($errors !== []) {
+            return ['ok' => false, 'code' => 422, 'errors' => $errors];
+        }
+
+        $db->beginTransaction();
+        try {
+            $lock = $db->prepare('SELECT * FROM medical_record WHERE medical_record_id = ? AND business_unit_id = ? FOR UPDATE');
+            $lock->execute([$recordId, self::UNIT_ID]);
+            $row = $lock->fetch();
+            if (!$row) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+            }
+            if (in_array((string)$row['record_status'], ['FINALIZED', 'REVISED'], true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'This medical record is already finalized.']];
+            }
+
+            $oldStatus = (string)$row['record_status'];
+            $db->prepare(
+                "UPDATE medical_record
+                 SET record_status = 'FINALIZED',
+                     attending_employee_id = COALESCE(attending_employee_id, ?),
+                     weight_kg = ?, temperature_c = ?, heart_rate_bpm = ?, respiratory_rate_rpm = ?,
+                     hydration_status = ?, crt_seconds = ?, mucous_membranes = ?, body_condition_score = ?, physical_notes = ?,
+                     chief_complaint = ?, soap_subjective = ?, soap_objective = ?, soap_assessment = ?, soap_plan = ?,
+                     finalized_at = NOW(),
+                     finalized_by_employee_id = ?,
+                     finalized_by_user_id = ?,
+                     updated_by_user_id = ?,
+                     updated_at = NOW()
+                 WHERE medical_record_id = ? AND business_unit_id = ?"
+            )->execute([
+                $vetEmpId,
+                $d['weight_kg'], $d['temperature_c'], $d['heart_rate_bpm'], $d['respiratory_rate_rpm'],
+                $d['hydration_status'], $d['crt_seconds'], $d['mucous_membranes'], $d['body_condition_score'], $d['physical_notes'],
+                $d['chief_complaint'], $d['soap_subjective'], $d['soap_objective'], $d['soap_assessment'], $d['soap_plan'],
+                $vetEmpId, $actorUserId, $actorUserId,
+                $recordId, self::UNIT_ID,
+            ]);
+
+            // Capture immutable Revision #0 snapshot preserving the original finalized record verbatim
+            $snapshot = self::buildClinicalSnapshot($db, $recordId);
+            $db->prepare(
+                "INSERT INTO medical_record_revision (
+                    medical_record_id, revision_number, event_type, revision_reason,
+                    snapshot_json, changed_fields_json, actor_employee_id, actor_user_id
+                ) VALUES (?, 0, 'FINALIZED', ?, ?, NULL, ?, ?)"
+            )->execute([
+                $recordId,
+                'Original clinical record finalized and signed by attending veterinarian.',
+                json_encode($snapshot, JSON_UNESCAPED_UNICODE),
+                $vetEmpId,
+                $actorUserId,
+            ]);
+
+            Audit::record(
+                $db,
+                'vetclinic.clinical.record_finalized',
+                "Finalized medical record {$row['record_number']}.",
+                self::UNIT_ID,
+                $actorUserId,
+                $vetEmpId,
+                $oldStatus,
+                'FINALIZED',
+                'medical_record',
+                $recordId
+            );
+            $db->commit();
+            return ['ok' => true, 'code' => 200];
+        } catch (\Throwable $e) {
+            $db->rollBack();
+            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to finalize record: ' . $e->getMessage()]];
+        }
+    }
+
+    /**
+     * Authorized revision of a FINALIZED or REVISED medical record.
+     * NEVER silently overwrites finalized clinical information:
+     * - Requires an explicit clinical revision_reason.
+     * - Preserves Revision #0 (original finalized snapshot) and all prior revisions.
+     * - Computes a structured field-by-field diff and stores a new immutable revision snapshot.
+     */
+    public static function reviseFinalizedRecord(
+        PDO $db,
+        int $recordId,
+        array $input,
+        string $revisionReason,
+        int $actorUserId,
+        ?int $vetEmpId
+    ): array {
+        $revisionReason = trim($revisionReason);
+        $parsed = self::parseClinicalInput($input);
+        $errors = $parsed['errors'];
+
+        if (mb_strlen($revisionReason) < 8) {
+            $errors['revision_reason'] = 'Provide a clear clinical reason for revising this finalized record (at least 8 characters).';
+        }
+        $d = $parsed['data'];
+        if ($d['soap_assessment'] === null) {
+            $errors['soap_assessment'] = 'Clinical Assessment (A) cannot be cleared in a revision.';
+        }
+        if ($d['soap_plan'] === null) {
+            $errors['soap_plan'] = 'Clinical Plan (P) cannot be cleared in a revision.';
+        }
+        if ($errors !== []) {
+            return ['ok' => false, 'code' => 422, 'errors' => $errors];
+        }
+
+        $db->beginTransaction();
+        try {
+            $lock = $db->prepare('SELECT * FROM medical_record WHERE medical_record_id = ? AND business_unit_id = ? FOR UPDATE');
+            $lock->execute([$recordId, self::UNIT_ID]);
+            $row = $lock->fetch();
+            if (!$row) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+            }
+            if (!in_array((string)$row['record_status'], ['FINALIZED', 'REVISED'], true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Only finalized records require the revision workflow. Save active charts normally.']];
+            }
+
+            // Compute field-level diff before mutating current clinical fields
+            $trackedFields = [
+                'weight_kg' => 'Weight (kg)',
+                'temperature_c' => 'Temperature (°C)',
+                'heart_rate_bpm' => 'Heart Rate (bpm)',
+                'respiratory_rate_rpm' => 'Respiratory Rate (rpm)',
+                'hydration_status' => 'Hydration',
+                'crt_seconds' => 'CRT',
+                'mucous_membranes' => 'Mucous Membranes',
+                'body_condition_score' => 'Body Condition Score',
+                'physical_notes' => 'Physical Exam Notes',
+                'chief_complaint' => 'Chief Complaint',
+                'soap_subjective' => 'Subjective (S)',
+                'soap_objective' => 'Objective (O)',
+                'soap_assessment' => 'Assessment (A)',
+                'soap_plan' => 'Plan (P)',
+            ];
+            $changedFields = [];
+            foreach ($trackedFields as $col => $label) {
+                $before = $row[$col] !== null ? (string)$row[$col] : '';
+                $after = $d[$col] !== null ? (string)$d[$col] : '';
+                if ($before !== $after) {
+                    $changedFields[$col] = [
+                        'label' => $label,
+                        'before' => $before === '' ? null : $before,
+                        'after' => $after === '' ? null : $after,
+                    ];
+                }
+            }
+
+            if ($changedFields === []) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'No clinical fields were changed. Modify at least one field to record a revision.']];
+            }
+
+            // Guarantee Revision #0 (original finalized snapshot) exists before applying any revision
+            $hasRev0 = (int)$db->query("SELECT COUNT(*) FROM medical_record_revision WHERE medical_record_id = $recordId AND revision_number = 0")->fetchColumn();
+            if ($hasRev0 === 0) {
+                $origSnap = self::buildClinicalSnapshot($db, $recordId);
+                $db->prepare(
+                    "INSERT INTO medical_record_revision (
+                        medical_record_id, revision_number, event_type, revision_reason,
+                        snapshot_json, changed_fields_json, actor_employee_id, actor_user_id
+                    ) VALUES (?, 0, 'FINALIZED', ?, ?, NULL, ?, ?)"
+                )->execute([
+                    $recordId,
+                    'Preserved original finalized snapshot.',
+                    json_encode($origSnap, JSON_UNESCAPED_UNICODE),
+                    $row['finalized_by_employee_id'] ? (int)$row['finalized_by_employee_id'] : $vetEmpId,
+                    $row['finalized_by_user_id'] ? (int)$row['finalized_by_user_id'] : $actorUserId,
+                ]);
+            }
+
+            $nextRevNum = (int)$row['revision_count'] + 1;
+            $oldStatus = (string)$row['record_status'];
+
+            $db->prepare(
+                "UPDATE medical_record
+                 SET record_status = 'REVISED',
+                     revision_count = ?,
+                     weight_kg = ?, temperature_c = ?, heart_rate_bpm = ?, respiratory_rate_rpm = ?,
+                     hydration_status = ?, crt_seconds = ?, mucous_membranes = ?, body_condition_score = ?, physical_notes = ?,
+                     chief_complaint = ?, soap_subjective = ?, soap_objective = ?, soap_assessment = ?, soap_plan = ?,
+                     last_revised_at = NOW(),
+                     last_revised_by_employee_id = ?,
+                     last_revised_by_user_id = ?,
+                     updated_by_user_id = ?,
+                     updated_at = NOW()
+                 WHERE medical_record_id = ? AND business_unit_id = ?"
+            )->execute([
+                $nextRevNum,
+                $d['weight_kg'], $d['temperature_c'], $d['heart_rate_bpm'], $d['respiratory_rate_rpm'],
+                $d['hydration_status'], $d['crt_seconds'], $d['mucous_membranes'], $d['body_condition_score'], $d['physical_notes'],
+                $d['chief_complaint'], $d['soap_subjective'], $d['soap_objective'], $d['soap_assessment'], $d['soap_plan'],
+                $vetEmpId, $actorUserId, $actorUserId,
+                $recordId, self::UNIT_ID,
+            ]);
+
+            $revisedSnap = self::buildClinicalSnapshot($db, $recordId);
+            $db->prepare(
+                "INSERT INTO medical_record_revision (
+                    medical_record_id, revision_number, event_type, revision_reason,
+                    snapshot_json, changed_fields_json, actor_employee_id, actor_user_id
+                ) VALUES (?, ?, 'REVISED', ?, ?, ?, ?, ?)"
+            )->execute([
+                $recordId,
+                $nextRevNum,
+                mb_substr($revisionReason, 0, 500),
+                json_encode($revisedSnap, JSON_UNESCAPED_UNICODE),
+                json_encode($changedFields, JSON_UNESCAPED_UNICODE),
+                $vetEmpId,
+                $actorUserId,
+            ]);
+
+            Audit::record(
+                $db,
+                'vetclinic.clinical.record_revised',
+                "Revised finalized medical record {$row['record_number']} (Rev #$nextRevNum): " . mb_substr($revisionReason, 0, 200),
+                self::UNIT_ID,
+                $actorUserId,
+                $vetEmpId,
+                $oldStatus,
+                'REVISED (#' . $nextRevNum . ')',
+                'medical_record',
+                $recordId
+            );
+            $db->commit();
+            return ['ok' => true, 'code' => 200, 'revision_number' => $nextRevNum];
+        } catch (\Throwable $e) {
+            $db->rollBack();
+            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to record revision: ' . $e->getMessage()]];
+        }
+    }
+
+    private static function buildClinicalSnapshot(PDO $db, int $recordId): array
+    {
+        $rStmt = $db->prepare('SELECT * FROM medical_record WHERE medical_record_id = ? LIMIT 1');
+        $rStmt->execute([$recordId]);
+        $r = $rStmt->fetch() ?: [];
+
+        $dStmt = $db->prepare('SELECT diagnostic_test_id, test_name, test_category, status, result_summary, reference_range, clinical_interpretation, is_abnormal FROM medical_diagnostic_test WHERE medical_record_id = ? ORDER BY diagnostic_test_id ASC');
+        $dStmt->execute([$recordId]);
+
+        $tStmt = $db->prepare('SELECT treatment_id, treatment_type, treatment_name, dosage_or_details, route, status, clinical_notes FROM medical_treatment WHERE medical_record_id = ? ORDER BY treatment_id ASC');
+        $tStmt->execute([$recordId]);
+
+        $pStmt = $db->prepare('SELECT prescription_id, prescription_number, medication_name, strength, dosage, route, frequency, duration, quantity, refills_allowed, instructions, rx_status FROM medical_prescription WHERE medical_record_id = ? ORDER BY prescription_id ASC');
+        $pStmt->execute([$recordId]);
+
+        return [
+            'captured_at' => gmdate('Y-m-d H:i:s') . ' UTC',
+            'record_number' => $r['record_number'] ?? null,
+            'consultation_date' => $r['consultation_date'] ?? null,
+            'record_status' => $r['record_status'] ?? null,
+            'physical_measurements' => [
+                'weight_kg' => $r['weight_kg'] ?? null,
+                'temperature_c' => $r['temperature_c'] ?? null,
+                'heart_rate_bpm' => $r['heart_rate_bpm'] ?? null,
+                'respiratory_rate_rpm' => $r['respiratory_rate_rpm'] ?? null,
+                'hydration_status' => $r['hydration_status'] ?? null,
+                'crt_seconds' => $r['crt_seconds'] ?? null,
+                'mucous_membranes' => $r['mucous_membranes'] ?? null,
+                'body_condition_score' => $r['body_condition_score'] ?? null,
+                'physical_notes' => $r['physical_notes'] ?? null,
+            ],
+            'soap' => [
+                'chief_complaint' => $r['chief_complaint'] ?? null,
+                'subjective' => $r['soap_subjective'] ?? null,
+                'objective' => $r['soap_objective'] ?? null,
+                'assessment' => $r['soap_assessment'] ?? null,
+                'plan' => $r['soap_plan'] ?? null,
+            ],
+            'diagnostics' => $dStmt->fetchAll(),
+            'treatments' => $tStmt->fetchAll(),
+            'prescriptions' => $pStmt->fetchAll(),
+        ];
+    }
+
+    // =========================================================================
+    // 5. DIAGNOSTIC TESTS & RESULTS
+    // =========================================================================
+
+    public static function listDiagnostics(PDO $db, array $filters = []): array
+    {
+        $status = trim((string)($filters['status'] ?? ''));
+        $category = trim((string)($filters['category'] ?? ''));
+        $abnormalOnly = !empty($filters['abnormal']);
+        $q = trim((string)($filters['q'] ?? ''));
+
+        $counts = [
+            'total' => 0,
+            'pending_all' => 0,
+            'PENDING' => 0,
+            'IN_PROGRESS' => 0,
+            'COMPLETED' => 0,
+            'CANCELLED' => 0,
+            'abnormal_unreviewed' => 0,
+        ];
+        $cntStmt = $db->query(
+            "SELECT status, COUNT(*) AS cnt,
+                    SUM(CASE WHEN status = 'COMPLETED' AND is_abnormal = 1 AND reviewed_at IS NULL THEN 1 ELSE 0 END) AS abn_unrev
+             FROM medical_diagnostic_test
+             WHERE business_unit_id = 2
+             GROUP BY status"
+        );
+        foreach ($cntStmt->fetchAll() as $cr) {
+            $st = (string)$cr['status'];
+            $n = (int)$cr['cnt'];
+            if (isset($counts[$st])) {
+                $counts[$st] = $n;
+            }
+            $counts['total'] += $n;
+            $counts['abnormal_unreviewed'] += (int)$cr['abn_unrev'];
+        }
+        $counts['pending_all'] = $counts['PENDING'] + $counts['IN_PROGRESS'];
+
+        $sql = "SELECT mdt.*, mr.record_number, mr.record_status, mr.consultation_date,
+                       p.pet_name, p.species, p.breed,
+                       CONCAT(c.first_name, ' ', c.last_name) AS owner_name,
+                       CONCAT(ord.first_name, ' ', ord.last_name) AS ordered_by_name,
+                       CONCAT(rec.first_name, ' ', rec.last_name) AS recorded_by_name,
+                       CONCAT(rvw.first_name, ' ', rvw.last_name) AS reviewed_by_name
+                FROM medical_diagnostic_test mdt
+                JOIN medical_record mr ON mr.medical_record_id = mdt.medical_record_id
+                JOIN pet p ON p.pet_id = mdt.pet_id
+                JOIN customer c ON c.customer_id = mr.customer_id
+                LEFT JOIN employee ord ON ord.employee_id = mdt.ordered_by_employee_id
+                LEFT JOIN employee rec ON rec.employee_id = mdt.result_recorded_by_employee_id
+                LEFT JOIN employee rvw ON rvw.employee_id = mdt.reviewed_by_employee_id
+                WHERE mdt.business_unit_id = ?";
+        $params = [self::UNIT_ID];
+
+        if ($status === 'PENDING_ALL') {
+            $sql .= " AND mdt.status IN ('PENDING', 'IN_PROGRESS')";
+        } elseif (in_array($status, self::DIAGNOSTIC_STATUSES, true)) {
+            $sql .= " AND mdt.status = ?";
+            $params[] = $status;
+        }
+        if (isset(self::DIAGNOSTIC_CATEGORIES[$category])) {
+            $sql .= " AND mdt.test_category = ?";
+            $params[] = $category;
+        }
+        if ($abnormalOnly) {
+            $sql .= " AND mdt.is_abnormal = 1";
+        }
+        if ($q !== '') {
+            $like = '%' . $q . '%';
+            $sql .= " AND (mdt.test_name LIKE ? OR mr.record_number LIKE ? OR p.pet_name LIKE ? OR CONCAT(c.first_name, ' ', c.last_name) LIKE ?)";
+            array_push($params, $like, $like, $like, $like);
+        }
+
+        $sql .= " ORDER BY CASE mdt.status WHEN 'PENDING' THEN 0 WHEN 'IN_PROGRESS' THEN 1 WHEN 'COMPLETED' THEN 2 ELSE 3 END ASC,
+                           mdt.is_abnormal DESC, mdt.ordered_at DESC
+                  LIMIT 150";
+        $stmt = $db->prepare($sql);
+        $stmt->execute($params);
+
+        return [
+            'diagnostics' => $stmt->fetchAll(),
+            'counts' => $counts,
+        ];
+    }
+
+    public static function orderDiagnosticTest(PDO $db, int $recordId, array $input, int $actorUserId, ?int $vetEmpId): array
+    {
+        $testName = trim((string)($input['test_name'] ?? ''));
+        $category = trim((string)($input['test_category'] ?? 'BLOOD_WORK'));
+        $markAwaiting = !empty($input['mark_awaiting']);
+        $referenceRange = self::nullableTrim($input['reference_range'] ?? '', 255);
+
+        if ($testName === '' || mb_strlen($testName) > 200) {
+            return ['ok' => false, 'code' => 422, 'error' => 'Provide a diagnostic test name (up to 200 characters).'];
+        }
+        if (!isset(self::DIAGNOSTIC_CATEGORIES[$category])) {
+            $category = 'OTHER';
+        }
+
+        $db->beginTransaction();
+        try {
+            $lock = $db->prepare('SELECT medical_record_id, record_number, pet_id, record_status FROM medical_record WHERE medical_record_id = ? AND business_unit_id = ? FOR UPDATE');
+            $lock->execute([$recordId, self::UNIT_ID]);
+            $rec = $lock->fetch();
+            if (!$rec) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'error' => 'Medical record not found.'];
+            }
+            if (in_array((string)$rec['record_status'], ['FINALIZED', 'REVISED'], true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'error' => 'Cannot order new diagnostics directly onto a finalized record. Open a follow-up medical record instead.'];
+            }
+
+            $db->prepare(
+                "INSERT INTO medical_diagnostic_test (
+                    medical_record_id, business_unit_id, pet_id, test_name, test_category,
+                    status, ordered_by_employee_id, reference_range
+                ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?)"
+            )->execute([
+                $recordId, self::UNIT_ID, (int)$rec['pet_id'], $testName, $category,
+                $vetEmpId, $referenceRange,
+            ]);
+            $testId = (int)$db->lastInsertId();
+
+            if ($markAwaiting && (string)$rec['record_status'] === 'IN_PROGRESS') {
+                $db->prepare("UPDATE medical_record SET record_status = 'AWAITING_TEST_RESULTS', updated_by_user_id = ?, updated_at = NOW() WHERE medical_record_id = ?")
+                    ->execute([$actorUserId, $recordId]);
+            }
+
+            Audit::record(
+                $db,
+                'vetclinic.clinical.diagnostic_ordered',
+                "Ordered diagnostic test '$testName' on chart {$rec['record_number']}.",
+                self::UNIT_ID,
+                $actorUserId,
+                $vetEmpId,
+                null,
+                'PENDING',
+                'medical_diagnostic_test',
+                $testId
+            );
+            $db->commit();
+            return ['ok' => true, 'code' => 200, 'diagnostic_test_id' => $testId];
+        } catch (\Throwable $e) {
+            $db->rollBack();
+            return ['ok' => false, 'code' => 500, 'error' => 'Failed to order diagnostic test: ' . $e->getMessage()];
+        }
+    }
+
+    public static function recordDiagnosticResult(PDO $db, int $testId, array $input, int $actorUserId, ?int $vetEmpId): array
+    {
+        $status = trim((string)($input['status'] ?? 'COMPLETED'));
+        if (!in_array($status, self::DIAGNOSTIC_STATUSES, true)) {
+            return ['ok' => false, 'code' => 422, 'error' => 'Invalid diagnostic status.'];
+        }
+        $resultSummary = self::nullableTrim($input['result_summary'] ?? '', 4000);
+        $referenceRange = self::nullableTrim($input['reference_range'] ?? '', 255);
+        $interpretation = self::nullableTrim($input['clinical_interpretation'] ?? '', 4000);
+        $isAbnormal = !empty($input['is_abnormal']) ? 1 : 0;
+        $markReviewed = !isset($input['mark_reviewed']) || !empty($input['mark_reviewed']);
+
+        if ($status === 'COMPLETED' && $resultSummary === null) {
+            return ['ok' => false, 'code' => 422, 'error' => 'Result summary is required when marking a diagnostic test as Completed.'];
+        }
+
+        $db->beginTransaction();
+        try {
+            $lock = $db->prepare(
+                "SELECT mdt.*, mr.record_number
+                 FROM medical_diagnostic_test mdt
+                 JOIN medical_record mr ON mr.medical_record_id = mdt.medical_record_id
+                 WHERE mdt.diagnostic_test_id = ? AND mdt.business_unit_id = ?
+                 FOR UPDATE"
+            );
+            $lock->execute([$testId, self::UNIT_ID]);
+            $row = $lock->fetch();
+            if (!$row) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'error' => 'Diagnostic test not found.'];
+            }
+
+            $oldStatus = (string)$row['status'];
+            $recordedBy = $status === 'COMPLETED' ? ($row['result_recorded_by_employee_id'] ?: $vetEmpId) : $row['result_recorded_by_employee_id'];
+            $recordedAt = $status === 'COMPLETED' ? ($row['result_recorded_at'] ?: date('Y-m-d H:i:s')) : $row['result_recorded_at'];
+            $reviewedBy = ($status === 'COMPLETED' && $markReviewed) ? $vetEmpId : $row['reviewed_by_employee_id'];
+            $reviewedAt = ($status === 'COMPLETED' && $markReviewed) ? date('Y-m-d H:i:s') : $row['reviewed_at'];
+
+            $db->prepare(
+                "UPDATE medical_diagnostic_test
+                 SET status = ?, result_summary = ?, reference_range = ?, clinical_interpretation = ?,
+                     is_abnormal = ?, result_recorded_by_employee_id = ?, result_recorded_at = ?,
+                     reviewed_by_employee_id = ?, reviewed_at = ?, updated_at = NOW()
+                 WHERE diagnostic_test_id = ? AND business_unit_id = ?"
+            )->execute([
+                $status, $resultSummary, $referenceRange, $interpretation,
+                $isAbnormal, $recordedBy, $recordedAt,
+                $reviewedBy, $reviewedAt,
+                $testId, self::UNIT_ID,
+            ]);
+
+            Audit::record(
+                $db,
+                'vetclinic.clinical.diagnostic_updated',
+                "Updated diagnostic '{$row['test_name']}' ({$row['record_number']}) to $status" . ($isAbnormal ? ' [ABNORMAL]' : '') . '.',
+                self::UNIT_ID,
+                $actorUserId,
+                $vetEmpId,
+                $oldStatus,
+                $status,
+                'medical_diagnostic_test',
+                $testId
+            );
+            $db->commit();
+            return ['ok' => true, 'code' => 200, 'medical_record_id' => (int)$row['medical_record_id']];
+        } catch (\Throwable $e) {
+            $db->rollBack();
+            return ['ok' => false, 'code' => 500, 'error' => 'Failed to save diagnostic result: ' . $e->getMessage()];
+        }
+    }
+
+    // =========================================================================
+    // 6. CLINICAL TREATMENTS & MEDICATION (NO AUTOMATIC BILLING LINKAGE)
+    // =========================================================================
+
+    public static function addTreatment(PDO $db, int $recordId, array $input, int $actorUserId, ?int $vetEmpId): array
+    {
+        $name = trim((string)($input['treatment_name'] ?? ''));
+        $type = trim((string)($input['treatment_type'] ?? 'PROCEDURE'));
+        $status = trim((string)($input['status'] ?? 'ADMINISTERED'));
+        $dosage = self::nullableTrim($input['dosage_or_details'] ?? '', 255);
+        $route = self::nullableTrim($input['route'] ?? '', 80);
+        $notes = self::nullableTrim($input['clinical_notes'] ?? '', 2000);
+
+        if ($name === '' || mb_strlen($name) > 200) {
+            return ['ok' => false, 'code' => 422, 'error' => 'Provide a treatment or medication name.'];
+        }
+        if (!isset(self::TREATMENT_TYPES[$type])) {
+            $type = 'OTHER';
+        }
+        if (!in_array($status, self::TREATMENT_STATUSES, true)) {
+            $status = 'ADMINISTERED';
+        }
+
+        $db->beginTransaction();
+        try {
+            $lock = $db->prepare('SELECT medical_record_id, record_number, pet_id, record_status FROM medical_record WHERE medical_record_id = ? AND business_unit_id = ? FOR UPDATE');
+            $lock->execute([$recordId, self::UNIT_ID]);
+            $rec = $lock->fetch();
+            if (!$rec) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'error' => 'Medical record not found.'];
+            }
+            if (in_array((string)$rec['record_status'], ['FINALIZED', 'REVISED'], true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'error' => 'Cannot add treatments directly onto a finalized record without opening a new clinical consultation.'];
+            }
+
+            $adminAt = $status === 'ADMINISTERED' ? date('Y-m-d H:i:s') : null;
+            $db->prepare(
+                "INSERT INTO medical_treatment (
+                    medical_record_id, business_unit_id, pet_id, treatment_type, treatment_name,
+                    dosage_or_details, route, status, administered_by_employee_id, administered_at, clinical_notes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            )->execute([
+                $recordId, self::UNIT_ID, (int)$rec['pet_id'], $type, $name,
+                $dosage, $route, $status, $vetEmpId, $adminAt, $notes,
+            ]);
+            $tid = (int)$db->lastInsertId();
+
+            // Strictly NO invoice / billing / performed_service mutations here!
+            Audit::record(
+                $db,
+                'vetclinic.clinical.treatment_recorded',
+                "Recorded clinical treatment '$name' ($status) on chart {$rec['record_number']}.",
+                self::UNIT_ID,
+                $actorUserId,
+                $vetEmpId,
+                null,
+                $status,
+                'medical_treatment',
+                $tid
+            );
+            $db->commit();
+            return ['ok' => true, 'code' => 200, 'treatment_id' => $tid];
+        } catch (\Throwable $e) {
+            $db->rollBack();
+            return ['ok' => false, 'code' => 500, 'error' => 'Failed to record treatment: ' . $e->getMessage()];
+        }
+    }
+
+    // =========================================================================
+    // 7. VETERINARIAN-ISSUED PRESCRIPTIONS
+    // =========================================================================
+
+    public static function listPrescriptions(PDO $db, array $filters = []): array
+    {
+        $status = trim((string)($filters['status'] ?? ''));
+        if (!in_array($status, self::RX_STATUSES, true)) {
+            $status = '';
+        }
+        $q = trim((string)($filters['q'] ?? ''));
+        $petId = (int)($filters['pet_id'] ?? 0);
+
+        $counts = ['total' => 0, 'ACTIVE' => 0, 'COMPLETED' => 0, 'DISCONTINUED' => 0];
+        $cntStmt = $db->query('SELECT rx_status, COUNT(*) AS cnt FROM medical_prescription WHERE business_unit_id = 2 GROUP BY rx_status');
+        foreach ($cntStmt->fetchAll() as $cr) {
+            $st = (string)$cr['rx_status'];
+            $n = (int)$cr['cnt'];
+            if (isset($counts[$st])) {
+                $counts[$st] = $n;
+            }
+            $counts['total'] += $n;
+        }
+
+        $sql = "SELECT mp.*, mr.record_number, mr.record_status,
+                       p.pet_name, p.species, p.breed,
+                       CONCAT(c.first_name, ' ', c.last_name) AS owner_name, c.phone AS owner_phone,
+                       CONCAT(e.first_name, ' ', e.last_name) AS prescriber_name, e.position AS prescriber_position
+                FROM medical_prescription mp
+                JOIN medical_record mr ON mr.medical_record_id = mp.medical_record_id
+                JOIN pet p ON p.pet_id = mp.pet_id
+                JOIN customer c ON c.customer_id = mp.customer_id
+                LEFT JOIN employee e ON e.employee_id = mp.prescribed_by_employee_id
+                WHERE mp.business_unit_id = ?";
+        $params = [self::UNIT_ID];
+
+        if ($status !== '') {
+            $sql .= " AND mp.rx_status = ?";
+            $params[] = $status;
+        }
+        if ($petId > 0) {
+            $sql .= " AND mp.pet_id = ?";
+            $params[] = $petId;
+        }
+        if ($q !== '') {
+            $like = '%' . $q . '%';
+            $sql .= " AND (mp.prescription_number LIKE ? OR mp.medication_name LIKE ? OR p.pet_name LIKE ? OR CONCAT(c.first_name, ' ', c.last_name) LIKE ? OR mr.record_number LIKE ?)";
+            array_push($params, $like, $like, $like, $like, $like);
+        }
+
+        $sql .= " ORDER BY CASE mp.rx_status WHEN 'ACTIVE' THEN 0 WHEN 'COMPLETED' THEN 1 ELSE 2 END ASC, mp.issued_at DESC, mp.prescription_id DESC LIMIT 150";
+        $stmt = $db->prepare($sql);
+        $stmt->execute($params);
+
+        return [
+            'prescriptions' => $stmt->fetchAll(),
+            'counts' => $counts,
+        ];
+    }
+
+    public static function issuePrescription(PDO $db, int $recordId, array $input, int $actorUserId, ?int $vetEmpId): array
+    {
+        $medication = trim((string)($input['medication_name'] ?? ''));
+        $strength = self::nullableTrim($input['strength'] ?? '', 80);
+        $dosage = trim((string)($input['dosage'] ?? ''));
+        $route = trim((string)($input['route'] ?? 'Oral (PO)'));
+        $frequency = trim((string)($input['frequency'] ?? ''));
+        $duration = trim((string)($input['duration'] ?? ''));
+        $quantity = self::nullableTrim($input['quantity'] ?? '', 80);
+        $refills = max(0, min(12, (int)($input['refills_allowed'] ?? 0)));
+        $instructions = trim((string)($input['instructions'] ?? ''));
+
+        $errors = [];
+        if ($medication === '' || mb_strlen($medication) > 200) {
+            $errors['medication_name'] = 'Medication name is required.';
+        }
+        if ($dosage === '' || mb_strlen($dosage) > 120) {
+            $errors['dosage'] = 'Dosage is required (e.g. 1 tablet or 2.5 mL).';
+        }
+        if ($frequency === '' || mb_strlen($frequency) > 120) {
+            $errors['frequency'] = 'Frequency is required (e.g. Every 12 hours).';
+        }
+        if ($duration === '' || mb_strlen($duration) > 120) {
+            $errors['duration'] = 'Duration is required (e.g. 7 days).';
+        }
+        if ($instructions === '') {
+            $errors['instructions'] = 'Dispensing and owner administration instructions are required.';
+        }
+        if ($errors !== []) {
+            return ['ok' => false, 'code' => 422, 'errors' => $errors];
+        }
+        if ($route === '' || mb_strlen($route) > 60) {
+            $route = 'Oral (PO)';
+        }
+
+        $db->beginTransaction();
+        try {
+            $lock = $db->prepare('SELECT medical_record_id, record_number, pet_id, customer_id, record_status FROM medical_record WHERE medical_record_id = ? AND business_unit_id = ? FOR UPDATE');
+            $lock->execute([$recordId, self::UNIT_ID]);
+            $rec = $lock->fetch();
+            if (!$rec) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+            }
+            if (in_array((string)$rec['record_status'], ['FINALIZED', 'REVISED'], true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Cannot issue a new prescription onto a finalized medical record. Create a new clinical chart or follow-up consultation for this patient.']];
+            }
+
+            $tmpRx = 'RX-TMP-' . bin2hex(random_bytes(5));
+            $db->prepare(
+                "INSERT INTO medical_prescription (
+                    prescription_number, medical_record_id, business_unit_id, pet_id, customer_id,
+                    prescribed_by_employee_id, prescribed_by_user_id,
+                    medication_name, strength, dosage, route, frequency, duration, quantity,
+                    refills_allowed, instructions, rx_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')"
+            )->execute([
+                $tmpRx, $recordId, self::UNIT_ID, (int)$rec['pet_id'], (int)$rec['customer_id'],
+                $vetEmpId, $actorUserId,
+                $medication, $strength, $dosage, $route, $frequency, $duration, $quantity,
+                $refills, $instructions,
+            ]);
+            $rxId = (int)$db->lastInsertId();
+            $rxNum = 'RX-' . str_pad((string)$rxId, 5, '0', STR_PAD_LEFT);
+            $db->prepare('UPDATE medical_prescription SET prescription_number = ? WHERE prescription_id = ?')
+                ->execute([$rxNum, $rxId]);
+
+            Audit::record(
+                $db,
+                'vetclinic.clinical.prescription_issued',
+                "Issued prescription $rxNum ($medication, $dosage, $frequency for $duration) on chart {$rec['record_number']}.",
+                self::UNIT_ID,
+                $actorUserId,
+                $vetEmpId,
+                null,
+                'ACTIVE',
+                'medical_prescription',
+                $rxId
+            );
+            $db->commit();
+            return ['ok' => true, 'code' => 200, 'prescription_id' => $rxId, 'prescription_number' => $rxNum];
+        } catch (\Throwable $e) {
+            $db->rollBack();
+            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to issue prescription: ' . $e->getMessage()]];
+        }
+    }
+
+    /**
+     * Preserve prescription history: only ACTIVE -> COMPLETED or ACTIVE -> DISCONTINUED allowed.
+     * Never deletes or reactivates closed prescriptions.
+     */
+    public static function updatePrescriptionStatus(
+        PDO $db,
+        int $rxId,
+        string $targetStatus,
+        string $reason,
+        int $actorUserId,
+        ?int $vetEmpId
+    ): array {
+        if (!in_array($targetStatus, ['COMPLETED', 'DISCONTINUED'], true)) {
+            return ['ok' => false, 'code' => 422, 'error' => 'Prescriptions can only be marked Completed or Discontinued.'];
+        }
+        $reason = trim($reason);
+        if ($targetStatus === 'DISCONTINUED' && mb_strlen($reason) < 5) {
+            return ['ok' => false, 'code' => 422, 'error' => 'Provide a brief clinical reason when discontinuing a prescription.'];
+        }
+
+        $db->beginTransaction();
+        try {
+            $lock = $db->prepare('SELECT * FROM medical_prescription WHERE prescription_id = ? AND business_unit_id = ? FOR UPDATE');
+            $lock->execute([$rxId, self::UNIT_ID]);
+            $rx = $lock->fetch();
+            if (!$rx) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'error' => 'Prescription not found.'];
+            }
+            if ((string)$rx['rx_status'] !== 'ACTIVE') {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'error' => 'Only active prescriptions can be updated. Historical prescriptions are immutable.'];
+            }
+
+            $db->prepare(
+                'UPDATE medical_prescription SET rx_status = ?, status_reason = ?, updated_at = NOW() WHERE prescription_id = ? AND business_unit_id = ?'
+            )->execute([$targetStatus, $reason !== '' ? mb_substr($reason, 0, 255) : null, $rxId, self::UNIT_ID]);
+
+            Audit::record(
+                $db,
+                'vetclinic.clinical.prescription_status',
+                "Marked prescription {$rx['prescription_number']} ({$rx['medication_name']}) as $targetStatus" . ($reason !== '' ? ": $reason" : '.'),
+                self::UNIT_ID,
+                $actorUserId,
+                $vetEmpId,
+                'ACTIVE',
+                $targetStatus,
+                'medical_prescription',
+                $rxId
+            );
+            $db->commit();
+            return ['ok' => true, 'code' => 200, 'medical_record_id' => (int)$rx['medical_record_id']];
+        } catch (\Throwable $e) {
+            $db->rollBack();
+            return ['ok' => false, 'code' => 500, 'error' => 'Failed to update prescription status: ' . $e->getMessage()];
+        }
+    }
+
+    /**
+     * Fetch active (open) medical records for searchable comboboxes on Diagnostics / Prescriptions pages.
+     */
+    public static function listActiveRecordsForSelection(PDO $db, int $limit = 60): array
+    {
+        $stmt = $db->prepare(
+            "SELECT mr.medical_record_id, mr.record_number, mr.consultation_date, mr.record_status,
+                    p.pet_id, p.pet_name, p.species,
+                    CONCAT(c.first_name, ' ', c.last_name) AS owner_name
+             FROM medical_record mr
+             JOIN pet p ON p.pet_id = mr.pet_id
+             JOIN customer c ON c.customer_id = mr.customer_id
+             WHERE mr.business_unit_id = 2
+               AND mr.record_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')
+             ORDER BY mr.updated_at DESC
+             LIMIT " . max(1, min(100, $limit))
+        );
+        $stmt->execute();
+        return $stmt->fetchAll();
+    }
+
+    private static function nullableTrim(mixed $v, int $maxLen): ?string
+    {
+        if (!is_string($v)) {
+            return null;
+        }
+        $t = trim($v);
+        if ($t === '') {
+            return null;
+        }
+        return mb_substr($t, 0, $maxLen);
+    }
+}

@@ -6618,4 +6618,403 @@
       schedule();
     });
   })();
+
+  /* ========================================================================
+     VETERINARIAN WORKSPACE INTERACTIONS
+     - Animated searchable comboboxes (async patient lookup + skeleton state)
+     - Accessible modals (focus restore, Escape close, dynamic record actions)
+     - Finalized-record authorized revision mode toggle
+     - Invalid submission feedback & button loading states
+     ======================================================================== */
+  (function initVeterinarianWorkspace() {
+    var root = document.querySelector('[data-vet-workspace]');
+    if (!root) return;
+
+    function notify(msg, type) {
+      if (window.PawCarinoUI && typeof window.PawCarinoUI.toast === 'function') {
+        window.PawCarinoUI.toast(msg, { type: type || 'error' });
+      }
+    }
+
+    // 1. Modals
+    var activeModal = null;
+    var lastTrigger = null;
+
+    function openModal(modal, trigger) {
+      if (!modal) return;
+      lastTrigger = trigger || document.activeElement;
+      modal.hidden = false;
+      activeModal = modal;
+      document.body.style.overflow = 'hidden';
+      var focusable = modal.querySelector('input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not([data-close-modal])');
+      if (focusable) {
+        setTimeout(function () { focusable.focus(); }, 20);
+      }
+    }
+
+    function closeModal(modal) {
+      var target = modal || activeModal;
+      if (!target) return;
+      target.hidden = true;
+      if (activeModal === target) activeModal = null;
+      document.body.style.overflow = '';
+      if (lastTrigger && typeof lastTrigger.focus === 'function') {
+        lastTrigger.focus();
+      }
+      lastTrigger = null;
+    }
+
+    root.addEventListener('click', function (e) {
+      var openBtn = e.target.closest('[data-open-modal]');
+      if (openBtn) {
+        var id = openBtn.getAttribute('data-open-modal');
+        openModal(document.getElementById(id), openBtn);
+        return;
+      }
+
+      var diagBtn = e.target.closest('[data-open-diag-modal]');
+      if (diagBtn) {
+        var diagModal = document.getElementById('modal-diag-result');
+        if (!diagModal) return;
+        var diagId = diagBtn.getAttribute('data-diag-id') || '0';
+        var form = diagModal.querySelector('[data-diag-result-form]');
+        if (form) form.action = '/vetclinic/vet/diagnostics/' + diagId + '/result';
+        var titleEl = diagModal.querySelector('[data-diag-modal-title]');
+        if (titleEl) titleEl.textContent = diagBtn.getAttribute('data-diag-name') || 'Enter Diagnostic Result';
+        var stSel = diagModal.querySelector('[data-diag-field="status"]');
+        if (stSel) {
+          var curSt = diagBtn.getAttribute('data-diag-status') || 'PENDING';
+          stSel.value = (curSt === 'PENDING' || curSt === 'IN_PROGRESS') ? 'COMPLETED' : curSt;
+        }
+        var sumEl = diagModal.querySelector('[data-diag-field="result_summary"]');
+        if (sumEl) sumEl.value = diagBtn.getAttribute('data-diag-summary') || '';
+        var refEl = diagModal.querySelector('[data-diag-field="reference_range"]');
+        if (refEl) refEl.value = diagBtn.getAttribute('data-diag-ref') || '';
+        var interpEl = diagModal.querySelector('[data-diag-field="clinical_interpretation"]');
+        if (interpEl) interpEl.value = diagBtn.getAttribute('data-diag-interp') || '';
+        var abnEl = diagModal.querySelector('[data-diag-field="is_abnormal"]');
+        if (abnEl) abnEl.checked = diagBtn.getAttribute('data-diag-abnormal') === '1';
+        openModal(diagModal, diagBtn);
+        return;
+      }
+
+      var rxBtn = e.target.closest('[data-open-rx-status-modal]');
+      if (rxBtn) {
+        var rxModal = document.getElementById('modal-rx-status');
+        if (!rxModal) return;
+        var rxId = rxBtn.getAttribute('data-rx-id') || '0';
+        var rxForm = rxModal.querySelector('[data-rx-status-form]');
+        if (rxForm) rxForm.action = '/vetclinic/vet/prescriptions/' + rxId + '/status';
+        var rxLbl = rxModal.querySelector('[data-rx-modal-label]');
+        if (rxLbl) rxLbl.textContent = rxBtn.getAttribute('data-rx-label') || '';
+        var rxRet = rxModal.querySelector('[data-rx-return]');
+        if (rxRet && rxBtn.getAttribute('data-return-to')) {
+          rxRet.value = rxBtn.getAttribute('data-return-to');
+        }
+        openModal(rxModal, rxBtn);
+        return;
+      }
+
+      var closeBtn = e.target.closest('[data-close-modal]');
+      if (closeBtn) {
+        closeModal(closeBtn.closest('.vet-modal-backdrop'));
+        return;
+      }
+
+      if (e.target.classList && e.target.classList.contains('vet-modal-backdrop')) {
+        closeModal(e.target);
+      }
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && activeModal) {
+        e.preventDefault();
+        closeModal(activeModal);
+      }
+    });
+
+    // 2. Finalized-Record Authorized Revision Mode
+    var chartForm = document.getElementById('vet-clinical-chart-form');
+    var revToggle = root.querySelector('[data-toggle-revision-mode]');
+    var revPanel = root.querySelector('[data-revision-panel]');
+    var revSubmitBar = root.querySelector('[data-revision-submit-bar]');
+    if (chartForm && revToggle && revPanel) {
+      var clinicalInputs = Array.prototype.slice.call(chartForm.querySelectorAll('[data-clinical-input]'));
+      var originalValues = clinicalInputs.map(function (el) { return el.value; });
+
+      function setRevisionMode(active) {
+        revPanel.hidden = !active;
+        if (revSubmitBar) revSubmitBar.hidden = !active;
+        revToggle.setAttribute('aria-expanded', active ? 'true' : 'false');
+        var reasonField = document.getElementById('revision_reason');
+        if (reasonField) reasonField.required = active;
+        clinicalInputs.forEach(function (el, idx) {
+          el.disabled = !active;
+          if (!active) el.value = originalValues[idx];
+        });
+        if (active) {
+          revPanel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          if (reasonField) setTimeout(function () { reasonField.focus(); }, 180);
+        }
+      }
+
+      revToggle.addEventListener('click', function () {
+        setRevisionMode(revPanel.hidden);
+      });
+      root.querySelectorAll('[data-cancel-revision-mode]').forEach(function (btn) {
+        btn.addEventListener('click', function () { setRevisionMode(false); });
+      });
+    }
+
+    // 3. Animated Searchable Comboboxes (with async patient lookup + skeleton state)
+    root.querySelectorAll('[data-vet-combobox]').forEach(function (box) {
+      var hiddenVal = box.querySelector('[data-combo-value]');
+      var input = box.querySelector('[data-combo-input]');
+      var panel = box.querySelector('[data-combo-panel]');
+      var optionsWrap = box.querySelector('[data-combo-options]');
+      var emptyMsg = box.querySelector('[data-combo-empty]');
+      var skeleton = box.querySelector('[data-combo-skeleton]');
+      var searchUrl = box.getAttribute('data-search-url') || '';
+      if (!hiddenVal || !input || !panel || !optionsWrap) return;
+
+      var highlightIdx = -1;
+      var fetchTimer = null;
+      var abortCtrl = null;
+
+      function getVisibleOptions() {
+        return Array.prototype.slice.call(optionsWrap.querySelectorAll('[data-combo-option]')).filter(function (o) {
+          return !o.hidden;
+        });
+      }
+
+      function openPanel() {
+        panel.hidden = false;
+        input.setAttribute('aria-expanded', 'true');
+      }
+
+      function closePanel() {
+        panel.hidden = true;
+        input.setAttribute('aria-expanded', 'false');
+        highlightIdx = -1;
+      }
+
+      function updateHighlight() {
+        var opts = getVisibleOptions();
+        opts.forEach(function (o, i) {
+          o.classList.toggle('is-highlighted', i === highlightIdx);
+          if (i === highlightIdx) o.scrollIntoView({ block: 'nearest' });
+        });
+      }
+
+      function selectOption(opt) {
+        if (!opt) return;
+        var val = opt.getAttribute('data-value') || '';
+        var lbl = opt.getAttribute('data-label') || opt.textContent.trim();
+        hiddenVal.value = val;
+        input.value = lbl;
+        optionsWrap.querySelectorAll('[data-combo-option]').forEach(function (o) {
+          o.classList.toggle('is-selected', o.getAttribute('data-value') === val);
+        });
+        var field = box.closest('.vet-field');
+        if (field) field.classList.remove('has-error');
+
+        // Autofill baseline pet weight if empty
+        var w = opt.getAttribute('data-weight');
+        var weightInput = document.querySelector('[data-weight-autofill]');
+        if (w && weightInput && weightInput.value === '') {
+          weightInput.value = w;
+        }
+
+        // Sync dynamic form action (e.g. Quick Order Diagnostic / Issue Prescription)
+        var dynForm = box.closest('[data-dynamic-record-form]');
+        if (dynForm && val) {
+          var tmpl = dynForm.getAttribute('data-dynamic-record-form') || '';
+          dynForm.action = tmpl.replace('{id}', encodeURIComponent(val));
+        }
+
+        closePanel();
+      }
+
+      function filterLocal(q) {
+        var needle = q.trim().toLowerCase();
+        var shown = 0;
+        optionsWrap.querySelectorAll('[data-combo-option]').forEach(function (opt) {
+          var txt = ((opt.getAttribute('data-label') || '') + ' ' + opt.textContent).toLowerCase();
+          var match = needle === '' || txt.indexOf(needle) !== -1;
+          opt.hidden = !match;
+          if (match) shown++;
+        });
+        if (emptyMsg) emptyMsg.hidden = shown > 0;
+        highlightIdx = shown > 0 ? 0 : -1;
+        updateHighlight();
+      }
+
+      function renderAsyncPatients(patients) {
+        optionsWrap.innerHTML = '';
+        patients.forEach(function (pt) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'vet-combo-option';
+          btn.setAttribute('role', 'option');
+          btn.setAttribute('data-combo-option', '');
+          btn.setAttribute('data-value', String(pt.pet_id));
+          var label = pt.pet_name + ' · ' + pt.species + (pt.breed ? ' (' + pt.breed + ')' : '') + ' — ' + pt.owner_name;
+          btn.setAttribute('data-label', label);
+          if (pt.weight_kg !== null && pt.weight_kg !== undefined) {
+            btn.setAttribute('data-weight', Number(pt.weight_kg).toFixed(2));
+          }
+          var main = document.createElement('span');
+          main.className = 'vet-combo-opt-main';
+          main.textContent = pt.pet_name + ' ';
+          var sm = document.createElement('small');
+          sm.textContent = pt.species + (pt.breed ? ' · ' + pt.breed : '');
+          main.appendChild(sm);
+          var sub = document.createElement('span');
+          sub.className = 'vet-combo-opt-sub';
+          sub.textContent = 'Owner: ' + pt.owner_name;
+          btn.appendChild(main);
+          btn.appendChild(sub);
+          optionsWrap.appendChild(btn);
+        });
+        if (emptyMsg) emptyMsg.hidden = patients.length > 0;
+        highlightIdx = patients.length > 0 ? 0 : -1;
+        updateHighlight();
+      }
+
+      input.addEventListener('focus', function () {
+        openPanel();
+        if (!searchUrl) filterLocal(input.value);
+      });
+
+      input.addEventListener('input', function () {
+        hiddenVal.value = '';
+        openPanel();
+        var q = input.value;
+        if (!searchUrl) {
+          filterLocal(q);
+          return;
+        }
+        if (fetchTimer) clearTimeout(fetchTimer);
+        if (skeleton) skeleton.hidden = false;
+        if (emptyMsg) emptyMsg.hidden = true;
+        optionsWrap.hidden = true;
+
+        fetchTimer = setTimeout(function () {
+          if (abortCtrl) abortCtrl.abort();
+          abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          fetch(searchUrl + '?q=' + encodeURIComponent(q), {
+            headers: { 'Accept': 'application/json' },
+            signal: abortCtrl ? abortCtrl.signal : undefined
+          })
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+              if (skeleton) skeleton.hidden = true;
+              optionsWrap.hidden = false;
+              renderAsyncPatients(Array.isArray(data.patients) ? data.patients : []);
+            })
+            .catch(function (err) {
+              if (err && err.name === 'AbortError') return;
+              if (skeleton) skeleton.hidden = true;
+              optionsWrap.hidden = false;
+              filterLocal(q);
+            });
+        }, 180);
+      });
+
+      input.addEventListener('keydown', function (e) {
+        var opts = getVisibleOptions();
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (panel.hidden) openPanel();
+          if (opts.length) {
+            highlightIdx = (highlightIdx + 1) % opts.length;
+            updateHighlight();
+          }
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (opts.length) {
+            highlightIdx = (highlightIdx - 1 + opts.length) % opts.length;
+            updateHighlight();
+          }
+        } else if (e.key === 'Enter' && !panel.hidden) {
+          if (highlightIdx >= 0 && opts[highlightIdx]) {
+            e.preventDefault();
+            selectOption(opts[highlightIdx]);
+          }
+        } else if (e.key === 'Escape' && !panel.hidden) {
+          e.preventDefault();
+          closePanel();
+        }
+      });
+
+      optionsWrap.addEventListener('click', function (e) {
+        var opt = e.target.closest('[data-combo-option]');
+        if (opt) selectOption(opt);
+      });
+
+      document.addEventListener('click', function (e) {
+        if (!box.contains(e.target)) closePanel();
+      });
+    });
+
+    // 4. Form Validation Feedback & Animated Submit Button State
+    root.querySelectorAll('[data-vet-form]').forEach(function (form) {
+      var clickedSubmit = null;
+      form.addEventListener('click', function (e) {
+        var btn = e.target.closest('button[type="submit"], button:not([type])');
+        if (btn && form.contains(btn)) clickedSubmit = btn;
+      });
+
+      form.addEventListener('submit', function (e) {
+        var firstInvalid = null;
+
+        // Validate combobox hidden required fields
+        form.querySelectorAll('[data-vet-combobox] [data-combo-value][required]').forEach(function (hid) {
+          var field = hid.closest('.vet-field');
+          if (!hid.value) {
+            if (field) field.classList.add('has-error');
+            if (!firstInvalid) firstInvalid = field ? field.querySelector('[data-combo-input]') : hid;
+          }
+        });
+
+        // Validate visible required inputs
+        form.querySelectorAll('input[required]:not([type="hidden"]):not(:disabled), textarea[required]:not(:disabled), select[required]:not(:disabled)').forEach(function (el) {
+          var field = el.closest('.vet-field');
+          if (!el.checkValidity() || (typeof el.value === 'string' && el.value.trim() === '')) {
+            if (field) field.classList.add('has-error');
+            if (!firstInvalid) firstInvalid = el;
+          } else if (field) {
+            field.classList.remove('has-error');
+          }
+        });
+
+        if (firstInvalid) {
+          e.preventDefault();
+          var errField = firstInvalid.closest('.vet-field') || firstInvalid;
+          errField.classList.remove('vet-shake');
+          void errField.offsetWidth;
+          errField.classList.add('vet-shake');
+          if (typeof firstInvalid.focus === 'function') firstInvalid.focus();
+          notify('Please complete the highlighted required clinical fields.', 'error');
+          return;
+        }
+
+        // Optional confirmation if finalizing with pending diagnostics
+        if (clickedSubmit && clickedSubmit.getAttribute('data-confirm-finalize')) {
+          var msg = clickedSubmit.getAttribute('data-confirm-finalize');
+          if (msg && !window.confirm(msg)) {
+            e.preventDefault();
+            return;
+          }
+        }
+
+        // Loading button state
+        var activeBtn = clickedSubmit || form.querySelector('[data-vet-submit]');
+        if (activeBtn) {
+          activeBtn.classList.add('is-loading');
+          activeBtn.setAttribute('aria-busy', 'true');
+        }
+      });
+    });
+  })();
 })();

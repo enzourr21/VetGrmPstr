@@ -10,6 +10,7 @@ $isWorkspaceRoute = str_starts_with($curPath, '/super-admin')
     || str_starts_with($curPath, '/petstore/receptionist')
     || str_starts_with($curPath, '/grooming/receptionist')
     || str_starts_with($curPath, '/vetclinic/receptionist')
+    || str_starts_with($curPath, '/vetclinic/vet')
     || str_starts_with($curPath, '/delivery')
     || (str_starts_with($curPath, '/staff') && !str_starts_with($curPath, '/staffs') && $curPath !== '/staff/login');
 
@@ -68,7 +69,7 @@ if ($isSignedIn && $baseContext === 'employee') {
 // Active Business Unit identification
 if (str_starts_with($curPath, '/petstore/receptionist') || str_starts_with($curPath, '/delivery')) {
     $activeUnitId = 1;
-} elseif (str_starts_with($curPath, '/vetclinic/receptionist')) {
+} elseif (str_starts_with($curPath, '/vetclinic/receptionist') || str_starts_with($curPath, '/vetclinic/vet')) {
     $activeUnitId = 2;
 } elseif (str_starts_with($curPath, '/grooming/receptionist') || str_starts_with($curPath, '/staff/appointments')) {
     $activeUnitId = 3;
@@ -136,6 +137,7 @@ $showCustomerNav = $isSignedIn && ((bool)\App\Core\Session::get('customer_id') |
 $isAuthSignInOrOut = str_starts_with($curPath, '/login') || str_starts_with($curPath, '/staff/login') || str_starts_with($curPath, '/logout');
 $isCalendarView = str_starts_with($curPath, '/grooming/receptionist/appointments')
     || str_starts_with($curPath, '/vetclinic/receptionist/appointments')
+    || str_starts_with($curPath, '/vetclinic/vet')
     || str_starts_with($curPath, '/manager/appointments');
 $unitQuery = ($isSuperAdmin && isset($_GET['unit_id']) && ctype_digit((string)$_GET['unit_id'])) ? '?unit_id=' . (int)$_GET['unit_id'] : '';
 
@@ -154,7 +156,7 @@ if ($showNavCart) {
     }
 }
 
-$renderProfileMenu = static function (string $adminInitials, array $authorizedInterfaces, bool $isTempInv, string $activeContext = 'employee', string $curPath = '/'): void { ?>
+$renderProfileMenu = static function (string $adminInitials, array $authorizedInterfaces, bool $isTempInv, bool $inCustomerInterface = false, string $curPath = '/'): void { ?>
       <div class="profile-menu">
         <button type="button" class="profile-avatar-btn" id="admin-profile-toggle" aria-expanded="false" aria-haspopup="true" aria-label="Administrator profile menu">
           <span class="profile-avatar"><?= e($adminInitials) ?></span>
@@ -212,7 +214,7 @@ $renderProfileMenu = static function (string $adminInitials, array $authorizedIn
               <button type="submit" class="profile-dropdown-item" role="menuitem">Exit Temporary Access</button>
             </form>
           <?php endif; ?>
-          <?php if ($activeContext === 'customer'): ?>
+          <?php if ($inCustomerInterface): ?>
             <a href="/profile" class="profile-dropdown-item <?= str_starts_with($curPath, '/profile') ? 'is-current' : '' ?>" role="menuitem">
               <svg class="dropdown-item-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
               <span>Profile</span>
@@ -293,7 +295,17 @@ $docTitle = ($curPath === '/' || $rawTitle === '' || $rawTitle === 'PawCariño')
 </script>
 <link rel="stylesheet" href="/assets/css/app.css?v=<?= file_exists(APP_ROOT . '/public/assets/css/app.css') ? filemtime(APP_ROOT . '/public/assets/css/app.css') : time() ?>">
 </head>
-<body class="<?= !empty($isCalendarView) ? 'has-calendar-view' : '' ?>">
+<?php
+$isVetWorkspace = str_starts_with($curPath, '/vetclinic/vet');
+$bodyClasses = [];
+if (!empty($isCalendarView)) {
+    $bodyClasses[] = 'has-calendar-view';
+}
+if ($isVetWorkspace) {
+    $bodyClasses[] = 'is-vet-workspace';
+}
+?>
+<body class="<?= e(implode(' ', $bodyClasses)) ?>">
 <a class="skip" href="#main">Skip to content</a>
 <header class="topbar" data-topbar>
   <div class="topbar-inner">
@@ -328,7 +340,7 @@ $docTitle = ($curPath === '/' || $rawTitle === '' || $rawTitle === 'PawCariño')
         </div>
       <?php endif; ?>
       <?php if ($isSignedIn && $baseContext === 'employee'): ?>
-        <?php $renderProfileMenu($adminInitials, $authorizedInterfaces, $isTempInv, $activeContext, $curPath); ?>
+        <?php $renderProfileMenu($adminInitials, $authorizedInterfaces, $isTempInv, !$inStaffWorkspace, $curPath); ?>
       <?php elseif ($isSignedIn): ?>
         <?php $renderCustomerProfileMenu($customerInitials, $curPath); ?>
       <?php else: ?>
@@ -435,6 +447,32 @@ $docTitle = ($curPath === '/' || $rawTitle === '' || $rawTitle === 'PawCariño')
       <a href="/vetclinic/receptionist/billing" class="<?= str_starts_with($curPath, '/vetclinic/receptionist/billing') ? 'is-current' : '' ?>">Billing</a>
       <a href="/vetclinic/receptionist/records" class="<?= str_starts_with($curPath, '/vetclinic/receptionist/records') ? 'is-current' : '' ?>">Records</a>
       <a href="/vetclinic/receptionist/employees" class="<?= str_starts_with($curPath, '/vetclinic/receptionist/employees') ? 'is-current' : '' ?>">Employees</a>
+
+  <?php elseif (str_starts_with($curPath, '/vetclinic/vet')): ?>
+      <a href="/vetclinic/vet/overview" class="has-nav-icon <?= ($curPath === '/vetclinic/vet' || str_starts_with($curPath, '/vetclinic/vet/overview')) ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"></rect><rect x="14" y="3" width="7" height="5" rx="1.5"></rect><rect x="14" y="12" width="7" height="9" rx="1.5"></rect><rect x="3" y="16" width="7" height="5" rx="1.5"></rect></svg>
+        <span>Overview</span>
+      </a>
+      <a href="/vetclinic/vet/appointments" class="has-nav-icon <?= str_starts_with($curPath, '/vetclinic/vet/appointments') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+        <span>Appointments</span>
+      </a>
+      <a href="/vetclinic/vet/patients" class="has-nav-icon <?= str_starts_with($curPath, '/vetclinic/vet/patients') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="4" r="2"></circle><circle cx="18" cy="8" r="2"></circle><circle cx="20" cy="16" r="2"></circle><path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z"></path></svg>
+        <span>Patients</span>
+      </a>
+      <a href="/vetclinic/vet/medical-records" class="has-nav-icon <?= str_starts_with($curPath, '/vetclinic/vet/medical-records') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="11" x2="12" y2="17"></line><line x1="9" y1="14" x2="15" y2="14"></line></svg>
+        <span>Medical Records</span>
+      </a>
+      <a href="/vetclinic/vet/diagnostics" class="has-nav-icon <?= str_starts_with($curPath, '/vetclinic/vet/diagnostics') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"></path><path d="M8.5 2h7"></path><path d="M7 16h10"></path></svg>
+        <span>Diagnostic Results</span>
+      </a>
+      <a href="/vetclinic/vet/prescriptions" class="has-nav-icon <?= str_starts_with($curPath, '/vetclinic/vet/prescriptions') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"></path><path d="m8.5 8.5 7 7"></path></svg>
+        <span>Prescriptions</span>
+      </a>
 
   <?php elseif (str_starts_with($curPath, '/delivery')): ?>
       <a href="/delivery/orders" class="<?= str_starts_with($curPath, '/delivery/orders') ? 'is-current' : '' ?>">Delivery Orders</a>

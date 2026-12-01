@@ -9788,3 +9788,2490 @@ body:has(.grooming-weekly-calendar-card) .scenic-rail {
     animation-duration: 1.6s;
   }
 }
+
+
+/* ============================================================================
+   VETERINARIAN WORKSPACE (OKLCH Clinical System · Unit 2 Shared Workspace)
+   ============================================================================ */
+.vet-shell {
+  --vet-green: oklch(0.43 0.105 162);
+  --vet-green-hover: oklch(0.37 0.105 162);
+  --vet-green-soft: oklch(0.955 0.022 162);
+  --vet-green-border: oklch(0.84 0.055 162);
+  --vet-brown: oklch(0.38 0.052 52);
+  --vet-brown-hover: oklch(0.32 0.052 52);
+  --vet-brown-soft: oklch(0.955 0.018 58);
+  --vet-brown-border: oklch(0.83 0.038 56);
+  --vet-ink: oklch(0.20 0.014 155);
+  --vet-muted: oklch(0.47 0.012 155);
+  --vet-surface: oklch(1 0 0);
+  --vet-surface-subtle: oklch(0.985 0.004 155);
+  --vet-surface-muted: oklch(0.965 0.006 155);
+  --vet-border: oklch(0.905 0.008 155);
+  --vet-border-strong: oklch(0.82 0.012 155);
+  --vet-amber: oklch(0.50 0.125 68);
+  --vet-amber-soft: oklch(0.965 0.032 78);
+  --vet-amber-border: oklch(0.86 0.065 76);
+  --vet-danger: oklch(0.49 0.175 25);
+  --vet-danger-soft: oklch(0.962 0.026 24);
+  --vet-danger-border: oklch(0.85 0.068 25);
+  --vet-shadow-sm: 0 1px 2px oklch(0.2 0.01 155 / 0.05), 0 2px 8px oklch(0.2 0.01 155 / 0.03);
+  --vet-shadow-lg: 0 16px 40px oklch(0.18 0.015 155 / 0.16), 0 2px 8px oklch(0.18 0.015 155 / 0.06);
+
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 24px 24px 64px;
+  color: var(--vet-ink);
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+html[data-theme="dark"] .vet-shell {
+  --vet-green: oklch(0.64 0.12 162);
+  --vet-green-hover: oklch(0.70 0.12 162);
+  --vet-green-soft: oklch(0.26 0.04 162);
+  --vet-green-border: oklch(0.38 0.06 162);
+  --vet-brown: oklch(0.68 0.07 58);
+  --vet-brown-hover: oklch(0.74 0.07 58);
+  --vet-brown-soft: oklch(0.26 0.028 52);
+  --vet-brown-border: oklch(0.40 0.048 54);
+  --vet-ink: oklch(0.94 0.006 155);
+  --vet-muted: oklch(0.72 0.01 155);
+  --vet-surface: oklch(0.21 0.01 155);
+  --vet-surface-subtle: oklch(0.24 0.01 155);
+  --vet-surface-muted: oklch(0.26 0.012 155);
+  --vet-border: oklch(0.31 0.012 155);
+  --vet-border-strong: oklch(0.40 0.015 155);
+  --vet-amber: oklch(0.78 0.12 75);
+  --vet-amber-soft: oklch(0.28 0.045 68);
+  --vet-amber-border: oklch(0.44 0.08 70);
+  --vet-danger: oklch(0.74 0.15 24);
+  --vet-danger-soft: oklch(0.28 0.05 24);
+  --vet-danger-border: oklch(0.46 0.10 24);
+  --vet-shadow-sm: 0 1px 3px oklch(0 0 0 / 0.25);
+  --vet-shadow-lg: 0 20px 48px oklch(0 0 0 / 0.55);
+}
+
+.vet-shell *,
+.vet-shell *::before,
+.vet-shell *::after {
+  box-sizing: border-box;
+}
+
+.vet-shell .tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Staggered Entrance */
+@keyframes vetEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.vet-shell [data-vet-stagger] {
+  animation: vetEnter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.vet-shell [data-vet-stagger]:nth-child(2) { animation-delay: 35ms; }
+.vet-shell [data-vet-stagger]:nth-child(3) { animation-delay: 70ms; }
+.vet-shell [data-vet-stagger]:nth-child(4) { animation-delay: 105ms; }
+.vet-shell [data-vet-stagger]:nth-child(5) { animation-delay: 140ms; }
+.vet-shell [data-vet-stagger]:nth-child(6) { animation-delay: 175ms; }
+
+@keyframes vetShake {
+  0%, 100% { transform: translateX(0); }
+  22% { transform: translateX(-5px); }
+  45% { transform: translateX(5px); }
+  70% { transform: translateX(-3px); }
+  88% { transform: translateX(2px); }
+}
+
+.vet-shake {
+  animation: vetShake 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+/* Breadcrumb & Page Header */
+.vet-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.875rem;
+  color: var(--vet-muted);
+}
+
+.vet-breadcrumb a {
+  color: var(--vet-muted);
+  text-decoration: none;
+  font-weight: 500;
+  transition: color 140ms ease;
+}
+
+.vet-breadcrumb a:hover {
+  color: var(--vet-green);
+}
+
+.vet-page-head,
+.vet-chart-header,
+.vet-patient-hero {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+
+.vet-chart-header,
+.vet-patient-hero {
+  background: var(--vet-surface);
+  border: 1px solid var(--vet-border);
+  border-radius: 16px;
+  padding: 24px;
+  box-shadow: var(--vet-shadow-sm);
+  align-items: center;
+}
+
+.vet-patient-hero-id {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.vet-eyebrow {
+  margin: 0 0 4px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--vet-brown);
+}
+
+.vet-shell h1 {
+  margin: 0;
+  font-size: clamp(1.5rem, 2.2vw, 1.9rem);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+  color: var(--vet-ink);
+}
+
+.vet-shell h2 {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: var(--vet-ink);
+}
+
+.vet-subtitle {
+  margin: 6px 0 0;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  color: var(--vet-muted);
+}
+
+.vet-chart-signline {
+  margin: 8px 0 0;
+  font-size: 0.8125rem;
+  color: var(--vet-muted);
+}
+
+.vet-title-with-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.vet-page-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Unified Summary Strip */
+.vet-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--vet-surface);
+  border: 1px solid var(--vet-border);
+  border-radius: 16px;
+  box-shadow: var(--vet-shadow-sm);
+  overflow: hidden;
+}
+
+.vet-metric-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 20px 24px;
+  text-decoration: none;
+  color: inherit;
+  border-right: 1px solid var(--vet-border);
+  transition: background-color 150ms ease;
+}
+
+.vet-metric-cell:last-child {
+  border-right: 0;
+}
+
+.vet-metric-cell:hover {
+  background: var(--vet-surface-subtle);
+}
+
+.vet-metric-cell.is-alert .vet-metric-value {
+  color: var(--vet-amber);
+}
+
+.vet-metric-label {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--vet-muted);
+}
+
+.vet-metric-value {
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--vet-ink);
+}
+
+.vet-metric-hint {
+  font-size: 0.8125rem;
+  color: var(--vet-muted);
+}
+
+/* Panels & Layouts */
+.vet-overview-grid,
+.vet-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.vet-col-primary,
+.vet-col-secondary,
+.vet-chart-form {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.vet-panel {
+  background: var(--vet-surface);
+  border: 1px solid var(--vet-border);
+  border-radius: 16px;
+  padding: 24px;
+  box-shadow: var(--vet-shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.vet-panel-attention {
+  border-color: var(--vet-amber-border);
+}
+
+.vet-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.vet-panel-sub {
+  margin: 4px 0 0;
+  font-size: 0.875rem;
+  color: var(--vet-muted);
+  line-height: 1.4;
+}
+
+.vet-link-action {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--vet-green);
+  text-decoration: none;
+  white-space: nowrap;
+  padding: 4px 0;
+}
+
+.vet-link-action:hover {
+  color: var(--vet-green-hover);
+  text-decoration: underline;
+}
+
+/* Buttons with Animated States */
+.vet-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 16px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.25;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 110ms ease, box-shadow 140ms ease;
+}
+
+.vet-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.vet-btn:focus-visible,
+.vet-seg-item:focus-visible,
+.vet-status-tab:focus-visible,
+.vet-input:focus-visible,
+.vet-select:focus-visible,
+.vet-textarea:focus-visible,
+.vet-modal-close:focus-visible,
+.vet-disclosure-summary:focus-visible {
+  outline: 2px solid var(--vet-green);
+  outline-offset: 2px;
+}
+
+.vet-btn-sm {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 0.8125rem;
+  border-radius: 8px;
+}
+
+.vet-btn-primary {
+  background: var(--vet-green);
+  color: oklch(0.99 0 0);
+}
+
+.vet-btn-primary:hover:not(:disabled) {
+  background: var(--vet-green-hover);
+}
+
+.vet-btn-secondary {
+  background: var(--vet-surface);
+  border-color: var(--vet-border-strong);
+  color: var(--vet-ink);
+}
+
+.vet-btn-secondary:hover:not(:disabled) {
+  background: var(--vet-surface-subtle);
+  border-color: var(--vet-green);
+  color: var(--vet-green);
+}
+
+.vet-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--vet-muted);
+}
+
+.vet-btn-ghost:hover:not(:disabled) {
+  background: var(--vet-surface-muted);
+  color: var(--vet-ink);
+}
+
+.vet-btn-brown {
+  background: var(--vet-brown);
+  color: oklch(0.99 0 0);
+}
+
+.vet-btn-brown:hover:not(:disabled) {
+  background: var(--vet-brown-hover);
+}
+
+.vet-btn:disabled,
+.vet-btn[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.vet-btn.is-loading {
+  pointer-events: none;
+  opacity: 0.85;
+}
+
+.vet-btn.is-loading::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: vetSpin 650ms linear infinite;
+}
+
+@keyframes vetSpin {
+  to { transform: rotate(360deg); }
+}
+
+/* Status Indicators (Clinical Meaning Only — Zero Filler) */
+.vet-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 650;
+  line-height: 1.35;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.vet-status-in_progress,
+.vet-status-appt-confirmed,
+.vet-status-diag-in_progress,
+.vet-status-rx-planned {
+  background: var(--vet-surface-muted);
+  color: var(--vet-ink);
+  border-color: var(--vet-border-strong);
+}
+
+.vet-status-awaiting_test_results,
+.vet-status-diag-pending,
+.vet-status-appt-pending,
+.vet-status-appt-in-progress,
+.vet-status-pending {
+  background: var(--vet-amber-soft);
+  color: var(--vet-amber);
+  border-color: var(--vet-amber-border);
+}
+
+.vet-status-finalized,
+.vet-status-diag-completed,
+.vet-status-appt-completed,
+.vet-status-rx-active,
+.vet-status-rx-administered,
+.vet-status-completed {
+  background: var(--vet-green-soft);
+  color: var(--vet-green);
+  border-color: var(--vet-green-border);
+}
+
+.vet-status-revised {
+  background: var(--vet-brown-soft);
+  color: var(--vet-brown);
+  border-color: var(--vet-brown-border);
+}
+
+.vet-status-rx-completed {
+  background: var(--vet-surface-muted);
+  color: var(--vet-muted);
+  border-color: var(--vet-border);
+}
+
+.vet-status-rx-discontinued,
+.vet-status-diag-cancelled,
+.vet-status-appt-cancelled,
+.vet-status-appt-no-show {
+  background: var(--vet-danger-soft);
+  color: var(--vet-danger);
+  border-color: var(--vet-danger-border);
+}
+
+.vet-flag-abnormal {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  background: var(--vet-danger-soft);
+  color: var(--vet-danger);
+  border: 1px solid var(--vet-danger-border);
+}
+
+.vet-code,
+.vet-code-link {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8125rem;
+  font-weight: 650;
+  color: var(--vet-brown);
+  background: var(--vet-brown-soft);
+  padding: 2px 8px;
+  border-radius: 6px;
+  text-decoration: none;
+}
+
+.vet-code-lg {
+  font-size: 0.875rem;
+  padding: 4px 10px;
+}
+
+.vet-code-link:hover {
+  background: var(--vet-green-soft);
+  color: var(--vet-green);
+}
+
+/* Segmented Controls & Status Tabs (Concentric: outer 12px, padding 4px, inner 8px) */
+.vet-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  background: var(--vet-surface-muted);
+  border: 1px solid var(--vet-border);
+  border-radius: 12px;
+  gap: 4px;
+}
+
+.vet-seg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: 8px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--vet-muted);
+  text-decoration: none;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.vet-seg-item:hover {
+  color: var(--vet-ink);
+}
+
+.vet-seg-item.is-active {
+  background: var(--vet-surface);
+  color: var(--vet-ink);
+  box-shadow: 0 1px 2px oklch(0.2 0.01 155 / 0.08);
+}
+
+.vet-status-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vet-status-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: var(--vet-surface);
+  border: 1px solid var(--vet-border);
+  color: var(--vet-muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.vet-status-tab:hover {
+  border-color: var(--vet-border-strong);
+  color: var(--vet-ink);
+}
+
+.vet-status-tab.is-active {
+  background: var(--vet-green-soft);
+  border-color: var(--vet-green-border);
+  color: var(--vet-green);
+}
+
+.vet-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+}
+
+.dot-in-progress { background: var(--vet-muted); }
+.dot-awaiting { background: var(--vet-amber); }
+.dot-finalized { background: var(--vet-green); }
+.dot-revised { background: var(--vet-brown); }
+
+.vet-count-pill {
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--vet-surface-muted);
+  color: var(--vet-ink);
+}
+
+.vet-status-tab.is-active .vet-count-pill {
+  background: var(--vet-surface);
+  color: var(--vet-green);
+}
+
+/* Filter Bar & Inputs */
+.vet-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.vet-search-field {
+  position: relative;
+  flex: 1 1 260px;
+  min-width: 200px;
+}
+
+.vet-search-icon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--vet-muted);
+  pointer-events: none;
+}
+
+.vet-search-field input,
+.vet-input,
+.vet-select,
+.vet-textarea,
+.vet-input-date {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--vet-border-strong);
+  background: var(--vet-surface);
+  color: var(--vet-ink);
+  font-family: inherit;
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+
+.vet-search-field input {
+  padding-left: 36px;
+}
+
+.vet-select {
+  width: auto;
+  min-width: 150px;
+}
+
+.vet-field .vet-select {
+  width: 100%;
+}
+
+.vet-input:hover:not(:disabled),
+.vet-select:hover:not(:disabled),
+.vet-textarea:hover:not(:disabled) {
+  border-color: var(--vet-green);
+}
+
+.vet-input:disabled,
+.vet-select:disabled,
+.vet-textarea:disabled {
+  background: var(--vet-surface-subtle);
+  border-color: var(--vet-border);
+  color: var(--vet-ink);
+  opacity: 0.9;
+  cursor: default;
+}
+
+.vet-textarea {
+  resize: vertical;
+  min-height: 84px;
+}
+
+.vet-date-pair {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vet-input-date {
+  width: 148px;
+}
+
+.vet-date-sep {
+  font-size: 0.8125rem;
+  color: var(--vet-muted);
+}
+
+.vet-check-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--vet-ink);
+  cursor: pointer;
+}
+
+.vet-check-inline input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--vet-green);
+}
+
+.vet-check-row {
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+/* Lists, Attention Queue & Activity Feed */
+.vet-list,
+.vet-card-stack,
+.vet-attention-list,
+.vet-compact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vet-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--vet-border);
+  border-radius: 10px;
+  background: var(--vet-surface-subtle);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.vet-list-row:hover {
+  border-color: var(--vet-border-strong);
+  background: var(--vet-surface);
+}
+
+.vet-time-col {
+  min-width: 78px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 12px;
+  border-right: 1px solid var(--vet-border);
+}
+
+.vet-time-main {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--vet-ink);
+}
+
+.vet-time-dur {
+  font-size: 0.75rem;
+  color: var(--vet-muted);
+}
+
+.vet-row-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vet-row-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vet-row-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9375rem;
+  font-weight: 650;
+  color: var(--vet-ink);
+  text-decoration: none;
+}
+
+.vet-row-title:hover,
+.vet-inline-link:hover {
+  color: var(--vet-green);
+}
+
+.vet-inline-link {
+  color: var(--vet-ink);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.vet-row-meta {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--vet-muted);
+}
+
+.vet-subtle-meta {
+  font-size: 0.8125rem;
+  color: var(--vet-muted);
+}
+
+.vet-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.vet-attention-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--vet-border);
+  border-left: 3px solid var(--vet-amber);
+  background: var(--vet-surface-subtle);
+}
+
+.vet-attention-item.is-high {
+  border-left-color: var(--vet-danger);
+  background: var(--vet-danger-soft);
+  border-color: var(--vet-danger-border);
+}
+
+.vet-attention-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+
+.vet-attention-reason {
+  margin: 2px 0;
+  font-size: 0.8125rem;
+  color: var(--vet-ink);
+}
+
+.vet-attention-owner {
+  font-size: 0.75rem;
+  color: var(--vet-muted);
+}
+
+.vet-compact-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--vet-border);
+  text-decoration: none;
+  color: inherit;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.vet-compact-item:hover {
+  border-color: var(--vet-green-border);
+  background: var(--vet-surface-subtle);
+}
+
+.vet-compact-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--vet-ink);
+}
+
+.vet-compact-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.8125rem;
+  color: var(--vet-muted);
+}
+
+.vet-activity-feed {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.vet-activity-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.vet-activity-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--vet-green);
+  margin-top: 6px;
+  flex-shrink: 0;
+}
+
+.vet-activity-text {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  color: var(--vet-ink);
+}
+
+.vet-activity-meta {
+  margin: 2px 0 0;
+  font-size: 0.75rem;
+  color: var(--vet-muted);
+}
+
+/* Tables */
+.vet-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.vet-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.vet-table th {
+  text-align: left;
+  padding: 10px 12px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--vet-muted);
+  border-bottom: 1px solid var(--vet-border-strong);
+  white-space: nowrap;
+}
+
+.vet-table td {
+  padding: 14px 12px;
+  border-bottom: 1px solid var(--vet-border);
+  vertical-align: middle;
+}
+
+.vet-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.vet-table tbody tr:hover {
+  background: var(--vet-surface-subtle);
+}
+
+.vet-table tbody tr.vet-row-abnormal {
+  background: var(--vet-danger-soft);
+}
+
+.vet-th-actions,
+.vet-td-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.vet-td-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  align-items: center;
+}
+
+.vet-cell-primary {
+  font-weight: 600;
+  color: var(--vet-ink);
+}
+
+.vet-cell-sub {
+  margin-top: 2px;
+  font-size: 0.8125rem;
+  color: var(--vet-muted);
+}
+
+.vet-muted {
+  color: var(--vet-muted);
+  font-size: 0.875rem;
+}
+
+.vet-text-warn {
+  color: var(--vet-amber);
+  font-weight: 600;
+}
+
+/* Patient Avatars */
+.vet-patient-cell {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.vet-pet-thumb,
+.vet-pet-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.vet-pet-avatar,
+.vet-pet-avatar-lg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--vet-green-soft);
+  color: var(--vet-green);
+  font-weight: 700;
+  border: 1px solid var(--vet-green-border);
+}
+
+.vet-pet-photo-lg,
+.vet-pet-avatar-lg {
+  width: 68px;
+  height: 68px;
+  border-radius: 14px;
+  object-fit: cover;
+  font-size: 1.25rem;
+  flex-shrink: 0;
+}
+
+/* Week Calendar Grid */
+.vet-cal-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.vet-cal-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vet-cal-range {
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.vet-week-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.vet-week-col {
+  border: 1px solid var(--vet-border);
+  border-radius: 12px;
+  background: var(--vet-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  min-height: 220px;
+}
+
+.vet-week-col.is-today {
+  border-color: var(--vet-green);
+  background: var(--vet-green-soft);
+}
+
+.vet-week-col-head {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--vet-border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vet-week-dow {
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--vet-muted);
+}
+
+.vet-week-col.is-today .vet-week-dow {
+  color: var(--vet-green);
+}
+
+.vet-week-num {
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.vet-week-col-body {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+}
+
+.vet-week-empty {
+  margin: auto 0;
+  text-align: center;
+  font-size: 0.75rem;
+  color: var(--vet-muted);
+}
+
+.vet-week-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--vet-surface);
+  border: 1px solid var(--vet-border);
+  text-decoration: none;
+  color: inherit;
+  transition: border-color 140ms ease, transform 120ms ease;
+}
+
+.vet-week-card:hover {
+  border-color: var(--vet-green);
+  transform: translateY(-1px);
+}
+
+.vet-week-time {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--vet-green);
+}
+
+.vet-week-pet {
+  font-size: 0.8125rem;
+  color: var(--vet-ink);
+}
+
+.vet-week-owner,
+.vet-week-svc {
+  font-size: 0.75rem;
+  color: var(--vet-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Key-Value & Vitals Mini Summary */
+.vet-kv-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vet-kv-list > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--vet-border);
+}
+
+.vet-kv-list > div:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.vet-kv-list dt {
+  font-size: 0.8125rem;
+  color: var(--vet-muted);
+}
+
+.vet-kv-list dd {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-align: right;
+  color: var(--vet-ink);
+}
+
+.vet-vitals-mini {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.vet-vitals-mini > div {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--vet-surface-subtle);
+  border: 1px solid var(--vet-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vet-vital-k {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--vet-muted);
+}
+
+.vet-vital-v {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--vet-ink);
+}
+
+.vet-vital-stamp {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--vet-muted);
+}
+
+.vet-note-box {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--vet-brown-soft);
+  border: 1px solid var(--vet-brown-border);
+  font-size: 0.875rem;
+}
+
+.vet-note-label {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--vet-brown);
+  margin-bottom: 4px;
+}
+
+.vet-note-box p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.vet-policy-note {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--vet-muted);
+}
+
+/* Clinical Forms & SOAP */
+.vet-form-grid {
+  display: grid;
+  gap: 16px;
+}
+
+.vet-form-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.vet-form-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.vet-form-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+.vet-soap-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.vet-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vet-field label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8125rem;
+  font-weight: 650;
+  color: var(--vet-ink);
+}
+
+.vet-req {
+  color: var(--vet-danger);
+}
+
+.vet-soap-letter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--vet-green-soft);
+  color: var(--vet-green);
+  font-size: 0.75rem;
+  font-weight: 800;
+}
+
+.vet-field.has-error .vet-input,
+.vet-field.has-error .vet-select,
+.vet-field.has-error .vet-textarea {
+  border-color: var(--vet-danger);
+  background: var(--vet-danger-soft);
+}
+
+.vet-field-error {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--vet-danger);
+}
+
+.vet-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--vet-border);
+  flex-wrap: wrap;
+}
+
+.vet-action-group,
+.vet-form-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vet-clinical-banner,
+.vet-lock-banner {
+  padding: 14px 18px;
+  border-radius: 12px;
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.vet-clinical-banner {
+  background: var(--vet-amber-soft);
+  border: 1px solid var(--vet-amber-border);
+  color: var(--vet-ink);
+}
+
+.vet-lock-banner {
+  background: var(--vet-brown-soft);
+  border: 1px solid var(--vet-brown-border);
+  color: var(--vet-ink);
+}
+
+.vet-revision-panel {
+  border-color: var(--vet-brown-border);
+  background: var(--vet-brown-soft);
+}
+
+/* Subcards (Diagnostics & Prescriptions on Chart) */
+.vet-subcard {
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid var(--vet-border);
+  background: var(--vet-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vet-subcard.is-abnormal {
+  border-color: var(--vet-danger-border);
+  background: var(--vet-danger-soft);
+}
+
+.vet-subcard-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.vet-subcard-body {
+  padding-top: 10px;
+  border-top: 1px solid var(--vet-border);
+  font-size: 0.875rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vet-subcard-body p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+/* Progressive Disclosures & Revision Timeline */
+.vet-disclosure {
+  border: 1px solid var(--vet-border);
+  border-radius: 10px;
+  background: var(--vet-surface-subtle);
+  overflow: hidden;
+}
+
+.vet-disclosure-subtle {
+  background: transparent;
+}
+
+.vet-disclosure-nested {
+  margin-top: 8px;
+  background: var(--vet-surface);
+}
+
+.vet-disclosure-summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 12px 16px;
+  font-size: 0.875rem;
+  font-weight: 650;
+  color: var(--vet-ink);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  user-select: none;
+}
+
+.vet-disclosure-summary::-webkit-details-marker {
+  display: none;
+}
+
+.vet-disclosure-summary::after {
+  content: "+";
+  font-size: 1.1rem;
+  font-weight: 600;
+  color: var(--vet-muted);
+  transition: transform 160ms ease;
+}
+
+.vet-disclosure[open] > .vet-disclosure-summary::after {
+  content: "−";
+  color: var(--vet-green);
+}
+
+.vet-disclosure-body {
+  padding: 0 16px 16px;
+}
+
+.vet-revision-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vet-rev-entry {
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--vet-border);
+  border-left: 3px solid var(--vet-brown);
+  background: var(--vet-surface);
+}
+
+.vet-rev-entry.is-original {
+  border-left-color: var(--vet-green);
+}
+
+.vet-rev-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.vet-rev-meta {
+  font-size: 0.8125rem;
+  color: var(--vet-muted);
+}
+
+.vet-rev-reason {
+  margin: 8px 0 0;
+  font-size: 0.875rem;
+  color: var(--vet-ink);
+}
+
+.vet-diff-list {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vet-diff-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.8125rem;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--vet-surface-subtle);
+}
+
+.vet-diff-field {
+  font-weight: 700;
+  color: var(--vet-ink);
+}
+
+.vet-diff-before {
+  color: var(--vet-danger);
+  text-decoration: line-through;
+}
+
+.vet-diff-arrow {
+  color: var(--vet-muted);
+}
+
+.vet-diff-after {
+  color: var(--vet-green);
+  font-weight: 600;
+}
+
+.vet-snapshot-box p {
+  margin: 6px 0;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--vet-ink);
+}
+
+/* Animated Searchable Combobox & Skeleton Loading */
+.vet-combobox {
+  position: relative;
+}
+
+.vet-combo-panel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 60;
+  background: var(--vet-surface);
+  border: 1px solid var(--vet-border-strong);
+  border-radius: 12px;
+  padding: 6px;
+  box-shadow: var(--vet-shadow-lg);
+  max-height: 280px;
+  overflow-y: auto;
+  animation: vetEnter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.vet-combo-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vet-combo-option {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 10px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--vet-ink);
+  transition: background-color 110ms ease;
+}
+
+.vet-combo-option:hover,
+.vet-combo-option.is-highlighted {
+  background: var(--vet-green-soft);
+}
+
+.vet-combo-option.is-selected {
+  background: var(--vet-green-soft);
+  color: var(--vet-green);
+}
+
+.vet-combo-opt-main {
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.vet-combo-opt-main small {
+  font-weight: 500;
+  color: var(--vet-muted);
+}
+
+.vet-combo-opt-sub {
+  font-size: 0.75rem;
+  color: var(--vet-muted);
+}
+
+.vet-combo-empty {
+  margin: 0;
+  padding: 14px 12px;
+  text-align: center;
+  font-size: 0.8125rem;
+  color: var(--vet-muted);
+}
+
+.vet-combo-skeleton {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+@keyframes vetShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.vet-skel-line {
+  height: 14px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--vet-surface-muted) 25%, var(--vet-border) 50%, var(--vet-surface-muted) 75%);
+  background-size: 200% 100%;
+  animation: vetShimmer 1.2s ease-in-out infinite;
+}
+
+.vet-skel-line.is-short {
+  width: 65%;
+}
+
+/* Modals with Borderless 40x40 Close Buttons */
+.vet-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: oklch(0.14 0.015 155 / 0.48);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  animation: vetFadeIn 150ms ease both;
+}
+
+.vet-modal-backdrop[hidden] {
+  display: none;
+}
+
+@keyframes vetFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes vetModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.vet-modal {
+  width: 100%;
+  max-width: 540px;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  background: var(--vet-surface);
+  border: 1px solid var(--vet-border);
+  border-radius: 16px;
+  padding: 24px;
+  box-shadow: var(--vet-shadow-lg);
+  animation: vetModalIn 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.vet-modal-lg {
+  max-width: 680px;
+}
+
+.vet-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.vet-modal-head h3 {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 700;
+  color: var(--vet-ink);
+}
+
+.vet-modal-sub {
+  margin: 0 0 8px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--vet-brown);
+}
+
+/* Borderless X close button with generous 40x40 touch target */
+.vet-modal-close {
+  width: 40px;
+  height: 40px;
+  border: 0;
+  background: transparent;
+  color: var(--vet-muted);
+  border-radius: 10px;
+  font-size: 1.5rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  margin: -6px -8px -6px 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.vet-modal-close:hover {
+  background: var(--vet-surface-muted);
+  color: var(--vet-ink);
+}
+
+.vet-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.vet-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+/* Empty States */
+.vet-empty {
+  padding: 32px 20px;
+  text-align: center;
+  border: 1px dashed var(--vet-border-strong);
+  border-radius: 12px;
+  background: var(--vet-surface-subtle);
+}
+
+.vet-empty-compact {
+  padding: 20px 16px;
+}
+
+.vet-empty-title {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 650;
+  color: var(--vet-ink);
+}
+
+.vet-empty-body {
+  margin: 6px auto 0;
+  max-width: 460px;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--vet-muted);
+}
+
+.vet-empty-actions {
+  margin-top: 14px;
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 1024px) {
+  .vet-overview-grid,
+  .vet-detail-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .vet-summary-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .vet-metric-cell:nth-child(2) {
+    border-right: 0;
+  }
+
+  .vet-metric-cell:nth-child(1),
+  .vet-metric-cell:nth-child(2) {
+    border-bottom: 1px solid var(--vet-border);
+  }
+
+  .vet-week-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .vet-form-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .vet-shell {
+    padding: 16px 16px 48px;
+    gap: 16px;
+  }
+
+  .vet-panel,
+  .vet-chart-header,
+  .vet-patient-hero {
+    padding: 16px;
+  }
+
+  .vet-summary-strip {
+    grid-template-columns: 1fr;
+  }
+
+  .vet-metric-cell {
+    border-right: 0;
+    border-bottom: 1px solid var(--vet-border);
+    padding: 16px;
+  }
+
+  .vet-metric-cell:last-child {
+    border-bottom: 0;
+  }
+
+  .vet-form-grid-2,
+  .vet-form-grid-3,
+  .vet-form-grid-4,
+  .vet-soap-grid,
+  .vet-week-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .vet-list-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .vet-time-col {
+    border-right: 0;
+    border-bottom: 1px solid var(--vet-border);
+    padding-right: 0;
+    padding-bottom: 8px;
+    flex-direction: row;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .vet-row-actions {
+    justify-content: flex-end;
+  }
+
+  .vet-table thead {
+    display: none;
+  }
+
+  .vet-table,
+  .vet-table tbody,
+  .vet-table tr,
+  .vet-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .vet-table tr {
+    padding: 12px 0;
+    border-bottom: 1px solid var(--vet-border-strong);
+  }
+
+  .vet-table td {
+    padding: 6px 0;
+    border-bottom: 0;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .vet-table td::before {
+    content: attr(data-label);
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: var(--vet-muted);
+    flex-shrink: 0;
+  }
+
+  .vet-td-actions {
+    justify-content: flex-end;
+    padding-top: 10px;
+  }
+
+  .vet-td-actions::before {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vet-shell [data-vet-stagger],
+  .vet-modal-backdrop,
+  .vet-modal,
+  .vet-combo-panel,
+  .vet-skel-line,
+  .vet-shake {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+}
+
+
+/* ============================================================================
+   VETERINARIAN WORKSPACE — REFINED TOPBAR NAV & CLINICAL OVERVIEW POLISH
+   ============================================================================ */
+
+/* E. Restrained Active Navigation (scoped strictly to Veterinarian Workspace) */
+body.is-vet-workspace .topbar {
+  border-bottom: 1px solid oklch(0.905 0.008 155);
+}
+
+html[data-theme="dark"] body.is-vet-workspace .topbar {
+  border-bottom-color: oklch(0.30 0.012 155);
+}
+
+body.is-vet-workspace .topbar nav {
+  gap: 4px;
+}
+
+body.is-vet-workspace .topbar nav a.has-nav-icon {
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: oklch(0.42 0.014 155);
+  font-weight: 550;
+  gap: 7px;
+  transition: color 140ms ease, background-color 140ms ease, transform 100ms ease;
+}
+
+body.is-vet-workspace .topbar nav a.has-nav-icon:hover {
+  background-color: oklch(0.43 0.105 162 / 0.06);
+  color: oklch(0.22 0.018 155);
+}
+
+body.is-vet-workspace .topbar nav a.has-nav-icon:active {
+  transform: scale(0.985);
+}
+
+body.is-vet-workspace .topbar nav a.has-nav-icon:focus-visible {
+  outline: 2px solid oklch(0.43 0.105 162);
+  outline-offset: 2px;
+}
+
+body.is-vet-workspace .topbar nav a.has-nav-icon.is-current {
+  background-color: transparent !important;
+  color: oklch(0.39 0.105 162);
+  font-weight: 650;
+}
+
+body.is-vet-workspace .topbar nav a.has-nav-icon.is-current .nav-item-icon {
+  color: oklch(0.43 0.105 162);
+  opacity: 1;
+}
+
+body.is-vet-workspace .topbar nav:not(.has-nav-indicator) a.has-nav-icon.is-current::after {
+  left: 12px;
+  right: 12px;
+  bottom: 1px;
+  height: 2px;
+  border-radius: 2px;
+  background-color: oklch(0.43 0.105 162);
+}
+
+html[data-theme="dark"] body.is-vet-workspace .topbar nav a.has-nav-icon {
+  color: oklch(0.75 0.01 155);
+}
+
+html[data-theme="dark"] body.is-vet-workspace .topbar nav a.has-nav-icon:hover {
+  background-color: oklch(0.64 0.12 162 / 0.10);
+  color: oklch(0.95 0.006 155);
+}
+
+html[data-theme="dark"] body.is-vet-workspace .topbar nav a.has-nav-icon.is-current {
+  background-color: transparent !important;
+  color: oklch(0.70 0.12 162);
+}
+
+html[data-theme="dark"] body.is-vet-workspace .topbar nav a.has-nav-icon.is-current .nav-item-icon {
+  color: oklch(0.70 0.12 162);
+}
+
+/* A. Refined Overview Shell & Header */
+.vet-overview-shell {
+  padding-top: 20px;
+  gap: 20px;
+}
+
+.vet-ov-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px 24px;
+  flex-wrap: wrap;
+}
+
+.vet-ov-head-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vet-ov-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.vet-ov-title-row h1 {
+  font-size: clamp(1.45rem, 2vw, 1.7rem);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.022em;
+}
+
+.vet-ov-date {
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--vet-muted);
+}
+
+.vet-ov-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.875rem;
+  color: var(--vet-muted);
+  line-height: 1.4;
+}
+
+.vet-ov-clinician {
+  font-weight: 600;
+  color: var(--vet-ink);
+}
+
+.vet-ov-sep {
+  color: var(--vet-border-strong);
+}
+
+.vet-ov-oversight {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--vet-brown);
+}
+
+.vet-ov-oversight-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--vet-brown);
+  flex-shrink: 0;
+}
+
+.vet-ov-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vet-btn-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  background: var(--vet-amber-soft);
+  color: var(--vet-amber);
+}
+
+/* B. Compact Summary Metrics Strip */
+.vet-ov-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--vet-surface);
+  border: 1px solid var(--vet-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.vet-ov-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 18px;
+  text-decoration: none;
+  color: inherit;
+  border-right: 1px solid var(--vet-border);
+  transition: background-color 140ms ease;
+}
+
+.vet-ov-metric:last-child {
+  border-right: 0;
+}
+
+.vet-ov-metric:hover {
+  background: var(--vet-surface-subtle);
+}
+
+.vet-ov-metric:focus-visible {
+  outline: 2px solid var(--vet-green);
+  outline-offset: -2px;
+}
+
+.vet-ov-metric-label {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--vet-muted);
+  line-height: 1.25;
+}
+
+.vet-ov-metric-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vet-ov-metric-val {
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  color: var(--vet-ink);
+}
+
+.vet-ov-metric.is-alert .vet-ov-metric-val {
+  color: var(--vet-amber);
+}
+
+.vet-ov-metric-hint {
+  font-size: 0.78125rem;
+  color: var(--vet-muted);
+  white-space: nowrap;
+}
+
+/* C. Prioritized Clinical Bands (1+2 top, 3+4 middle) */
+.vet-ov-band {
+  display: grid;
+  grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+
+.vet-ov-card {
+  background: var(--vet-surface);
+  border: 1px solid var(--vet-border);
+  border-radius: 14px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vet-ov-card.is-attention-active {
+  border-color: var(--vet-amber-border);
+  box-shadow: inset 3px 0 0 var(--vet-amber);
+}
+
+.vet-ov-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.vet-ov-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vet-ov-card-head h2 {
+  font-size: 0.96875rem;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.vet-ov-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  background: var(--vet-surface-muted);
+  color: var(--vet-ink);
+}
+
+.vet-ov-count.is-urgent {
+  background: var(--vet-amber-soft);
+  color: var(--vet-amber);
+}
+
+/* Clean Populated List Rows inside Overview Cards (hairline dividers, no nested card borders) */
+.vet-ov-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--vet-border);
+}
+
+.vet-ov-row,
+.vet-ov-attention-row,
+.vet-ov-diag-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 6px;
+  border-bottom: 1px solid var(--vet-border);
+  text-decoration: none;
+  color: inherit;
+  border-radius: 6px;
+  margin: 0 -6px;
+  transition: background-color 130ms ease;
+}
+
+.vet-ov-row:last-child,
+.vet-ov-attention-row:last-child,
+.vet-ov-diag-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 4px;
+}
+
+.vet-ov-row:hover,
+.vet-ov-diag-row:hover {
+  background: var(--vet-surface-subtle);
+}
+
+.vet-ov-time {
+  min-width: 68px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-right: 12px;
+  border-right: 1px solid var(--vet-border);
+  flex-shrink: 0;
+}
+
+.vet-ov-attention-row {
+  padding-left: 12px;
+  margin-left: 0;
+  border-left: 2px solid var(--vet-amber);
+  border-radius: 0 6px 6px 0;
+}
+
+.vet-ov-attention-row.is-high {
+  border-left-color: var(--vet-danger);
+}
+
+.vet-ov-attention-reason {
+  margin: 2px 0;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--vet-ink);
+}
+
+/* D. Minimal Plain Empty State inside Overview Cards */
+.vet-empty-plain {
+  margin: 0;
+  padding: 12px 0 2px;
+  border-top: 1px solid var(--vet-border);
+  font-size: 0.875rem;
+  color: var(--vet-muted);
+  line-height: 1.45;
+}
+
+/* F. Compact Chronological Recent Clinical Activity Section */
+.vet-ov-activity {
+  padding-top: 16px;
+  border-top: 1px solid var(--vet-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vet-ov-activity-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.vet-ov-activity-head h2 {
+  font-size: 0.9375rem;
+  font-weight: 650;
+  color: var(--vet-ink);
+}
+
+.vet-ov-activity-sub {
+  font-size: 0.8125rem;
+  color: var(--vet-muted);
+}
+
+.vet-ov-activity-empty {
+  margin: 0;
+  font-size: 0.84375rem;
+  line-height: 1.45;
+  color: var(--vet-muted);
+}
+
+.vet-ov-activity-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--vet-surface);
+  border: 1px solid var(--vet-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.vet-ov-activity-row {
+  display: grid;
+  grid-template-columns: 126px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 12px 16px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--vet-border);
+  font-size: 0.84375rem;
+  line-height: 1.4;
+  transition: background-color 120ms ease;
+}
+
+.vet-ov-activity-row:last-child {
+  border-bottom: 0;
+}
+
+.vet-ov-activity-row:hover {
+  background: var(--vet-surface-subtle);
+}
+
+.vet-ov-activity-time {
+  font-size: 0.78125rem;
+  font-weight: 500;
+  color: var(--vet-muted);
+  white-space: nowrap;
+}
+
+.vet-ov-activity-desc {
+  color: var(--vet-ink);
+  min-width: 0;
+}
+
+.vet-ov-activity-link {
+  color: var(--vet-ink);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.vet-ov-activity-link:hover {
+  color: var(--vet-green);
+  text-decoration: underline;
+}
+
+.vet-ov-activity-actor {
+  font-size: 0.78125rem;
+  color: var(--vet-muted);
+  white-space: nowrap;
+}
+
+/* Responsive Breakpoints for Refined Overview */
+@media (max-width: 1024px) {
+  .vet-ov-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .vet-ov-metric:nth-child(2) {
+    border-right: 0;
+  }
+
+  .vet-ov-metric:nth-child(1),
+  .vet-ov-metric:nth-child(2) {
+    border-bottom: 1px solid var(--vet-border);
+  }
+
+  .vet-ov-band {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 680px) {
+  .vet-ov-metrics {
+    grid-template-columns: 1fr;
+  }
+
+  .vet-ov-metric {
+    border-right: 0;
+    border-bottom: 1px solid var(--vet-border);
+    padding: 12px 16px;
+  }
+
+  .vet-ov-metric:last-child {
+    border-bottom: 0;
+  }
+
+  .vet-ov-card {
+    padding: 16px;
+  }
+
+  .vet-ov-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .vet-ov-time {
+    border-right: 0;
+    padding-right: 0;
+    flex-direction: row;
+    gap: 8px;
+    align-items: baseline;
+  }
+
+  .vet-empty-inline-actions {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .vet-ov-activity-row {
+    grid-template-columns: 1fr;
+    gap: 2px;
+    padding: 10px 14px;
+  }
+
+  .vet-ov-activity-actor {
+    font-size: 0.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.is-vet-workspace .topbar nav a.has-nav-icon,
+  .vet-ov-metric,
+  .vet-ov-row,
+  .vet-ov-diag-row,
+  .vet-ov-activity-row {
+    transition: none !important;
+    transform: none !important;
+  }
+}

@@ -247,6 +247,30 @@ $r->get('/vetclinic/receptionist/records', 'VetClinicReceptionistController', 'r
 $r->get('/vetclinic/receptionist/records/{id}', 'VetClinicReceptionistController', 'recordDetails');
 $r->get('/vetclinic/receptionist/employees', 'VetClinicReceptionistController', 'employees');
 
+// Veterinary Clinic Veterinarian Workspace (shared identically by Lead Vet & Associate Vet)
+$r->get('/vetclinic/vet', 'VeterinarianController', 'overview');
+$r->get('/vetclinic/vet/overview', 'VeterinarianController', 'overview');
+$r->get('/vetclinic/vet/appointments', 'VeterinarianController', 'appointments');
+$r->get('/vetclinic/vet/appointments/{id}', 'VeterinarianController', 'appointmentDetail');
+$r->post('/vetclinic/vet/appointments/{id}/status', 'VeterinarianController', 'updateAppointmentStatus');
+$r->get('/vetclinic/vet/patients', 'VeterinarianController', 'patients');
+$r->get('/vetclinic/vet/patients/search', 'VeterinarianController', 'searchPatients');
+$r->get('/vetclinic/vet/patients/{id}', 'VeterinarianController', 'patientDetail');
+$r->get('/vetclinic/vet/medical-records', 'VeterinarianController', 'medicalRecords');
+$r->get('/vetclinic/vet/medical-records/new', 'VeterinarianController', 'newMedicalRecord');
+$r->post('/vetclinic/vet/medical-records', 'VeterinarianController', 'createMedicalRecord');
+$r->get('/vetclinic/vet/medical-records/{id}', 'VeterinarianController', 'medicalRecordDetail');
+$r->post('/vetclinic/vet/medical-records/{id}/save', 'VeterinarianController', 'saveMedicalRecord');
+$r->post('/vetclinic/vet/medical-records/{id}/finalize', 'VeterinarianController', 'finalizeMedicalRecord');
+$r->post('/vetclinic/vet/medical-records/{id}/revise', 'VeterinarianController', 'reviseMedicalRecord');
+$r->post('/vetclinic/vet/medical-records/{id}/diagnostics', 'VeterinarianController', 'orderDiagnostic');
+$r->post('/vetclinic/vet/medical-records/{id}/treatments', 'VeterinarianController', 'addTreatment');
+$r->post('/vetclinic/vet/medical-records/{id}/prescriptions', 'VeterinarianController', 'issuePrescription');
+$r->get('/vetclinic/vet/diagnostics', 'VeterinarianController', 'diagnostics');
+$r->post('/vetclinic/vet/diagnostics/{id}/result', 'VeterinarianController', 'saveDiagnosticResult');
+$r->get('/vetclinic/vet/prescriptions', 'VeterinarianController', 'prescriptions');
+$r->post('/vetclinic/vet/prescriptions/{id}/status', 'VeterinarianController', 'updatePrescriptionStatus');
+
 // System Administrator Interface (Business-Unit Scoped)
 $r->get('/sysadmin', 'SysAdminController', 'dashboard');
 $r->get('/sysadmin/units/{id}', 'SysAdminController', 'dashboard');
