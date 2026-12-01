@@ -330,7 +330,7 @@ final class SimulatedOrderPaymentService
                         'amount' => $amount,
                     ], JSON_THROW_ON_ERROR),
                 ],
-                function (PDO $txDb, array $attempt, ?array $hold) use (
+                function (PDO $txDb, array $attempt, array $hold) use (
                     $tokenHash,
                     $customerId,
                     &$validatedSession
@@ -472,7 +472,7 @@ final class SimulatedOrderPaymentService
             ];
         }
 
-        if ((int)$row['customer_id'] !== $customerId || (int)($row['attempt_customer_id'] ?? 0) !== $customerId) {
+        if ((int)$row['customer_id'] !== $customerId) {
             return [
                 'ok' => false,
                 'status' => 403,
@@ -483,6 +483,30 @@ final class SimulatedOrderPaymentService
 
         $attemptId = (int)($row['attempt_id'] ?? 0);
         $businessUnitId = (int)$row['business_unit_id'];
+        if (
+            (string)$row['target_type'] !== 'order_attempt'
+            || $attemptId <= 0
+            || $businessUnitId !== Units::petStoreId()
+            || $row['attempt_business_unit_id'] === null
+            || $businessUnitId !== (int)$row['attempt_business_unit_id']
+        ) {
+            return [
+                'ok' => false,
+                'status' => 422,
+                'state' => 'failed',
+                'error' => 'This payment session does not match a valid Pet Store checkout attempt.',
+            ];
+        }
+
+        if ((int)($row['attempt_customer_id'] ?? 0) !== $customerId) {
+            return [
+                'ok' => false,
+                'status' => 403,
+                'state' => 'forbidden',
+                'error' => 'You do not have permission to cancel this payment session.',
+            ];
+        }
+
         $existingOrderId = $row['order_id'] !== null ? (int)$row['order_id'] : null;
 
         if (
@@ -501,56 +525,44 @@ final class SimulatedOrderPaymentService
             ];
         }
 
-        if ($attemptId > 0) {
-            try {
-                $cancelRes = $this->checkoutHoldService->cancelActiveHoldByCustomer(
-                    $attemptId,
-                    $customerId,
-                    $actorUserId,
-                    'customer_cancelled_simulated_payment'
-                );
+        try {
+            $cancelRes = $this->checkoutHoldService->cancelActiveHoldByCustomer(
+                $attemptId,
+                $customerId,
+                $actorUserId,
+                'customer_cancelled_simulated_payment'
+            );
 
-                $resAttemptStatus = (string)($cancelRes['attempt_status'] ?? '');
-                $resOrderId = isset($cancelRes['order_id']) && $cancelRes['order_id'] !== null
-                    ? (int)$cancelRes['order_id']
-                    : null;
-                $businessUnitId = (int)($cancelRes['business_unit_id'] ?? $businessUnitId);
+            $resAttemptStatus = (string)($cancelRes['attempt_status'] ?? '');
+            $resOrderId = isset($cancelRes['order_id']) && $cancelRes['order_id'] !== null
+                ? (int)$cancelRes['order_id']
+                : null;
+            $businessUnitId = (int)($cancelRes['business_unit_id'] ?? $businessUnitId);
 
-                if ($resAttemptStatus === 'completed' || $resOrderId !== null) {
-                    return [
-                        'ok' => false,
-                        'status' => 409,
-                        'state' => 'completed',
-                        'order_id' => $resOrderId,
-                        'business_unit_id' => $businessUnitId,
-                        'attempt_id' => $attemptId,
-                        'error' => 'This simulated payment has already been completed and cannot be cancelled here.',
-                    ];
-                }
-
-                $cancelled = !empty($cancelRes['released']) || !empty($cancelRes['session_cancelled']);
-
+            if ($resAttemptStatus === 'completed' || $resOrderId !== null) {
                 return [
-                    'ok' => true,
-                    'status' => 200,
-                    'state' => 'cancelled',
-                    'cancelled' => $cancelled,
+                    'ok' => false,
+                    'status' => 409,
+                    'state' => 'completed',
+                    'order_id' => $resOrderId,
                     'business_unit_id' => $businessUnitId,
                     'attempt_id' => $attemptId,
+                    'error' => 'This simulated payment has already been completed and cannot be cancelled here.',
                 ];
-            } catch (RuntimeException $e) {
-                if ($e->getCode() !== CheckoutHoldService::ERR_NOT_FOUND) {
-                    return [
-                        'ok' => false,
-                        'status' => 500,
-                        'state' => 'failed',
-                        'business_unit_id' => $businessUnitId,
-                        'attempt_id' => $attemptId,
-                        'error' => 'Could not cancel this simulated payment session right now. Please try again.',
-                    ];
-                }
-                // Hold row absent: fall through to safely cancel any pending session row atomically.
-            } catch (Throwable $e) {
+            }
+
+            $cancelled = !empty($cancelRes['released']) || !empty($cancelRes['session_cancelled']);
+
+            return [
+                'ok' => true,
+                'status' => 200,
+                'state' => 'cancelled',
+                'cancelled' => $cancelled,
+                'business_unit_id' => $businessUnitId,
+                'attempt_id' => $attemptId,
+            ];
+        } catch (RuntimeException $e) {
+            if ($e->getCode() !== CheckoutHoldService::ERR_NOT_FOUND) {
                 return [
                     'ok' => false,
                     'status' => 500,
@@ -560,22 +572,75 @@ final class SimulatedOrderPaymentService
                     'error' => 'Could not cancel this simulated payment session right now. Please try again.',
                 ];
             }
+            // Hold row absent for validated Pet Store order_attempt: fall through to canonical-order fallback.
+        } catch (Throwable $e) {
+            return [
+                'ok' => false,
+                'status' => 500,
+                'state' => 'failed',
+                'business_unit_id' => $businessUnitId,
+                'attempt_id' => $attemptId,
+                'error' => 'Could not cancel this simulated payment session right now. Please try again.',
+            ];
         }
 
-        // Fallback only when no inventory_hold row exists for the session's attempt.
+        // Fallback only when no inventory_hold row exists for the validated Pet Store attempt.
+        // Acquires locks in canonical order: checkout_attempt -> inventory_hold -> online_payment_session.
+        $this->db->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
         $this->db->beginTransaction();
         try {
-            $lockStmt = $this->db->prepare(
-                "SELECT ops.session_id, ops.session_status, ca.order_id, ca.attempt_status
-                 FROM online_payment_session ops
-                 LEFT JOIN checkout_attempt ca ON ca.attempt_id = ops.attempt_id
-                 WHERE ops.session_token = ?
+            $attStmt = $this->db->prepare('SELECT * FROM checkout_attempt WHERE attempt_id = ? FOR UPDATE');
+            $attStmt->execute([$attemptId]);
+            $lockedAttempt = $attStmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!is_array($lockedAttempt) || (int)$lockedAttempt['business_unit_id'] !== Units::petStoreId()) {
+                $this->db->commit();
+                return [
+                    'ok' => false,
+                    'status' => 422,
+                    'state' => 'failed',
+                    'error' => 'This payment session does not match a valid Pet Store checkout attempt.',
+                ];
+            }
+
+            if ((int)$lockedAttempt['customer_id'] !== $customerId) {
+                $this->db->commit();
+                return [
+                    'ok' => false,
+                    'status' => 403,
+                    'state' => 'forbidden',
+                    'error' => 'You do not have permission to cancel this payment session.',
+                ];
+            }
+
+            $holdStmt = $this->db->prepare(
+                'SELECT hold_id, hold_status FROM inventory_hold WHERE attempt_id = ? FOR UPDATE'
+            );
+            $holdStmt->execute([$attemptId]);
+            $lockedHold = $holdStmt->fetch(PDO::FETCH_ASSOC);
+            if (is_array($lockedHold) && (string)$lockedHold['hold_status'] === 'active') {
+                $this->db->rollBack();
+                return [
+                    'ok' => false,
+                    'status' => 500,
+                    'state' => 'failed',
+                    'business_unit_id' => $businessUnitId,
+                    'attempt_id' => $attemptId,
+                    'error' => 'Could not cancel this simulated payment session right now. Please try again.',
+                ];
+            }
+
+            $sessStmt = $this->db->prepare(
+                "SELECT session_id, target_type, attempt_id, business_unit_id, customer_id, session_status
+                 FROM online_payment_session
+                 WHERE session_token = ?
                  LIMIT 1
                  FOR UPDATE"
             );
-            $lockStmt->execute([$tokenHash]);
-            $locked = $lockStmt->fetch(PDO::FETCH_ASSOC);
-            if (!is_array($locked)) {
+            $sessStmt->execute([$tokenHash]);
+            $lockedSession = $sessStmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!is_array($lockedSession)) {
                 $this->db->commit();
                 return [
                     'ok' => false,
@@ -584,13 +649,40 @@ final class SimulatedOrderPaymentService
                     'error' => 'This simulated payment session could not be found.',
                 ];
             }
-            if ((string)($locked['attempt_status'] ?? '') === 'completed' || $locked['order_id'] !== null) {
+
+            if ((int)$lockedSession['customer_id'] !== $customerId) {
+                $this->db->commit();
+                return [
+                    'ok' => false,
+                    'status' => 403,
+                    'state' => 'forbidden',
+                    'error' => 'You do not have permission to cancel this payment session.',
+                ];
+            }
+
+            if (
+                (string)$lockedSession['target_type'] !== 'order_attempt'
+                || (int)($lockedSession['attempt_id'] ?? 0) !== $attemptId
+                || (int)$lockedSession['business_unit_id'] !== Units::petStoreId()
+                || (int)$lockedSession['business_unit_id'] !== (int)$lockedAttempt['business_unit_id']
+            ) {
+                $this->db->commit();
+                return [
+                    'ok' => false,
+                    'status' => 422,
+                    'state' => 'failed',
+                    'error' => 'This payment session does not match a valid Pet Store checkout attempt.',
+                ];
+            }
+
+            $lockedOrderId = $lockedAttempt['order_id'] !== null ? (int)$lockedAttempt['order_id'] : null;
+            if ((string)$lockedAttempt['attempt_status'] === 'completed' || $lockedOrderId !== null) {
                 $this->db->commit();
                 return [
                     'ok' => false,
                     'status' => 409,
                     'state' => 'completed',
-                    'order_id' => $locked['order_id'] !== null ? (int)$locked['order_id'] : null,
+                    'order_id' => $lockedOrderId,
                     'business_unit_id' => $businessUnitId,
                     'attempt_id' => $attemptId,
                     'error' => 'This simulated payment has already been completed and cannot be cancelled here.',
@@ -598,13 +690,13 @@ final class SimulatedOrderPaymentService
             }
 
             $cancelledSession = false;
-            if ((string)$locked['session_status'] === 'pending') {
+            if ((string)$lockedSession['session_status'] === 'pending') {
                 $upd = $this->db->prepare(
                     "UPDATE online_payment_session
                      SET session_status = 'cancelled', updated_at = UTC_TIMESTAMP()
                      WHERE session_id = ? AND session_status = 'pending'"
                 );
-                $upd->execute([(int)$locked['session_id']]);
+                $upd->execute([(int)$lockedSession['session_id']]);
                 $cancelledSession = $upd->rowCount() > 0;
             }
             $this->db->commit();
@@ -985,7 +1077,7 @@ final class SimulatedOrderPaymentService
      * Never marks the session completed prior to order and payment creation.
      *
      * @param array<string, mixed> $attempt
-     * @param array<string, mixed>|null $hold
+     * @param array<string, mixed> $hold
      * @param array<string, mixed>|null $validatedSession
      * @return array{proceed:bool, commit?:bool, response?:array<string, mixed>}
      */
@@ -994,7 +1086,7 @@ final class SimulatedOrderPaymentService
         string $tokenHash,
         int $customerId,
         array $attempt,
-        ?array $hold,
+        array $hold,
         ?array &$validatedSession
     ): array {
         $stmt = $txDb->prepare(
@@ -1059,7 +1151,7 @@ final class SimulatedOrderPaymentService
 
         $sessionStatus = (string)$session['session_status'];
         $attemptStatus = (string)($attempt['attempt_status'] ?? '');
-        $holdStatus = $hold !== null ? (string)($hold['hold_status'] ?? '') : '';
+        $holdStatus = (string)($hold['hold_status'] ?? '');
         $existingOrderId = $attempt['order_id'] !== null ? (int)$attempt['order_id'] : null;
 
         // Check for already-completed payment record under lock (idempotent duplicate protection)
@@ -1148,7 +1240,7 @@ final class SimulatedOrderPaymentService
             ];
         }
 
-        $isHoldExpired = $hold !== null && ($holdStatus === 'expired' || empty($hold['is_unexpired']));
+        $isHoldExpired = ($holdStatus === 'expired' || empty($hold['is_unexpired']));
         if (
             $sessionStatus === 'expired'
             || !empty($session['is_session_expired'])

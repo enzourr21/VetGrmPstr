@@ -752,7 +752,7 @@ final class CheckoutHoldService
      *   payment_method?:string,
      *   raw_payload?:?string
      * } $capturePayload
-     * @param callable(PDO, array<string,mixed>, ?array<string,mixed>, array<int,array<string,mixed>>): (array{proceed:bool,commit?:bool,response?:array<string,mixed>}|null)|null $beforeCapture
+     * @param callable(PDO, array<string,mixed>, array<string,mixed>, array<int,array<string,mixed>>): (array{proceed:bool,commit?:bool,response?:array<string,mixed>}|null)|null $beforeCapture
      * @param callable(PDO, array{status:string,attempt_id:int,order_id:?int,reconciliation_id:?int,provider_payment_id:string,now_utc:string}): void|null $onFinalized
      * @return array{
      *   status:string,
@@ -821,25 +821,29 @@ final class CheckoutHoldService
             );
             $holdStmt->execute([$attemptId]);
             $hold = $holdStmt->fetch(PDO::FETCH_ASSOC);
+            if (!$hold) {
+                throw new RuntimeException("Inventory hold missing for online checkout attempt #{$attemptId}.", self::ERR_CONFLICT);
+            }
+            $holdId = (int)$hold['hold_id'];
 
-            $holdItems = [];
-            if ($hold) {
-                $hiStmt = $this->db->prepare(
-                    "SELECT ihi.hold_item_id, ihi.inventory_id, ihi.business_product_id, ihi.quantity, ihi.unit_price,
-                            bp.requires_batch_tracking, bp.product_status, bp.business_unit_id, p.product_name
-                     FROM inventory_hold_item ihi
-                     JOIN business_product bp ON bp.business_product_id = ihi.business_product_id
-                     JOIN product p ON p.product_id = bp.product_id
-                     WHERE ihi.hold_id = ?
-                     ORDER BY ihi.inventory_id ASC, ihi.hold_item_id ASC
-                     FOR UPDATE"
-                );
-                $hiStmt->execute([(int)$hold['hold_id']]);
-                $holdItems = $hiStmt->fetchAll(PDO::FETCH_ASSOC);
+            $hiStmt = $this->db->prepare(
+                "SELECT ihi.hold_item_id, ihi.inventory_id, ihi.business_product_id, ihi.quantity, ihi.unit_price,
+                        bp.requires_batch_tracking, bp.product_status, bp.business_unit_id, p.product_name
+                 FROM inventory_hold_item ihi
+                 JOIN business_product bp ON bp.business_product_id = ihi.business_product_id
+                 JOIN product p ON p.product_id = bp.product_id
+                 WHERE ihi.hold_id = ?
+                 ORDER BY ihi.inventory_id ASC, ihi.hold_item_id ASC
+                 FOR UPDATE"
+            );
+            $hiStmt->execute([$holdId]);
+            $holdItems = $hiStmt->fetchAll(PDO::FETCH_ASSOC);
+            if (!$holdItems) {
+                throw new RuntimeException("Inventory hold #{$holdId} has no items.", self::ERR_UNPROCESSABLE);
             }
 
             if ($beforeCapture !== null) {
-                $guardDecision = $beforeCapture($this->db, $attempt, is_array($hold) ? $hold : null, $holdItems);
+                $guardDecision = $beforeCapture($this->db, $attempt, $hold, $holdItems);
                 if (is_array($guardDecision) && empty($guardDecision['proceed'])) {
                     if (!empty($guardDecision['commit'])) {
                         $this->db->commit();
@@ -858,14 +862,6 @@ final class CheckoutHoldService
                         'guard_response' => $guardResponse,
                     ];
                 }
-            }
-
-            if (!$hold) {
-                throw new RuntimeException("Inventory hold missing for online checkout attempt #{$attemptId}.", self::ERR_CONFLICT);
-            }
-            $holdId = (int)$hold['hold_id'];
-            if (!$holdItems) {
-                throw new RuntimeException("Inventory hold #{$holdId} has no items.", self::ERR_UNPROCESSABLE);
             }
 
             // 3. Webhook event deduplication after checkout_attempt X-lock is held (avoids FK S-to-X deadlock).

@@ -219,6 +219,8 @@ namespace {
         /** @var array<int, array<string, mixed>> */
         public array $reconciliations = [];
         public int $nextReconciliationId = 900;
+        /** @var array<int, string> */
+        public array $forUpdateLockLog = [];
 
         private bool $inTx = false;
         private ?array $txSnapshot = null;
@@ -382,6 +384,27 @@ namespace {
         public function runQuery(string $sql, array $params, int &$affected): array
         {
             $norm = preg_replace('/\s+/', ' ', trim($sql)) ?? trim($sql);
+
+            // Track canonical row-lock acquisition order inside active transactions
+            if ($this->inTx) {
+                if (stripos($norm, 'FOR UPDATE') !== false) {
+                    if (stripos($norm, 'FROM inventory WHERE') !== false) {
+                        $this->forUpdateLockLog[] = 'inventory';
+                    } elseif (stripos($norm, 'FROM checkout_attempt') !== false) {
+                        $this->forUpdateLockLog[] = 'checkout_attempt';
+                    } elseif (stripos($norm, 'FROM inventory_hold_item') !== false) {
+                        $this->forUpdateLockLog[] = 'inventory_hold_item';
+                    } elseif (stripos($norm, 'FROM inventory_hold') !== false) {
+                        $this->forUpdateLockLog[] = 'inventory_hold';
+                    } elseif (stripos($norm, 'FROM online_payment_session') !== false) {
+                        $this->forUpdateLockLog[] = 'online_payment_session';
+                    } elseif (stripos($norm, 'FROM payment ') !== false || stripos($norm, 'FROM payment WHERE') !== false) {
+                        $this->forUpdateLockLog[] = 'payment';
+                    }
+                } elseif (stripos($norm, 'UPDATE online_payment_session') === 0) {
+                    $this->forUpdateLockLog[] = 'online_payment_session';
+                }
+            }
 
             // Units::petStoreId()
             if (preg_match('/SELECT business_unit_id FROM business_unit WHERE business_unit_name\s*=\s*\?/i', $norm)) {
@@ -1625,6 +1648,255 @@ namespace {
         assertSame('completed', $cancelDone['state'], 'Cancelling completed payment must report state=completed');
         assertSame($done['order_id'], $cancelDone['order_id'], 'Must return existing order_id');
         assertSame('converted', $db->holds[78]['hold_status'], 'Completed hold must remain converted');
+    });
+
+    // -----------------------------------------------------------------------
+    // 5a. Focused Correction Tests: Cancellation Pet Store target restrictions
+    //     & Capture/Cancellation canonical lock ordering
+    // -----------------------------------------------------------------------
+    test('POST cancelSessionByCustomer enforces Pet Store order_attempt target restrictions without mutating state', static function (): void {
+        $db = new Phase2FakePdo();
+        $db->businessSettings[1]['gcash_enabled'] = 1;
+        injectFakeDb($db);
+        resetUnitsCache();
+
+        $cfg = new UnitPaymentConfigService($db);
+        $service = new SimulatedOrderPaymentService($db, $cfg, new CheckoutHoldService($db));
+
+        $seedCustomSession = static function (array $overrides) use ($db): array {
+            $raw = bin2hex(random_bytes(32));
+            $sid = ++$db->nextSessionId;
+            $db->sessions[$sid] = array_merge([
+                'session_id' => $sid,
+                'session_token' => hash('sha256', $raw),
+                'target_type' => 'order_attempt',
+                'attempt_id' => 50,
+                'appointment_id' => null,
+                'business_unit_id' => 1,
+                'customer_id' => 42,
+                'payment_method' => 'gcash',
+                'provider_name' => 'simulated_gcash',
+                'provider_session_id' => 'SIMSESS-TEST-' . $sid,
+                'provider_payment_id' => null,
+                'amount' => 250.00,
+                'currency' => 'PHP',
+                'session_status' => 'pending',
+                'page_loaded_at' => null,
+                'expires_at' => '2026-11-29 06:03:00',
+                'consumed_at' => null,
+                'created_at' => '2026-11-29 06:00:00',
+                'updated_at' => '2026-11-29 06:00:00',
+            ], $overrides);
+            return [$sid, $raw];
+        };
+
+        // 1. Valid Pet Store order_attempt cancellation succeeds
+        $db->seedOrderAttempt(501, 701, 42, 1, 250.00, '2026-11-29 06:03:00');
+        [$sidValid, $tokValid] = $seedCustomSession(['attempt_id' => 501, 'business_unit_id' => 1, 'customer_id' => 42]);
+        $resValid = $service->cancelSessionByCustomer($tokValid, 42, 420);
+        assertTrue($resValid['ok'] === true && $resValid['cancelled'] === true, 'Valid Pet Store order_attempt cancel must succeed');
+        assertSame('cancelled', $db->sessions[$sidValid]['session_status'], 'Valid session must transition to cancelled');
+        assertSame('released', $db->holds[701]['hold_status'], 'Valid hold must be released');
+
+        // 2. Non-Pet-Store target (Vet Clinic unit 2) rejected with 422, leaving session & hold unchanged
+        $db->seedOrderAttempt(502, 702, 42, 2, 250.00, '2026-11-29 06:03:00');
+        [$sidVet, $tokVet] = $seedCustomSession(['attempt_id' => 502, 'business_unit_id' => 2, 'customer_id' => 42]);
+        $resVet = $service->cancelSessionByCustomer($tokVet, 42, 420);
+        assertSame(422, $resVet['status'], 'Non-Pet-Store target must return 422');
+        assertSame('failed', $resVet['state'], 'Non-Pet-Store target must return state=failed');
+        assertSame('pending', $db->sessions[$sidVet]['session_status'], 'Rejected non-Pet-Store session must remain pending');
+        assertSame('active', $db->holds[702]['hold_status'], 'Rejected non-Pet-Store hold must remain active');
+
+        // 3. Unsupported target_type ('appointment') rejected with 422 without entering fallback or mutating session
+        [$sidAppt, $tokAppt] = $seedCustomSession([
+            'target_type' => 'appointment',
+            'attempt_id' => null,
+            'appointment_id' => 91,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+        ]);
+        $resAppt = $service->cancelSessionByCustomer($tokAppt, 42, 420);
+        assertSame(422, $resAppt['status'], 'Unsupported appointment target_type must return 422');
+        assertSame('failed', $resAppt['state'], 'Unsupported appointment target_type must return state=failed');
+        assertSame('pending', $db->sessions[$sidAppt]['session_status'], 'Appointment session must remain pending');
+
+        // 4. Joined attempt business_unit mismatch (session unit 1 vs attempt unit 2) rejected with 422
+        $db->seedOrderAttempt(503, 703, 42, 2, 250.00, '2026-11-29 06:03:00');
+        [$sidUnitMis, $tokUnitMis] = $seedCustomSession(['attempt_id' => 503, 'business_unit_id' => 1, 'customer_id' => 42]);
+        $resUnitMis = $service->cancelSessionByCustomer($tokUnitMis, 42, 420);
+        assertSame(422, $resUnitMis['status'], 'Attempt business_unit mismatch must return 422');
+        assertSame('pending', $db->sessions[$sidUnitMis]['session_status'], 'Mismatched session must remain pending');
+        assertSame('active', $db->holds[703]['hold_status'], 'Mismatched hold must remain active');
+
+        // 5. Missing/invalid attempt_id (no matching checkout_attempt row) rejected with 422 (no fallback bypass)
+        [$sidNoAtt, $tokNoAtt] = $seedCustomSession(['attempt_id' => 9999, 'business_unit_id' => 1, 'customer_id' => 42]);
+        $resNoAtt = $service->cancelSessionByCustomer($tokNoAtt, 42, 420);
+        assertSame(422, $resNoAtt['status'], 'Missing checkout_attempt target must return 422');
+        assertSame('pending', $db->sessions[$sidNoAtt]['session_status'], 'Session with missing attempt must remain pending');
+
+        // 6. Joined attempt customer mismatch (session customer 42 vs attempt customer 99) rejected with 403
+        $db->seedOrderAttempt(504, 704, 99, 1, 250.00, '2026-11-29 06:03:00');
+        [$sidCustMis, $tokCustMis] = $seedCustomSession(['attempt_id' => 504, 'business_unit_id' => 1, 'customer_id' => 42]);
+        $resCustMis = $service->cancelSessionByCustomer($tokCustMis, 42, 420);
+        assertSame(403, $resCustMis['status'], 'Joined attempt customer mismatch must return 403');
+        assertSame('forbidden', $resCustMis['state'], 'Joined attempt customer mismatch must return forbidden');
+        assertSame('pending', $db->sessions[$sidCustMis]['session_status'], 'Customer-mismatched session must remain pending');
+        assertSame('active', $db->holds[704]['hold_status'], 'Customer-mismatched hold must remain active');
+    });
+
+    test('Missing hold prevents beforeCapture execution and capture/cancellation enforce consistent canonical lock order', static function (): void {
+        $db = new Phase2FakePdo();
+        $db->businessSettings[1]['gcash_enabled'] = 1;
+        injectFakeDb($db);
+        resetUnitsCache();
+
+        $cfg = new UnitPaymentConfigService($db);
+        $holdService = new CheckoutHoldService($db);
+        $gw = new SimulatedEWalletGateway($db, 'gcash', $cfg);
+        $service = new SimulatedOrderPaymentService($db, $cfg, $holdService);
+
+        $canonicalRank = [
+            'inventory' => 1,
+            'checkout_attempt' => 2,
+            'inventory_hold' => 3,
+            'inventory_hold_item' => 4,
+            'online_payment_session' => 5,
+            'payment' => 6,
+        ];
+        $assertMonotonicLocks = static function (array $log, string $label) use ($canonicalRank): void {
+            assertTrue(count($log) > 0, "{$label}: expected lock sequence to be recorded");
+            // Check first-acquisition order per table (updating an already X-locked row does not acquire a new lock).
+            $firstSeen = array_values(array_unique($log));
+            $prevRank = 0;
+            $prevTable = '';
+            foreach ($firstSeen as $table) {
+                $rank = $canonicalRank[$table] ?? 99;
+                assertTrue(
+                    $rank >= $prevRank,
+                    "{$label}: canonical lock order violated ({$prevTable} -> {$table} in [" . implode(', ', $firstSeen) . '])'
+                );
+                $prevRank = $rank;
+                $prevTable = $table;
+            }
+        };
+
+        // 1. Missing inventory_hold throws ERR_CONFLICT BEFORE $beforeCapture ever runs
+        $db->seedOrderAttempt(601, 801, 42, 1, 300.00, '2026-11-29 06:03:00');
+        unset($db->holds[801]);
+        $beforeCalled = false;
+        $threwMissingHold = false;
+        $db->forUpdateLockLog = [];
+        try {
+            $holdService->handleVerifiedPaymentCapture(
+                [
+                    'attempt_id' => 601,
+                    'provider_name' => 'simulated_gcash',
+                    'provider_payment_id' => 'SIM-GCASH-MISSINGHOLD',
+                    'captured_amount' => 300.00,
+                    'payment_method' => 'gcash',
+                ],
+                static function () use (&$beforeCalled): array {
+                    $beforeCalled = true;
+                    return ['proceed' => true];
+                }
+            );
+        } catch (RuntimeException $e) {
+            $threwMissingHold = ($e->getCode() === CheckoutHoldService::ERR_CONFLICT);
+        }
+        assertTrue($threwMissingHold, 'Missing inventory_hold must throw ERR_CONFLICT');
+        assertTrue($beforeCalled === false, 'Missing inventory_hold must prevent $beforeCapture from executing');
+        assertTrue(!$db->inTransaction(), 'Transaction must roll back cleanly on missing hold');
+        assertTrue(!in_array('online_payment_session', $db->forUpdateLockLog, true), 'Missing hold must never lock online_payment_session');
+
+        // 2. Empty inventory_hold_item also throws ERR_UNPROCESSABLE BEFORE $beforeCapture runs
+        $db->seedOrderAttempt(602, 802, 42, 1, 300.00, '2026-11-29 06:03:00');
+        $db->holdItems[802] = [];
+        $beforeCalledItems = false;
+        $threwMissingItems = false;
+        try {
+            $holdService->handleVerifiedPaymentCapture(
+                [
+                    'attempt_id' => 602,
+                    'provider_name' => 'simulated_gcash',
+                    'provider_payment_id' => 'SIM-GCASH-NOITEMS',
+                    'captured_amount' => 300.00,
+                    'payment_method' => 'gcash',
+                ],
+                static function () use (&$beforeCalledItems): array {
+                    $beforeCalledItems = true;
+                    return ['proceed' => true];
+                }
+            );
+        } catch (RuntimeException $e) {
+            $threwMissingItems = ($e->getCode() === CheckoutHoldService::ERR_UNPROCESSABLE);
+        }
+        assertTrue($threwMissingItems, 'Missing inventory_hold_item rows must throw ERR_UNPROCESSABLE');
+        assertTrue($beforeCalledItems === false, 'Empty hold items must prevent $beforeCapture from executing');
+
+        // 3. SimulatedOrderPaymentService::completeSessionByCustomer() follows canonical lock order
+        $db->seedOrderAttempt(603, 803, 42, 1, 300.00, '2026-11-29 06:03:00');
+        $createdCap = $gw->createCheckoutSession([
+            'attempt_id' => 603,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 300.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $db->forUpdateLockLog = [];
+        $capOk = $service->completeSessionByCustomer($createdCap['raw_session_token'], 42, 420);
+        assertTrue($capOk['ok'] === true, 'Valid capture must still succeed');
+        $assertMonotonicLocks($db->forUpdateLockLog, 'Capture');
+        assertTrue(
+            array_search('checkout_attempt', $db->forUpdateLockLog, true) < array_search('online_payment_session', $db->forUpdateLockLog, true),
+            'Capture must lock checkout_attempt before online_payment_session'
+        );
+        assertTrue(
+            array_search('inventory_hold', $db->forUpdateLockLog, true) < array_search('online_payment_session', $db->forUpdateLockLog, true),
+            'Capture must lock inventory_hold before online_payment_session'
+        );
+
+        // 4. Standard cancelSessionByCustomer() follows canonical lock order
+        $db->seedOrderAttempt(604, 804, 42, 1, 300.00, '2026-11-29 06:03:00');
+        $createdCan = $gw->createCheckoutSession([
+            'attempt_id' => 604,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 300.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $db->forUpdateLockLog = [];
+        $canOk = $service->cancelSessionByCustomer($createdCan['raw_session_token'], 42, 420);
+        assertTrue($canOk['ok'] === true && $canOk['cancelled'] === true, 'Standard cancellation must succeed');
+        $assertMonotonicLocks($db->forUpdateLockLog, 'Standard cancellation');
+        assertTrue(
+            array_search('checkout_attempt', $db->forUpdateLockLog, true) < array_search('online_payment_session', $db->forUpdateLockLog, true),
+            'Standard cancellation must lock checkout_attempt before online_payment_session'
+        );
+
+        // 5. Fallback cancelSessionByCustomer() (hold row absent on valid Pet Store attempt) follows canonical lock order
+        $db->seedOrderAttempt(605, 805, 42, 1, 300.00, '2026-11-29 06:03:00');
+        $createdFallback = $gw->createCheckoutSession([
+            'attempt_id' => 605,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 300.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        unset($db->holds[805]); // force fallback path after ERR_NOT_FOUND
+        $sidFallback = array_key_last($db->sessions);
+        $db->forUpdateLockLog = [];
+        $fbOk = $service->cancelSessionByCustomer($createdFallback['raw_session_token'], 42, 420);
+        assertTrue($fbOk['ok'] === true && $fbOk['cancelled'] === true, 'Fallback cancellation for valid Pet Store attempt must succeed');
+        assertSame('cancelled', $db->sessions[$sidFallback]['session_status'], 'Fallback cancellation must transition session to cancelled');
+        $assertMonotonicLocks($db->forUpdateLockLog, 'Fallback cancellation');
+        assertSame(
+            ['checkout_attempt', 'inventory_hold', 'online_payment_session', 'online_payment_session'],
+            $db->forUpdateLockLog,
+            'Fallback cancellation must lock checkout_attempt -> inventory_hold -> online_payment_session'
+        );
     });
 
     // -----------------------------------------------------------------------
