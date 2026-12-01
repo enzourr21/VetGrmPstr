@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" fill="none">
+  <rect width="480" height="300" fill="#eef6f3"/>
+  <ellipse cx="240" cy="248" rx="116" ry="16" fill="#d7e9e1"/>
+  <!-- Grooming slicker / deshedding brush tilted cleanly -->
+  <g transform="rotate(-24 240 154)">
+    <!-- Handle -->
+    <rect x="224" y="156" width="32" height="96" rx="16" fill="#0d6e57"/>
+    <rect x="232" y="172" width="16" height="44" rx="8" fill="#0a5946"/>
+    <circle cx="240" cy="236" r="5" fill="#eef6f3"/>
+    <!-- Brush head -->
+    <rect x="166" y="74" width="148" height="90" rx="22" fill="#6f4e37"/>
+    <rect x="178" y="86" width="124" height="66" rx="14" fill="#ffffff"/>
+    <!-- Fine steel bristles -->
+    <g stroke="#62706a" stroke-width="2.5" stroke-linecap="round">
+      <line x1="194" y1="100" x2="286" y2="100"/>
+      <line x1="194" y1="112" x2="286" y2="112"/>
+      <line x1="194" y1="124" x2="286" y2="124"/>
+      <line x1="194" y1="136" x2="286" y2="136"/>
+    </g>
+  </g>
+</svg>

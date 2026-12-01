@@ -81,3 +81,39 @@
 
   <div style="margin-top:1.25rem"><button class="btn" type="submit">Save changes</button></div>
 </form>
+
+<section class="card" style="margin-top:1.25rem" aria-labelledby="profile-wallets-title">
+  <h2 id="profile-wallets-title" style="margin-top:0">Linked Payment Accounts</h2>
+  <p class="muted" style="margin-bottom:1rem">Register and verify your GCash or Maya account to use online wallet payments at checkout.</p>
+  <div class="form-grid-2">
+    <?php foreach (['gcash' => 'GCash', 'maya' => 'Maya'] as $wKey => $wLabel):
+      $wMobile = trim((string)($c[$wKey . '_mobile'] ?? ''));
+      $wVerified = $wMobile !== '' && !empty($c[$wKey . '_verified']);
+    ?>
+      <div class="card" style="padding:1rem; margin:0">
+        <div class="row" style="justify-content:space-between; margin-bottom:0.75rem">
+          <strong><?= e($wLabel) ?></strong>
+          <span class="status <?= $wVerified ? 'ok' : 'neutral' ?>">
+            <?= $wVerified ? 'Verified' : 'Not registered' ?>
+          </span>
+        </div>
+        <form method="post" action="/profile/wallets">
+          <?= \App\Core\CSRF::field() ?>
+          <input type="hidden" name="wallet_service" value="<?= e($wKey) ?>">
+          <div class="field">
+            <label for="wallet_<?= e($wKey) ?>"><?= e($wLabel) ?> mobile number</label>
+            <input id="wallet_<?= e($wKey) ?>" name="wallet_mobile" type="tel" value="<?= e($wMobile) ?>" placeholder="09171234567" required>
+          </div>
+          <div class="row" style="margin-top:0.75rem; justify-content:space-between; gap:0.5rem">
+            <button class="btn btn-sm" type="submit" name="wallet_action" value="save">
+              <?= $wVerified ? 'Update &amp; Verify' : 'Register &amp; Verify' ?>
+            </button>
+            <?php if ($wVerified): ?>
+              <button class="btn ghost btn-sm" type="submit" name="wallet_action" value="remove" formnovalidate>Remove</button>
+            <?php endif; ?>
+          </div>
+        </form>
+      </div>
+    <?php endforeach; ?>
+  </div>
+</section>

@@ -154,7 +154,7 @@ final class PaymentSimulationController extends Controller
                 ? 'Simulated payment cancelled and your temporary stock hold was released.'
                 : 'This simulated payment session is no longer active.'
         );
-        $this->redirect("/checkout/{$buId}");
+        $this->redirect("/shop/{$buId}?checkout=payment");
     }
 
     private function forgetRememberedToken(int $attemptId): void

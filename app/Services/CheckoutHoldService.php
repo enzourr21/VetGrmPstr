@@ -253,6 +253,51 @@ final class CheckoutHoldService
     }
 
     /**
+     * List all customer-owned online checkout attempts that are currently awaiting payment
+     * (active unexpired stock hold) or pending payment reconciliation, across all business units.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function listPendingPaymentAttemptsForCustomer(int $customerId): array
+    {
+        $stmt = $this->db->prepare(
+            "SELECT ca.attempt_id,
+                    ca.business_unit_id,
+                    ca.attempt_token,
+                    ca.fulfillment_method,
+                    ca.provider_name,
+                    ca.subtotal_amount,
+                    ca.delivery_fee,
+                    ca.expected_amount,
+                    ca.attempt_status,
+                    ca.created_at,
+                    bu.business_unit_name,
+                    ih.hold_id,
+                    ih.hold_status,
+                    ih.expires_at AS hold_expires_at,
+                    (ih.hold_status = 'active' AND ih.expires_at > UTC_TIMESTAMP()) AS is_hold_currently_active,
+                    GREATEST(0, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), ih.expires_at)) AS seconds_remaining,
+                    COALESCE(item_agg.item_count, 0) AS item_count
+             FROM checkout_attempt ca
+             JOIN business_unit bu ON bu.business_unit_id = ca.business_unit_id
+             LEFT JOIN inventory_hold ih ON ih.attempt_id = ca.attempt_id
+             LEFT JOIN (
+                 SELECT hold_id, COALESCE(SUM(quantity), 0) AS item_count
+                 FROM inventory_hold_item
+                 GROUP BY hold_id
+             ) item_agg ON item_agg.hold_id = ih.hold_id
+             WHERE ca.customer_id = ?
+               AND (
+                   (ca.attempt_status = 'awaiting_payment' AND ih.hold_status = 'active' AND ih.expires_at > UTC_TIMESTAMP())
+                   OR ca.attempt_status = 'reconciliation_required'
+               )
+             ORDER BY ca.created_at DESC, ca.attempt_id DESC"
+        );
+        $stmt->execute([$customerId]);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /**
      * Fetch a customer-owned online checkout attempt and its hold/items for session status rendering.
      *
      * @return array<string,mixed>|null

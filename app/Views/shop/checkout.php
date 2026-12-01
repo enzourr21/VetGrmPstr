@@ -32,7 +32,7 @@ $finalTotal = ($deliveryFee !== null) ? round($subtotalAmount + $deliveryFee, 2)
 $noPaymentAvailable = count($enabledMethods) === 0;
 $submitBlocked = $noPaymentAvailable || ($selectedFulfillment === 'delivery' && !$deliveryFeeConfigured);
 ?>
-<a class="breadcrumb-link" href="/cart/<?= (int)$unit['business_unit_id'] ?>"><span class="arrow-back" aria-hidden="true">&larr;</span> Back to <?= e($unit['business_unit_name']) ?> cart</a>
+<a class="breadcrumb-link" href="/shop/<?= (int)$unit['business_unit_id'] ?>"><span class="arrow-back" aria-hidden="true">&larr;</span> Back to <?= e($unit['business_unit_name']) ?></a>
 <div class="page-header">
   <div>
     <h1>Checkout · <?= e($unit['business_unit_name']) ?></h1>
@@ -238,7 +238,7 @@ $submitBlocked = $noPaymentAvailable || ($selectedFulfillment === 'delivery' && 
   </div>
 
   <div class="row" style="margin-top: 1.25rem; justify-content: space-between;">
-    <a class="btn secondary" href="/cart/<?= (int)$unit['business_unit_id'] ?>">Back to cart</a>
+    <a class="btn secondary" href="/shop/<?= (int)$unit['business_unit_id'] ?>">Back to <?= e($unit['business_unit_name']) ?></a>
     <button class="btn" type="submit" data-checkout-submit <?= $submitBlocked ? 'disabled' : '' ?>>Place order</button>
   </div>
 </form>

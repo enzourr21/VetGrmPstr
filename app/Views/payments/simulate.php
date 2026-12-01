@@ -12,8 +12,8 @@ $methodLabel = $s !== null ? (string)$s['method_label'] : ($brandName . ' (Simul
 $resolvedOrderId = isset($orderId) && $orderId !== null
     ? (int)$orderId
     : ($s !== null && $s['order_id'] !== null ? (int)$s['order_id'] : null);
-$returnUrl = $resolvedOrderId !== null ? "/orders/{$resolvedOrderId}" : "/checkout/{$buId}";
-$cancelReturnUrl = "/checkout/{$buId}";
+$returnUrl = $resolvedOrderId !== null ? "/orders/{$resolvedOrderId}" : "/shop/{$buId}?checkout=payment";
+$cancelReturnUrl = "/shop/{$buId}?checkout=payment";
 $amountFormatted = $s !== null ? money($s['amount']) : '';
 $merchantName = $s !== null ? ('PawCariño · ' . (string)$s['business_unit_name']) : 'PawCariño · Pet Store';
 $attemptRef = $s !== null ? (string)($s['attempt_reference'] ?? '') : '';

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" fill="none">
+  <rect width="480" height="300" fill="#eef6f3"/>
+  <ellipse cx="240" cy="248" rx="108" ry="15" fill="#d7e9e1"/>
+  <!-- Stainless steel blades -->
+  <path d="M228 134L198 76C194 68 202 60 210 64L246 98L238 136L228 134Z" fill="#94a39c"/>
+  <path d="M252 134L282 76C286 68 278 60 270 64L234 98L242 136L252 134Z" fill="#cbd6d1"/>
+  <!-- Ergonomic handles -->
+  <path d="M226 130C196 154 182 192 186 226C188 238 202 242 210 234C218 224 222 182 238 148L226 130Z" fill="#0d6e57"/>
+  <path d="M254 130C284 154 298 192 294 226C292 238 278 242 270 234C262 224 258 182 242 148L254 130Z" fill="#0d6e57"/>
+  <!-- Pivot bolt -->
+  <circle cx="240" cy="126" r="10" fill="#ffffff" stroke="#37433e" stroke-width="3"/>
+  <circle cx="240" cy="126" r="3.5" fill="#37433e"/>
+</svg>

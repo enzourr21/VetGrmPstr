@@ -45,6 +45,42 @@ final class ProfileController extends Controller
         $this->redirect('/profile');
     }
 
+    public function updateWallets(): void
+    {
+        [, $cid] = $this->requireCustomer();
+        CSRF::check();
+
+        $service = strtolower(trim($this->post('wallet_service')));
+        $action = strtolower(trim($this->post('wallet_action', 'save')));
+        if (!in_array($service, ['gcash', 'maya'], true)) {
+            Session::flash('error', 'Unsupported wallet type.');
+            $this->redirect('/profile');
+        }
+
+        $label = $service === 'gcash' ? 'GCash' : 'Maya';
+        $mobCol = $service . '_mobile';
+        $verCol = $service . '_verified';
+
+        if ($action === 'remove') {
+            $this->db->prepare("UPDATE customer SET {$mobCol} = NULL, {$verCol} = 0 WHERE customer_id = ?")
+                ->execute([$cid]);
+            Session::flash('success', "{$label} account removed from your profile.");
+            $this->redirect('/profile');
+        }
+
+        $rawMobile = trim($this->post('wallet_mobile'));
+        $cleanMobile = preg_replace('/[^0-9+]/', '', $rawMobile) ?? '';
+        if ($cleanMobile === '' || strlen($cleanMobile) < 10 || strlen($cleanMobile) > 15) {
+            Session::flash('error', "Enter a valid {$label} mobile number (e.g. 09171234567).");
+            $this->redirect('/profile');
+        }
+
+        $this->db->prepare("UPDATE customer SET {$mobCol} = ?, {$verCol} = 1 WHERE customer_id = ?")
+            ->execute([$cleanMobile, $cid]);
+        Session::flash('success', "{$label} account ({$cleanMobile}) registered and verified.");
+        $this->redirect('/profile');
+    }
+
     private function load(int $uid, int $cid): array
     {
         $s = $this->db->prepare('SELECT c.*, ua.email, ua.email_verified_at FROM customer c JOIN user_account ua ON ua.user_account_id=c.user_account_id WHERE c.customer_id=? AND ua.user_account_id=?');

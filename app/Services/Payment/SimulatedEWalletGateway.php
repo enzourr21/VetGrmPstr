@@ -74,10 +74,6 @@ final class SimulatedEWalletGateway implements OnlinePaymentGatewayInterface
             throw new InvalidArgumentException('Incomplete checkout session context for simulated payment.');
         }
 
-        if ($businessUnitId !== Units::petStoreId()) {
-            throw new RuntimeException('Simulated order checkout is only available for Pet Store orders.');
-        }
-
         // Server-side defense-in-depth: confirm wallet is enabled for this unit before creating session
         if (!$this->configService->isWalletEnabled($businessUnitId, $this->wallet)) {
             $label = UnitPaymentConfigService::labelForWallet($this->wallet);

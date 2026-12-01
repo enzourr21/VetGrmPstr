@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" fill="none">
+  <rect width="480" height="300" fill="#eef6f3"/>
+  <ellipse cx="240" cy="248" rx="116" ry="15" fill="#d7e9e1"/>
+  <!-- Wooden teaser wand -->
+  <line x1="136" y1="226" x2="262" y2="92" stroke="#6f4e37" stroke-width="10" stroke-linecap="round"/>
+  <line x1="136" y1="226" x2="176" y2="184" stroke="#0d6e57" stroke-width="12" stroke-linecap="round"/>
+  <!-- Curved cord -->
+  <path d="M262 92C296 86 318 112 314 148C312 164 304 176 300 184" stroke="#93a39c" stroke-width="3" stroke-linecap="round" stroke-dasharray="5 4"/>
+  <!-- Bell -->
+  <circle cx="300" cy="186" r="9" fill="#c77b24"/>
+  <!-- Feathers -->
+  <path d="M300 194C276 206 262 226 266 238C278 238 298 224 306 200Z" fill="#0d6e57"/>
+  <path d="M302 194C316 214 334 228 346 226C346 212 330 198 308 192Z" fill="#10b981"/>
+  <path d="M301 196C296 218 298 238 306 244C316 238 318 218 308 196Z" fill="#c96d52"/>
+</svg>

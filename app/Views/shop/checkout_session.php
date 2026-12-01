@@ -13,7 +13,7 @@ $providerLabel = $isSimulatedProvider
 $simUrl = !empty($simulatedPaymentUrl) ? (string)$simulatedPaymentUrl : null;
 $canResumeSim = !empty($canResumeSimulatedPayment) || ($holdActive && $isSimulatedProvider && $simUrl === null);
 ?>
-<a class="breadcrumb-link" href="/checkout/<?= $buId ?>"><span class="arrow-back" aria-hidden="true">&larr;</span> Back to <?= e($attempt['business_unit_name']) ?> checkout</a>
+<a class="breadcrumb-link" href="/shop/<?= $buId ?>?checkout=payment"><span class="arrow-back" aria-hidden="true">&larr;</span> Back to <?= e($attempt['business_unit_name']) ?> checkout</a>
 <div class="page-header">
   <div>
     <h1>Online Checkout Session #<?= $attemptId ?></h1>
@@ -87,7 +87,7 @@ $canResumeSim = !empty($canResumeSimulatedPayment) || ($holdActive && $isSimulat
 </table>
 
 <div class="row" style="margin-top: 1.25rem; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem;">
-  <a class="btn secondary" href="/cart/<?= $buId ?>">Return to cart</a>
+  <a class="btn secondary" href="/shop/<?= $buId ?>">Return to <?= e($attempt['business_unit_name'] ?? 'shop') ?></a>
   <?php if ($holdActive): ?>
     <div class="row" style="gap: 0.75rem; flex-wrap: wrap;">
       <?php if ($simUrl !== null): ?>
@@ -104,6 +104,6 @@ $canResumeSim = !empty($canResumeSimulatedPayment) || ($holdActive && $isSimulat
       </form>
     </div>
   <?php else: ?>
-    <a class="btn" href="/checkout/<?= $buId ?>">Start new checkout</a>
+    <a class="btn" href="/shop/<?= $buId ?>?checkout=payment">Start new checkout</a>
   <?php endif; ?>
 </div>

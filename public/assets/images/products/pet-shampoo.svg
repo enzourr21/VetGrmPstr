@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" fill="none">
+  <rect width="480" height="300" fill="#eef6f3"/>
+  <ellipse cx="240" cy="248" rx="108" ry="16" fill="#d7e9e1"/>
+  <!-- Pump nozzle -->
+  <rect x="228" y="54" width="24" height="34" rx="4" fill="#0a5946"/>
+  <path d="M214 54H272C278 54 282 58 282 64V68H264V64H214V54Z" fill="#0d6e57"/>
+  <rect x="218" y="84" width="44" height="16" rx="4" fill="#136535"/>
+  <!-- Bottle body -->
+  <rect x="184" y="100" width="112" height="146" rx="22" fill="#ffffff" stroke="#c9d3ce" stroke-width="3"/>
+  <rect x="196" y="124" width="88" height="96" rx="12" fill="#e6f4ef"/>
+  <!-- Botanical leaf & drop -->
+  <path d="M240 144C240 144 258 164 258 176C258 186 250 194 240 194C230 194 222 186 222 176C222 164 240 144 240 144Z" fill="#0d6e57"/>
+  <path d="M240 156V186" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M240 172L249 165" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
+  <rect x="214" y="204" width="52" height="6" rx="3" fill="#a5dfbc"/>
+  <!-- Gentle foam bubbles -->
+  <circle cx="152" cy="196" r="14" fill="#ffffff" fill-opacity="0.85" stroke="#c9d3ce" stroke-width="2"/>
+  <circle cx="140" cy="222" r="8" fill="#ffffff" fill-opacity="0.85" stroke="#c9d3ce" stroke-width="2"/>
+  <circle cx="332" cy="182" r="11" fill="#ffffff" fill-opacity="0.85" stroke="#c9d3ce" stroke-width="2"/>
+  <circle cx="348" cy="204" r="6" fill="#ffffff" fill-opacity="0.85" stroke="#c9d3ce" stroke-width="2"/>
+</svg>

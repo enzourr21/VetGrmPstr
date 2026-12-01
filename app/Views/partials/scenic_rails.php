@@ -162,7 +162,6 @@ if (str_starts_with($curPath ?? '/', '/services') || str_starts_with($curPath ??
           <circle class="anim-prop-bob" cx="64" cy="542" r="5" fill="#e07a5f"/>
         </g>
       </svg>
-      <span class="scenic-caption">Sunny · Golden Retriever</span>
     </div>
 
     <!-- SCENE 2 LEFT: Bella the Groomed Poodle (Idle Breathing, Articulated Barking Jaw + Temporary "Woof! ♪" Bubble) -->
@@ -293,7 +292,6 @@ if (str_starts_with($curPath ?? '/', '/services') || str_starts_with($curPath ??
           <circle class="anim-prop-bob" cx="174" cy="508" r="5.5" fill="#e07a5f"/>
         </g>
       </svg>
-      <span class="scenic-caption">Bella · Grooming Studio</span>
     </div>
 
     <!-- SCENE 3 LEFT: Coco the Brown Dachshund (Continuous Natural Hip-Pivoted Tail Wagging, Breathing & Blinking) -->
@@ -390,7 +388,6 @@ if (str_starts_with($curPath ?? '/', '/services') || str_starts_with($curPath ??
           </g>
         </g>
       </svg>
-      <span class="scenic-caption">Coco · Community Guest</span>
     </div>
 
   </div>
@@ -536,7 +533,6 @@ if (str_starts_with($curPath ?? '/', '/services') || str_starts_with($curPath ??
           </g>
         </g>
       </svg>
-      <span class="scenic-caption">Luna · Silver Tabby</span>
     </div>
 
     <!-- SCENE 2 RIGHT: Clover the Meadow Bunny (Independently Moving Ears, Twitching Nose, Breathing Body, NO + Sign) -->
@@ -637,7 +633,6 @@ if (str_starts_with($curPath ?? '/', '/services') || str_starts_with($curPath ??
           </g>
         </g>
       </svg>
-      <span class="scenic-caption">Clover · Meadow Bunny</span>
     </div>
 
     <!-- SCENE 3 RIGHT: Pip the Woodland Songbird (Articulated Upper/Lower Chirping Beak, Wing Flutter, Temporary "Chirp! ♫" Bubble) -->
@@ -734,7 +729,6 @@ if (str_starts_with($curPath ?? '/', '/services') || str_starts_with($curPath ??
           </g>
         </g>
       </svg>
-      <span class="scenic-caption">Pip · Woodland Songbird</span>
     </div>
 
   </div>

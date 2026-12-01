@@ -207,6 +207,64 @@ final class UnitPaymentConfigService
     }
 
     /**
+     * Check whether BOTH the business unit (business_settings) AND the customer (customer)
+     * have a registered & verified GCash / Maya account.
+     *
+     * @return array<string, array{unit_registered: bool, customer_registered: bool, both_verified: bool, unit_mobile: ?string, customer_mobile: ?string}>
+     */
+    public function getWalletVerificationStatus(int $businessUnitId, ?int $customerId): array
+    {
+        $unitCfg = $this->getForUnit($businessUnitId);
+        $unitGcashMobile = trim((string)($unitCfg['gcash_mobile'] ?? ''));
+        $unitGcashVerified = $unitGcashMobile !== '' && !empty($unitCfg['gcash_verified']);
+        $unitMayaMobile = trim((string)($unitCfg['maya_mobile'] ?? ''));
+        $unitMayaVerified = $unitMayaMobile !== '' && !empty($unitCfg['maya_verified']);
+
+        $custGcashMobile = '';
+        $custGcashVerified = false;
+        $custMayaMobile = '';
+        $custMayaVerified = false;
+
+        if ($customerId !== null && $customerId > 0) {
+            try {
+                $cStmt = $this->db->prepare(
+                    'SELECT gcash_mobile, gcash_verified, maya_mobile, maya_verified
+                     FROM customer
+                     WHERE customer_id = ?
+                     LIMIT 1'
+                );
+                $cStmt->execute([$customerId]);
+                $cRow = $cStmt->fetch(PDO::FETCH_ASSOC);
+                if (is_array($cRow)) {
+                    $custGcashMobile = trim((string)($cRow['gcash_mobile'] ?? ''));
+                    $custGcashVerified = $custGcashMobile !== '' && (int)($cRow['gcash_verified'] ?? 0) === 1;
+                    $custMayaMobile = trim((string)($cRow['maya_mobile'] ?? ''));
+                    $custMayaVerified = $custMayaMobile !== '' && (int)($cRow['maya_verified'] ?? 0) === 1;
+                }
+            } catch (Throwable $e) {
+                // Leave defaults (false) if schema does not expose customer wallet columns
+            }
+        }
+
+        return [
+            self::WALLET_GCASH => [
+                'unit_registered' => $unitGcashVerified,
+                'customer_registered' => $custGcashVerified,
+                'both_verified' => ($unitGcashVerified && $custGcashVerified),
+                'unit_mobile' => $unitGcashMobile !== '' ? $unitGcashMobile : null,
+                'customer_mobile' => $custGcashMobile !== '' ? $custGcashMobile : null,
+            ],
+            self::WALLET_MAYA => [
+                'unit_registered' => $unitMayaVerified,
+                'customer_registered' => $custMayaVerified,
+                'both_verified' => ($unitMayaVerified && $custMayaVerified),
+                'unit_mobile' => $unitMayaMobile !== '' ? $unitMayaMobile : null,
+                'customer_mobile' => $custMayaMobile !== '' ? $custMayaMobile : null,
+            ],
+        ];
+    }
+
+    /**
      * Atomically enable or disable a single simulated online wallet (gcash or maya)
      * strictly for $businessUnitId, leaving other wallets and other business units untouched.
      *

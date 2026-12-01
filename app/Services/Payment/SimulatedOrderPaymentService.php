@@ -112,8 +112,8 @@ final class SimulatedOrderPaymentService
         if (
             (string)$row['target_type'] !== 'order_attempt'
             || (int)($row['attempt_id'] ?? 0) <= 0
+            || (int)$row['business_unit_id'] <= 0
             || (int)$row['business_unit_id'] !== (int)($row['attempt_business_unit_id'] ?? 0)
-            || (int)$row['business_unit_id'] !== Units::petStoreId()
         ) {
             return [
                 'ok' => false,
@@ -279,8 +279,8 @@ final class SimulatedOrderPaymentService
         if (
             (string)$preRow['target_type'] !== 'order_attempt'
             || $attemptId <= 0
+            || $businessUnitId <= 0
             || $businessUnitId !== (int)($preRow['attempt_business_unit_id'] ?? 0)
-            || $businessUnitId !== Units::petStoreId()
         ) {
             return [
                 'ok' => false,
@@ -486,7 +486,7 @@ final class SimulatedOrderPaymentService
         if (
             (string)$row['target_type'] !== 'order_attempt'
             || $attemptId <= 0
-            || $businessUnitId !== Units::petStoreId()
+            || $businessUnitId <= 0
             || $row['attempt_business_unit_id'] === null
             || $businessUnitId !== (int)$row['attempt_business_unit_id']
         ) {
@@ -593,7 +593,7 @@ final class SimulatedOrderPaymentService
             $attStmt->execute([$attemptId]);
             $lockedAttempt = $attStmt->fetch(PDO::FETCH_ASSOC);
 
-            if (!is_array($lockedAttempt) || (int)$lockedAttempt['business_unit_id'] !== Units::petStoreId()) {
+            if (!is_array($lockedAttempt) || (int)$lockedAttempt['business_unit_id'] <= 0) {
                 $this->db->commit();
                 return [
                     'ok' => false,
@@ -663,7 +663,7 @@ final class SimulatedOrderPaymentService
             if (
                 (string)$lockedSession['target_type'] !== 'order_attempt'
                 || (int)($lockedSession['attempt_id'] ?? 0) !== $attemptId
-                || (int)$lockedSession['business_unit_id'] !== Units::petStoreId()
+                || (int)$lockedSession['business_unit_id'] <= 0
                 || (int)$lockedSession['business_unit_id'] !== (int)$lockedAttempt['business_unit_id']
             ) {
                 $this->db->commit();
@@ -801,7 +801,7 @@ final class SimulatedOrderPaymentService
             }
 
             $businessUnitId = (int)$attempt['business_unit_id'];
-            if ((string)$attempt['payment_channel'] !== 'online' || $businessUnitId !== Units::petStoreId()) {
+            if ((string)$attempt['payment_channel'] !== 'online' || $businessUnitId <= 0) {
                 $this->db->commit();
                 return [
                     'ok' => false,
@@ -1134,8 +1134,8 @@ final class SimulatedOrderPaymentService
         if (
             (string)$session['target_type'] !== 'order_attempt'
             || (int)$session['attempt_id'] !== $attemptId
+            || $businessUnitId <= 0
             || $businessUnitId !== (int)$attempt['business_unit_id']
-            || $businessUnitId !== Units::petStoreId()
         ) {
             return [
                 'proceed' => false,

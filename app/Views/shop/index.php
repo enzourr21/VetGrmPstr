@@ -1,11 +1,5 @@
 <?php
-$signedIn = (bool)\App\Core\Session::get('customer_id');
-$productsByUnit = $productsByUnit ?? [];
-if (!$productsByUnit && !empty($allProducts)) {
-    foreach ($allProducts as $prod) {
-        $productsByUnit[(int)$prod['business_unit_id']][] = $prod;
-    }
-}
+$signedIn = (bool)\App\Core\Session::get('customer_id') || (bool)\App\Core\Session::get('user_id');
 $unitImageMap = [
     \App\Models\Units::PET_STORE => '/assets/images/units/pet-store.jpg',
     \App\Models\Units::VET_CLINIC => '/assets/images/units/veterinary-clinic.jpg',
@@ -29,10 +23,10 @@ $unitImageById = [
 <?php foreach ($units as $u):
   $buId = (int)$u['business_unit_id'];
   $unitName = (string)$u['business_unit_name'];
-  $n = (int)($counts[$buId] ?? 0);
   $unitImg = $unitImageMap[$unitName] ?? ($unitImageById[$buId] ?? '/assets/images/units/pet-store.jpg');
+  $unitHref = '/shop/' . $buId;
 ?>
-  <article class="card overview-card unit-browse-card" data-unit-card="<?= $buId ?>" data-unit-modal-open="unit-modal-<?= $buId ?>">
+  <article class="card overview-card unit-browse-card" data-unit-card="<?= $buId ?>" data-unit-href="<?= e($unitHref) ?>">
     <div>
       <div class="unit-card-media">
         <img src="<?= e($unitImg) ?>" alt="<?= e($unitName) ?>" loading="lazy">
@@ -42,89 +36,13 @@ $unitImageById = [
       </div>
     </div>
     <div class="overview-card-footer unit-card-footer">
-      <button type="button" class="action-link unit-card-browse-btn" data-unit-modal-open="unit-modal-<?= $buId ?>" aria-haspopup="dialog" aria-controls="unit-modal-<?= $buId ?>">
+      <a class="action-link unit-card-browse-btn" href="<?= e($unitHref) ?>">
         Browse products <span class="arrow" aria-hidden="true">&rarr;</span>
-      </button>
+      </a>
     </div>
   </article>
 <?php endforeach; ?>
 </div>
-
-<?php foreach ($units as $u):
-  $buId = (int)$u['business_unit_id'];
-  $unitName = (string)$u['business_unit_name'];
-  $n = (int)($counts[$buId] ?? 0);
-  $unitProducts = $productsByUnit[$buId] ?? [];
-?>
-<dialog class="modal modal-wide unit-products-modal" id="unit-modal-<?= $buId ?>" data-unit-modal="<?= $buId ?>" aria-labelledby="unit-modal-title-<?= $buId ?>">
-  <div class="modal-head">
-    <h3 id="unit-modal-title-<?= $buId ?>"><?= e($unitName) ?></h3>
-    <button type="button" class="btn ghost btn-sm" data-modal-close aria-label="Close <?= e($unitName) ?> products">Close</button>
-  </div>
-  <div class="modal-body">
-    <div class="flash flash-info unit-modal-feedback" data-unit-modal-feedback="<?= $buId ?>" role="status" hidden></div>
-    <?php if (!$unitProducts): ?>
-      <div class="empty-subtle">No products are currently available for online purchase in <?= e($unitName) ?>.</div>
-    <?php else: ?>
-      <div class="grid unit-modal-grid">
-      <?php foreach ($unitProducts as $p):
-        $in = (int)$p['available'] > 0;
-        $bpId = (int)$p['business_product_id'];
-      ?>
-        <article class="card overview-card unit-modal-product-card" data-modal-product="<?= $bpId ?>">
-          <div>
-            <?php if (!empty($p['image_url'])): ?>
-              <div class="unit-modal-product-thumb">
-                <img src="<?= e($p['image_url']) ?>" alt="<?= e($p['product_name']) ?>" loading="lazy">
-              </div>
-            <?php endif; ?>
-            <div class="row" style="justify-content: space-between; margin-bottom: 0.45rem;">
-              <span class="caption"><?= !empty($p['product_category']) ? e($p['product_category']) : e($unitName) ?></span>
-              <?php if (!$in): ?>
-                <span class="status err">Out of stock</span>
-              <?php elseif ((int)$p['available'] <= 5): ?>
-                <span class="status warn tabular">Only <?= (int)$p['available'] ?> left</span>
-              <?php else: ?>
-                <span class="status ok tabular">In stock (<?= (int)$p['available'] ?>)</span>
-              <?php endif; ?>
-            </div>
-            <h3><a href="/shop/<?= $buId ?>/product/<?= $bpId ?>"><?= e($p['product_name']) ?></a></h3>
-            <?php if (!empty($p['description'])): ?>
-              <p class="muted" style="margin-bottom: 0.25rem;"><?= e($p['description']) ?></p>
-            <?php endif; ?>
-          </div>
-          <div class="overview-card-footer">
-            <span class="price"><?= money($p['selling_price']) ?></span>
-            <form method="post" action="/cart/<?= $buId ?>/add" class="row" data-unit-add-cart-form data-unit-id="<?= $buId ?>" data-unit-name="<?= e($unitName) ?>" data-product-name="<?= e($p['product_name']) ?>">
-              <?= \App\Core\CSRF::field() ?>
-              <input type="hidden" name="business_product_id" value="<?= $bpId ?>">
-              <input type="hidden" name="quantity" value="1">
-              <button class="btn unit-add-cart-btn" type="submit" <?= $in ? '' : 'disabled' ?>>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="9" cy="21" r="1"></circle>
-                  <circle cx="20" cy="21" r="1"></circle>
-                  <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path>
-                </svg>
-                <span>Add to cart</span>
-              </button>
-            </form>
-          </div>
-        </article>
-      <?php endforeach; ?>
-      </div>
-    <?php endif; ?>
-  </div>
-  <div class="modal-foot">
-    <span class="caption tabular" data-unit-modal-cart-summary="<?= $buId ?>"><?= $n ?> item<?= $n === 1 ? '' : 's' ?> in <?= e($unitName) ?> cart</span>
-    <div class="row">
-      <button type="button" class="btn ghost" data-modal-close>Close</button>
-      <button type="button" class="btn tabular" data-unit-checkout="<?= $buId ?>" data-unit-name="<?= e($unitName) ?>" data-unit-count="<?= $n ?>" <?= $n > 0 ? '' : 'disabled' ?>>
-        Checkout (<?= $n ?>)
-      </button>
-    </div>
-  </div>
-</dialog>
-<?php endforeach; ?>
 
 <dialog class="modal" id="guest-checkout-signin-modal" aria-labelledby="guest-checkout-signin-title">
   <div class="modal-head">
@@ -142,59 +60,102 @@ $unitImageById = [
   </div>
 </dialog>
 
-<?php if (!empty($allProducts)): ?>
-<h2>All Available Products</h2>
+<?php if (!empty($allProducts)):
+  $page = max(1, (int)($page ?? 1));
+  $totalPages = max(1, (int)($totalPages ?? 1));
+  $totalProducts = max(count($allProducts), (int)($totalProducts ?? count($allProducts)));
+  $perPage = max(1, (int)($perPage ?? 12));
+  $startNum = (($page - 1) * $perPage) + 1;
+  $endNum = min($totalProducts, $startNum + count($allProducts) - 1);
+  $basePath = rtrim((string)parse_url($_SERVER['REQUEST_URI'] ?? '/products', PHP_URL_PATH), '/') ?: '/products';
+  $pageHref = static fn(int $p): string => $basePath . '?page=' . $p . '#all-available-products';
+?>
+<div class="row" id="all-available-products" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem; scroll-margin-top: 5.5rem;">
+  <h2 style="margin: 0;">All Available Products</h2>
+  <span class="caption tabular">Showing <?= $startNum ?>&ndash;<?= $endNum ?> of <?= $totalProducts ?></span>
+</div>
 <div class="grid">
 <?php foreach ($allProducts as $p):
-  $in = (int)$p['available'] > 0;
+  $avail = (int)$p['available'];
+  $in = $avail > 0;
   $buId = (int)$p['business_unit_id'];
   $bpId = (int)$p['business_product_id'];
+  $unitName = (string)$p['business_unit_name'];
+  $imgUrl = \App\Controllers\ShopController::productImageUrl($p);
+  $desc = trim((string)($p['description'] ?? ''));
 ?>
-  <article class="card overview-card">
-    <div>
-      <div class="row" style="justify-content: space-between; margin-bottom: 0.45rem;">
-        <span class="caption"><?= e($p['business_unit_name']) ?></span>
+  <article class="card overview-card product-card"
+           data-product-card
+           data-bp-id="<?= $bpId ?>"
+           data-unit-id="<?= $buId ?>"
+           data-unit-name="<?= e($unitName) ?>"
+           data-product-name="<?= e($p['product_name']) ?>"
+           data-product-desc="<?= e($desc) ?>"
+           data-product-price="<?= e(money($p['selling_price'])) ?>"
+           data-product-image="<?= e($imgUrl) ?>"
+           data-product-available="<?= $avail ?>"
+           data-product-category="<?= e((string)($p['product_category'] ?? '')) ?>">
+    <div class="product-card-media">
+      <img src="<?= e($imgUrl) ?>" alt="<?= e($p['product_name']) ?>" loading="lazy">
+    </div>
+    <div class="product-card-body">
+      <div class="product-card-meta">
+        <span class="caption"><?= e($unitName) ?></span>
         <?php if (!$in): ?>
           <span class="status err">Out of stock</span>
-        <?php elseif ((int)$p['available'] <= 5): ?>
-          <span class="status warn tabular">Only <?= (int)$p['available'] ?> left</span>
+        <?php elseif ($avail <= 5): ?>
+          <span class="status warn tabular">Only <?= $avail ?> left</span>
         <?php else: ?>
-          <span class="status ok tabular">In stock (<?= (int)$p['available'] ?>)</span>
+          <span class="status ok tabular">In stock</span>
         <?php endif; ?>
       </div>
-      <h3><a href="/shop/<?= $buId ?>/product/<?= $bpId ?>"><?= e($p['product_name']) ?></a></h3>
-      <?php if (!empty($p['product_category'])): ?>
-        <p class="caption" style="margin-bottom: 0.45rem;"><?= e($p['product_category']) ?></p>
-      <?php endif; ?>
-      <?php if (!empty($p['description'])): ?>
-        <p class="muted" style="margin-bottom: 0.25rem;"><?= e($p['description']) ?></p>
-      <?php endif; ?>
+      <h3 class="product-card-title">
+        <a href="/shop/<?= $buId ?>/product/<?= $bpId ?>" data-product-open><?= e($p['product_name']) ?></a>
+      </h3>
     </div>
-    <div class="overview-card-footer">
-      <span class="price"><?= money($p['selling_price']) ?></span>
-      <?php if ($signedIn): ?>
-        <form method="post" action="/cart/<?= $buId ?>/add" class="row" data-unit-add-cart-form data-unit-id="<?= $buId ?>" data-unit-name="<?= e($p['business_unit_name']) ?>" data-product-name="<?= e($p['product_name']) ?>">
-          <?= \App\Core\CSRF::field() ?>
-          <input type="hidden" name="business_product_id" value="<?= $bpId ?>">
-          <input class="qty" type="number" name="quantity" value="1" min="1" max="99" aria-label="Quantity for <?= e($p['product_name']) ?>">
-          <button class="btn unit-add-cart-btn" type="submit" <?= $in ? '' : 'disabled' ?>>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="9" cy="21" r="1"></circle>
-              <circle cx="20" cy="21" r="1"></circle>
-              <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path>
-            </svg>
-            <span>Add to cart</span>
-          </button>
-        </form>
-      <?php else: ?>
-        <button type="button" class="action-link unit-card-browse-btn" data-unit-modal-open="unit-modal-<?= $buId ?>" data-focus-product="<?= $bpId ?>" aria-haspopup="dialog" aria-controls="unit-modal-<?= $buId ?>">
-          View details <span class="arrow" aria-hidden="true">&rarr;</span>
-        </button>
-      <?php endif; ?>
+    <div class="overview-card-footer product-card-footer">
+      <span class="price tabular"><?= money($p['selling_price']) ?></span>
+      <button type="button" class="btn btn-sm unit-add-cart-btn" data-product-open <?= $in ? '' : 'aria-label="View ' . e($p['product_name']) . ' (out of stock)"' ?>>
+        <?php if ($in): ?>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="9" cy="21" r="1"></circle>
+            <circle cx="20" cy="21" r="1"></circle>
+            <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path>
+          </svg>
+          <span>Add to cart</span>
+        <?php else: ?>
+          <span>Out of stock</span>
+        <?php endif; ?>
+      </button>
     </div>
   </article>
 <?php endforeach; ?>
 </div>
+<?php if ($totalPages > 1): ?>
+  <nav class="pagination" aria-label="All Available Products pagination">
+    <?php if ($page > 1): ?>
+      <a class="page-link" href="<?= e($pageHref($page - 1)) ?>" rel="prev">&larr; Previous</a>
+    <?php else: ?>
+      <span class="page-link" aria-disabled="true">&larr; Previous</span>
+    <?php endif; ?>
+
+    <?php for ($pNum = 1; $pNum <= $totalPages; $pNum++): ?>
+      <?php if ($pNum === $page): ?>
+        <span class="page-link is-active tabular" aria-current="page"><?= $pNum ?></span>
+      <?php else: ?>
+        <a class="page-link tabular" href="<?= e($pageHref($pNum)) ?>"><?= $pNum ?></a>
+      <?php endif; ?>
+    <?php endfor; ?>
+
+    <?php if ($page < $totalPages): ?>
+      <a class="page-link" href="<?= e($pageHref($page + 1)) ?>" rel="next">Next &rarr;</a>
+    <?php else: ?>
+      <span class="page-link" aria-disabled="true">Next &rarr;</span>
+    <?php endif; ?>
+  </nav>
 <?php endif; ?>
+<?php endif; ?>
+
+<?php require APP_ROOT . '/app/Views/partials/product_detail_modal.php'; ?>
 <div class="cart-toast" data-products-toast role="status" aria-live="polite" hidden></div>
 </div>

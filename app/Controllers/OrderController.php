@@ -23,7 +23,7 @@ final class OrderController extends Controller
         $items = Cart::items(Cart::id($cid, $bu));
         if (!$items) {
             Session::flash('info', 'Your cart is empty.');
-            $this->redirect("/cart/$bu");
+            $this->redirect("/shop/$bu");
         }
 
         $c = $this->db->prepare('SELECT address_line1, address_line2, city, province, postal_code FROM customer WHERE customer_id=?');
@@ -96,10 +96,13 @@ final class OrderController extends Controller
             }
         } elseif (in_array($paymentMethod, UnitPaymentConfigService::SUPPORTED_WALLETS, true)) {
             $walletLabel = UnitPaymentConfigService::labelForWallet($paymentMethod);
-            if ($bu !== Units::petStoreId()) {
-                $errors[] = 'Simulated online product checkout is only available for Pet Store orders.';
-            } elseif (empty($paymentSettings[$paymentMethod . '_enabled'])) {
+            if (empty($paymentSettings[$paymentMethod . '_enabled'])) {
                 $errors[] = "{$walletLabel} (Simulated) online payment is not enabled for this shop.";
+            } else {
+                $walletStatus = $unitPayService->getWalletVerificationStatus($bu, (int)$cid);
+                if (empty($walletStatus[$paymentMethod]['both_verified'])) {
+                    $errors[] = "No account registered for {$walletLabel}. Both the store and your account must have a registered and verified {$walletLabel} account.";
+                }
             }
         } else {
             $errors[] = 'Choose a valid enabled payment method.';
@@ -131,7 +134,24 @@ final class OrderController extends Controller
                         $checkoutToken
                     );
                     $orderId = (int)$result['order_id'];
-                    Session::flash('success', "Order #{$orderId} confirmed (Cash on Delivery). Stock has been reserved.");
+                    $msg = "Order #{$orderId} confirmed (Cash on Delivery). Stock has been reserved.";
+                    Cart::unmarkUnit($bu);
+                    if ($wantsJson) {
+                        $generalCounts = Cart::savedGeneralCountsByUnit((int)$cid);
+                        $generalTotal = 0;
+                        foreach ($generalCounts as $gc) {
+                            $generalTotal += max(0, (int)$gc);
+                        }
+                        $this->jsonResponse([
+                            'ok' => true,
+                            'order_id' => $orderId,
+                            'order_url' => "/orders/{$orderId}",
+                            'payment_method' => 'cod',
+                            'general_count' => $generalTotal,
+                            'message' => $msg,
+                        ], 200);
+                    }
+                    Session::flash('success', $msg);
                     $this->redirect("/orders/{$orderId}");
                 }
 
@@ -319,7 +339,7 @@ final class OrderController extends Controller
             } else {
                 Session::flash('info', 'This checkout hold is no longer active.');
             }
-            $this->redirect('/checkout/' . (int)$res['business_unit_id']);
+            $this->redirect('/shop/' . (int)$res['business_unit_id'] . '?checkout=payment');
         } catch (RuntimeException $e) {
             if ($e->getCode() === CheckoutHoldService::ERR_NOT_FOUND) {
                 $this->notFound();
@@ -332,6 +352,9 @@ final class OrderController extends Controller
     public function index(): void
     {
         [, $cid] = $this->requireCustomer();
+        $checkoutService = new CheckoutHoldService($this->db);
+        $pendingAttempts = $checkoutService->listPendingPaymentAttemptsForCustomer((int)$cid);
+
         $s = $this->db->prepare(
             "SELECT o.order_id, o.order_date, o.fulfillment_method, o.order_status,
                     o.subtotal_amount, o.delivery_fee, o.total_amount,
@@ -346,7 +369,41 @@ final class OrderController extends Controller
              ORDER BY o.order_date DESC, o.order_id DESC"
         );
         $s->execute([$cid]);
-        $this->render('orders/index', ['title' => 'My orders', 'orders' => $s->fetchAll()]);
+        $allOrders = $s->fetchAll();
+
+        $confirmedOrders = [];
+        $pendingOrders = [];
+        foreach ($allOrders as $o) {
+            $pm = strtolower((string)($o['payment_method'] ?? ''));
+            $ps = strtolower((string)($o['payment_status'] ?? ''));
+            $st = strtolower((string)($o['order_status'] ?? ''));
+            // Non-COD online orders still marked pending payment go to Pending Payment;
+            // COD orders and paid/fulfilled/cancelled orders belong in Confirmed Orders.
+            if ($pm !== 'cod' && $pm !== '' && $ps === 'pending' && $st !== 'cancelled') {
+                $pendingOrders[] = $o;
+            } else {
+                $confirmedOrders[] = $o;
+            }
+        }
+
+        $requestedTab = strtolower(trim((string)($_GET['tab'] ?? '')));
+        $pendingTotalCount = count($pendingAttempts) + count($pendingOrders);
+        if ($requestedTab === 'pending') {
+            $activeTab = 'pending';
+        } elseif ($requestedTab === 'confirmed') {
+            $activeTab = 'confirmed';
+        } else {
+            $activeTab = ($pendingTotalCount > 0 && count($confirmedOrders) === 0) ? 'pending' : 'confirmed';
+        }
+
+        $this->render('orders/index', [
+            'title' => 'My orders',
+            'orders' => $confirmedOrders,
+            'confirmedOrders' => $confirmedOrders,
+            'pendingAttempts' => $pendingAttempts,
+            'pendingOrders' => $pendingOrders,
+            'activeTab' => $activeTab,
+        ]);
     }
 
     public function show(int $id): void
@@ -393,8 +450,8 @@ final class OrderController extends Controller
         $isPetStore = ($bu === Units::petStoreId());
 
         $codEnabled = $isPetStore && !empty($unitConfig['cod_enabled']);
-        $gcashEnabled = $isPetStore && !empty($unitConfig['gcash_enabled']);
-        $mayaEnabled = $isPetStore && !empty($unitConfig['maya_enabled']);
+        $gcashEnabled = !empty($unitConfig['gcash_enabled']);
+        $mayaEnabled = !empty($unitConfig['maya_enabled']);
         $enabledWallets = [];
         if ($gcashEnabled) {
             $enabledWallets[] = UnitPaymentConfigService::WALLET_GCASH;

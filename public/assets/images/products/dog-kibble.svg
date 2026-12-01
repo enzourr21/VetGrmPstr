@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" fill="none">
+  <rect width="480" height="300" fill="#eef6f3"/>
+  <ellipse cx="240" cy="246" rx="126" ry="18" fill="#d7e9e1"/>
+  <!-- Kibble bag -->
+  <path d="M168 72C168 62 176 54 186 54H294C304 54 312 62 312 72L322 224C323 236 314 246 302 246H178C166 246 157 236 158 224L168 72Z" fill="#0d6e57"/>
+  <path d="M166 82H314V104H166V82Z" fill="#0a5946"/>
+  <rect x="184" y="116" width="112" height="92" rx="14" fill="#ffffff"/>
+  <!-- Paw emblem inside label -->
+  <circle cx="240" cy="166" r="14" fill="#6f4e37"/>
+  <circle cx="222" cy="146" r="6" fill="#6f4e37"/>
+  <circle cx="234" cy="138" r="6" fill="#6f4e37"/>
+  <circle cx="248" cy="138" r="6" fill="#6f4e37"/>
+  <circle cx="259" cy="146" r="6" fill="#6f4e37"/>
+  <rect x="208" y="188" width="64" height="7" rx="3.5" fill="#d3ebe3"/>
+  <!-- Food bowl in foreground -->
+  <path d="M276 214H360L370 242C372 247 368 252 362 252H274C268 252 264 247 266 242L276 214Z" fill="#6f4e37"/>
+  <ellipse cx="318" cy="214" rx="42" ry="9" fill="#9c7355"/>
+  <circle cx="304" cy="212" r="5" fill="#4f3523"/>
+  <circle cx="317" cy="210" r="5.5" fill="#5e3f2a"/>
+  <circle cx="330" cy="213" r="5" fill="#4f3523"/>
+  <circle cx="312" cy="216" r="4.5" fill="#3f291b"/>
+  <circle cx="324" cy="216" r="4.5" fill="#4f3523"/>
+</svg>

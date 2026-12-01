@@ -115,6 +115,21 @@ $isCalendarView = str_starts_with($curPath, '/grooming/receptionist/appointments
     || str_starts_with($curPath, '/manager/appointments');
 $unitQuery = ($isSuperAdmin && isset($_GET['unit_id']) && ctype_digit((string)$_GET['unit_id'])) ? '?unit_id=' . (int)$_GET['unit_id'] : '';
 
+// Customer navigation general cart entry point (explicitly saved items across stores)
+$showNavCart = !$inStaffWorkspace && !$isIsolatedChrome && !$isAuthSignInOrOut;
+$navCartTotal = 0;
+if ($showNavCart) {
+    try {
+        $navCustId = $isSignedIn ? (int)\App\Core\Session::get('customer_id', 0) : 0;
+        $navCartCounts = \App\Models\Cart::savedGeneralCountsByUnit($navCustId > 0 ? $navCustId : null);
+        foreach ($navCartCounts as $cnt) {
+            $navCartTotal += max(0, (int)$cnt);
+        }
+    } catch (\Throwable $e) {
+        $navCartTotal = 0;
+    }
+}
+
 $renderProfileMenu = static function (string $adminInitials, array $authorizedInterfaces, bool $isTempInv): void { ?>
       <span class="nav-divider" aria-hidden="true"></span>
       <div class="profile-menu">
@@ -222,23 +237,44 @@ $docTitle = ($curPath === '/' || $rawTitle === '' || $rawTitle === 'PawCariño')
         decoding="async"
       >
     </a>
-    <div class="topbar-mobile-actions">
-      <?php if (!$isSignedIn): ?>
-        <a href="/login" class="mobile-nav-signin <?= str_starts_with($curPath, '/login') ? 'is-current' : '' ?>">Sign in</a>
-        <a href="/register" class="mobile-nav-signup <?= str_starts_with($curPath, '/register') ? 'is-current' : '' ?>">Sign up</a>
+    <div class="topbar-utility-actions">
+      <?php if ($showNavCart): ?>
+        <div class="nav-cart-wrap">
+          <a
+            href="/cart"
+            class="nav-cart-btn <?= str_starts_with($curPath, '/cart') ? 'is-current' : '' ?>"
+            aria-label="Cart (<?= $navCartTotal ?> item<?= $navCartTotal === 1 ? '' : 's' ?>)"
+            title="View cart"
+            data-nav-cart-trigger
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="9" cy="21" r="1"></circle>
+              <circle cx="20" cy="21" r="1"></circle>
+              <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path>
+            </svg>
+            <span class="nav-cart-label">Cart</span>
+            <span class="nav-cart-badge tabular" data-nav-cart-badge <?= $navCartTotal > 0 ? '' : 'hidden' ?>><?= $navCartTotal ?></span>
+          </a>
+        </div>
       <?php endif; ?>
-      <button
-        type="button"
-        class="nav-mobile-toggle"
-        id="mobile-nav-toggle"
-        aria-expanded="false"
-        aria-controls="main-nav"
-        aria-label="Show more pages"
-      >
-        <svg class="nav-toggle-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polyline points="6 9 12 15 18 9"></polyline>
-        </svg>
-      </button>
+      <div class="topbar-mobile-actions">
+        <?php if (!$isSignedIn): ?>
+          <a href="/login" class="mobile-nav-signin <?= str_starts_with($curPath, '/login') ? 'is-current' : '' ?>">Sign in</a>
+          <a href="/register" class="mobile-nav-signup <?= str_starts_with($curPath, '/register') ? 'is-current' : '' ?>">Sign up</a>
+        <?php endif; ?>
+        <button
+          type="button"
+          class="nav-mobile-toggle"
+          id="mobile-nav-toggle"
+          aria-expanded="false"
+          aria-controls="main-nav"
+          aria-label="Show more pages"
+        >
+          <svg class="nav-toggle-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </button>
+      </div>
     </div>
     <nav id="main-nav" aria-label="Main">
 <?php if ($inStaffWorkspace): ?>
@@ -364,9 +400,6 @@ $docTitle = ($curPath === '/' || $rawTitle === '' || $rawTitle === 'PawCariño')
   <?php require APP_ROOT . '/app/Views/partials/scenic_rails.php'; ?>
 <?php endif; ?>
 <main id="main">
-<?php foreach ($flashes as [$type, $msg]): ?>
-  <div class="flash flash-<?= e($type) ?>" role="<?= $type === 'error' ? 'alert' : 'status' ?>"><?= e($msg) ?></div>
-<?php endforeach; ?>
 <?= $content ?>
 </main>
 <?php if ($inStaffWorkspace): ?>
@@ -401,6 +434,16 @@ $docTitle = ($curPath === '/' || $rawTitle === '' || $rawTitle === 'PawCariño')
   <div class="foot-meta">PawCariño · Pet Store · Veterinary Clinic · Grooming Services · Sample data marked [SAMPLE]</div>
 </footer>
 <?php endif; ?>
+<div class="ui-toast-region" data-ui-toast-region aria-live="polite" aria-atomic="false">
+<?php foreach ($flashes as [$type, $msg]):
+  $toastType = in_array($type, ['success', 'error', 'warn', 'info'], true) ? $type : 'info';
+?>
+  <div class="ui-toast is-<?= e($toastType) ?>" data-server-toast role="<?= $toastType === 'error' ? 'alert' : 'status' ?>">
+    <span class="ui-toast-text"><?= e($msg) ?></span>
+    <button type="button" class="ui-toast-dismiss" data-toast-dismiss aria-label="Dismiss notification">&times;</button>
+  </div>
+<?php endforeach; ?>
+</div>
 <script src="/assets/js/app.js?v=<?= file_exists(APP_ROOT . '/public/assets/js/app.js') ? filemtime(APP_ROOT . '/public/assets/js/app.js') : time() ?>" defer></script>
 </body>
 </html>
