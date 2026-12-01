@@ -752,15 +752,22 @@ final class CheckoutHoldService
      *   payment_method?:string,
      *   raw_payload?:?string
      * } $capturePayload
+     * @param callable(PDO, array<string,mixed>, ?array<string,mixed>, array<int,array<string,mixed>>): (array{proceed:bool,commit?:bool,response?:array<string,mixed>}|null)|null $beforeCapture
+     * @param callable(PDO, array{status:string,attempt_id:int,order_id:?int,reconciliation_id:?int,provider_payment_id:string,now_utc:string}): void|null $onFinalized
      * @return array{
      *   status:string,
      *   attempt_id:int,
      *   order_id:?int,
      *   reconciliation_id:?int,
-     *   reconciled_after_expiry:bool
+     *   reconciled_after_expiry:bool,
+     *   guard_response?:array<string,mixed>
      * }
      */
-    public function handleVerifiedPaymentCapture(array $capturePayload): array
+    public function handleVerifiedPaymentCapture(
+        array $capturePayload,
+        ?callable $beforeCapture = null,
+        ?callable $onFinalized = null
+    ): array
     {
         $this->assertTopLevelTransaction('Verified payment capture');
 
@@ -814,23 +821,49 @@ final class CheckoutHoldService
             );
             $holdStmt->execute([$attemptId]);
             $hold = $holdStmt->fetch(PDO::FETCH_ASSOC);
+
+            $holdItems = [];
+            if ($hold) {
+                $hiStmt = $this->db->prepare(
+                    "SELECT ihi.hold_item_id, ihi.inventory_id, ihi.business_product_id, ihi.quantity, ihi.unit_price,
+                            bp.requires_batch_tracking, bp.product_status, bp.business_unit_id, p.product_name
+                     FROM inventory_hold_item ihi
+                     JOIN business_product bp ON bp.business_product_id = ihi.business_product_id
+                     JOIN product p ON p.product_id = bp.product_id
+                     WHERE ihi.hold_id = ?
+                     ORDER BY ihi.inventory_id ASC, ihi.hold_item_id ASC
+                     FOR UPDATE"
+                );
+                $hiStmt->execute([(int)$hold['hold_id']]);
+                $holdItems = $hiStmt->fetchAll(PDO::FETCH_ASSOC);
+            }
+
+            if ($beforeCapture !== null) {
+                $guardDecision = $beforeCapture($this->db, $attempt, is_array($hold) ? $hold : null, $holdItems);
+                if (is_array($guardDecision) && empty($guardDecision['proceed'])) {
+                    if (!empty($guardDecision['commit'])) {
+                        $this->db->commit();
+                    } else {
+                        $this->db->rollBack();
+                    }
+                    $guardResponse = is_array($guardDecision['response'] ?? null) ? $guardDecision['response'] : [];
+                    return [
+                        'status' => 'aborted_by_guard',
+                        'attempt_id' => $attemptId,
+                        'order_id' => isset($guardResponse['order_id']) && $guardResponse['order_id'] !== null
+                            ? (int)$guardResponse['order_id']
+                            : null,
+                        'reconciliation_id' => null,
+                        'reconciled_after_expiry' => false,
+                        'guard_response' => $guardResponse,
+                    ];
+                }
+            }
+
             if (!$hold) {
                 throw new RuntimeException("Inventory hold missing for online checkout attempt #{$attemptId}.", self::ERR_CONFLICT);
             }
             $holdId = (int)$hold['hold_id'];
-
-            $hiStmt = $this->db->prepare(
-                "SELECT ihi.hold_item_id, ihi.inventory_id, ihi.business_product_id, ihi.quantity, ihi.unit_price,
-                        bp.requires_batch_tracking, bp.product_status, bp.business_unit_id, p.product_name
-                 FROM inventory_hold_item ihi
-                 JOIN business_product bp ON bp.business_product_id = ihi.business_product_id
-                 JOIN product p ON p.product_id = bp.product_id
-                 WHERE ihi.hold_id = ?
-                 ORDER BY ihi.inventory_id ASC, ihi.hold_item_id ASC
-                 FOR UPDATE"
-            );
-            $hiStmt->execute([$holdId]);
-            $holdItems = $hiStmt->fetchAll(PDO::FETCH_ASSOC);
             if (!$holdItems) {
                 throw new RuntimeException("Inventory hold #{$holdId} has no items.", self::ERR_UNPROCESSABLE);
             }
@@ -932,6 +965,16 @@ final class CheckoutHoldService
                     "Captured payment amount ({$capturedAmount}) does not match expected checkout amount ({$expectedAmount})."
                 );
                 $this->finalizeWebhookEvent($webhookEventId, 'reconciliation_required', 'Amount mismatch flagged for reconciliation.');
+                if ($onFinalized !== null) {
+                    $onFinalized($this->db, [
+                        'status' => 'reconciliation_required',
+                        'attempt_id' => $attemptId,
+                        'order_id' => null,
+                        'reconciliation_id' => $reconId,
+                        'provider_payment_id' => $providerPaymentId,
+                        'now_utc' => $this->dbUtcNow(),
+                    ]);
+                }
                 $this->db->commit();
                 return [
                     'status' => 'reconciliation_required',
@@ -961,6 +1004,16 @@ final class CheckoutHoldService
                     $fulfillabilityIssue
                 );
                 $this->finalizeWebhookEvent($webhookEventId, 'reconciliation_required', $fulfillabilityIssue);
+                if ($onFinalized !== null) {
+                    $onFinalized($this->db, [
+                        'status' => 'reconciliation_required',
+                        'attempt_id' => $attemptId,
+                        'order_id' => null,
+                        'reconciliation_id' => $reconId,
+                        'provider_payment_id' => $providerPaymentId,
+                        'now_utc' => $this->dbUtcNow(),
+                    ]);
+                }
                 $this->db->commit();
                 return [
                     'status' => 'reconciliation_required',
@@ -1073,6 +1126,16 @@ final class CheckoutHoldService
             );
 
             $this->finalizeWebhookEvent($webhookEventId, 'processed', "Confirmed order #{$orderId} created.");
+            if ($onFinalized !== null) {
+                $onFinalized($this->db, [
+                    'status' => $wasExpiredOrReleased ? 'reconciled_after_expiry' : 'confirmed',
+                    'attempt_id' => $attemptId,
+                    'order_id' => $orderId,
+                    'reconciliation_id' => null,
+                    'provider_payment_id' => $providerPaymentId,
+                    'now_utc' => $nowUtc,
+                ]);
+            }
             $this->db->commit();
 
             return [
@@ -1248,7 +1311,15 @@ final class CheckoutHoldService
     /**
      * Cancel and release an active online checkout hold initiated by the owning customer.
      *
-     * @return array{attempt_id:int, hold_id:int, released:bool, business_unit_id:int}
+     * @return array{
+     *   attempt_id:int,
+     *   hold_id:int,
+     *   released:bool,
+     *   session_cancelled:bool,
+     *   attempt_status:string,
+     *   order_id:?int,
+     *   business_unit_id:int
+     * }
      */
     public function cancelActiveHoldByCustomer(int $attemptId, int $customerId, int $actorUserId, string $reason = 'customer_cancelled'): array
     {
@@ -1269,12 +1340,25 @@ final class CheckoutHoldService
 
         $holdId = (int)$pre['hold_id'];
         $buId = (int)$pre['business_unit_id'];
-        $released = $this->releaseHoldInternal($holdId, 'released', 'failed', $reason, 'Customer cancelled pending online checkout.', $actorUserId);
+        $outcome = [];
+        $released = $this->releaseHoldInternal(
+            $holdId,
+            'released',
+            'failed',
+            $reason,
+            'Customer cancelled pending online checkout.',
+            $actorUserId,
+            false,
+            $outcome
+        );
 
         return [
             'attempt_id' => $attemptId,
             'hold_id' => $holdId,
             'released' => $released,
+            'session_cancelled' => !empty($outcome['session_updated']),
+            'attempt_status' => (string)($outcome['attempt_status'] ?? ''),
+            'order_id' => isset($outcome['order_id']) && $outcome['order_id'] !== null ? (int)$outcome['order_id'] : null,
             'business_unit_id' => $buId,
         ];
     }
@@ -1356,6 +1440,9 @@ final class CheckoutHoldService
         ];
     }
 
+    /**
+     * @param array<string, mixed>|null $outcome
+     */
     private function releaseHoldInternal(
         int $holdId,
         string $targetHoldStatus,
@@ -1363,8 +1450,17 @@ final class CheckoutHoldService
         string $releaseReason,
         string $failureReason,
         ?int $actorUserId,
-        bool $requireExpired = false
+        bool $requireExpired = false,
+        ?array &$outcome = null
     ): bool {
+        $outcome = [
+            'hold_released' => false,
+            'session_updated' => false,
+            'attempt_status' => '',
+            'order_id' => null,
+            'hold_status' => '',
+        ];
+
         $preHoldStmt = $this->db->prepare('SELECT attempt_id FROM inventory_hold WHERE hold_id = ? LIMIT 1');
         $preHoldStmt->execute([$holdId]);
         $attemptIdRaw = $preHoldStmt->fetchColumn();
@@ -1377,7 +1473,7 @@ final class CheckoutHoldService
         $this->db->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
         $this->db->beginTransaction();
         try {
-            // Canonical lock order: inventory (ASC) -> checkout_attempt -> inventory_hold.
+            // Canonical lock order: inventory (ASC) -> checkout_attempt -> inventory_hold -> online_payment_session.
             if ($invIds) {
                 $this->lockInventories($invIds);
             }
@@ -1394,7 +1490,43 @@ final class CheckoutHoldService
             );
             $holdStmt->execute([$holdId]);
             $hold = $holdStmt->fetch(PDO::FETCH_ASSOC);
+
+            $outcome['attempt_status'] = is_array($attempt) ? (string)($attempt['attempt_status'] ?? '') : '';
+            $outcome['order_id'] = (is_array($attempt) && $attempt['order_id'] !== null) ? (int)$attempt['order_id'] : null;
+            $outcome['hold_status'] = is_array($hold) ? (string)($hold['hold_status'] ?? '') : '';
+
+            if (is_array($attempt) && ($outcome['attempt_status'] === 'completed' || $outcome['order_id'] !== null)) {
+                $this->db->commit();
+                return false;
+            }
+
             if (!$hold || $hold['hold_status'] !== 'active') {
+                // Recover inconsistent states where hold is already released/expired while a payment session remains pending.
+                if (!$requireExpired && is_array($hold) && in_array($hold['hold_status'], ['released', 'expired'], true)) {
+                    $nowUtc = $this->dbUtcNow();
+                    $sessionTargetStatus = ($hold['hold_status'] === 'expired' || $outcome['attempt_status'] === 'expired')
+                        ? 'expired'
+                        : ($targetHoldStatus === 'expired' ? 'expired' : 'cancelled');
+                    $sessUpd = $this->db->prepare(
+                        "UPDATE online_payment_session
+                         SET session_status = ?, updated_at = ?
+                         WHERE target_type = 'order_attempt'
+                           AND attempt_id = ?
+                           AND session_status = 'pending'"
+                    );
+                    $sessUpd->execute([$sessionTargetStatus, $nowUtc, $attemptId]);
+                    $outcome['session_updated'] = $sessUpd->rowCount() > 0;
+
+                    if (is_array($attempt) && in_array($attempt['attempt_status'], ['initiated', 'awaiting_payment'], true)) {
+                        $normalizedAttemptStatus = $sessionTargetStatus === 'expired' ? 'expired' : $targetAttemptStatus;
+                        $this->db->prepare(
+                            "UPDATE checkout_attempt
+                             SET attempt_status = ?, failure_reason = COALESCE(failure_reason, ?), updated_at = ?
+                             WHERE attempt_id = ?"
+                        )->execute([$normalizedAttemptStatus, mb_substr($failureReason, 0, 255), $nowUtc, $attemptId]);
+                        $outcome['attempt_status'] = $normalizedAttemptStatus;
+                    }
+                }
                 $this->db->commit();
                 return false;
             }
@@ -1417,16 +1549,21 @@ final class CheckoutHoldService
                      SET attempt_status = ?, failure_reason = COALESCE(failure_reason, ?), updated_at = ?
                      WHERE attempt_id = ?"
                 )->execute([$targetAttemptStatus, mb_substr($failureReason, 0, 255), $nowUtc, $attemptId]);
+                $outcome['attempt_status'] = $targetAttemptStatus;
             }
 
             $sessionTargetStatus = $targetHoldStatus === 'expired' ? 'expired' : 'cancelled';
-            $this->db->prepare(
+            $sessUpd = $this->db->prepare(
                 "UPDATE online_payment_session
                  SET session_status = ?, updated_at = ?
                  WHERE target_type = 'order_attempt'
                    AND attempt_id = ?
                    AND session_status = 'pending'"
-            )->execute([$sessionTargetStatus, $nowUtc, $attemptId]);
+            );
+            $sessUpd->execute([$sessionTargetStatus, $nowUtc, $attemptId]);
+            $outcome['session_updated'] = $sessUpd->rowCount() > 0;
+            $outcome['hold_released'] = true;
+            $outcome['hold_status'] = $targetHoldStatus;
 
             $resolvedActor = $actorUserId ?? $this->lookupCustomerUserAccountId((int)$hold['customer_id']);
             Audit::record(
@@ -1760,6 +1897,14 @@ final class CheckoutHoldService
                      failure_reason = COALESCE(failure_reason, 'Superseded after 3-minute hold expiration.'),
                      updated_at = ?
                  WHERE attempt_id = ? AND attempt_status IN ('initiated', 'awaiting_payment')"
+            )->execute([$nowUtc, $attId]);
+
+            $this->db->prepare(
+                "UPDATE online_payment_session
+                 SET session_status = 'expired', updated_at = ?
+                 WHERE target_type = 'order_attempt'
+                   AND attempt_id = ?
+                   AND session_status = 'pending'"
             )->execute([$nowUtc, $attId]);
 
             $actorUserId = $this->lookupCustomerUserAccountId($customerId);

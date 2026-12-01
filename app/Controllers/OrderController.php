@@ -135,9 +135,22 @@ final class OrderController extends Controller
                 if (!empty($result['raw_session_token']) && $attemptId > 0) {
                     $this->rememberSimulatedToken($attemptId, (string)$result['raw_session_token']);
                 } elseif (!empty($result['idempotent_replay']) && $attemptId > 0 && $redirectUrl === "/checkout/attempts/{$attemptId}") {
+                    $simService = new SimulatedOrderPaymentService($this->db, $unitPayService, $checkoutService);
                     $remembered = $this->getRememberedSimulatedToken($attemptId);
-                    if ($remembered !== null) {
+                    if ($remembered !== null && $simService->isRememberedTokenValidForAttempt($attemptId, $cid, $remembered)) {
                         $redirectUrl = '/payments/simulate/' . $remembered;
+                    } else {
+                        if ($remembered !== null) {
+                            $this->forgetRememberedSimulatedToken($attemptId);
+                        }
+                        // PHP session no longer contains a valid raw token: safely rotate & reissue one for the active hold.
+                        $reissued = $simService->reissueTokenForCustomerAttempt($attemptId, $cid, $uid);
+                        if (!empty($reissued['ok']) && !empty($reissued['raw_session_token'])) {
+                            $this->rememberSimulatedToken($attemptId, (string)$reissued['raw_session_token']);
+                            $redirectUrl = (string)$reissued['redirect_url'];
+                        } elseif (($reissued['state'] ?? '') === 'already_completed' && !empty($reissued['order_id'])) {
+                            $redirectUrl = '/orders/' . (int)$reissued['order_id'];
+                        }
                     }
                 }
 
@@ -199,16 +212,62 @@ final class OrderController extends Controller
             $this->redirect('/orders/' . (int)$attempt['order_id']);
         }
 
-        $rememberedToken = !empty($attempt['is_hold_currently_active'])
-            ? $this->getRememberedSimulatedToken($attemptId)
-            : null;
+        $isSimulatedProvider = str_starts_with((string)($attempt['provider_name'] ?? ''), 'simulated_');
+        $rememberedToken = null;
+        if (!empty($attempt['is_hold_currently_active']) && $isSimulatedProvider) {
+            $candidate = $this->getRememberedSimulatedToken($attemptId);
+            if ($candidate !== null) {
+                $simService = new SimulatedOrderPaymentService($this->db, null, $checkoutService);
+                if ($simService->isRememberedTokenValidForAttempt($attemptId, $cid, $candidate)) {
+                    $rememberedToken = $candidate;
+                } else {
+                    $this->forgetRememberedSimulatedToken($attemptId);
+                }
+            }
+        }
 
         $this->render('shop/checkout_session', [
             'title' => 'Online Checkout Hold #' . $attemptId,
             'attempt' => $attempt,
             'items' => $attempt['items'],
             'simulatedPaymentUrl' => $rememberedToken !== null ? ('/payments/simulate/' . $rememberedToken) : null,
+            'canResumeSimulatedPayment' => !empty($attempt['is_hold_currently_active']) && $isSimulatedProvider && $rememberedToken === null,
         ]);
+    }
+
+    public function resumeSimulatedPayment(int $attemptId): void
+    {
+        [$uid, $cid] = $this->requireCustomer();
+        CSRF::check();
+
+        $simService = new SimulatedOrderPaymentService($this->db);
+        $res = $simService->reissueTokenForCustomerAttempt($attemptId, $cid, $uid);
+
+        $status = (int)($res['status'] ?? 409);
+        if ($status === 403) {
+            $this->forbidden((string)($res['error'] ?? 'You do not have access to this checkout session.'));
+        }
+        if ($status === 404) {
+            $this->notFound();
+        }
+
+        if (($res['state'] ?? '') === 'already_completed' && !empty($res['order_id'])) {
+            $this->forgetRememberedSimulatedToken($attemptId);
+            $orderId = (int)$res['order_id'];
+            Session::flash('info', "Order #{$orderId} was already completed.");
+            $this->redirect("/orders/{$orderId}");
+        }
+
+        if (!empty($res['ok']) && !empty($res['raw_session_token'])) {
+            $rawToken = (string)$res['raw_session_token'];
+            $this->rememberSimulatedToken($attemptId, $rawToken);
+            Session::flash('info', 'Generated a fresh simulated payment link for your active hold.');
+            $this->redirect('/payments/simulate/' . $rawToken);
+        }
+
+        $this->forgetRememberedSimulatedToken($attemptId);
+        Session::flash('error', (string)($res['error'] ?? 'Could not resume this simulated payment session.'));
+        $this->redirect("/checkout/attempts/{$attemptId}");
     }
 
     public function cancelCheckoutHold(int $attemptId): void

@@ -11,6 +11,7 @@ $providerLabel = $isSimulatedProvider
     ? \App\Services\Payment\SimulatedOrderPaymentService::formatMethodLabel(null, $providerName)
     : ($providerName !== '' ? $providerName : 'Online Payment');
 $simUrl = !empty($simulatedPaymentUrl) ? (string)$simulatedPaymentUrl : null;
+$canResumeSim = !empty($canResumeSimulatedPayment) || ($holdActive && $isSimulatedProvider && $simUrl === null);
 ?>
 <a class="breadcrumb-link" href="/checkout/<?= $buId ?>"><span class="arrow-back" aria-hidden="true">&larr;</span> Back to <?= e($attempt['business_unit_name']) ?> checkout</a>
 <div class="page-header">
@@ -91,6 +92,11 @@ $simUrl = !empty($simulatedPaymentUrl) ? (string)$simulatedPaymentUrl : null;
     <div class="row" style="gap: 0.75rem; flex-wrap: wrap;">
       <?php if ($simUrl !== null): ?>
         <a class="btn" href="<?= e($simUrl) ?>">Continue to <?= e($providerLabel) ?></a>
+      <?php elseif ($canResumeSim): ?>
+        <form method="post" action="/checkout/attempts/<?= $attemptId ?>/resume" class="inline">
+          <?= \App\Core\CSRF::field() ?>
+          <button class="btn" type="submit">Resume <?= e($providerLabel) ?> Payment</button>
+        </form>
       <?php endif; ?>
       <form method="post" action="/checkout/attempts/<?= $attemptId ?>/cancel" class="inline">
         <?= \App\Core\CSRF::field() ?>

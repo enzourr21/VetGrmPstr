@@ -100,6 +100,15 @@ namespace {
 
         public function fetchAll(int $mode = PDO::FETCH_DEFAULT, mixed ...$args): array
         {
+            if ($mode === PDO::FETCH_COLUMN) {
+                $col = isset($args[0]) ? (int)$args[0] : 0;
+                $out = [];
+                foreach ($this->rows as $row) {
+                    $vals = array_values($row);
+                    $out[] = $vals[$col] ?? null;
+                }
+                return $out;
+            }
             return $this->rows;
         }
 
@@ -204,7 +213,12 @@ namespace {
 
         public string $nowUtc = '2026-11-29 06:00:00';
         public bool $failNextPaymentInsert = false;
+        public bool $failNextSessionFinalize = false;
+        public bool $failNextHoldRelease = false;
         public int $paymentInsertCalls = 0;
+        /** @var array<int, array<string, mixed>> */
+        public array $reconciliations = [];
+        public int $nextReconciliationId = 900;
 
         private bool $inTx = false;
         private ?array $txSnapshot = null;
@@ -225,6 +239,7 @@ namespace {
                 'inventory' => $this->inventory,
                 'reservations' => $this->reservations,
                 'webhookEvents' => $this->webhookEvents,
+                'reconciliations' => $this->reconciliations,
                 'auditLogs' => $this->auditLogs,
                 'nextSessionId' => $this->nextSessionId,
                 'nextPaymentId' => $this->nextPaymentId,
@@ -232,6 +247,7 @@ namespace {
                 'nextOrderItemId' => $this->nextOrderItemId,
                 'nextReservationId' => $this->nextReservationId,
                 'nextWebhookEventId' => $this->nextWebhookEventId,
+                'nextReconciliationId' => $this->nextReconciliationId,
             ];
             return true;
         }
@@ -255,6 +271,7 @@ namespace {
                 $this->inventory = $this->txSnapshot['inventory'];
                 $this->reservations = $this->txSnapshot['reservations'];
                 $this->webhookEvents = $this->txSnapshot['webhookEvents'];
+                $this->reconciliations = $this->txSnapshot['reconciliations'];
                 $this->auditLogs = $this->txSnapshot['auditLogs'];
                 $this->nextSessionId = $this->txSnapshot['nextSessionId'];
                 $this->nextPaymentId = $this->txSnapshot['nextPaymentId'];
@@ -262,6 +279,7 @@ namespace {
                 $this->nextOrderItemId = $this->txSnapshot['nextOrderItemId'];
                 $this->nextReservationId = $this->txSnapshot['nextReservationId'];
                 $this->nextWebhookEventId = $this->txSnapshot['nextWebhookEventId'];
+                $this->nextReconciliationId = $this->txSnapshot['nextReconciliationId'];
             }
             $this->inTx = false;
             $this->txSnapshot = null;
@@ -472,6 +490,17 @@ namespace {
                     }
                     return [];
                 }
+                // Expire stale pending sessions for attempt (no expiry filter)
+                if (stripos($norm, "SET session_status = 'expired'") !== false && stripos($norm, "WHERE target_type = 'order_attempt' AND attempt_id = ? AND session_status = 'pending'") !== false && stripos($norm, 'expires_at <=') === false) {
+                    $attemptId = (int)$params[0];
+                    foreach ($this->sessions as &$s) {
+                        if ($s['attempt_id'] === $attemptId && $s['session_status'] === 'pending') {
+                            $s['session_status'] = 'expired';
+                            $affected++;
+                        }
+                    }
+                    return [];
+                }
                 // releaseHoldInternal sync
                 if (stripos($norm, "WHERE target_type = 'order_attempt' AND attempt_id = ? AND session_status = 'pending'") !== false) {
                     $targetStatus = (string)$params[0];
@@ -484,25 +513,46 @@ namespace {
                     }
                     return [];
                 }
-                // Atomic claim pending -> completed
-                if (stripos($norm, "SET session_status = 'completed', provider_payment_id = ?, consumed_at = UTC_TIMESTAMP()") !== false) {
+                // Atomic finalize pending -> completed inside capture transaction
+                if (stripos($norm, "SET session_status = 'completed', provider_payment_id = ?, consumed_at = ?") !== false) {
+                    if ($this->failNextSessionFinalize) {
+                        throw new RuntimeException('SQLSTATE[40001]: SimulatedSessionFinalizeFailure');
+                    }
                     $provPayId = (string)$params[0];
-                    $sid = (int)$params[1];
+                    $consumedAt = (string)$params[1];
+                    $sid = (int)$params[3];
                     if (isset($this->sessions[$sid]) && $this->sessions[$sid]['session_status'] === 'pending' && $this->sessions[$sid]['consumed_at'] === null) {
                         $this->sessions[$sid]['session_status'] = 'completed';
                         $this->sessions[$sid]['provider_payment_id'] = $provPayId;
-                        $this->sessions[$sid]['consumed_at'] = $this->nowUtc;
+                        $this->sessions[$sid]['consumed_at'] = $consumedAt;
                         $affected = 1;
                     }
                     return [];
                 }
-                // Compensating failure transition
-                if (stripos($norm, "SET session_status = 'failed', consumed_at = NULL") !== false) {
-                    $sid = (int)$params[0];
-                    $provPayId = (string)$params[1];
-                    if (isset($this->sessions[$sid]) && $this->sessions[$sid]['provider_payment_id'] === $provPayId && $this->sessions[$sid]['session_status'] === 'completed') {
+                // Reconciliation finalize pending -> failed (consumed_at = NULL)
+                if (stripos($norm, "SET session_status = 'failed', provider_payment_id = ?, consumed_at = NULL") !== false) {
+                    $provPayId = (string)$params[0];
+                    $sid = (int)$params[2];
+                    if (isset($this->sessions[$sid]) && $this->sessions[$sid]['session_status'] === 'pending' && $this->sessions[$sid]['consumed_at'] === null) {
                         $this->sessions[$sid]['session_status'] = 'failed';
+                        $this->sessions[$sid]['provider_payment_id'] = $provPayId;
                         $this->sessions[$sid]['consumed_at'] = null;
+                        $affected = 1;
+                    }
+                    return [];
+                }
+                // In-place token rotation (lost PHP session token recovery)
+                if (stripos($norm, 'SET session_token = ?, updated_at = UTC_TIMESTAMP()') !== false) {
+                    $newHash = (string)$params[0];
+                    $sid = (int)$params[1];
+                    if (
+                        isset($this->sessions[$sid])
+                        && $this->sessions[$sid]['session_status'] === 'pending'
+                        && $this->sessions[$sid]['consumed_at'] === null
+                        && $this->sessions[$sid]['expires_at'] > $this->nowUtc
+                    ) {
+                        $this->sessions[$sid]['session_token'] = $newHash;
+                        $this->sessions[$sid]['updated_at'] = $this->nowUtc;
                         $affected = 1;
                     }
                     return [];
@@ -533,6 +583,50 @@ namespace {
                         $affected = 1;
                     }
                     return [];
+                }
+                return [];
+            }
+
+            // Read-only remembered token validity check
+            if (stripos($norm, 'SELECT 1 FROM online_payment_session WHERE target_type = \'order_attempt\' AND attempt_id = ? AND customer_id = ? AND session_token = ?') !== false) {
+                $aid = (int)$params[0];
+                $cid = (int)$params[1];
+                $hash = (string)$params[2];
+                foreach ($this->sessions as $s) {
+                    if (
+                        $s['attempt_id'] === $aid
+                        && $s['customer_id'] === $cid
+                        && $s['session_token'] === $hash
+                        && $s['session_status'] === 'pending'
+                        && $s['consumed_at'] === null
+                        && $s['expires_at'] > $this->nowUtc
+                    ) {
+                        return [[1]];
+                    }
+                }
+                return [];
+            }
+
+            // Single-table SELECT online_payment_session by session_token (FOR UPDATE inside capture tx)
+            if (stripos($norm, 'FROM online_payment_session WHERE session_token = ?') !== false) {
+                $hash = (string)$params[0];
+                foreach ($this->sessions as $s) {
+                    if ($s['session_token'] === $hash) {
+                        $s['is_session_expired'] = ($s['expires_at'] <= $this->nowUtc) ? 1 : 0;
+                        return [$s];
+                    }
+                }
+                return [];
+            }
+
+            // Single-table SELECT pending online_payment_session by attempt_id (token rotation)
+            if (stripos($norm, "FROM online_payment_session WHERE target_type = 'order_attempt' AND attempt_id = ? AND session_status = 'pending'") !== false) {
+                $aid = (int)$params[0];
+                foreach ($this->sessions as $s) {
+                    if ($s['attempt_id'] === $aid && $s['session_status'] === 'pending') {
+                        $s['is_session_expired'] = ($s['expires_at'] <= $this->nowUtc) ? 1 : 0;
+                        return [$s];
+                    }
                 }
                 return [];
             }
@@ -603,7 +697,7 @@ namespace {
                 return [];
             }
 
-            // Hold items lookup (both loadHoldInventoryIdsForAttempt and holdItems by hold_id)
+            // Hold items lookup (loadHoldInventoryIdsForAttempt, loadHoldInventoryIdsByHoldId, and holdItems by hold_id)
             if (stripos($norm, 'SELECT DISTINCT ihi.inventory_id, bp.requires_batch_tracking FROM inventory_hold_item ihi') !== false) {
                 $attemptId = (int)($params[0] ?? 0);
                 foreach ($this->holds as $h) {
@@ -612,6 +706,14 @@ namespace {
                     }
                 }
                 return [];
+            }
+            if (stripos($norm, 'SELECT DISTINCT inventory_id FROM inventory_hold_item WHERE hold_id = ?') !== false) {
+                $holdId = (int)($params[0] ?? 0);
+                $out = [];
+                foreach ($this->holdItems[$holdId] ?? [] as $it) {
+                    $out[] = ['inventory_id' => (int)$it['inventory_id']];
+                }
+                return $out;
             }
             if (stripos($norm, 'FROM inventory_hold_item ihi') !== false) {
                 $holdId = (int)($params[0] ?? 0);
@@ -766,6 +868,38 @@ namespace {
                 return [];
             }
 
+            // getAttemptDetailsForCustomer query (OrderController::checkoutSession)
+            if (stripos($norm, 'FROM checkout_attempt ca JOIN business_unit bu ON bu.business_unit_id = ca.business_unit_id LEFT JOIN inventory_hold ih') !== false) {
+                $attId = (int)$params[0];
+                $cid = (int)$params[1];
+                $att = $this->attempts[$attId] ?? null;
+                if (!$att || $att['customer_id'] !== $cid) {
+                    return [];
+                }
+                $hold = null;
+                foreach ($this->holds as $h) {
+                    if ($h['attempt_id'] === $attId) {
+                        $hold = $h;
+                        break;
+                    }
+                }
+                $bu = $this->businessUnits[$att['business_unit_id']] ?? ['business_unit_name' => 'Pet Store'];
+                $isActive = ($hold !== null && $hold['hold_status'] === 'active' && $hold['expires_at'] > $this->nowUtc) ? 1 : 0;
+                $secRem = $hold !== null ? max(0, strtotime($hold['expires_at'] . ' UTC') - strtotime($this->nowUtc . ' UTC')) : 0;
+                return [$att + [
+                    'business_unit_name' => $bu['business_unit_name'],
+                    'hold_id' => $hold['hold_id'] ?? null,
+                    'hold_status' => $hold['hold_status'] ?? null,
+                    'hold_created_at' => $hold['created_at'] ?? null,
+                    'hold_expires_at' => $hold['expires_at'] ?? null,
+                    'hold_converted_at' => $hold['converted_at'] ?? null,
+                    'hold_released_at' => $hold['released_at'] ?? null,
+                    'release_reason' => $hold['release_reason'] ?? null,
+                    'is_hold_currently_active' => $isActive,
+                    'seconds_remaining' => $secRem,
+                ]];
+            }
+
             // cancelActiveHoldByCustomer queries
             if (stripos($norm, 'FROM checkout_attempt ca LEFT JOIN inventory_hold ih ON ih.attempt_id = ca.attempt_id WHERE ca.attempt_id = ? AND ca.customer_id = ?') !== false) {
                 $attId = (int)$params[0];
@@ -809,12 +943,56 @@ namespace {
                 return [$h];
             }
             if (stripos($norm, 'UPDATE inventory_hold SET hold_status = ?') === 0) {
+                if ($this->failNextHoldRelease) {
+                    throw new RuntimeException('SQLSTATE[HY000]: SecretHoldReleaseFailure');
+                }
                 $hid = (int)$params[3];
                 if (isset($this->holds[$hid]) && $this->holds[$hid]['hold_status'] === 'active') {
                     $this->holds[$hid]['hold_status'] = (string)$params[0];
                     $this->holds[$hid]['released_at'] = (string)$params[1];
                     $this->holds[$hid]['release_reason'] = (string)$params[2];
                     $affected = 1;
+                }
+                return [];
+            }
+            if (stripos($norm, "UPDATE inventory_hold SET hold_status = 'expired'") === 0) {
+                $hid = (int)$params[1];
+                if (isset($this->holds[$hid]) && $this->holds[$hid]['hold_status'] === 'active') {
+                    $this->holds[$hid]['hold_status'] = 'expired';
+                    $this->holds[$hid]['released_at'] = (string)$params[0];
+                    $affected = 1;
+                }
+                return [];
+            }
+            if (stripos($norm, "UPDATE checkout_attempt SET attempt_status = 'reconciliation_required'") === 0) {
+                $aid = (int)$params[4];
+                if (isset($this->attempts[$aid])) {
+                    $this->attempts[$aid]['attempt_status'] = 'reconciliation_required';
+                    $this->attempts[$aid]['provider_name'] = (string)$params[0];
+                    $this->attempts[$aid]['provider_payment_id'] = (string)$params[1];
+                    $this->attempts[$aid]['failure_reason'] = (string)$params[2];
+                    $affected = 1;
+                }
+                return [];
+            }
+            if (stripos($norm, 'INSERT INTO payment_reconciliation') === 0) {
+                $rid = ++$this->nextReconciliationId;
+                $this->lastInsertIdVal = $rid;
+                $this->reconciliations[$rid] = [
+                    'reconciliation_id' => $rid,
+                    'attempt_id' => (int)$params[0],
+                    'hold_id' => (int)$params[1],
+                    'payment_id' => (int)$params[2],
+                ];
+                $affected = 1;
+                return [];
+            }
+            if (stripos($norm, 'SELECT reconciliation_id FROM payment_reconciliation WHERE attempt_id = ?') !== false) {
+                $aid = (int)$params[0];
+                foreach ($this->reconciliations as $rec) {
+                    if ($rec['attempt_id'] === $aid) {
+                        return [['reconciliation_id' => $rec['reconciliation_id']]];
+                    }
                 }
                 return [];
             }
@@ -835,20 +1013,39 @@ namespace {
                     throw new RuntimeException('SQLSTATE[HY000]: SecretDBDetail_SimulatedFailure');
                 }
                 $pid = ++$this->nextPaymentId;
-                $this->payments[$pid] = [
-                    'payment_id' => $pid,
-                    'order_id' => (int)$params[0],
-                    'attempt_id' => (int)$params[1],
-                    'payment_type' => 'payment',
-                    'amount' => (float)$params[2],
-                    'payment_method' => (string)$params[3],
-                    'payment_status' => 'completed',
-                    'provider_name' => (string)$params[4],
-                    'provider_payment_id' => (string)$params[5],
-                    'collection_channel' => 'online_gateway',
-                    'collected_by_employee_id' => null,
-                    'collected_at' => (string)($params[6] ?? $this->nowUtc),
-                ];
+                $this->lastInsertIdVal = $pid;
+                $isNullOrder = stripos($norm, 'VALUES (NULL,') !== false;
+                if ($isNullOrder) {
+                    $this->payments[$pid] = [
+                        'payment_id' => $pid,
+                        'order_id' => null,
+                        'attempt_id' => (int)$params[0],
+                        'payment_type' => 'payment',
+                        'amount' => (float)$params[1],
+                        'payment_method' => (string)$params[2],
+                        'payment_status' => 'completed',
+                        'provider_name' => (string)$params[3],
+                        'provider_payment_id' => (string)$params[4],
+                        'collection_channel' => 'online_gateway',
+                        'collected_by_employee_id' => null,
+                        'collected_at' => $this->nowUtc,
+                    ];
+                } else {
+                    $this->payments[$pid] = [
+                        'payment_id' => $pid,
+                        'order_id' => (int)$params[0],
+                        'attempt_id' => (int)$params[1],
+                        'payment_type' => 'payment',
+                        'amount' => (float)$params[2],
+                        'payment_method' => (string)$params[3],
+                        'payment_status' => 'completed',
+                        'provider_name' => (string)$params[4],
+                        'provider_payment_id' => (string)$params[5],
+                        'collection_channel' => 'online_gateway',
+                        'collected_by_employee_id' => null,
+                        'collected_at' => (string)($params[6] ?? $this->nowUtc),
+                    ];
+                }
                 $affected = 1;
                 return [];
             }
@@ -1145,7 +1342,7 @@ namespace {
         assertSame(1, $db->paymentInsertCalls, 'Existing completed payment must prevent double capture');
     });
 
-    test('POST completeSessionByCustomer rejects expired session with 410 and compensates safely on capture exception', static function (): void {
+    test('POST completeSessionByCustomer rejects expired session with 410 and rolls back atomically on capture failure with safe recovery', static function (): void {
         $db = new Phase2FakePdo();
         $db->businessSettings[1]['maya_enabled'] = 1;
         $db->seedOrderAttempt(60, 80, 42, 1, 320.00, '2026-11-29 06:03:00');
@@ -1173,7 +1370,9 @@ namespace {
         assertSame('expired', $expRes['state'], 'Expired session state must be expired');
         assertSame(0, $db->paymentInsertCalls, 'Expired session must never invoke capture');
 
-        // Fresh attempt where INSERT INTO payment throws inside real CheckoutHoldService -> rollback + compensating failed state & zero exception leak
+        // Fresh attempt where INSERT INTO payment throws inside real CheckoutHoldService:
+        // single atomic transaction rolls back completely -> session remains pending (NEVER falsely completed),
+        // consumed_at remains NULL, zero orders/payments/reservations, and retry succeeds cleanly without duplicates.
         $db->nowUtc = '2026-11-29 06:00:00';
         $db->seedOrderAttempt(61, 81, 42, 1, 320.00, '2026-11-29 06:03:00');
         $created2 = $gw->createCheckoutSession([
@@ -1187,22 +1386,151 @@ namespace {
         $db->failNextPaymentInsert = true;
         $failRes = $service->completeSessionByCustomer($created2['raw_session_token'], 42, 420);
         assertSame(500, $failRes['status'], 'Capture exception must return 500');
-        assertSame('failed', $failRes['state'], 'Capture exception must set state=failed');
+        assertSame('failed', $failRes['state'], 'Capture exception must report state=failed');
         assertTrue(!str_contains((string)$failRes['error'], 'SQLSTATE'), 'Must never leak SQLSTATE');
         assertTrue(!str_contains((string)$failRes['error'], 'SecretDBDetail'), 'Must never leak internal exception text');
         assertSame(0, count($db->orders), 'Rolled-back capture must leave zero orders');
+        assertSame(0, count($db->payments), 'Rolled-back capture must leave zero payments');
+        assertSame(0, count($db->reservations), 'Rolled-back capture must leave zero inventory reservations');
         assertSame(0, $db->inventory[10]['committed'], 'Rolled-back capture must leave committed inventory unchanged');
+        assertSame('active', $db->holds[81]['hold_status'], 'Rolled-back capture must preserve active hold');
+        assertSame('awaiting_payment', $db->attempts[61]['attempt_status'], 'Rolled-back capture must preserve awaiting_payment attempt');
 
-        // Confirm compensating update set session_status=failed and consumed_at=NULL
+        // Confirm session stayed pending with NULL consumed_at & NULL provider_payment_id (never prematurely completed)
         $lastSession = end($db->sessions);
-        assertSame('failed', $lastSession['session_status'], 'Compensating update must mark session failed');
-        assertSame(null, $lastSession['consumed_at'], 'Compensating update must clear consumed_at');
+        assertSame('pending', $lastSession['session_status'], 'Interrupted capture must leave session pending for safe recovery');
+        assertSame(null, $lastSession['consumed_at'], 'Interrupted capture must leave consumed_at NULL');
+        assertSame(null, $lastSession['provider_payment_id'], 'Interrupted capture must leave provider_payment_id NULL');
+
+        // Safe recovery retry succeeds cleanly and creates exactly one order, payment, and reservation
+        $db->failNextPaymentInsert = false;
+        $recovered = $service->completeSessionByCustomer($created2['raw_session_token'], 42, 420);
+        assertTrue($recovered['ok'] === true, 'Retry after interrupted capture must recover cleanly');
+        assertSame(200, $recovered['status'], 'Recovered completion must return 200');
+        assertSame('completed', $recovered['state'], 'Recovered completion must return completed');
+        assertSame(1, count($db->orders), 'Recovery must create exactly 1 order');
+        assertSame(1, count($db->payments), 'Recovery must create exactly 1 payment');
+        assertSame(1, count($db->reservations), 'Recovery must create exactly 1 inventory reservation');
+        assertSame(1, $db->inventory[10]['committed'], 'Recovery must commit inventory exactly once');
+        $finalSession = end($db->sessions);
+        assertSame('completed', $finalSession['session_status'], 'Session must be completed only after order/payment commit');
+        assertTrue($finalSession['consumed_at'] !== null, 'Completed session must record consumed_at');
+
+        // Subsequent retry after recovery must return 409 already_completed with zero duplicates
+        $dupAfterRecover = $service->completeSessionByCustomer($created2['raw_session_token'], 42, 420);
+        assertSame(409, $dupAfterRecover['status'], 'Duplicate after recovery must return 409');
+        assertSame('already_completed', $dupAfterRecover['state'], 'Duplicate after recovery must report already_completed');
+        assertSame($recovered['order_id'], $dupAfterRecover['order_id'], 'Duplicate must resolve committed order_id');
+        assertSame(1, count($db->orders), 'Duplicate after recovery must not create a second order');
+        assertSame(1, count($db->payments), 'Duplicate after recovery must not create a second payment');
+        assertSame(1, count($db->reservations), 'Duplicate after recovery must not create a second reservation');
+    });
+
+    test('Crash/interruption during session finalization rolls back order, payment, and reservation atomically and recovers cleanly', static function (): void {
+        $db = new Phase2FakePdo();
+        $db->businessSettings[1]['gcash_enabled'] = 1;
+        $db->seedOrderAttempt(62, 82, 42, 1, 510.00, '2026-11-29 06:03:00');
+        injectFakeDb($db);
+        resetUnitsCache();
+
+        $cfg = new UnitPaymentConfigService($db);
+        $holdService = new CheckoutHoldService($db);
+        $gw = new SimulatedEWalletGateway($db, 'gcash', $cfg);
+        $created = $gw->createCheckoutSession([
+            'attempt_id' => 62,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 510.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $rawToken = $created['raw_session_token'];
+        $service = new SimulatedOrderPaymentService($db, $cfg, $holdService);
+
+        // Simulate failure right at final UPDATE online_payment_session SET session_status='completed'
+        $db->failNextSessionFinalize = true;
+        $crashRes = $service->completeSessionByCustomer($rawToken, 42, 420);
+        assertSame(500, $crashRes['status'], 'Finalization crash must return 500');
+        assertSame(0, count($db->orders), 'Finalization crash must roll back inserted customer_order');
+        assertSame(0, count($db->orderItems), 'Finalization crash must roll back inserted order_item');
+        assertSame(0, count($db->payments), 'Finalization crash must roll back inserted payment');
+        assertSame(0, count($db->reservations), 'Finalization crash must roll back inventory_reservation');
+        assertSame(0, $db->inventory[10]['committed'], 'Finalization crash must roll back inventory.committed');
+        assertSame('active', $db->holds[82]['hold_status'], 'Finalization crash must roll back hold status to active');
+        assertSame('awaiting_payment', $db->attempts[62]['attempt_status'], 'Finalization crash must roll back attempt status');
+        $sid = array_key_first($db->sessions);
+        assertSame('pending', $db->sessions[$sid]['session_status'], 'Session must remain pending after rollback');
+        assertSame(null, $db->sessions[$sid]['consumed_at'], 'Session consumed_at must remain NULL after rollback');
+
+        // Retry after transient failure clears -> commits everything atomically once
+        $db->failNextSessionFinalize = false;
+        $ok = $service->completeSessionByCustomer($rawToken, 42, 420);
+        assertTrue($ok['ok'] === true, 'Retry after session finalization crash must succeed');
+        assertSame(1, count($db->orders), 'Must commit exactly 1 order');
+        assertSame(1, count($db->payments), 'Must commit exactly 1 payment');
+        assertSame(1, count($db->reservations), 'Must commit exactly 1 reservation');
+        assertSame(1, $db->inventory[10]['committed'], 'Must commit inventory once');
+        assertSame('completed', $db->sessions[$sid]['session_status'], 'Session must be completed after atomic commit');
+        assertTrue($db->sessions[$sid]['consumed_at'] !== null, 'Session must have consumed_at after atomic commit');
+    });
+
+    test('Orphan completed session without order is never reported completed and reconciliation_required never marks session completed', static function (): void {
+        $db = new Phase2FakePdo();
+        $db->businessSettings[1]['gcash_enabled'] = 1;
+        $db->seedOrderAttempt(63, 83, 42, 1, 250.00, '2026-11-29 06:03:00');
+        injectFakeDb($db);
+        resetUnitsCache();
+
+        $cfg = new UnitPaymentConfigService($db);
+        $holdService = new CheckoutHoldService($db);
+        $gw = new SimulatedEWalletGateway($db, 'gcash', $cfg);
+        $created = $gw->createCheckoutSession([
+            'attempt_id' => 63,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 250.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $rawToken = $created['raw_session_token'];
+        $sid = array_key_first($db->sessions);
+        $service = new SimulatedOrderPaymentService($db, $cfg, $holdService);
+
+        // Simulate legacy corrupted row: session_status='completed' with NO order and NO payment
+        $db->sessions[$sid]['session_status'] = 'completed';
+        $db->sessions[$sid]['consumed_at'] = $db->nowUtc;
+        $loadCorrupt = $service->loadSessionForCustomer($rawToken, 42);
+        assertSame('failed', $loadCorrupt['state'], 'GET must not report completed when no order exists');
+        assertSame(409, $loadCorrupt['status'], 'GET on orphan completed session must return 409');
+        $completeCorrupt = $service->completeSessionByCustomer($rawToken, 42, 420);
+        assertSame('failed', $completeCorrupt['state'], 'POST must not report already_completed when no order/payment exists');
+        assertSame(0, count($db->orders), 'Corrupted session must not create an order');
+
+        // Unfulfillable stock triggers reconciliation_required -> session marked failed (consumed_at=NULL), never completed
+        $db->seedOrderAttempt(64, 84, 42, 1, 250.00, '2026-11-29 06:03:00');
+        $db->inventory[10]['on_hand'] = 0;
+        $createdRecon = $gw->createCheckoutSession([
+            'attempt_id' => 64,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 250.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $reconRes = $service->completeSessionByCustomer($createdRecon['raw_session_token'], 42, 420);
+        assertSame(409, $reconRes['status'], 'Unfulfillable capture must return 409');
+        assertSame('reconciliation_required', $reconRes['state'], 'Unfulfillable capture must return reconciliation_required');
+        $reconSession = end($db->sessions);
+        assertSame('failed', $reconSession['session_status'], 'Reconciliation path must mark session failed (not completed)');
+        assertSame(null, $reconSession['consumed_at'], 'Reconciliation path must keep consumed_at NULL (satisfies chk_ops_consumed_state)');
+        $loadRecon = $service->loadSessionForCustomer($createdRecon['raw_session_token'], 42);
+        assertSame('reconciliation_required', $loadRecon['state'], 'GET after reconciliation must display reconciliation_required');
     });
 
     // -----------------------------------------------------------------------
     // 5. SimulatedOrderPaymentService::cancelSessionByCustomer()
     // -----------------------------------------------------------------------
-    test('POST cancelSessionByCustomer enforces ownership and releases active hold', static function (): void {
+    test('POST cancelSessionByCustomer enforces ownership, rolls back atomically on failure, recovers split states, and protects completed orders', static function (): void {
         $db = new Phase2FakePdo();
         $db->businessSettings[1]['gcash_enabled'] = 1;
         $db->seedOrderAttempt(55, 75, 42, 1, 199.00, '2026-11-29 06:03:00');
@@ -1220,6 +1548,7 @@ namespace {
             'expires_at_utc' => '2026-11-29 06:03:00',
         ]);
         $rawToken = $created['raw_session_token'];
+        $sid = array_key_first($db->sessions);
         $service = new SimulatedOrderPaymentService($db, $cfg, new CheckoutHoldService($db));
 
         // Wrong customer gets 403
@@ -1227,13 +1556,244 @@ namespace {
         assertSame(403, $forbid['status'], 'Wrong customer cannot cancel session');
         assertSame('active', $db->holds[75]['hold_status'], 'Hold must remain active after unauthorized cancel');
 
-        // Owner cancels -> session cancelled & hold released
+        // Failure during hold release rolls back atomically -> neither session nor hold enters split state
+        $db->failNextHoldRelease = true;
+        $interrupted = $service->cancelSessionByCustomer($rawToken, 42, 420);
+        assertSame(false, $interrupted['ok'], 'Interrupted cancellation must return ok=false');
+        assertSame(500, $interrupted['status'], 'Interrupted cancellation must return 500');
+        assertTrue(!str_contains((string)$interrupted['error'], 'SecretHoldReleaseFailure'), 'Must never leak SQL/internal error');
+        assertSame('pending', $db->sessions[$sid]['session_status'], 'Failed cancellation must keep session pending (no split state)');
+        assertSame('active', $db->holds[75]['hold_status'], 'Failed cancellation must keep hold active');
+        assertSame('awaiting_payment', $db->attempts[55]['attempt_status'], 'Failed cancellation must keep attempt awaiting_payment');
+
+        // Retry after interruption succeeds atomically: both session cancelled & hold released
+        $db->failNextHoldRelease = false;
         $cancelled = $service->cancelSessionByCustomer($rawToken, 42, 420);
-        assertTrue($cancelled['ok'] === true, 'Owner cancel must succeed');
+        assertTrue($cancelled['ok'] === true, 'Owner cancel retry must succeed');
+        assertTrue($cancelled['cancelled'] === true, 'Owner cancel retry must report cancelled=true');
         assertSame('cancelled', $cancelled['state'], 'Cancel state must be cancelled');
-        $sid = array_key_first($db->sessions);
         assertSame('cancelled', $db->sessions[$sid]['session_status'], 'Session must transition to cancelled');
         assertSame('released', $db->holds[75]['hold_status'], 'Associated inventory hold must be released');
+        assertSame('failed', $db->attempts[55]['attempt_status'], 'Attempt must transition to failed');
+
+        // Recovery of pre-existing split state A: session='cancelled' while hold='active'
+        $db->seedOrderAttempt(56, 76, 42, 1, 199.00, '2026-11-29 06:03:00');
+        $createdSplitA = $gw->createCheckoutSession([
+            'attempt_id' => 56,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 199.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $sidA = array_key_last($db->sessions);
+        $db->sessions[$sidA]['session_status'] = 'cancelled';
+        $recoverA = $service->cancelSessionByCustomer($createdSplitA['raw_session_token'], 42, 420);
+        assertTrue($recoverA['ok'] === true && $recoverA['cancelled'] === true, 'Split state A recovery must release lingering active hold');
+        assertSame('released', $db->holds[76]['hold_status'], 'Lingering active hold must be released');
+        assertSame('failed', $db->attempts[56]['attempt_status'], 'Lingering attempt must be transitioned to failed');
+
+        // Recovery of pre-existing split state B: hold='released' while session='pending'
+        $db->seedOrderAttempt(57, 77, 42, 1, 199.00, '2026-11-29 06:03:00', 'failed', 'released');
+        $createdSplitB = $gw->createCheckoutSession([
+            'attempt_id' => 57,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 199.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $sidB = array_key_last($db->sessions);
+        $recoverB = $service->cancelSessionByCustomer($createdSplitB['raw_session_token'], 42, 420);
+        assertTrue($recoverB['ok'] === true && $recoverB['cancelled'] === true, 'Split state B recovery must normalize pending session');
+        assertSame('cancelled', $db->sessions[$sidB]['session_status'], 'Lingering pending session must transition to cancelled');
+
+        // Completed order cannot be cancelled
+        $db->seedOrderAttempt(58, 78, 42, 1, 199.00, '2026-11-29 06:03:00');
+        $createdDone = $gw->createCheckoutSession([
+            'attempt_id' => 58,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 199.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $done = $service->completeSessionByCustomer($createdDone['raw_session_token'], 42, 420);
+        assertTrue($done['ok'] === true, 'Completion before cancel check must succeed');
+        $cancelDone = $service->cancelSessionByCustomer($createdDone['raw_session_token'], 42, 420);
+        assertSame(409, $cancelDone['status'], 'Cancelling completed payment must return 409');
+        assertSame('completed', $cancelDone['state'], 'Cancelling completed payment must report state=completed');
+        assertSame($done['order_id'], $cancelDone['order_id'], 'Must return existing order_id');
+        assertSame('converted', $db->holds[78]['hold_status'], 'Completed hold must remain converted');
+    });
+
+    // -----------------------------------------------------------------------
+    // 5b. Remembered-token loss recovery (in-place SHA-256 token rotation)
+    // -----------------------------------------------------------------------
+    test('Lost PHP session token recovery rotates hash in-place without storing raw tokens or extending expiry', static function (): void {
+        $db = new Phase2FakePdo();
+        $db->businessSettings[1]['gcash_enabled'] = 1;
+        $db->seedOrderAttempt(70, 90, 42, 1, 375.00, '2026-11-29 06:03:00');
+        $db->attempts[70]['provider_name'] = 'simulated_gcash';
+        injectFakeDb($db);
+        resetUnitsCache();
+
+        $cfg = new UnitPaymentConfigService($db);
+        $holdService = new CheckoutHoldService($db);
+        $gw = new SimulatedEWalletGateway($db, 'gcash', $cfg);
+        $created = $gw->createCheckoutSession([
+            'attempt_id' => 70,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 375.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $oldRawToken = $created['raw_session_token'];
+        $sid = array_key_first($db->sessions);
+        $originalExpiresAt = $db->sessions[$sid]['expires_at'];
+        $service = new SimulatedOrderPaymentService($db, $cfg, $holdService);
+
+        // Initial remembered token validates read-only
+        assertTrue($service->isRememberedTokenValidForAttempt(70, 42, $oldRawToken), 'Original token must match pending session');
+        assertTrue(!$service->isRememberedTokenValidForAttempt(70, 99, $oldRawToken), 'Wrong customer must not match pending session');
+
+        // Wrong customer cannot reissue token
+        $forbidReissue = $service->reissueTokenForCustomerAttempt(70, 99, 990);
+        assertSame(403, $forbidReissue['status'], 'Wrong customer token recovery must return 403');
+
+        // Disabled wallet blocks token recovery
+        $db->businessSettings[1]['gcash_enabled'] = 0;
+        $disabledReissue = $service->reissueTokenForCustomerAttempt(70, 42, 420);
+        assertSame(422, $disabledReissue['status'], 'Disabled wallet must block token recovery');
+        assertSame('disabled', $disabledReissue['state'], 'Disabled wallet recovery must report disabled');
+        $db->businessSettings[1]['gcash_enabled'] = 1;
+
+        // Owner recovers after losing PHP session token -> in-place hash rotation
+        $reissued = $service->reissueTokenForCustomerAttempt(70, 42, 420);
+        assertTrue($reissued['ok'] === true, 'Owner token recovery must succeed');
+        assertSame(200, $reissued['status'], 'Token recovery must return 200');
+        $newRawToken = (string)$reissued['raw_session_token'];
+        assertTrue(SimulatedOrderPaymentService::isValidRawToken($newRawToken), 'Reissued token must be valid 64-hex CSPRNG');
+        assertTrue($newRawToken !== $oldRawToken, 'Reissued token must differ from lost token');
+        assertSame('/payments/simulate/' . $newRawToken, $reissued['redirect_url'], 'Redirect URL must use rotated token');
+
+        // Security & invariant checks: no raw token in DB or audit logs, no extra session row, unchanged expiry
+        assertSame(1, count($db->sessions), 'Token rotation must update existing session in-place (no duplicate rows)');
+        assertSame(hash('sha256', $newRawToken), $db->sessions[$sid]['session_token'], 'DB must store ONLY SHA-256 hash of rotated token');
+        assertTrue($db->sessions[$sid]['session_token'] !== $newRawToken, 'Raw rotated token must NEVER be stored in DB');
+        assertSame($originalExpiresAt, $db->sessions[$sid]['expires_at'], 'Token recovery must NOT extend original hold expiry');
+        $auditDump = (string)json_encode($db->auditLogs);
+        assertTrue(!str_contains($auditDump, $newRawToken), 'Audit log must never contain raw rotated token');
+        assertTrue(!str_contains($auditDump, $oldRawToken), 'Audit log must never contain old raw token');
+
+        // Old lost token is immediately invalidated
+        assertTrue(!$service->isRememberedTokenValidForAttempt(70, 42, $oldRawToken), 'Old token must be invalidated after rotation');
+        assertSame(404, $service->loadSessionForCustomer($oldRawToken, 42)['status'], 'Old token GET must return 404');
+        assertSame(404, $service->completeSessionByCustomer($oldRawToken, 42, 420)['status'], 'Old token POST complete must return 404');
+
+        // New rotated token loads and completes the order cleanly
+        assertTrue($service->isRememberedTokenValidForAttempt(70, 42, $newRawToken), 'New rotated token must validate');
+        $loaded = $service->loadSessionForCustomer($newRawToken, 42);
+        assertSame('pending', $loaded['state'], 'Rotated token GET must load pending session');
+        $done = $service->completeSessionByCustomer($newRawToken, 42, 420);
+        assertTrue($done['ok'] === true, 'Rotated token must complete order cleanly');
+        assertSame(1, count($db->orders), 'Must create exactly 1 order');
+        assertSame(1, count($db->payments), 'Must create exactly 1 payment');
+
+        // Reissue after completion returns 409 already_completed with order_id
+        $afterDone = $service->reissueTokenForCustomerAttempt(70, 42, 420);
+        assertSame(409, $afterDone['status'], 'Reissue after completion must return 409');
+        assertSame('already_completed', $afterDone['state'], 'Reissue after completion must report already_completed');
+        assertSame($done['order_id'], $afterDone['order_id'], 'Reissue after completion must return existing order_id');
+
+        // Expired hold blocks token recovery with 410
+        $db->seedOrderAttempt(71, 91, 42, 1, 200.00, '2026-11-29 06:03:00');
+        $gw->createCheckoutSession([
+            'attempt_id' => 71,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 200.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $db->nowUtc = '2026-11-29 06:05:00';
+        $expReissue = $service->reissueTokenForCustomerAttempt(71, 42, 420);
+        assertSame(410, $expReissue['status'], 'Expired hold token recovery must return 410');
+        assertSame('expired', $expReissue['state'], 'Expired hold token recovery must report expired');
+
+        // View contract: checkout_session renders direct link when token remembered, and CSRF-protected resume form when lost
+        $_SESSION = $_SESSION ?? [];
+        CSRF::token();
+        $attemptView = [
+            'attempt_id' => 70,
+            'attempt_token' => str_repeat('a', 64),
+            'business_unit_id' => 1,
+            'business_unit_name' => 'Pet Store',
+            'provider_name' => 'simulated_gcash',
+            'fulfillment_method' => 'pickup',
+            'attempt_status' => 'awaiting_payment',
+            'hold_status' => 'active',
+            'is_hold_currently_active' => 1,
+            'seconds_remaining' => 120,
+            'hold_created_at' => '2026-11-29 06:00:00',
+            'hold_expires_at' => '2026-11-29 06:03:00',
+            'subtotal_amount' => 375.00,
+            'delivery_fee' => 0.00,
+            'expected_amount' => 375.00,
+        ];
+        $itemsView = [['product_name' => 'Dog Kibble', 'unit_price' => 375.00, 'quantity' => 1]];
+
+        $withTokenHtml = renderViewFile('shop/checkout_session', [
+            'attempt' => $attemptView,
+            'items' => $itemsView,
+            'simulatedPaymentUrl' => '/payments/simulate/' . $newRawToken,
+            'canResumeSimulatedPayment' => false,
+        ]);
+        assertTrue(str_contains($withTokenHtml, '/payments/simulate/' . $newRawToken), 'View with remembered token must link directly to simulation page');
+        assertTrue(!str_contains($withTokenHtml, '/checkout/attempts/70/resume'), 'View with remembered token should not render resume POST form');
+
+        $withoutTokenHtml = renderViewFile('shop/checkout_session', [
+            'attempt' => $attemptView,
+            'items' => $itemsView,
+            'simulatedPaymentUrl' => null,
+            'canResumeSimulatedPayment' => true,
+        ]);
+        assertTrue(str_contains($withoutTokenHtml, '/checkout/attempts/70/resume'), 'View without PHP session token must render POST resume form');
+        assertTrue(str_contains($withoutTokenHtml, 'Resume GCash (Simulated) Payment'), 'View must label resume button clearly');
+        assertTrue(str_contains($withoutTokenHtml, 'name="csrf_token"'), 'Resume form must be CSRF-protected');
+
+        // OrderController::checkoutSession() evicts stale remembered token and renders resume form
+        $db->nowUtc = '2026-11-29 06:00:00';
+        $db->seedOrderAttempt(72, 92, 42, 1, 310.00, '2026-11-29 06:03:00');
+        $db->attempts[72]['provider_name'] = 'simulated_gcash';
+        $created72 = $gw->createCheckoutSession([
+            'attempt_id' => 72,
+            'business_unit_id' => 1,
+            'customer_id' => 42,
+            'amount' => 310.00,
+            'currency' => 'PHP',
+            'expires_at_utc' => '2026-11-29 06:03:00',
+        ]);
+        $_SESSION = [
+            'user_id' => 420,
+            'customer_id' => 42,
+            'roles' => ['CUSTOMER'],
+            'sim_payment_tokens' => [72 => str_repeat('e', 64)], // stale/wrong token
+        ];
+        ob_start();
+        (new OrderController())->checkoutSession(72);
+        $staleHtml = (string)ob_get_clean();
+        assertTrue(str_contains($staleHtml, '/checkout/attempts/72/resume'), 'Stale remembered token must trigger resume form');
+        assertTrue(!isset($_SESSION['sim_payment_tokens'][72]), 'Stale remembered token must be evicted from PHP session');
+
+        // With valid remembered token, checkoutSession renders direct link without rotating
+        $_SESSION['sim_payment_tokens'][72] = $created72['raw_session_token'];
+        ob_start();
+        (new OrderController())->checkoutSession(72);
+        $validHtml = (string)ob_get_clean();
+        assertTrue(str_contains($validHtml, '/payments/simulate/' . $created72['raw_session_token']), 'Valid remembered token must render direct continue link');
+        assertTrue(!str_contains($validHtml, '/checkout/attempts/72/resume'), 'Valid remembered token must not render resume POST form');
     });
 
     // -----------------------------------------------------------------------

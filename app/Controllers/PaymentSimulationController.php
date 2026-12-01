@@ -97,12 +97,15 @@ final class PaymentSimulationController extends Controller
         $methodLabel = is_array($sessionData)
             ? (string)($sessionData['method_label'] ?? 'Simulated Online Payment')
             : 'Simulated Online Payment';
+        $renderState = ($status === 500 && ($viewRes['state'] ?? '') === 'pending')
+            ? 'pending'
+            : (string)($res['state'] ?? $viewRes['state'] ?? 'failed');
 
         http_response_code($status);
         $this->render('payments/simulate', [
             'title' => $methodLabel,
             'token' => $token,
-            'state' => (string)($res['state'] ?? $viewRes['state'] ?? 'failed'),
+            'state' => $renderState,
             'session' => $sessionData,
             'orderId' => $res['order_id'] ?? ($viewRes['order_id'] ?? null),
             'errorMessage' => (string)($res['error'] ?? 'This simulated payment session could not be completed.'),
@@ -129,6 +132,12 @@ final class PaymentSimulationController extends Controller
             $orderId = (int)$res['order_id'];
             Session::flash('info', "Order #{$orderId} was already completed and cannot be cancelled from the payment page.");
             $this->redirect("/orders/{$orderId}");
+        }
+
+        if (empty($res['ok'])) {
+            // Transaction rolled back cleanly: preserve remembered token and let customer retry cancellation.
+            Session::flash('error', (string)($res['error'] ?? 'Could not cancel this simulated payment session right now. Please try again.'));
+            $this->redirect('/payments/simulate/' . rawurlencode($token));
         }
 
         $attemptId = (int)($res['attempt_id'] ?? 0);
