@@ -1,13 +1,58 @@
+<?php
+$existingImage = trim((string)($pet['image_url'] ?? ''));
+?>
 <a class="breadcrumb-link" href="/pets"><span class="arrow-back" aria-hidden="true">&larr;</span> My pets</a>
 <div class="page-header">
   <div>
     <h1><?= e($title) ?></h1>
-    <p class="muted">Keep your pet's species, breed, weight, and care notes accurate for our clinical and grooming teams.</p>
+    <p class="muted">Keep your pet's photo, species, breed, weight, and care notes accurate for our clinical and grooming teams.</p>
   </div>
 </div>
 
-<form method="post" action="<?= e($action) ?>" class="card">
+<form method="post" action="<?= e($action) ?>" enctype="multipart/form-data" class="card" data-pet-form>
   <?= \App\Core\CSRF::field() ?>
+
+  <div class="pet-photo-field">
+    <div class="pet-photo-preview <?= $existingImage !== '' ? 'has-image' : '' ?>" data-pet-photo-preview>
+      <img
+        src="<?= e($existingImage !== '' ? $existingImage : '') ?>"
+        alt="<?= e($pet['pet_name'] ?? 'Pet photo preview') ?>"
+        data-pet-photo-img
+        <?= $existingImage !== '' ? '' : 'hidden' ?>
+      >
+      <span class="pet-photo-placeholder" data-pet-photo-placeholder <?= $existingImage !== '' ? 'hidden' : '' ?> aria-hidden="true">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="4" r="2"></circle>
+          <circle cx="18" cy="8" r="2"></circle>
+          <circle cx="20" cy="16" r="2"></circle>
+          <path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z"></path>
+        </svg>
+      </span>
+    </div>
+    <div class="pet-photo-controls">
+      <div class="field-label-row">
+        <label for="pet_image" style="margin:0">Pet photo</label>
+        <span class="label-optional">Optional</span>
+      </div>
+      <input
+        id="pet_image"
+        name="pet_image"
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/gif"
+        class="pet-photo-input"
+        data-pet-photo-input
+      >
+      <p class="caption" style="margin: 0.3rem 0 0;">JPG, PNG, WebP, or GIF &middot; Max 5 MB</p>
+      <?php if ($existingImage !== ''): ?>
+        <label class="pet-photo-remove-label">
+          <input type="checkbox" name="remove_image" value="1" data-pet-photo-remove>
+          <span>Remove current photo</span>
+        </label>
+      <?php endif; ?>
+      <?php if (isset($errors['pet_image'])): ?><div class="field-error"><?= e($errors['pet_image']) ?></div><?php endif; ?>
+    </div>
+  </div>
+
   <div class="form-grid-3">
     <div class="field">
       <div class="field-label-row">

@@ -1,8 +1,16 @@
+<?php
+$appointmentType = ($appointmentType ?? 'grooming') === 'medical' ? 'medical' : 'grooming';
+$isMedical = ($appointmentType === 'medical');
+?>
 <a class="breadcrumb-link" href="/appointments"><span class="arrow-back" aria-hidden="true">&larr;</span> My appointment requests</a>
 <div class="page-header">
   <div>
-    <h1>Request a grooming appointment</h1>
+    <h1><?= $isMedical ? 'Request a veterinary appointment' : 'Request a grooming appointment' ?></h1>
     <p class="muted">This is a request. It is not a confirmed booking until the receptionist confirms it.</p>
+  </div>
+  <div class="tabs" role="navigation" aria-label="Appointment service type">
+    <a class="tab-link <?= $isMedical ? 'is-active' : '' ?>" href="/appointments/new?type=medical" <?= $isMedical ? 'aria-current="page"' : '' ?>>Veterinary Clinic</a>
+    <a class="tab-link <?= !$isMedical ? 'is-active' : '' ?>" href="/appointments/new?type=grooming" <?= !$isMedical ? 'aria-current="page"' : '' ?>>Grooming Services</a>
   </div>
 </div>
 
@@ -15,10 +23,11 @@
 <?php else: ?>
 <form method="post" action="/appointments" data-appointment-form>
   <?= \App\Core\CSRF::field() ?>
+  <input type="hidden" name="appointment_type" value="<?= e($appointmentType) ?>">
   <?php if (isset($errors['pets'])): ?><div class="flash flash-error" role="alert"><?= e($errors['pets']) ?></div><?php endif; ?>
 
   <div class="selection-summary-bar" aria-live="polite">
-    <strong data-appointment-summary>Select at least one grooming service for your pet(s) below.</strong>
+    <strong data-appointment-summary>Select at least one <?= $isMedical ? 'veterinary' : 'grooming' ?> service for your pet(s) below.</strong>
     <a class="action-link" href="/pets/new">+ Register another pet</a>
   </div>
 

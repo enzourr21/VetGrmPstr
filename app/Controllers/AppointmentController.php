@@ -13,33 +13,63 @@ final class AppointmentController extends Controller
     public function index(): void
     {
         [, $cid] = $this->requireCustomer();
-        $s = $this->db->prepare('SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.created_at, st.status_name,
+        $s = $this->db->prepare('SELECT a.appointment_id, a.appointment_type, a.preferred_date, a.preferred_time, a.created_at, st.status_name, bu.business_unit_name,
                 (SELECT GROUP_CONCAT(DISTINCT p.pet_name ORDER BY p.pet_name SEPARATOR ", ") FROM appointment_pet ap JOIN pet p ON p.pet_id=ap.pet_id WHERE ap.appointment_id=a.appointment_id) AS pets
-            FROM appointment a JOIN appointment_status st ON st.appointment_status_id=a.appointment_status_id
+            FROM appointment a
+            JOIN appointment_status st ON st.appointment_status_id=a.appointment_status_id
+            JOIN business_unit bu ON bu.business_unit_id=a.business_unit_id
             WHERE a.customer_id=? ORDER BY a.created_at DESC');
         $s->execute([$cid]);
         $this->render('appointments/index', ['title' => 'My appointment requests', 'rows' => $s->fetchAll()]);
     }
 
+    private function normalizeType(?string $raw): string
+    {
+        $t = strtolower(trim((string)$raw));
+        return ($t === 'medical' || $t === 'veterinary' || $t === 'vet') ? 'medical' : 'grooming';
+    }
+
     public function create(): void
     {
         [, $cid] = $this->requireCustomer();
-        $this->render('appointments/form', $this->formData($cid, [], []));
+        $type = $this->normalizeType($_GET['type'] ?? 'grooming');
+        $preselectServiceId = isset($_GET['service']) && ctype_digit((string)$_GET['service']) ? (int)$_GET['service'] : 0;
+        $data = $this->formData($cid, [], [], [], $type);
+        if ($preselectServiceId > 0 && count($data['pets']) === 1) {
+            $validIds = array_map('intval', array_column($data['services'], 'service_id'));
+            if (in_array($preselectServiceId, $validIds, true)) {
+                $onlyPetId = (int)$data['pets'][0]['pet_id'];
+                $data['selected'][$onlyPetId] = [$preselectServiceId];
+            }
+        }
+        $this->render('appointments/form', $data);
     }
 
-    private function formData(int $cid, array $selected, array $errors, array $old = []): array
+    private function formData(int $cid, array $selected, array $errors, array $old = [], string $type = 'grooming'): array
     {
+        $type = $this->normalizeType($type);
         $p = $this->db->prepare('SELECT pet_id, pet_name, species FROM pet WHERE customer_id=? AND pet_status="active" ORDER BY pet_name');
         $p->execute([$cid]);
-        $s = $this->db->query('SELECT service_id, service_name, description, base_price, estimated_duration_minutes FROM service WHERE service_category="grooming" AND service_status="active" ORDER BY service_name');
-        return ['title' => 'Request a grooming appointment', 'pets' => $p->fetchAll(), 'services' => $s->fetchAll(), 'selected' => $selected, 'errors' => $errors, 'old' => $old];
+        $s = $this->db->prepare('SELECT service_id, service_name, description, base_price, estimated_duration_minutes FROM service WHERE service_category=? AND service_status="active" ORDER BY service_name');
+        $s->execute([$type]);
+        $title = $type === 'medical' ? 'Request a veterinary appointment' : 'Request a grooming appointment';
+        return [
+            'title' => $title,
+            'appointmentType' => $type,
+            'pets' => $p->fetchAll(),
+            'services' => $s->fetchAll(),
+            'selected' => $selected,
+            'errors' => $errors,
+            'old' => $old,
+        ];
     }
 
     public function store(): void
     {
         [, $cid] = $this->requireCustomer();
         CSRF::check();
-        $unit = Units::groomingId();
+        $type = $this->normalizeType($this->post('appointment_type', 'grooming'));
+        $unit = $type === 'medical' ? Units::vetClinicId() : Units::groomingId();
         $errors = [];
 
         $date = $this->post('preferred_date');
@@ -69,18 +99,18 @@ final class AppointmentController extends Controller
             $c->execute([$cid, ...array_keys($selected)]);
             if (count($c->fetchAll()) !== count($selected)) $errors['pets'] = 'One of the selected pets is not available.';
 
-            // every service must be an active grooming service (price comes from the DB, not the browser)
+            // every service must be active and match this appointment's service category (price from DB)
             $allSvc = array_values(array_unique(array_merge(...array_values($selected))));
             $ph2 = implode(',', array_fill(0, count($allSvc), '?'));
-            $q = $this->db->prepare("SELECT service_id, base_price FROM service WHERE service_category='grooming' AND service_status='active' AND service_id IN ($ph2)");
-            $q->execute($allSvc);
+            $q = $this->db->prepare("SELECT service_id, base_price FROM service WHERE service_category=? AND service_status='active' AND service_id IN ($ph2)");
+            $q->execute([$type, ...$allSvc]);
             $prices = array_column($q->fetchAll(), 'base_price', 'service_id');
             if (count($prices) !== count($allSvc)) $errors['pets'] = 'One of the selected services is not available.';
         }
 
         if ($errors) {
             http_response_code(422);
-            $this->render('appointments/form', $this->formData($cid, $selected, $errors, ['preferred_date' => $date, 'preferred_time' => $time, 'notes' => $notes]));
+            $this->render('appointments/form', $this->formData($cid, $selected, $errors, ['preferred_date' => $date, 'preferred_time' => $time, 'notes' => $notes], $type));
             return;
         }
 
@@ -88,7 +118,7 @@ final class AppointmentController extends Controller
             $this->db->beginTransaction();
             $pending = (int)$this->db->query('SELECT appointment_status_id FROM appointment_status WHERE status_name="Pending"')->fetchColumn();
             $this->db->prepare('INSERT INTO appointment (business_unit_id, branch_id, customer_id, appointment_status_id, appointment_type, preferred_date, preferred_time, notes) VALUES (?,?,?,?,?,?,?,?)')
-                ->execute([$unit, Units::mainBranchId($unit), $cid, $pending, 'grooming', $date, $time !== '' ? $time : null, $notes !== '' ? $notes : null]);
+                ->execute([$unit, Units::mainBranchId($unit), $cid, $pending, $type, $date, $time !== '' ? $time : null, $notes !== '' ? $notes : null]);
             $aid = (int)$this->db->lastInsertId();
             $insPet = $this->db->prepare('INSERT INTO appointment_pet (appointment_id, pet_id) VALUES (?, ?)');
             $insSvc = $this->db->prepare('INSERT INTO requested_pet_service (appointment_pet_id, service_id, requested_price) VALUES (?, ?, ?)');

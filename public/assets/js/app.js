@@ -1029,7 +1029,7 @@
       });
       var petCount = Object.keys(petsSelected).length;
       var nextMsg = count === 0
-        ? 'Select at least one grooming service for your pet(s) below.'
+        ? 'Select at least one service for your pet(s) below.'
         : count + ' service' + (count === 1 ? '' : 's') + ' selected across ' + petCount + ' pet' + (petCount === 1 ? '' : 's') + ' · Est. ' + mins + ' mins · ₱' + total.toFixed(2);
       animateTextSwap(summaryText, nextMsg);
     };
@@ -1037,6 +1037,65 @@
       cb.addEventListener('change', updateApptSummary);
     });
     updateApptSummary();
+  }
+
+  // ---- Pet Photo Live Preview (Create / Edit Pet) ---------------------
+  var petForm = document.querySelector('[data-pet-form]');
+  if (petForm) {
+    var petPhotoInput = petForm.querySelector('[data-pet-photo-input]');
+    var petPhotoPreview = petForm.querySelector('[data-pet-photo-preview]');
+    var petPhotoImg = petForm.querySelector('[data-pet-photo-img]');
+    var petPhotoPlaceholder = petForm.querySelector('[data-pet-photo-placeholder]');
+    var petPhotoRemove = petForm.querySelector('[data-pet-photo-remove]');
+    var initialPetPhotoSrc = petPhotoImg ? (petPhotoImg.getAttribute('src') || '') : '';
+    var activeObjectUrl = null;
+
+    function showPetPreviewSrc(src) {
+      if (!petPhotoImg || !petPhotoPlaceholder || !petPhotoPreview) return;
+      if (src) {
+        petPhotoImg.src = src;
+        petPhotoImg.removeAttribute('hidden');
+        petPhotoPlaceholder.setAttribute('hidden', '');
+        petPhotoPreview.classList.add('has-image');
+      } else {
+        petPhotoImg.removeAttribute('src');
+        petPhotoImg.setAttribute('hidden', '');
+        petPhotoPlaceholder.removeAttribute('hidden');
+        petPhotoPreview.classList.remove('has-image');
+      }
+    }
+
+    if (petPhotoInput) {
+      petPhotoInput.addEventListener('change', function () {
+        if (activeObjectUrl) {
+          URL.revokeObjectURL(activeObjectUrl);
+          activeObjectUrl = null;
+        }
+        var file = petPhotoInput.files && petPhotoInput.files[0];
+        if (file) {
+          if (petPhotoRemove) petPhotoRemove.checked = false;
+          activeObjectUrl = URL.createObjectURL(file);
+          showPetPreviewSrc(activeObjectUrl);
+        } else {
+          showPetPreviewSrc(petPhotoRemove && petPhotoRemove.checked ? '' : initialPetPhotoSrc);
+        }
+      });
+    }
+
+    if (petPhotoRemove) {
+      petPhotoRemove.addEventListener('change', function () {
+        if (petPhotoRemove.checked) {
+          if (petPhotoInput) petPhotoInput.value = '';
+          if (activeObjectUrl) {
+            URL.revokeObjectURL(activeObjectUrl);
+            activeObjectUrl = null;
+          }
+          showPetPreviewSrc('');
+        } else {
+          showPetPreviewSrc(initialPetPhotoSrc);
+        }
+      });
+    }
   }
 
   // ---- Checkout Fulfillment Progressive Feedback ----------------------
@@ -3751,9 +3810,26 @@
     });
 
     if (darkModeBtn) {
+      var darkModeLabelEl = darkModeBtn.querySelector('[data-dark-mode-label]');
+      var moonIconEl = darkModeBtn.querySelector('[data-dark-mode-icon="moon"]');
+      var sunIconEl = darkModeBtn.querySelector('[data-dark-mode-icon="sun"]');
       var syncDarkModeBtn = function () {
         var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-        darkModeBtn.textContent = isDark ? 'Light Mode' : 'Dark Mode';
+        var label = isDark ? 'Light Mode' : 'Dark Mode';
+        if (darkModeLabelEl) {
+          darkModeLabelEl.textContent = label;
+        } else {
+          darkModeBtn.textContent = label;
+        }
+        if (moonIconEl && sunIconEl) {
+          if (isDark) {
+            moonIconEl.setAttribute('hidden', '');
+            sunIconEl.removeAttribute('hidden');
+          } else {
+            moonIconEl.removeAttribute('hidden');
+            sunIconEl.setAttribute('hidden', '');
+          }
+        }
         darkModeBtn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
       };
       syncDarkModeBtn();

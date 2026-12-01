@@ -9,9 +9,6 @@
       <button type="button" class="tab-link" data-service-filter="veterinary" aria-pressed="false">Veterinary (<?= count($vetServices) ?>)</button>
       <button type="button" class="tab-link" data-service-filter="grooming" aria-pressed="false">Grooming (<?= count($groomingServices) ?>)</button>
     </div>
-    <?php if ($signedIn): ?>
-      <a class="btn" href="/appointments/new">Request Grooming Appointment</a>
-    <?php endif; ?>
   </div>
 </div>
 
@@ -54,11 +51,9 @@
           </div>
           <div class="overview-card-footer">
             <span class="price service-price"><?= money($s['base_price']) ?></span>
-            <?php if (!$signedIn): ?>
-              <a class="action-link service-book-link" href="/login" aria-label="Sign in to book <?= e($s['service_name']) ?>">
-                Sign in to book <span class="arrow" aria-hidden="true">&rarr;</span>
-              </a>
-            <?php endif; ?>
+            <a class="action-link service-book-link" href="<?= $signedIn ? ('/appointments/new?type=medical&amp;service=' . (int)$s['service_id']) : '/login' ?>" aria-label="<?= $signedIn ? 'Request ' : 'Sign in to request ' ?><?= e($s['service_name']) ?>">
+              <?= $signedIn ? 'Request service' : 'Sign in to book' ?> <span class="arrow" aria-hidden="true">&rarr;</span>
+            </a>
           </div>
         </article>
       <?php endforeach; ?>
@@ -107,7 +102,7 @@
           </div>
           <div class="overview-card-footer">
             <span class="price service-price"><?= money($s['base_price']) ?></span>
-            <a class="action-link service-book-link" href="<?= $signedIn ? '/appointments/new' : '/login' ?>" aria-label="<?= $signedIn ? 'Request ' : 'Sign in to request ' ?><?= e($s['service_name']) ?>">
+            <a class="action-link service-book-link" href="<?= $signedIn ? ('/appointments/new?type=grooming&amp;service=' . (int)$s['service_id']) : '/login' ?>" aria-label="<?= $signedIn ? 'Request ' : 'Sign in to request ' ?><?= e($s['service_name']) ?>">
               <?= $signedIn ? 'Request service' : 'Sign in to book' ?> <span class="arrow" aria-hidden="true">&rarr;</span>
             </a>
           </div>

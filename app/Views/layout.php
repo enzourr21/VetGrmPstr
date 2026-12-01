@@ -20,6 +20,7 @@ $hasBmRole = false;
 $hasImRole = false;
 $switcherCtx = null;
 $adminInitials = 'SA';
+$customerInitials = 'CU';
 $activeWorkspaceInterface = (string)\App\Core\Session::get('active_workspace_interface', '');
 
 if ($isSignedIn && $baseContext === 'employee') {
@@ -38,6 +39,29 @@ if ($isSignedIn && $baseContext === 'employee') {
         $adminInitials = strtoupper(substr($first, 0, 1) . substr($last, 0, 1));
     } else {
         $adminInitials = $isSuperAdmin ? 'ES' : 'AM';
+    }
+} elseif ($isSignedIn) {
+    try {
+        $custIdForNav = (int)\App\Core\Session::get('customer_id', 0);
+        $uidForNav = (int)\App\Core\Session::get('user_id', 0);
+        $db = \App\Core\Database::pdo();
+        $cRow = null;
+        if ($custIdForNav > 0) {
+            $cStmt = $db->prepare('SELECT first_name, last_name FROM customer WHERE customer_id = ? LIMIT 1');
+            $cStmt->execute([$custIdForNav]);
+            $cRow = $cStmt->fetch();
+        } elseif ($uidForNav > 0) {
+            $cStmt = $db->prepare('SELECT first_name, last_name FROM customer WHERE user_account_id = ? LIMIT 1');
+            $cStmt->execute([$uidForNav]);
+            $cRow = $cStmt->fetch();
+        }
+        $cFirst = trim((string)($cRow['first_name'] ?? ''));
+        $cLast = trim((string)($cRow['last_name'] ?? ''));
+        if ($cFirst !== '' || $cLast !== '') {
+            $customerInitials = strtoupper(substr($cFirst, 0, 1) . substr($cLast, 0, 1));
+        }
+    } catch (\Throwable $e) {
+        $customerInitials = 'CU';
     }
 }
 
@@ -130,8 +154,7 @@ if ($showNavCart) {
     }
 }
 
-$renderProfileMenu = static function (string $adminInitials, array $authorizedInterfaces, bool $isTempInv): void { ?>
-      <span class="nav-divider" aria-hidden="true"></span>
+$renderProfileMenu = static function (string $adminInitials, array $authorizedInterfaces, bool $isTempInv, string $activeContext = 'employee', string $curPath = '/'): void { ?>
       <div class="profile-menu">
         <button type="button" class="profile-avatar-btn" id="admin-profile-toggle" aria-expanded="false" aria-haspopup="true" aria-label="Administrator profile menu">
           <span class="profile-avatar"><?= e($adminInitials) ?></span>
@@ -189,10 +212,57 @@ $renderProfileMenu = static function (string $adminInitials, array $authorizedIn
               <button type="submit" class="profile-dropdown-item" role="menuitem">Exit Temporary Access</button>
             </form>
           <?php endif; ?>
-          <button type="button" class="profile-dropdown-item" id="admin-dark-mode-toggle" role="menuitem">Dark Mode</button>
+          <?php if ($activeContext === 'customer'): ?>
+            <a href="/profile" class="profile-dropdown-item <?= str_starts_with($curPath, '/profile') ? 'is-current' : '' ?>" role="menuitem">
+              <svg class="dropdown-item-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+              <span>Profile</span>
+            </a>
+            <a href="/pets" class="profile-dropdown-item <?= str_starts_with($curPath, '/pets') ? 'is-current' : '' ?>" role="menuitem">
+              <svg class="dropdown-item-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="4" r="2"></circle><circle cx="18" cy="8" r="2"></circle><circle cx="20" cy="16" r="2"></circle><path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z"></path></svg>
+              <span>My Pets</span>
+            </a>
+          <?php endif; ?>
+          <button type="button" class="profile-dropdown-item" id="admin-dark-mode-toggle" role="menuitem">
+            <svg class="dropdown-item-icon" data-dark-mode-icon="moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+            <svg class="dropdown-item-icon" data-dark-mode-icon="sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+            <span data-dark-mode-label>Dark Mode</span>
+          </button>
           <form method="post" action="/logout" class="profile-dropdown-form">
             <?= \App\Core\CSRF::field() ?>
-            <button type="submit" class="profile-dropdown-item profile-dropdown-logout" role="menuitem">Log Out</button>
+            <button type="submit" class="profile-dropdown-item profile-dropdown-logout" role="menuitem">
+              <svg class="dropdown-item-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
+              <span>Log Out</span>
+            </button>
+          </form>
+        </div>
+      </div>
+<?php };
+
+$renderCustomerProfileMenu = static function (string $customerInitials, string $curPath): void { ?>
+      <div class="profile-menu">
+        <button type="button" class="profile-avatar-btn" id="admin-profile-toggle" aria-expanded="false" aria-haspopup="true" aria-label="Account menu">
+          <span class="profile-avatar"><?= e($customerInitials) ?></span>
+        </button>
+        <div class="profile-dropdown" id="admin-profile-dropdown" role="menu" hidden>
+          <a href="/profile" class="profile-dropdown-item <?= str_starts_with($curPath, '/profile') ? 'is-current' : '' ?>" role="menuitem">
+            <svg class="dropdown-item-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+            <span>Profile</span>
+          </a>
+          <a href="/pets" class="profile-dropdown-item <?= str_starts_with($curPath, '/pets') ? 'is-current' : '' ?>" role="menuitem">
+            <svg class="dropdown-item-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="4" r="2"></circle><circle cx="18" cy="8" r="2"></circle><circle cx="20" cy="16" r="2"></circle><path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z"></path></svg>
+            <span>My Pets</span>
+          </a>
+          <button type="button" class="profile-dropdown-item" id="admin-dark-mode-toggle" role="menuitem">
+            <svg class="dropdown-item-icon" data-dark-mode-icon="moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+            <svg class="dropdown-item-icon" data-dark-mode-icon="sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+            <span data-dark-mode-label>Dark Mode</span>
+          </button>
+          <form method="post" action="/logout" class="profile-dropdown-form">
+            <?= \App\Core\CSRF::field() ?>
+            <button type="submit" class="profile-dropdown-item profile-dropdown-logout" role="menuitem">
+              <svg class="dropdown-item-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
+              <span>Log Out</span>
+            </button>
           </form>
         </div>
       </div>
@@ -255,6 +325,16 @@ $docTitle = ($curPath === '/' || $rawTitle === '' || $rawTitle === 'PawCariño')
             <span class="nav-cart-label">Cart</span>
             <span class="nav-cart-badge tabular" data-nav-cart-badge <?= $navCartTotal > 0 ? '' : 'hidden' ?>><?= $navCartTotal ?></span>
           </a>
+        </div>
+      <?php endif; ?>
+      <?php if ($isSignedIn && $baseContext === 'employee'): ?>
+        <?php $renderProfileMenu($adminInitials, $authorizedInterfaces, $isTempInv, $activeContext, $curPath); ?>
+      <?php elseif ($isSignedIn): ?>
+        <?php $renderCustomerProfileMenu($customerInitials, $curPath); ?>
+      <?php else: ?>
+        <div class="topbar-desktop-auth">
+          <a href="/login" class="topbar-auth-link <?= str_starts_with($curPath, '/login') ? 'is-current' : '' ?>">Sign in</a>
+          <a class="nav-cta" href="/register">Create account</a>
         </div>
       <?php endif; ?>
       <div class="topbar-mobile-actions">
@@ -364,33 +444,25 @@ $docTitle = ($curPath === '/' || $rawTitle === '' || $rawTitle === 'PawCariño')
       <a href="/customer-interface">Customer Interface</a>
   <?php endif; ?>
 
-  <?php $renderProfileMenu($adminInitials, $authorizedInterfaces, $isTempInv); ?>
-
 <?php else: /* Customer / Public navigation */ ?>
+  <?php if ($isSignedIn): /* Logged-in Customer interface: Products, Appointments & Orders only */ ?>
+      <a href="/products" class="has-nav-icon <?= (str_starts_with($curPath, '/products') || str_starts_with($curPath, '/shop')) ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"></path><line x1="3" y1="6" x2="21" y2="6"></line><path d="M16 10a4 4 0 0 1-8 0"></path></svg>
+        <span>Products</span>
+      </a>
+      <a href="/appointments" class="has-nav-icon <?= str_starts_with($curPath, '/appointments') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+        <span>Appointments</span>
+      </a>
+      <a href="/orders" class="has-nav-icon <?= str_starts_with($curPath, '/orders') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+        <span>Orders</span>
+      </a>
+  <?php else: /* Guest navigation */ ?>
       <a href="/products" class="<?= (str_starts_with($curPath, '/products') || str_starts_with($curPath, '/shop')) ? 'is-current' : '' ?>">Products</a>
       <a href="/services" class="<?= str_starts_with($curPath, '/services') ? 'is-current' : '' ?>">Services</a>
       <a href="/staffs" class="<?= str_starts_with($curPath, '/staffs') ? 'is-current' : '' ?>">Staffs</a>
       <a href="/reviews" class="<?= str_starts_with($curPath, '/reviews') ? 'is-current' : '' ?>">Customer Reviews</a>
-  <?php if ($isSignedIn && (bool)\App\Core\Session::get('customer_id') && ($baseContext !== 'employee' || $activeContext === 'customer')): ?>
-      <span class="nav-divider" aria-hidden="true"></span>
-      <a href="/appointments" class="<?= str_starts_with($curPath, '/appointments') ? 'is-current' : '' ?>">Appointments</a>
-      <a href="/pets" class="<?= str_starts_with($curPath, '/pets') ? 'is-current' : '' ?>">My pets</a>
-      <a href="/orders" class="<?= str_starts_with($curPath, '/orders') ? 'is-current' : '' ?>">Orders</a>
-      <a href="/profile" class="<?= str_starts_with($curPath, '/profile') ? 'is-current' : '' ?>">Profile</a>
-  <?php endif; ?>
-
-  <?php if ($isSignedIn && $baseContext === 'employee'): ?>
-    <?php $renderProfileMenu($adminInitials, $authorizedInterfaces, $isTempInv); ?>
-  <?php elseif ($isSignedIn): ?>
-      <span class="nav-divider nav-desktop-auth" aria-hidden="true"></span>
-      <form method="post" action="/logout" class="nav-desktop-auth" style="display:inline-flex;align-items:center;margin:0;">
-        <?= \App\Core\CSRF::field() ?>
-        <button type="submit" class="btn ghost btn-sm">Log Out</button>
-      </form>
-  <?php else: ?>
-      <span class="nav-divider nav-desktop-auth" aria-hidden="true"></span>
-      <a href="/login" class="nav-desktop-auth <?= str_starts_with($curPath, '/login') ? 'is-current' : '' ?>">Sign in</a>
-      <a class="nav-cta nav-desktop-auth" href="/register">Create account</a>
   <?php endif; ?>
 <?php endif; ?>
     </nav>
