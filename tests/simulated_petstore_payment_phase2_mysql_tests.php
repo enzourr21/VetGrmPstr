@@ -87,6 +87,8 @@ use App\Services\Payment\SimulatedEWalletGateway;
 use App\Services\Payment\SimulatedOrderPaymentService;
 use App\Services\Payment\UnitPaymentConfigService;
 
+final class Phase2TestNotRunException extends RuntimeException {}
+
 // ---------------------------------------------------------------------------
 // Fault-injecting PDO subclass (native MySQL 8.4 prepared statements)
 // ---------------------------------------------------------------------------
@@ -97,6 +99,9 @@ final class Phase2FaultInjectingPdo extends PDO
     /** @var (callable(self, string, array<int|string, mixed>): array<int|string, mixed>|null)|null */
     public $onMatch = null;
     public int $matchCount = 0;
+    /** @var array<int, mixed>|null */
+    public ?array $lastFaultErrorInfo = null;
+    public ?string $lastFaultMessage = null;
 
     public function __construct(string $dsn, string $user, string $pass, array $options = [])
     {
@@ -112,13 +117,17 @@ final class Phase2FaultInjectingStmt extends PDOStatement
     public function execute(?array $params = null): bool
     {
         $bound = $params ?? [];
+        $matchedFault = false;
         if (
             $this->owner->faultArmed
             && $this->owner->targetSqlSubstring !== ''
             && stripos($this->queryString, $this->owner->targetSqlSubstring) !== false
         ) {
+            $matchedFault = true;
             $this->owner->matchCount++;
             $this->owner->faultArmed = false;
+            $this->owner->lastFaultErrorInfo = null;
+            $this->owner->lastFaultMessage = null;
             if ($this->owner->onMatch !== null) {
                 $override = ($this->owner->onMatch)($this->owner, $this->queryString, $bound);
                 if (is_array($override)) {
@@ -126,7 +135,15 @@ final class Phase2FaultInjectingStmt extends PDOStatement
                 }
             }
         }
-        return parent::execute($params === null && $bound === [] ? null : $bound);
+        try {
+            return parent::execute($params === null && $bound === [] ? null : $bound);
+        } catch (PDOException $e) {
+            if ($matchedFault) {
+                $this->owner->lastFaultErrorInfo = $e->errorInfo;
+                $this->owner->lastFaultMessage = $e->getMessage();
+            }
+            throw $e;
+        }
     }
 }
 
@@ -176,18 +193,290 @@ $injectDb = static function (PDO $conn) use ($targetDb): void {
 $pdo = $openConn(false, 5);
 $injectDb($pdo);
 
-$verifiedDb = (string)$pdo->query('SELECT DATABASE()')->fetchColumn();
-$mysqlVersion = (string)$pdo->query('SELECT VERSION()')->fetchColumn();
+// ---------------------------------------------------------------------------
+// Strict MySQL 8.4, Schema, Engine, Migration 031 & Baseline Seed Preflight
+// (Executes read-only checks BEFORE any settings update or fixture insert)
+// ---------------------------------------------------------------------------
+$runSchemaPreflight = static function (PDO $conn, string $expectedDb): array {
+    $errors = [];
+
+    // 1. Exact database verification
+    $activeDb = (string)$conn->query('SELECT DATABASE()')->fetchColumn();
+    if ($activeDb !== $expectedDb) {
+        $errors[] = "Connected database mismatch: expected '{$expectedDb}', got '{$activeDb}'.";
+    }
+
+    // 2. Genuine MySQL 8.4 verification (reject MariaDB or non-8.4 versions)
+    $verRow = $conn->query('SELECT VERSION() AS ver, @@version_comment AS comment')->fetch(PDO::FETCH_ASSOC) ?: [];
+    $version = (string)($verRow['ver'] ?? '');
+    $comment = (string)($verRow['comment'] ?? '');
+    if (stripos($version, 'mariadb') !== false || stripos($comment, 'mariadb') !== false) {
+        $errors[] = "Server appears to be MariaDB (version='{$version}', comment='{$comment}'); MySQL 8.4 is required.";
+    } elseif (preg_match('/^8\.4\.\d+/', $version) !== 1) {
+        $errors[] = "Unsupported MySQL version '{$version}'; MySQL 8.4.x is required.";
+    }
+
+    // 3. Required tables exist AND use InnoDB storage engine
+    $requiredTables = [
+        'schema_migrations',
+        'business_unit',
+        'branch',
+        'business_settings',
+        'user_account',
+        'customer',
+        'pet',
+        'appointment_status',
+        'appointment',
+        'product',
+        'business_product',
+        'inventory',
+        'inventory_batch',
+        'cart',
+        'cart_item',
+        'checkout_attempt',
+        'inventory_hold',
+        'inventory_hold_item',
+        'customer_order',
+        'order_item',
+        'inventory_reservation',
+        'inventory_movement',
+        'payment',
+        'payment_webhook_event',
+        'payment_reconciliation',
+        'online_payment_session',
+        'audit_log',
+        'role',
+        'permission',
+    ];
+    $tblRows = $conn->query(
+        'SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()'
+    )->fetchAll(PDO::FETCH_ASSOC);
+    $engineByTable = [];
+    foreach ($tblRows as $tr) {
+        $engineByTable[(string)$tr['TABLE_NAME']] = strtoupper((string)($tr['ENGINE'] ?? ''));
+    }
+    foreach ($requiredTables as $tbl) {
+        if (!isset($engineByTable[$tbl])) {
+            $errors[] = "Missing required table '{$tbl}'.";
+        } elseif ($engineByTable[$tbl] !== 'INNODB') {
+            $errors[] = "Table '{$tbl}' uses engine '{$engineByTable[$tbl]}' instead of InnoDB.";
+        }
+    }
+
+    // Stop early if schema_migrations / online_payment_session / business_settings are missing
+    if ($errors !== []) {
+        return ['ok' => false, 'version' => $version, 'active_db' => $activeDb, 'errors' => $errors];
+    }
+
+    // 4. Required migrations recorded as applied (021, 022, 031)
+    $appliedMigs = $conn->query('SELECT filename FROM schema_migrations')->fetchAll(PDO::FETCH_COLUMN);
+    foreach ([
+        '021_e2_checkout_holds_and_payment_attempts.sql',
+        '022_e2_corrective_checkout_schema.sql',
+        '031_online_payment_sessions_and_unit_toggles.sql',
+    ] as $reqMig) {
+        if (!in_array($reqMig, $appliedMigs, true)) {
+            $errors[] = "Required migration not recorded in schema_migrations: '{$reqMig}'.";
+        }
+    }
+
+    // 5. business_settings payment columns & CHECK constraints
+    $bsCols = $conn->query(
+        "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'business_settings'"
+    )->fetchAll(PDO::FETCH_COLUMN);
+    foreach (['cod_enabled', 'gcash_enabled', 'maya_enabled', 'delivery_fee', 'gcash_verified', 'maya_verified'] as $col) {
+        if (!in_array($col, $bsCols, true)) {
+            $errors[] = "Missing business_settings column '{$col}'.";
+        }
+    }
+    $bsConstraints = $conn->query(
+        "SELECT CONSTRAINT_NAME, CONSTRAINT_TYPE FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'business_settings'"
+    )->fetchAll(PDO::FETCH_ASSOC);
+    $bsConstMap = [];
+    foreach ($bsConstraints as $c) {
+        $bsConstMap[(string)$c['CONSTRAINT_NAME']] = (string)$c['CONSTRAINT_TYPE'];
+    }
+    foreach ([
+        'chk_biz_settings_gcash_enabled_bool' => 'CHECK',
+        'chk_biz_settings_maya_enabled_bool' => 'CHECK',
+        'chk_biz_settings_delivery_fee_nonneg' => 'CHECK',
+    ] as $cname => $ctype) {
+        if (($bsConstMap[$cname] ?? null) !== $ctype) {
+            $errors[] = "Missing business_settings {$ctype} constraint '{$cname}'.";
+        }
+    }
+
+    // 6. online_payment_session columns, enum values, indexes, foreign keys, and CHECK constraints
+    $opsColRows = $conn->query(
+        "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'online_payment_session'"
+    )->fetchAll(PDO::FETCH_ASSOC);
+    $opsColTypes = [];
+    foreach ($opsColRows as $cr) {
+        $opsColTypes[(string)$cr['COLUMN_NAME']] = strtolower((string)$cr['COLUMN_TYPE']);
+    }
+    $expectedOpsCols = [
+        'session_id', 'session_token', 'target_type', 'attempt_id', 'appointment_id',
+        'business_unit_id', 'customer_id', 'payment_method', 'provider_name',
+        'provider_session_id', 'provider_payment_id', 'amount', 'currency',
+        'session_status', 'active_target_guard', 'page_loaded_at', 'expires_at',
+        'consumed_at', 'created_at', 'updated_at',
+    ];
+    foreach ($expectedOpsCols as $col) {
+        if (!isset($opsColTypes[$col])) {
+            $errors[] = "Missing online_payment_session column '{$col}'.";
+        }
+    }
+    if (($opsColTypes['session_status'] ?? '') !== "enum('pending','completed','expired','cancelled','failed')") {
+        $errors[] = "Unexpected online_payment_session.session_status type: '" . ($opsColTypes['session_status'] ?? '<missing>') . "'.";
+    }
+    if (($opsColTypes['target_type'] ?? '') !== "enum('order_attempt','appointment')") {
+        $errors[] = "Unexpected online_payment_session.target_type type: '" . ($opsColTypes['target_type'] ?? '<missing>') . "'.";
+    }
+
+    $opsIdxRows = $conn->query(
+        "SELECT DISTINCT INDEX_NAME, NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'online_payment_session'"
+    )->fetchAll(PDO::FETCH_ASSOC);
+    $opsIdxMap = [];
+    foreach ($opsIdxRows as $ir) {
+        $opsIdxMap[(string)$ir['INDEX_NAME']] = (int)$ir['NON_UNIQUE'];
+    }
+    foreach ([
+        'PRIMARY' => 0,
+        'uk_ops_session_token' => 0,
+        'uk_ops_provider_session' => 0,
+        'uk_ops_provider_payment' => 0,
+        'uk_ops_active_target' => 0,
+        'idx_ops_customer_status' => 1,
+        'idx_ops_status_expires' => 1,
+        'idx_ops_unit_target' => 1,
+    ] as $idxName => $expectedNonUnique) {
+        if (!array_key_exists($idxName, $opsIdxMap)) {
+            $errors[] = "Missing online_payment_session index '{$idxName}'.";
+        } elseif ($opsIdxMap[$idxName] !== $expectedNonUnique) {
+            $errors[] = "Index '{$idxName}' uniqueness mismatch (expected NON_UNIQUE={$expectedNonUnique}, got {$opsIdxMap[$idxName]}).";
+        }
+    }
+
+    $opsConstRows = $conn->query(
+        "SELECT CONSTRAINT_NAME, CONSTRAINT_TYPE FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'online_payment_session'"
+    )->fetchAll(PDO::FETCH_ASSOC);
+    $opsConstMap = [];
+    foreach ($opsConstRows as $cr) {
+        $opsConstMap[(string)$cr['CONSTRAINT_NAME']] = (string)$cr['CONSTRAINT_TYPE'];
+    }
+    foreach ([
+        'fk_ops_attempt' => 'FOREIGN KEY',
+        'fk_ops_appointment' => 'FOREIGN KEY',
+        'fk_ops_business_unit' => 'FOREIGN KEY',
+        'fk_ops_customer' => 'FOREIGN KEY',
+        'chk_ops_single_target' => 'CHECK',
+        'chk_ops_amount_positive' => 'CHECK',
+        'chk_ops_expiry_window' => 'CHECK',
+        'chk_ops_consumed_state' => 'CHECK',
+    ] as $cname => $ctype) {
+        if (($opsConstMap[$cname] ?? null) !== $ctype) {
+            $errors[] = "Missing online_payment_session {$ctype} constraint '{$cname}'.";
+        }
+    }
+
+    // 7. Required baseline business units, branches, business_settings, and lookups
+    $unitRows = $conn->query(
+        "SELECT business_unit_id, business_unit_name FROM business_unit WHERE business_unit_status = 'active'"
+    )->fetchAll(PDO::FETCH_ASSOC);
+    $unitsByName = [];
+    foreach ($unitRows as $ur) {
+        $unitsByName[(string)$ur['business_unit_name']] = (int)$ur['business_unit_id'];
+    }
+    foreach ([Units::PET_STORE, Units::VET_CLINIC, Units::GROOMING] as $unitName) {
+        if (!isset($unitsByName[$unitName])) {
+            $errors[] = "Missing active baseline business_unit '{$unitName}'.";
+            continue;
+        }
+        $uid = $unitsByName[$unitName];
+        $brCnt = (int)$conn->query("SELECT COUNT(*) FROM branch WHERE business_unit_id = {$uid} AND branch_status = 'active'")->fetchColumn();
+        if ($brCnt < 1) {
+            $errors[] = "Missing active branch for business_unit '{$unitName}' (#{$uid}).";
+        }
+        $bsCnt = (int)$conn->query("SELECT COUNT(*) FROM business_settings WHERE business_unit_id = {$uid}")->fetchColumn();
+        if ($bsCnt < 1) {
+            $errors[] = "Missing business_settings row for business_unit '{$unitName}' (#{$uid}).";
+        }
+    }
+
+    $confirmedStatusCnt = (int)$conn->query("SELECT COUNT(*) FROM appointment_status WHERE status_name = 'Confirmed'")->fetchColumn();
+    if ($confirmedStatusCnt < 1) {
+        $errors[] = "Missing required lookup row appointment_status.status_name = 'Confirmed'.";
+    }
+    if ((int)$conn->query('SELECT COUNT(*) FROM role')->fetchColumn() < 1) {
+        $errors[] = 'Missing baseline seed rows in role table.';
+    }
+    if ((int)$conn->query('SELECT COUNT(*) FROM permission')->fetchColumn() < 1) {
+        $errors[] = 'Missing baseline seed rows in permission table.';
+    }
+
+    return [
+        'ok' => $errors === [],
+        'version' => $version,
+        'active_db' => $activeDb,
+        'migrations_count' => count($appliedMigs),
+        'errors' => $errors,
+    ];
+};
+
+$preflight = $runSchemaPreflight($pdo, $targetDb);
+if (empty($preflight['ok'])) {
+    fwrite(STDERR, "[PREFLIGHT FAIL] Aborting before any database mutation:\n");
+    foreach ($preflight['errors'] as $err) {
+        fwrite(STDERR, "  - {$err}\n");
+    }
+    exit(2);
+}
+
+// Probe read-only lock-inspection visibility (Performance Schema data_locks/data_lock_waits, INNODB_TRX, processlist)
+$probeLockInspectionCapabilities = static function (PDO $conn): array {
+    $caps = [
+        'ps_data_locks' => false,
+        'innodb_trx' => false,
+        'processlist' => false,
+        'details' => [],
+    ];
+    $probes = [
+        'ps_data_locks' => 'SELECT dlw.REQUESTING_THREAD_ID FROM performance_schema.data_lock_waits dlw JOIN performance_schema.data_locks dl ON dl.ENGINE_LOCK_ID = dlw.REQUESTING_ENGINE_LOCK_ID JOIN performance_schema.threads t ON t.THREAD_ID = dlw.REQUESTING_THREAD_ID LIMIT 0',
+        'innodb_trx' => 'SELECT trx_id, trx_state, trx_mysql_thread_id FROM information_schema.innodb_trx LIMIT 0',
+        'processlist' => 'SELECT ID, DB, COMMAND, STATE, INFO FROM performance_schema.processlist LIMIT 0',
+    ];
+    foreach ($probes as $key => $sql) {
+        try {
+            $conn->query($sql)->fetchAll();
+            $caps[$key] = true;
+            $caps['details'][$key] = 'available';
+        } catch (Throwable $e) {
+            $caps[$key] = false;
+            $caps['details'][$key] = $e->getMessage();
+        }
+    }
+    return $caps;
+};
+
+$lockCaps = $probeLockInspectionCapabilities($pdo);
+$lockInspectionMode = $lockCaps['ps_data_locks']
+    ? ($lockCaps['innodb_trx'] ? 'ps_data_locks+innodb_trx' : 'ps_data_locks')
+    : ($lockCaps['processlist'] ? 'ps_processlist_active_for_update' : 'unavailable');
+
+$verifiedDb = (string)$preflight['active_db'];
+$mysqlVersion = (string)$preflight['version'];
 $runTag = 'p2m_' . bin2hex(random_bytes(4));
 
 echo "=== PawCariño Phase 2 MySQL 8.4 Integration & Concurrency Suite ===\n";
-echo "Verified Database: {$verifiedDb} (MySQL {$mysqlVersion}, runTag={$runTag})\n\n";
+echo "Verified Database: {$verifiedDb} (MySQL {$mysqlVersion}, migrations={$preflight['migrations_count']}, runTag={$runTag})\n";
+echo "Lock-Wait Verification Mode: {$lockInspectionMode}\n\n";
 
 // Telemetry counters for DB errors / contention diagnostics
 $diagnostics = [
     'deadlocks' => 0,
     'lock_wait_timeouts' => 0,
     'duplicate_key_errors' => 0,
+    'lock_observations' => [],
     'unexpected_errors' => [],
 ];
 
@@ -228,7 +517,26 @@ function assertSame(mixed $expected, mixed $actual, string $message): void
     }
 }
 
-$runTest = static function (string $id, string $name, callable $fn) use ($pdo, $targetDb, &$passed, &$failed, &$results, &$diagnostics): void {
+function assertMySqlConstraintViolation(
+    PDOException $e,
+    string $expectedSqlState,
+    int $expectedMysqlErrno,
+    string $expectedConstraintName,
+    string $context
+): void {
+    $sqlState = (string)($e->errorInfo[0] ?? $e->getCode());
+    $mysqlErrno = isset($e->errorInfo[1]) ? (int)$e->errorInfo[1] : -1;
+    $msg = $e->getMessage();
+
+    assertSame($expectedSqlState, $sqlState, "{$context}: unexpected SQLSTATE (msg={$msg})");
+    assertSame($expectedMysqlErrno, $mysqlErrno, "{$context}: unexpected MySQL error number (msg={$msg})");
+    assertTrue(
+        str_contains($msg, $expectedConstraintName),
+        "{$context}: expected error message to identify constraint/index '{$expectedConstraintName}', got: {$msg}"
+    );
+}
+
+$runTest = static function (string $id, string $name, callable $fn) use ($pdo, $targetDb, &$passed, &$failed, &$notRun, &$results, &$diagnostics): void {
     $active = (string)$pdo->query('SELECT DATABASE()')->fetchColumn();
     if ($active !== $targetDb) {
         throw new RuntimeException("SAFETY ABORT before {$id}: active DB is '{$active}'");
@@ -238,6 +546,11 @@ $runTest = static function (string $id, string $name, callable $fn) use ($pdo, $
         $passed++;
         $suffix = is_string($detail) && $detail !== '' ? " — {$detail}" : '';
         $line = "[PASS] {$id}: {$name}{$suffix}";
+        $results[] = $line;
+        echo $line . "\n";
+    } catch (Phase2TestNotRunException $e) {
+        $notRun++;
+        $line = "[NOT RUN] {$id}: {$name}: {$e->getMessage()}";
         $results[] = $line;
         echo $line . "\n";
     } catch (Throwable $e) {
@@ -372,13 +685,247 @@ $snapshotInventory = static function (PDO $conn, int $invId): array {
     ];
 };
 
-$runParallelWorkers = static function (array $workerScripts, callable $releaseBarrier) use ($recordDbErrorIfAny): array {
+/**
+ * Deterministically verify that every expected worker process/connection is actively
+ * blocked waiting on the expected table & fixture PK lock held by $barrierConnId.
+ *
+ * Uses MySQL 8.4 performance_schema.data_lock_waits + data_locks (+ information_schema.innodb_trx)
+ * when granted; falls back to sustained active FOR UPDATE statement verification in
+ * performance_schema.processlist when data_locks/PROCESS privileges are restricted.
+ * Never releases the barrier on a fixed sleep or unverified timeout.
+ */
+$waitForWorkerLockContention = static function (
+    PDO $observerPdo,
+    int $barrierConnId,
+    array $procs,
+    array $workerMeta,
+    array $expectations,
+    float $timeoutSec = 4.0
+) use ($targetDb, $lockCaps): array {
+    if (!$lockCaps['ps_data_locks'] && !$lockCaps['processlist']) {
+        throw new Phase2TestNotRunException(
+            'Deterministic lock-wait verification unavailable: neither performance_schema.data_locks nor performance_schema.processlist is readable.'
+        );
+    }
+
+    $mode = $lockCaps['ps_data_locks']
+        ? ($lockCaps['innodb_trx'] ? 'ps_data_locks+innodb_trx' : 'ps_data_locks')
+        : 'ps_processlist_active_for_update';
+
+    $psWaitStmt = null;
+    if ($lockCaps['ps_data_locks']) {
+        $psWaitStmt = $observerPdo->prepare(
+            "SELECT
+                req_t.PROCESSLIST_ID AS requesting_conn_id,
+                blk_t.PROCESSLIST_ID AS blocking_conn_id,
+                req_dl.OBJECT_SCHEMA,
+                req_dl.OBJECT_NAME,
+                req_dl.INDEX_NAME,
+                req_dl.LOCK_TYPE,
+                req_dl.LOCK_MODE,
+                req_dl.LOCK_STATUS,
+                req_dl.LOCK_DATA
+             FROM performance_schema.data_lock_waits dlw
+             JOIN performance_schema.data_locks req_dl
+               ON req_dl.ENGINE_LOCK_ID = dlw.REQUESTING_ENGINE_LOCK_ID
+             JOIN performance_schema.threads req_t
+               ON req_t.THREAD_ID = dlw.REQUESTING_THREAD_ID
+             JOIN performance_schema.threads blk_t
+               ON blk_t.THREAD_ID = dlw.BLOCKING_THREAD_ID
+             WHERE req_t.PROCESSLIST_ID = ?
+               AND blk_t.PROCESSLIST_ID = ?
+               AND req_dl.OBJECT_SCHEMA = ?
+               AND req_dl.OBJECT_NAME = ?
+               AND req_dl.LOCK_STATUS = 'WAITING'"
+        );
+    }
+
+    $trxStmt = $lockCaps['innodb_trx']
+        ? $observerPdo->prepare(
+            "SELECT trx_id, trx_state, trx_mysql_thread_id, trx_query
+             FROM information_schema.innodb_trx
+             WHERE trx_mysql_thread_id = ?
+             LIMIT 1"
+        )
+        : null;
+
+    $plStmt = $lockCaps['processlist']
+        ? $observerPdo->prepare(
+            'SELECT ID, DB, COMMAND, TIME, STATE, INFO
+             FROM performance_schema.processlist
+             WHERE ID = ?
+             LIMIT 1'
+        )
+        : null;
+
+    $deadline = microtime(true) + max(0.5, $timeoutSec);
+    $verified = [];
+    $streak = [];
+    $firstMatchAt = [];
+    $lastSnapshot = [];
+
+    while (microtime(true) < $deadline) {
+        $allConfirmed = true;
+
+        foreach ($expectations as $key => $exp) {
+            if (isset($verified[$key])) {
+                continue;
+            }
+            $allConfirmed = false;
+
+            $meta = $workerMeta[$key] ?? [];
+            $connId = (int)($meta['conn_id'] ?? 0);
+            $pid = (int)($meta['pid'] ?? 0);
+            $expectedTable = (string)$exp['table'];
+            $expectedPkStr = (string)$exp['pk'];
+
+            $procStatus = isset($procs[$key]['proc']) && is_resource($procs[$key]['proc'])
+                ? @proc_get_status($procs[$key]['proc'])
+                : false;
+            if (!is_array($procStatus) || !$procStatus['running']) {
+                throw new RuntimeException(
+                    "Worker '{$key}' (pid={$pid}, conn_id={$connId}) exited before reaching expected lock wait on {$expectedTable} (pk={$expectedPkStr}); "
+                    . 'last_snapshot=' . json_encode($lastSnapshot[$key] ?? null)
+                );
+            }
+
+            if ($connId <= 0) {
+                throw new RuntimeException("Worker '{$key}' did not report a valid MySQL connection ID.");
+            }
+
+            if ($psWaitStmt !== null) {
+                $psWaitStmt->execute([$connId, $barrierConnId, $targetDb, $expectedTable]);
+                $rows = $psWaitStmt->fetchAll(PDO::FETCH_ASSOC);
+                $lastSnapshot[$key] = ['ps_wait_rows' => $rows];
+
+                $matchedRow = null;
+                foreach ($rows as $row) {
+                    $lockData = trim((string)($row['LOCK_DATA'] ?? ''));
+                    $pkTokens = array_map('trim', explode(',', $lockData));
+                    if ($lockData === $expectedPkStr || in_array($expectedPkStr, $pkTokens, true)) {
+                        $matchedRow = $row;
+                        break;
+                    }
+                }
+
+                if ($matchedRow !== null) {
+                    $trxRow = null;
+                    if ($trxStmt !== null) {
+                        $trxStmt->execute([$connId]);
+                        $trxRow = $trxStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+                        if ($trxRow === null || strtoupper((string)$trxRow['trx_state']) !== 'LOCK WAIT') {
+                            $lastSnapshot[$key]['innodb_trx'] = $trxRow;
+                            continue;
+                        }
+                    }
+                    $verified[$key] = [
+                        'mode' => $mode,
+                        'worker_pid' => $pid,
+                        'worker_conn_id' => $connId,
+                        'barrier_conn_id' => $barrierConnId,
+                        'table' => $matchedRow['OBJECT_NAME'],
+                        'index' => $matchedRow['INDEX_NAME'],
+                        'lock_type' => $matchedRow['LOCK_TYPE'],
+                        'lock_mode' => $matchedRow['LOCK_MODE'],
+                        'lock_status' => $matchedRow['LOCK_STATUS'],
+                        'lock_data' => $matchedRow['LOCK_DATA'],
+                        'trx_state' => $trxRow['trx_state'] ?? null,
+                    ];
+                }
+            } elseif ($plStmt !== null) {
+                $plStmt->execute([$connId]);
+                $pl = $plStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+                $lastSnapshot[$key] = ['processlist' => $pl];
+
+                if (!is_array($pl)) {
+                    $streak[$key] = 0;
+                    continue;
+                }
+
+                $cmd = (string)($pl['COMMAND'] ?? '');
+                $db = (string)($pl['DB'] ?? '');
+                $info = (string)($pl['INFO'] ?? '');
+                $normInfo = preg_replace('/\s+/', ' ', trim($info)) ?? trim($info);
+
+                $tablePattern = '/\bFROM\s+`?' . preg_quote($expectedTable, '/') . '`?\b/i';
+                $wherePart = stripos($normInfo, ' WHERE ') !== false
+                    ? substr($normInfo, (int)stripos($normInfo, ' WHERE '))
+                    : $normInfo;
+                $pkPattern = '/(?:^|[^0-9])\'?' . preg_quote($expectedPkStr, '/') . '\'?(?:$|[^0-9])/';
+
+                $isExpectedForUpdateWait = in_array($cmd, ['Execute', 'Query'], true)
+                    && $db === $targetDb
+                    && stripos($normInfo, 'FOR UPDATE') !== false
+                    && preg_match($tablePattern, $normInfo) === 1
+                    && preg_match($pkPattern, $wherePart) === 1;
+
+                if ($isExpectedForUpdateWait) {
+                    $streak[$key] = ($streak[$key] ?? 0) + 1;
+                    $firstMatchAt[$key] ??= microtime(true);
+                    $sustainedSec = microtime(true) - $firstMatchAt[$key];
+                    if ($streak[$key] >= 2 && $sustainedSec >= 0.04) {
+                        $verified[$key] = [
+                            'mode' => $mode,
+                            'worker_pid' => $pid,
+                            'worker_conn_id' => $connId,
+                            'barrier_conn_id' => $barrierConnId,
+                            'table' => $expectedTable,
+                            'expected_pk' => $expectedPkStr,
+                            'command' => $cmd,
+                            'state' => (string)($pl['STATE'] ?? ''),
+                            'sustained_ms' => (int)round($sustainedSec * 1000),
+                            'info' => $normInfo,
+                        ];
+                    }
+                } else {
+                    $streak[$key] = 0;
+                    unset($firstMatchAt[$key]);
+                }
+            }
+        }
+
+        if ($allConfirmed) {
+            return ['mode' => $mode, 'observations' => $verified];
+        }
+
+        usleep(20000); // 20ms bounded poll interval
+    }
+
+    // Timeout: build rich diagnostic snapshot before failing (never release & pass on timeout!)
+    $diag = [
+        'mode' => $mode,
+        'barrier_conn_id' => $barrierConnId,
+        'timeout_sec' => $timeoutSec,
+        'verified_workers' => array_keys($verified),
+        'missing_workers' => array_values(array_diff(array_keys($expectations), array_keys($verified))),
+        'expectations' => $expectations,
+        'worker_meta' => $workerMeta,
+        'last_snapshots' => $lastSnapshot,
+    ];
+    throw new RuntimeException(
+        'Expected InnoDB lock contention was not observed within ' . $timeoutSec . 's: ' . json_encode($diag)
+    );
+};
+
+$runParallelWorkers = static function (
+    array $workerScripts,
+    PDO $barrierConn,
+    array $lockExpectations,
+    float $waitTimeoutSec = 4.0
+) use ($openConn, $waitForWorkerLockContention, $recordDbErrorIfAny, &$diagnostics): array {
+    $barrierConnId = (int)$barrierConn->query('SELECT CONNECTION_ID()')->fetchColumn();
+    $observerConn = $openConn(false, 5);
     $procs = [];
     $stdoutPipes = [];
+
     foreach ($workerScripts as $key => $code) {
         $desc = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
         $proc = proc_open([PHP_BINARY], $desc, $pipes, APP_ROOT);
         if (!is_resource($proc)) {
+            foreach ($procs as &$existing) {
+                safelyTerminateAndClose($existing['proc'], $existing['pipes'], 2.0);
+            }
+            unset($existing);
             throw new RuntimeException("Failed to spawn parallel worker '{$key}'.");
         }
         fwrite($pipes[0], $code);
@@ -387,16 +934,46 @@ $runParallelWorkers = static function (array $workerScripts, callable $releaseBa
         $stdoutPipes[$key] = $pipes[1];
     }
 
-    $readySeen = [];
+    $workerMeta = [];
     try {
+        // 1. Collect structured handshake (OS PID + MySQL CONNECTION_ID) from every worker
         foreach (array_keys($procs) as $key) {
             stream_set_timeout($stdoutPipes[$key], 10);
             $line = fgets($stdoutPipes[$key]);
-            $readySeen[$key] = $line !== false && trim($line) === 'READY';
+            $decodedHandshake = $line !== false ? json_decode(trim($line), true) : null;
+            $procInfo = @proc_get_status($procs[$key]['proc']);
+            $workerMeta[$key] = [
+                'ready' => is_array($decodedHandshake) && !empty($decodedHandshake['ready']),
+                'pid' => is_array($decodedHandshake) && !empty($decodedHandshake['pid'])
+                    ? (int)$decodedHandshake['pid']
+                    : (is_array($procInfo) ? (int)($procInfo['pid'] ?? 0) : 0),
+                'conn_id' => is_array($decodedHandshake) ? (int)($decodedHandshake['conn_id'] ?? 0) : 0,
+                'raw_handshake' => $line !== false ? trim($line) : null,
+            ];
+            if (!$workerMeta[$key]['ready'] || $workerMeta[$key]['conn_id'] <= 0) {
+                throw new RuntimeException(
+                    "Worker '{$key}' failed structured handshake: " . json_encode($workerMeta[$key])
+                );
+            }
         }
-        $releaseBarrier($readySeen);
 
-        $results = [];
+        // 2. Deterministically wait until ALL expected workers are confirmed blocked on the barrier lock
+        $lockProof = $waitForWorkerLockContention(
+            $observerConn,
+            $barrierConnId,
+            $procs,
+            $workerMeta,
+            $lockExpectations,
+            $waitTimeoutSec
+        );
+        $diagnostics['lock_observations'][] = $lockProof;
+
+        // 3. Release parent barrier lock ONLY AFTER contention is verified
+        if ($barrierConn->inTransaction()) {
+            $barrierConn->rollBack();
+        }
+
+        $results = ['_lock_proof' => $lockProof];
         foreach ($procs as $key => &$entry) {
             stream_set_timeout($entry['pipes'][1], 15);
             stream_set_timeout($entry['pipes'][2], 15);
@@ -409,7 +986,9 @@ $runParallelWorkers = static function (array $workerScripts, callable $releaseBa
             $recordDbErrorIfAny(is_array($decoded) ? (string)($decoded['error'] ?? '') : $trimmed);
             $results[$key] = [
                 'exit' => $exit,
-                'ready' => $readySeen[$key] ?? false,
+                'ready' => $workerMeta[$key]['ready'],
+                'pid' => $workerMeta[$key]['pid'],
+                'conn_id' => $workerMeta[$key]['conn_id'],
                 'stdout' => $trimmed,
                 'stderr' => trim((string)$stderr),
                 'json' => is_array($decoded) ? $decoded : null,
@@ -418,6 +997,9 @@ $runParallelWorkers = static function (array $workerScripts, callable $releaseBa
         unset($entry);
         return $results;
     } catch (Throwable $e) {
+        if ($barrierConn->inTransaction()) {
+            $barrierConn->rollBack();
+        }
         foreach ($procs as &$entry) {
             safelyTerminateAndClose($entry['proc'], $entry['pipes'], 2.0);
         }
@@ -426,7 +1008,7 @@ $runParallelWorkers = static function (array $workerScripts, callable $releaseBa
     }
 };
 
-$workerBootstrapHeader = static function (string $targetDb, int $lockWaitSec = 8): string {
+$workerBootstrapHeader = static function (string $targetDb, int $lockWaitSec = 10): string {
     $rootExp = var_export(APP_ROOT, true);
     $dbExp = var_export($targetDb, true);
     return <<<PHP
@@ -461,6 +1043,11 @@ if ((string)\$workerPdo->query('SELECT DATABASE()')->fetchColumn() !== {$dbExp})
     exit(99);
 }
 (new ReflectionProperty(\\App\\Core\\Database::class, 'pdo'))->setValue(null, \$workerPdo);
+\$workerConnId = (int)\$workerPdo->query('SELECT CONNECTION_ID()')->fetchColumn();
+\$emitWorkerReady = static function () use (\$workerConnId): void {
+    echo json_encode(['ready' => true, 'pid' => (int)getmypid(), 'conn_id' => \$workerConnId]) . "\\n";
+    fflush(STDOUT);
+};
 
 PHP;
 };
@@ -603,6 +1190,8 @@ try {
             $svcFault = new SimulatedOrderPaymentService($faultPdo);
             $failA = $svcFault->completeSessionByCustomer($rawToken, $cust['customer_id'], $cust['user_id']);
             assertSame(1, $faultPdo->matchCount, 'Fault injector must have intercepted INSERT INTO payment');
+            assertSame('22001', (string)($faultPdo->lastFaultErrorInfo[0] ?? ''), 'T2a fault must be SQLSTATE 22001');
+            assertSame(1406, (int)($faultPdo->lastFaultErrorInfo[1] ?? -1), 'T2a fault must be MySQL errno 1406 (ER_DATA_TOO_LONG)');
             assertSame(500, $failA['status'], 'SQLSTATE 22001 during capture must return 500');
             assertSame('failed', $failA['state'], 'Must report state=failed');
             assertTrue(!str_contains((string)$failA['error'], 'SQLSTATE'), 'Must never leak SQLSTATE');
@@ -638,6 +1227,8 @@ try {
 
             $failB = $svcFault->completeSessionByCustomer($rawToken, $cust['customer_id'], $cust['user_id']);
             assertSame(1, $faultPdo->matchCount, 'Fault injector must have intercepted final session UPDATE');
+            assertSame('22001', (string)($faultPdo->lastFaultErrorInfo[0] ?? ''), 'T2b fault must be SQLSTATE 22001');
+            assertSame(1406, (int)($faultPdo->lastFaultErrorInfo[1] ?? -1), 'T2b fault must be MySQL errno 1406 (ER_DATA_TOO_LONG)');
             assertSame(500, $failB['status'], 'Session finalization failure must return 500');
             assertTrue(!$faultPdo->inTransaction(), 'Transaction must roll back completely on session finalization failure');
 
@@ -841,8 +1432,9 @@ try {
         $prod = $createProduct($petStoreId, 'C1 DupRace Item', 150.00, 20, true, [
             ['expiration_date' => date('Y-m-d', strtotime('+30 days')), 'quantity' => 20],
         ]);
-        $hdr = $workerBootstrapHeader($targetDb, 8);
+        $hdr = $workerBootstrapHeader($targetDb, 10);
         $totalCommittedExpected = 0;
+        $verifiedMode = '';
 
         for ($trial = 1; $trial <= 3; $trial++) {
             $cust = $createCustomer("c1_t{$trial}");
@@ -856,9 +1448,7 @@ try {
             $workerCode = $hdr . <<<PHP
 use App\\Services\\Payment\\SimulatedOrderPaymentService;
 try {
-    \$workerPdo->exec('DO 0');
-    echo "READY\\n";
-    fflush(STDOUT);
+    \$emitWorkerReady();
     \$svc = new SimulatedOrderPaymentService(\$workerPdo);
     \$res = \$svc->completeSessionByCustomer({$tokExp}, {$cid}, {$uid});
     echo json_encode(['ok' => true, 'res' => \$res]);
@@ -873,14 +1463,15 @@ PHP;
 
             $out = $runParallelWorkers(
                 ['w1' => $workerCode, 'w2' => $workerCode],
-                static function () use ($barrierConn): void {
-                    if ($barrierConn->inTransaction()) {
-                        $barrierConn->rollBack();
-                    }
-                }
+                $barrierConn,
+                [
+                    'w1' => ['table' => 'inventory', 'pk' => $prod['inventory_id']],
+                    'w2' => ['table' => 'inventory', 'pk' => $prod['inventory_id']],
+                ]
             );
+            $verifiedMode = (string)($out['_lock_proof']['mode'] ?? '');
 
-            assertTrue($out['w1']['ready'] && $out['w2']['ready'], "Trial {$trial}: both workers must reach READY barrier");
+            assertTrue($out['w1']['ready'] && $out['w2']['ready'], "Trial {$trial}: both workers must complete structured handshake");
             assertTrue(!empty($out['w1']['json']['ok']) && !empty($out['w2']['json']['ok']), "Trial {$trial}: neither worker may throw unhandled error: " . json_encode($out));
 
             $r1 = $out['w1']['json']['res'];
@@ -905,14 +1496,15 @@ PHP;
             assertTrue($sess['consumed_at'] !== null, "Trial {$trial}: consumed_at set");
         }
 
-        return '3/3 trials serialized cleanly: 1x 200 completed + 1x 409 already_completed per trial, 0 duplicates, 0 deadlocks';
+        return "3/3 trials serialized after verified overlap ({$verifiedMode}): 1x 200 completed + 1x 409 already_completed per trial, 0 duplicates, 0 deadlocks";
     });
 
     $runTest('C2', 'Completion vs customer cancellation race (2 parallel processes x 3 trials + terminal immutability)', static function () use ($pdo, $openConn, $petStoreId, $targetDb, $createCustomer, $createProduct, $initiateSimulatedHold, $snapshotInventory, $runParallelWorkers, $workerBootstrapHeader, &$tracked): string {
         $prod = $createProduct($petStoreId, 'C2 CompVsCancel Item', 100.00, 20, false);
-        $hdr = $workerBootstrapHeader($targetDb, 8);
+        $hdr = $workerBootstrapHeader($targetDb, 10);
         $outcomes = [];
         $committedRunning = 0;
+        $verifiedMode = '';
 
         for ($trial = 1; $trial <= 3; $trial++) {
             $cust = $createCustomer("c2_t{$trial}");
@@ -928,9 +1520,7 @@ PHP;
             $wComplete = $hdr . <<<PHP
 use App\\Services\\Payment\\SimulatedOrderPaymentService;
 try {
-    \$workerPdo->exec('DO 0');
-    echo "READY\\n";
-    fflush(STDOUT);
+    \$emitWorkerReady();
     \$svc = new SimulatedOrderPaymentService(\$workerPdo);
     echo json_encode(['ok' => true, 'res' => \$svc->completeSessionByCustomer({$tokExp}, {$cid}, {$uid})]);
 } catch (Throwable \$e) {
@@ -940,9 +1530,7 @@ PHP;
             $wCancel = $hdr . <<<PHP
 use App\\Services\\Payment\\SimulatedOrderPaymentService;
 try {
-    \$workerPdo->exec('DO 0');
-    echo "READY\\n";
-    fflush(STDOUT);
+    \$emitWorkerReady();
     \$svc = new SimulatedOrderPaymentService(\$workerPdo);
     echo json_encode(['ok' => true, 'res' => \$svc->cancelSessionByCustomer({$tokExp}, {$cid}, {$uid})]);
 } catch (Throwable \$e) {
@@ -956,12 +1544,13 @@ PHP;
 
             $out = $runParallelWorkers(
                 ['complete' => $wComplete, 'cancel' => $wCancel],
-                static function () use ($barrierConn): void {
-                    if ($barrierConn->inTransaction()) {
-                        $barrierConn->rollBack();
-                    }
-                }
+                $barrierConn,
+                [
+                    'complete' => ['table' => 'inventory', 'pk' => $prod['inventory_id']],
+                    'cancel' => ['table' => 'inventory', 'pk' => $prod['inventory_id']],
+                ]
             );
+            $verifiedMode = (string)($out['_lock_proof']['mode'] ?? '');
 
             assertTrue($out['complete']['ready'] && $out['cancel']['ready'], "Trial {$trial}: both workers ready");
             assertTrue(!empty($out['complete']['json']['ok']) && !empty($out['cancel']['json']['ok']), "Trial {$trial}: no unhandled worker exception: " . json_encode($out));
@@ -1013,42 +1602,93 @@ PHP;
             }
         }
 
-        return '3/3 trials mutually exclusive with 0 deadlocks (' . implode(', ', $outcomes) . ')';
+        return "3/3 trials mutually exclusive after verified overlap ({$verifiedMode}), 0 deadlocks (" . implode(', ', $outcomes) . ')';
     });
 
-    $runTest('C3', 'Completion vs expired-hold cleanup race (expired boundary & unexpired boundary)', static function () use ($pdo, $openConn, $petStoreId, $targetDb, $createCustomer, $createProduct, $initiateSimulatedHold, $snapshotInventory, $runParallelWorkers, $workerBootstrapHeader, &$tracked): string {
-        $prod = $createProduct($petStoreId, 'C3 ExpiryRace Item', 70.00, 15, false);
-        $hdr = $workerBootstrapHeader($targetDb, 8);
+    $runTest('C3', 'Completion vs expired-hold cleanup race (stale-fixture protected, expired & unexpired boundaries)', static function () use ($pdo, $openConn, $petStoreId, $targetDb, $createCustomer, $createProduct, $initiateSimulatedHold, $snapshotInventory, $runParallelWorkers, $workerBootstrapHeader, &$tracked): string {
+        // Stale-fixture guard: releaseExpiredHolds(100) scans all active expired holds in this DB.
+        // Never silently delete unrelated records; stop this scenario (NOT RUN) if any unrelated active/pending
+        // checkout fixture exists that cleanup could accidentally release.
+        $assertNoUnrelatedCheckoutFixtures = static function (array $allowedHoldIds, array $allowedAttemptIds) use ($pdo): void {
+            $holdWhere = $allowedHoldIds
+                ? 'AND hold_id NOT IN (' . implode(',', array_map('intval', $allowedHoldIds)) . ')'
+                : '';
+            $unrelatedHolds = $pdo->query(
+                "SELECT hold_id, attempt_id, customer_id, business_unit_id, expires_at, (expires_at <= UTC_TIMESTAMP()) AS is_expired_now
+                 FROM inventory_hold
+                 WHERE hold_status = 'active' {$holdWhere}
+                 ORDER BY hold_id ASC"
+            )->fetchAll(PDO::FETCH_ASSOC);
 
-        // C3a: Hold already past UTC expiry -> completion must NEVER capture; cleanup marks expired
+            $attWhere = $allowedAttemptIds
+                ? 'AND attempt_id NOT IN (' . implode(',', array_map('intval', $allowedAttemptIds)) . ')'
+                : '';
+            $unrelatedAttempts = $pdo->query(
+                "SELECT attempt_id, customer_id, business_unit_id, attempt_status
+                 FROM checkout_attempt
+                 WHERE attempt_status IN ('initiated', 'awaiting_payment') {$attWhere}
+                 ORDER BY attempt_id ASC"
+            )->fetchAll(PDO::FETCH_ASSOC);
+
+            $sessWhere = $allowedAttemptIds
+                ? 'AND (attempt_id IS NULL OR attempt_id NOT IN (' . implode(',', array_map('intval', $allowedAttemptIds)) . '))'
+                : '';
+            $unrelatedSessions = $pdo->query(
+                "SELECT session_id, target_type, attempt_id, appointment_id, customer_id, session_status, expires_at
+                 FROM online_payment_session
+                 WHERE session_status = 'pending' {$sessWhere}
+                 ORDER BY session_id ASC"
+            )->fetchAll(PDO::FETCH_ASSOC);
+
+            if ($unrelatedHolds !== [] || $unrelatedAttempts !== [] || $unrelatedSessions !== []) {
+                throw new Phase2TestNotRunException(
+                    'Stale/unrelated checkout fixtures detected before releaseExpiredHolds(100); refusing to touch unrelated records: '
+                    . json_encode([
+                        'unrelated_active_holds' => $unrelatedHolds,
+                        'unrelated_active_attempts' => $unrelatedAttempts,
+                        'unrelated_pending_sessions' => $unrelatedSessions,
+                    ])
+                );
+            }
+        };
+
+        // Preflight isolation check before creating C3 fixtures
+        $assertNoUnrelatedCheckoutFixtures([], []);
+
+        $prod = $createProduct($petStoreId, 'C3 ExpiryRace Item', 70.00, 15, false);
+        $hdr = $workerBootstrapHeader($targetDb, 10);
+
+        $wCleanup = $hdr . <<<PHP
+use App\\Services\\CheckoutHoldService;
+try {
+    \$emitWorkerReady();
+    \$svc = new CheckoutHoldService(\$workerPdo);
+    echo json_encode(['ok' => true, 'res' => \$svc->releaseExpiredHolds(100)]);
+} catch (Throwable \$e) {
+    echo json_encode(['ok' => false, 'error' => \$e->getMessage()]);
+}
+PHP;
+
+        // C3a: Hold already past UTC expiry -> both complete & cleanup contend on inventory; completion must NEVER capture
         $custExp = $createCustomer('c3_expired');
         $holdExp = $initiateSimulatedHold($custExp, [$prod['business_product_id'] => 2], 'gcash', 'pickup');
+        $holdExpId = (int)$holdExp['hold_id'];
+        $attExpId = (int)$holdExp['attempt_id'];
         $pdo->prepare('UPDATE inventory_hold SET created_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 300 SECOND), expires_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 SECOND) WHERE hold_id = ?')
-            ->execute([(int)$holdExp['hold_id']]);
+            ->execute([$holdExpId]);
         $pdo->prepare('UPDATE online_payment_session SET created_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 300 SECOND), expires_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 SECOND) WHERE session_id = ?')
             ->execute([(int)$holdExp['session_id']]);
+
+        // Verify ONLY $holdExpId is eligible for cleanup
+        $assertNoUnrelatedCheckoutFixtures([$holdExpId], [$attExpId]);
 
         $tokExp = var_export((string)$holdExp['raw_session_token'], true);
         $wCompExp = $hdr . <<<PHP
 use App\\Services\\Payment\\SimulatedOrderPaymentService;
 try {
-    \$workerPdo->exec('DO 0');
-    echo "READY\\n";
-    fflush(STDOUT);
+    \$emitWorkerReady();
     \$svc = new SimulatedOrderPaymentService(\$workerPdo);
     echo json_encode(['ok' => true, 'res' => \$svc->completeSessionByCustomer({$tokExp}, {$custExp['customer_id']}, {$custExp['user_id']})]);
-} catch (Throwable \$e) {
-    echo json_encode(['ok' => false, 'error' => \$e->getMessage()]);
-}
-PHP;
-        $wCleanup = $hdr . <<<PHP
-use App\\Services\\CheckoutHoldService;
-try {
-    \$workerPdo->exec('DO 0');
-    echo "READY\\n";
-    fflush(STDOUT);
-    \$svc = new CheckoutHoldService(\$workerPdo);
-    echo json_encode(['ok' => true, 'res' => \$svc->releaseExpiredHolds(100)]);
 } catch (Throwable \$e) {
     echo json_encode(['ok' => false, 'error' => \$e->getMessage()]);
 }
@@ -1057,28 +1697,49 @@ PHP;
         $b1 = $openConn(false, 5);
         $b1->beginTransaction();
         $b1->query("SELECT inventory_id FROM inventory WHERE inventory_id = {$prod['inventory_id']} FOR UPDATE")->fetch();
-        $outExp = $runParallelWorkers(['complete' => $wCompExp, 'cleanup' => $wCleanup], static function () use ($b1): void {
-            if ($b1->inTransaction()) {
-                $b1->rollBack();
-            }
-        });
+        $outExp = $runParallelWorkers(
+            ['complete' => $wCompExp, 'cleanup' => $wCleanup],
+            $b1,
+            [
+                'complete' => ['table' => 'inventory', 'pk' => $prod['inventory_id']],
+                'cleanup' => ['table' => 'inventory', 'pk' => $prod['inventory_id']],
+            ]
+        );
+        $modeA = (string)($outExp['_lock_proof']['mode'] ?? '');
         assertTrue(!empty($outExp['complete']['json']['ok']) && !empty($outExp['cleanup']['json']['ok']), 'C3a: both workers clean: ' . json_encode($outExp));
         assertSame(410, $outExp['complete']['json']['res']['status'], 'C3a: expired hold completion must return 410');
-        assertSame('expired', (string)$pdo->query('SELECT hold_status FROM inventory_hold WHERE hold_id = ' . (int)$holdExp['hold_id'])->fetchColumn(), 'C3a: hold expired');
+        assertSame([$holdExpId], array_map('intval', $outExp['cleanup']['json']['res']['hold_ids'] ?? []), 'C3a: cleanup must affect ONLY our fixture hold');
+        assertSame(false, (bool)($outExp['cleanup']['json']['res']['has_more'] ?? true), 'C3a: cleanup must report has_more=false');
+        assertSame('expired', (string)$pdo->query("SELECT hold_status FROM inventory_hold WHERE hold_id = {$holdExpId}")->fetchColumn(), 'C3a: hold expired');
         assertSame('expired', (string)$pdo->query('SELECT session_status FROM online_payment_session WHERE session_id = ' . (int)$holdExp['session_id'])->fetchColumn(), 'C3a: session expired');
-        assertSame(0, (int)$pdo->query('SELECT COUNT(*) FROM payment WHERE attempt_id = ' . (int)$holdExp['attempt_id'])->fetchColumn(), 'C3a: 0 payments');
+        assertSame(0, (int)$pdo->query("SELECT COUNT(*) FROM payment WHERE attempt_id = {$attExpId}")->fetchColumn(), 'C3a: 0 payments');
         assertSame(['on_hand' => 15, 'committed' => 0, 'in_transit' => 0], $snapshotInventory($pdo, $prod['inventory_id']), 'C3a: committed=0');
 
-        // C3b: Active unexpired hold -> completion succeeds; cleanup must NOT invalidate converted hold
+        // C3b: Unexpired hold ($holdAct) racing against cleanup processing a companion expired fixture hold ($holdOtherExp)
+        // on the EXACT SAME inventory row -> both workers genuinely contend on inventory; cleanup expires ONLY $holdOtherExp
+        // and NEVER invalidates $holdAct's conversion!
         $custAct = $createCustomer('c3_active');
         $holdAct = $initiateSimulatedHold($custAct, [$prod['business_product_id'] => 3], 'maya', 'pickup');
+        $holdActId = (int)$holdAct['hold_id'];
+        $attActId = (int)$holdAct['attempt_id'];
+
+        $custCompanion = $createCustomer('c3_companion_expired');
+        $holdOtherExp = $initiateSimulatedHold($custCompanion, [$prod['business_product_id'] => 1], 'gcash', 'pickup');
+        $holdOtherExpId = (int)$holdOtherExp['hold_id'];
+        $attOtherExpId = (int)$holdOtherExp['attempt_id'];
+        $pdo->prepare('UPDATE inventory_hold SET created_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 300 SECOND), expires_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 SECOND) WHERE hold_id = ?')
+            ->execute([$holdOtherExpId]);
+        $pdo->prepare('UPDATE online_payment_session SET created_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 300 SECOND), expires_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 SECOND) WHERE session_id = ?')
+            ->execute([(int)$holdOtherExp['session_id']]);
+
+        // Verify ONLY our two C3b fixtures exist as active holds
+        $assertNoUnrelatedCheckoutFixtures([$holdActId, $holdOtherExpId], [$attActId, $attOtherExpId]);
+
         $tokAct = var_export((string)$holdAct['raw_session_token'], true);
         $wCompAct = $hdr . <<<PHP
 use App\\Services\\Payment\\SimulatedOrderPaymentService;
 try {
-    \$workerPdo->exec('DO 0');
-    echo "READY\\n";
-    fflush(STDOUT);
+    \$emitWorkerReady();
     \$svc = new SimulatedOrderPaymentService(\$workerPdo);
     echo json_encode(['ok' => true, 'res' => \$svc->completeSessionByCustomer({$tokAct}, {$custAct['customer_id']}, {$custAct['user_id']})]);
 } catch (Throwable \$e) {
@@ -1089,28 +1750,34 @@ PHP;
         $b2 = $openConn(false, 5);
         $b2->beginTransaction();
         $b2->query("SELECT inventory_id FROM inventory WHERE inventory_id = {$prod['inventory_id']} FOR UPDATE")->fetch();
-        $outAct = $runParallelWorkers(['complete' => $wCompAct, 'cleanup' => $wCleanup], static function () use ($b2): void {
-            if ($b2->inTransaction()) {
-                $b2->rollBack();
-            }
-        });
+        $outAct = $runParallelWorkers(
+            ['complete' => $wCompAct, 'cleanup' => $wCleanup],
+            $b2,
+            [
+                'complete' => ['table' => 'inventory', 'pk' => $prod['inventory_id']],
+                'cleanup' => ['table' => 'inventory', 'pk' => $prod['inventory_id']],
+            ]
+        );
         assertTrue(!empty($outAct['complete']['json']['ok']) && !empty($outAct['cleanup']['json']['ok']), 'C3b: both workers clean: ' . json_encode($outAct));
         assertTrue(!empty($outAct['complete']['json']['res']['ok']), 'C3b: active hold capture must succeed');
         $orderIdAct = (int)$outAct['complete']['json']['res']['order_id'];
         $tracked['orders'][] = $orderIdAct;
-        assertTrue(!in_array((int)$holdAct['hold_id'], $outAct['cleanup']['json']['res']['hold_ids'] ?? [], true), 'C3b: cleanup must not touch unexpired/converted hold');
-        assertSame('converted', (string)$pdo->query('SELECT hold_status FROM inventory_hold WHERE hold_id = ' . (int)$holdAct['hold_id'])->fetchColumn(), 'C3b: hold converted');
-        assertSame('completed', (string)$pdo->query('SELECT session_status FROM online_payment_session WHERE session_id = ' . (int)$holdAct['session_id'])->fetchColumn(), 'C3b: session completed');
+        assertSame([$holdOtherExpId], array_map('intval', $outAct['cleanup']['json']['res']['hold_ids'] ?? []), 'C3b: cleanup must expire ONLY companion expired hold, never active hold or unrelated holds');
+        assertSame(false, (bool)($outAct['cleanup']['json']['res']['has_more'] ?? true), 'C3b: cleanup must report has_more=false');
+        assertSame('expired', (string)$pdo->query("SELECT hold_status FROM inventory_hold WHERE hold_id = {$holdOtherExpId}")->fetchColumn(), 'C3b: companion hold expired');
+        assertSame('converted', (string)$pdo->query("SELECT hold_status FROM inventory_hold WHERE hold_id = {$holdActId}")->fetchColumn(), 'C3b: active hold converted');
+        assertSame('completed', (string)$pdo->query('SELECT session_status FROM online_payment_session WHERE session_id = ' . (int)$holdAct['session_id'])->fetchColumn(), 'C3b: active session completed');
         assertSame(['on_hand' => 15, 'committed' => 3, 'in_transit' => 0], $snapshotInventory($pdo, $prod['inventory_id']), 'C3b: committed=3');
 
-        return "Expired boundary rejected (410) & cleaned; unexpired boundary confirmed Order #{$orderIdAct} intact";
+        return "Verified overlap ({$modeA}) with stale-fixture guard: expired hold rejected (410) & cleaned; unexpired hold confirmed Order #{$orderIdAct} intact";
     });
 
     $runTest('C4', 'Token rotation vs completion race (2 parallel processes x 3 trials + expiry preservation)', static function () use ($pdo, $openConn, $petStoreId, $targetDb, $createCustomer, $createProduct, $initiateSimulatedHold, $snapshotInventory, $runParallelWorkers, $workerBootstrapHeader, &$tracked): string {
         $prod = $createProduct($petStoreId, 'C4 RotateRace Item', 130.00, 20, false);
-        $hdr = $workerBootstrapHeader($targetDb, 8);
+        $hdr = $workerBootstrapHeader($targetDb, 10);
         $outcomes = [];
         $committedRunning = 0;
+        $verifiedMode = '';
 
         for ($trial = 1; $trial <= 3; $trial++) {
             $cust = $createCustomer("c4_t{$trial}");
@@ -1126,9 +1793,7 @@ PHP;
             $wComplete = $hdr . <<<PHP
 use App\\Services\\Payment\\SimulatedOrderPaymentService;
 try {
-    \$workerPdo->exec('DO 0');
-    echo "READY\\n";
-    fflush(STDOUT);
+    \$emitWorkerReady();
     \$svc = new SimulatedOrderPaymentService(\$workerPdo);
     echo json_encode(['ok' => true, 'res' => \$svc->completeSessionByCustomer({$oldTokExp}, {$cid}, {$uid})]);
 } catch (Throwable \$e) {
@@ -1138,9 +1803,7 @@ PHP;
             $wRotate = $hdr . <<<PHP
 use App\\Services\\Payment\\SimulatedOrderPaymentService;
 try {
-    \$workerPdo->exec('DO 0');
-    echo "READY\\n";
-    fflush(STDOUT);
+    \$emitWorkerReady();
     \$svc = new SimulatedOrderPaymentService(\$workerPdo);
     echo json_encode(['ok' => true, 'res' => \$svc->reissueTokenForCustomerAttempt({$attemptId}, {$cid}, {$uid})]);
 } catch (Throwable \$e) {
@@ -1148,19 +1811,20 @@ try {
 }
 PHP;
 
-            // Barrier on checkout_attempt so both workers collide right on checkout_attempt -> inventory_hold -> online_payment_session!
+            // Barrier on checkout_attempt so both workers genuinely collide on checkout_attempt -> inventory_hold -> online_payment_session!
             $barrierConn = $openConn(false, 5);
             $barrierConn->beginTransaction();
             $barrierConn->query("SELECT attempt_id FROM checkout_attempt WHERE attempt_id = {$attemptId} FOR UPDATE")->fetch();
 
             $out = $runParallelWorkers(
                 ['complete' => $wComplete, 'rotate' => $wRotate],
-                static function () use ($barrierConn): void {
-                    if ($barrierConn->inTransaction()) {
-                        $barrierConn->rollBack();
-                    }
-                }
+                $barrierConn,
+                [
+                    'complete' => ['table' => 'checkout_attempt', 'pk' => $attemptId],
+                    'rotate' => ['table' => 'checkout_attempt', 'pk' => $attemptId],
+                ]
             );
+            $verifiedMode = (string)($out['_lock_proof']['mode'] ?? '');
 
             assertTrue($out['complete']['ready'] && $out['rotate']['ready'], "Trial {$trial}: both workers ready");
             assertTrue(!empty($out['complete']['json']['ok']) && !empty($out['rotate']['json']['ok']), "Trial {$trial}: zero worker errors: " . json_encode($out));
@@ -1209,10 +1873,10 @@ PHP;
             }
         }
 
-        return '3/3 trials serialized with preserved expires_at & <=1 capture (' . implode(', ', $outcomes) . ')';
+        return "3/3 trials serialized after verified overlap ({$verifiedMode}) with preserved expires_at & <=1 capture (" . implode(', ', $outcomes) . ')';
     });
 
-    $runTest('C5', 'Fallback cancellation canonical InnoDB lock-order proof via real FOR UPDATE NOWAIT probe', static function () use ($pdo, $openConn, $petStoreId, $targetDb, $createCustomer, $createProduct, $initiateSimulatedHold, $workerBootstrapHeader, $recordDbErrorIfAny): string {
+    $runTest('C5', 'Fallback cancellation canonical InnoDB lock-order proof via deterministic lock-wait verification + FOR UPDATE NOWAIT probe', static function () use ($pdo, $openConn, $petStoreId, $targetDb, $createCustomer, $createProduct, $initiateSimulatedHold, $workerBootstrapHeader, $waitForWorkerLockContention, $recordDbErrorIfAny, &$diagnostics): string {
         $cust = $createCustomer('c5_fallback_lock');
         $prod = $createProduct($petStoreId, 'C5 Fallback Item', 65.00, 10, false);
         $hold = $initiateSimulatedHold($cust, [$prod['business_product_id'] => 1], 'gcash', 'pickup');
@@ -1225,17 +1889,16 @@ PHP;
 
         // Connection A holds X-lock on checkout_attempt
         $connA = $openConn(false, 5);
+        $connAId = (int)$connA->query('SELECT CONNECTION_ID()')->fetchColumn();
         $connA->beginTransaction();
         $connA->prepare('SELECT attempt_id FROM checkout_attempt WHERE attempt_id = ? FOR UPDATE')->execute([$attemptId]);
 
         // Worker B starts fallback cancelSessionByCustomer() — MUST block on checkout_attempt BEFORE touching online_payment_session
         $tokExp = var_export($rawToken, true);
-        $workerCode = $workerBootstrapHeader($targetDb, 8) . <<<PHP
+        $workerCode = $workerBootstrapHeader($targetDb, 10) . <<<PHP
 use App\\Services\\Payment\\SimulatedOrderPaymentService;
 try {
-    \$workerPdo->exec('DO 0');
-    echo "READY\\n";
-    fflush(STDOUT);
+    \$emitWorkerReady();
     \$svc = new SimulatedOrderPaymentService(\$workerPdo);
     echo json_encode(['ok' => true, 'res' => \$svc->cancelSessionByCustomer({$tokExp}, {$cust['customer_id']}, {$cust['user_id']})]);
 } catch (Throwable \$e) {
@@ -1249,31 +1912,54 @@ PHP;
         fwrite($pipes[0], $workerCode);
         fclose($pipes[0]);
 
+        $observerConn = $openConn(false, 5);
         $nowaitAcquired = false;
+        $lockProof = null;
         try {
             stream_set_timeout($pipes[1], 10);
-            $ready = trim((string)fgets($pipes[1]));
-            assertSame('READY', $ready, 'Worker B must signal READY');
+            $handshakeRaw = trim((string)fgets($pipes[1]));
+            $handshake = json_decode($handshakeRaw, true);
+            $procInfo = @proc_get_status($proc);
+            assertTrue(
+                is_array($handshake) && !empty($handshake['ready']) && !empty($handshake['conn_id']),
+                "Worker B must emit valid handshake JSON (got: {$handshakeRaw})"
+            );
+            $workerBConnId = (int)$handshake['conn_id'];
+            $workerBPid = !empty($handshake['pid']) ? (int)$handshake['pid'] : (int)($procInfo['pid'] ?? 0);
 
-            // Give Worker B 350ms to pass pre-flight read, hit ERR_NOT_FOUND, enter fallback tx, and block on checkout_attempt FOR UPDATE
-            usleep(350000);
+            // 1 & 2. Deterministically confirm Worker B is actively blocked on checkout_attempt ($attemptId)
+            //        for THIS test fixture before running the NOWAIT probe (zero fixed-sleep inference!).
+            $lockProof = $waitForWorkerLockContention(
+                $observerConn,
+                $connAId,
+                ['workerB' => ['proc' => $proc, 'pipes' => $pipes]],
+                ['workerB' => ['ready' => true, 'pid' => $workerBPid, 'conn_id' => $workerBConnId]],
+                ['workerB' => ['table' => 'checkout_attempt', 'pk' => $attemptId]],
+                4.0
+            );
+            $diagnostics['lock_observations'][] = $lockProof;
 
-            // Connection C probes online_payment_session with FOR UPDATE NOWAIT:
-            // If Worker B had locked online_payment_session BEFORE checkout_attempt, NOWAIT would throw error 3572!
+            // 3 & 4. Only AFTER confirming Worker B is waiting on checkout_attempt, execute NOWAIT probe on online_payment_session.
+            //        If Worker B had pre-locked online_payment_session before checkout_attempt, MySQL raises errno 3572 (ER_LOCK_NOWAIT)!
             $connC = $openConn(false, 2);
             $connC->beginTransaction();
             try {
                 $stmtC = $connC->prepare('SELECT session_id FROM online_payment_session WHERE session_id = ? FOR UPDATE NOWAIT');
                 $stmtC->execute([$sessionId]);
                 $nowaitAcquired = ((int)$stmtC->fetchColumn() === $sessionId);
+            } catch (PDOException $nowaitEx) {
+                $errno = isset($nowaitEx->errorInfo[1]) ? (int)$nowaitEx->errorInfo[1] : -1;
+                throw new RuntimeException(
+                    "Lock-order violation detected: online_payment_session #{$sessionId} was locked while Worker B (conn={$workerBConnId}) waited on checkout_attempt #{$attemptId} (MySQL errno={$errno}: {$nowaitEx->getMessage()})"
+                );
             } finally {
                 if ($connC->inTransaction()) {
                     $connC->rollBack();
                 }
             }
-            assertTrue($nowaitAcquired, 'Connection C FOR UPDATE NOWAIT on online_payment_session must succeed while Worker B waits on checkout_attempt (proves attempt-first canonical order)');
+            assertTrue($nowaitAcquired, 'Connection C FOR UPDATE NOWAIT on online_payment_session must succeed while Worker B waits on checkout_attempt');
 
-            // Release Connection A -> Worker B completes fallback cancellation cleanly
+            // 5. Release Connection A -> Worker B completes fallback cancellation cleanly
             $connA->rollBack();
 
             $stdout = trim((string)stream_get_contents($pipes[1]));
@@ -1291,7 +1977,16 @@ PHP;
             safelyTerminateAndClose($proc, $pipes, 2.0);
         }
 
-        return 'FOR UPDATE NOWAIT confirmed Worker B blocked on checkout_attempt without pre-locking online_payment_session; fallback committed cleanly';
+        $obsB = $lockProof['observations']['workerB'] ?? [];
+        return sprintf(
+            'Verified wait (%s, pid=%d, conn=%d -> barrier=%d, table=checkout_attempt, pk=%d) BEFORE NOWAIT probe succeeded on session #%d; fallback committed',
+            (string)($lockProof['mode'] ?? ''),
+            (int)($obsB['worker_pid'] ?? 0),
+            (int)($obsB['worker_conn_id'] ?? 0),
+            $connAId,
+            $attemptId,
+            $sessionId
+        );
     });
 
     // =========================================================================
@@ -1435,34 +2130,70 @@ PHP;
         return 'Appointment target & non-Pet-Store order_attempt rejected (422) without mutating sessions, holds, or appointment status';
     });
 
-    $runTest('R3', 'Migration 031 & 022 DB-level unique/CHECK constraints enforced by real MySQL 8.4', static function () use ($pdo, $petStoreId, $createCustomer, $createProduct, $initiateSimulatedHold, &$tracked): string {
+    $runTest('R3', 'Migration 031 & 022 DB-level unique/CHECK constraints enforced with exact MySQL 8.4 errnos and constraint names', static function () use ($pdo, $petStoreId, $createCustomer, $createProduct, $initiateSimulatedHold, &$tracked): string {
         $cust = $createCustomer('r3_constraints');
         $prod = $createProduct($petStoreId, 'R3 Constraint Item', 100.00, 10, false);
         $hold = $initiateSimulatedHold($cust, [$prod['business_product_id'] => 1], 'gcash', 'pickup');
         $attemptId = (int)$hold['attempt_id'];
         $sessionId = (int)$hold['session_id'];
+        $origProvSessId = (string)$pdo->query("SELECT provider_session_id FROM online_payment_session WHERE session_id = {$sessionId}")->fetchColumn();
 
-        // 3A. uk_ops_active_target rejects second pending session for same order_attempt
-        $ukTargetTripped = false;
+        // 3A. uk_ops_active_target rejects second pending session for same order_attempt (SQLSTATE 23000, errno 1062)
+        $tripped3A = false;
         try {
             $pdo->prepare("INSERT INTO online_payment_session (session_token, target_type, attempt_id, appointment_id, business_unit_id, customer_id, payment_method, provider_name, provider_session_id, amount, currency, session_status, expires_at, created_at, updated_at) VALUES (?, 'order_attempt', ?, NULL, ?, ?, 'gcash', 'simulated_gcash', ?, 100.00, 'PHP', 'pending', DATE_ADD(UTC_TIMESTAMP(), INTERVAL 180 SECOND), UTC_TIMESTAMP(), UTC_TIMESTAMP())")
                 ->execute([hash('sha256', bin2hex(random_bytes(32))), $attemptId, $petStoreId, $cust['customer_id'], 'SIMSESS-DUP-' . bin2hex(random_bytes(8))]);
         } catch (PDOException $e) {
-            $ukTargetTripped = ($e->getCode() === '23000');
+            assertMySqlConstraintViolation($e, '23000', 1062, 'uk_ops_active_target', 'R3A uk_ops_active_target');
+            $tripped3A = true;
         }
-        assertTrue($ukTargetTripped, 'uk_ops_active_target must reject second pending session for same attempt');
+        assertTrue($tripped3A, 'uk_ops_active_target must reject second pending session for same attempt');
 
-        // 3B. chk_ops_consumed_state rejects setting consumed_at while session_status='pending'
-        $chkConsumedTripped = false;
+        // 3B. uk_ops_provider_session rejects duplicate provider_session_id (SQLSTATE 23000, errno 1062)
+        $tripped3B = false;
         try {
-            $pdo->prepare("UPDATE online_payment_session SET consumed_at = UTC_TIMESTAMP() WHERE session_id = ?")
+            $pdo->prepare("INSERT INTO online_payment_session (session_token, target_type, attempt_id, appointment_id, business_unit_id, customer_id, payment_method, provider_name, provider_session_id, amount, currency, session_status, expires_at, created_at, updated_at) VALUES (?, 'order_attempt', ?, NULL, ?, ?, 'gcash', 'simulated_gcash', ?, 100.00, 'PHP', 'failed', DATE_ADD(UTC_TIMESTAMP(), INTERVAL 180 SECOND), UTC_TIMESTAMP(), UTC_TIMESTAMP())")
+                ->execute([hash('sha256', bin2hex(random_bytes(32))), $attemptId, $petStoreId, $cust['customer_id'], $origProvSessId]);
+        } catch (PDOException $e) {
+            assertMySqlConstraintViolation($e, '23000', 1062, 'uk_ops_provider_session', 'R3B uk_ops_provider_session');
+            $tripped3B = true;
+        }
+        assertTrue($tripped3B, 'uk_ops_provider_session must reject duplicate provider_session_id');
+
+        // 3C. chk_ops_consumed_state rejects setting consumed_at while session_status='pending' (SQLSTATE HY000, errno 3819)
+        $tripped3C = false;
+        try {
+            $pdo->prepare('UPDATE online_payment_session SET consumed_at = UTC_TIMESTAMP() WHERE session_id = ?')
                 ->execute([$sessionId]);
         } catch (PDOException $e) {
-            $chkConsumedTripped = str_contains($e->getMessage(), 'chk_ops_consumed_state') || $e->getCode() === 'HY000';
+            assertMySqlConstraintViolation($e, 'HY000', 3819, 'chk_ops_consumed_state', 'R3C chk_ops_consumed_state');
+            $tripped3C = true;
         }
-        assertTrue($chkConsumedTripped, 'chk_ops_consumed_state must block consumed_at on non-completed session');
+        assertTrue($tripped3C, 'chk_ops_consumed_state must block consumed_at on non-completed session');
 
-        // 3C. Complete session, then verify uk_payment_completed_provider_ref rejects duplicate completed provider_payment_id
+        // 3D. chk_ops_single_target rejects order_attempt row with attempt_id IS NULL (SQLSTATE HY000, errno 3819)
+        $tripped3D = false;
+        try {
+            $pdo->prepare("INSERT INTO online_payment_session (session_token, target_type, attempt_id, appointment_id, business_unit_id, customer_id, payment_method, provider_name, provider_session_id, amount, currency, session_status, expires_at, created_at, updated_at) VALUES (?, 'order_attempt', NULL, NULL, ?, ?, 'gcash', 'simulated_gcash', ?, 100.00, 'PHP', 'failed', DATE_ADD(UTC_TIMESTAMP(), INTERVAL 180 SECOND), UTC_TIMESTAMP(), UTC_TIMESTAMP())")
+                ->execute([hash('sha256', bin2hex(random_bytes(32))), $petStoreId, $cust['customer_id'], 'SIMSESS-NOTARGET-' . bin2hex(random_bytes(8))]);
+        } catch (PDOException $e) {
+            assertMySqlConstraintViolation($e, 'HY000', 3819, 'chk_ops_single_target', 'R3D chk_ops_single_target');
+            $tripped3D = true;
+        }
+        assertTrue($tripped3D, 'chk_ops_single_target must reject missing target FK');
+
+        // 3E. chk_ops_amount_positive rejects amount <= 0 (SQLSTATE HY000, errno 3819)
+        $tripped3E = false;
+        try {
+            $pdo->prepare("INSERT INTO online_payment_session (session_token, target_type, attempt_id, appointment_id, business_unit_id, customer_id, payment_method, provider_name, provider_session_id, amount, currency, session_status, expires_at, created_at, updated_at) VALUES (?, 'order_attempt', ?, NULL, ?, ?, 'gcash', 'simulated_gcash', ?, 0.00, 'PHP', 'failed', DATE_ADD(UTC_TIMESTAMP(), INTERVAL 180 SECOND), UTC_TIMESTAMP(), UTC_TIMESTAMP())")
+                ->execute([hash('sha256', bin2hex(random_bytes(32))), $attemptId, $petStoreId, $cust['customer_id'], 'SIMSESS-ZERO-' . bin2hex(random_bytes(8))]);
+        } catch (PDOException $e) {
+            assertMySqlConstraintViolation($e, 'HY000', 3819, 'chk_ops_amount_positive', 'R3E chk_ops_amount_positive');
+            $tripped3E = true;
+        }
+        assertTrue($tripped3E, 'chk_ops_amount_positive must reject zero/negative amounts');
+
+        // 3F & 3G. Complete session, then verify uk_ops_provider_payment & uk_payment_completed_provider_ref (SQLSTATE 23000, errno 1062)
         $simSvc = new SimulatedOrderPaymentService($pdo);
         $done = $simSvc->completeSessionByCustomer((string)$hold['raw_session_token'], $cust['customer_id'], $cust['user_id']);
         assertTrue(!empty($done['ok']), 'Complete session cleanly');
@@ -1470,16 +2201,27 @@ PHP;
         $tracked['orders'][] = $orderId;
         $provPayId = (string)$done['provider_payment_id'];
 
-        $ukPayTripped = false;
+        $tripped3F = false;
+        try {
+            $pdo->prepare("INSERT INTO online_payment_session (session_token, target_type, attempt_id, appointment_id, business_unit_id, customer_id, payment_method, provider_name, provider_session_id, provider_payment_id, amount, currency, session_status, expires_at, created_at, updated_at) VALUES (?, 'order_attempt', ?, NULL, ?, ?, 'gcash', 'simulated_gcash', ?, ?, 100.00, 'PHP', 'failed', DATE_ADD(UTC_TIMESTAMP(), INTERVAL 180 SECOND), UTC_TIMESTAMP(), UTC_TIMESTAMP())")
+                ->execute([hash('sha256', bin2hex(random_bytes(32))), $attemptId, $petStoreId, $cust['customer_id'], 'SIMSESS-DUPPAY-' . bin2hex(random_bytes(8)), $provPayId]);
+        } catch (PDOException $e) {
+            assertMySqlConstraintViolation($e, '23000', 1062, 'uk_ops_provider_payment', 'R3F uk_ops_provider_payment');
+            $tripped3F = true;
+        }
+        assertTrue($tripped3F, 'uk_ops_provider_payment must reject duplicate provider_payment_id');
+
+        $tripped3G = false;
         try {
             $pdo->prepare("INSERT INTO payment (order_id, attempt_id, payment_type, amount, payment_date, payment_method, payment_status, provider_name, provider_payment_id) VALUES (?, ?, 'payment', 100.00, NOW(), 'gcash', 'completed', 'simulated_gcash', ?)")
                 ->execute([$orderId, $attemptId, $provPayId]);
         } catch (PDOException $e) {
-            $ukPayTripped = ($e->getCode() === '23000');
+            assertMySqlConstraintViolation($e, '23000', 1062, 'uk_payment_completed_provider_ref', 'R3G uk_payment_completed_provider_ref');
+            $tripped3G = true;
         }
-        assertTrue($ukPayTripped, 'uk_payment_completed_provider_ref must reject duplicate completed provider_payment_id');
+        assertTrue($tripped3G, 'uk_payment_completed_provider_ref must reject duplicate completed provider_payment_id');
 
-        return 'uk_ops_active_target, chk_ops_consumed_state, and uk_payment_completed_provider_ref all enforced by MySQL 8.4';
+        return 'Verified exact MySQL 8.4 errnos (1062/3819) and constraint names for uk_ops_active_target, uk_ops_provider_session, uk_ops_provider_payment, chk_ops_consumed_state, chk_ops_single_target, chk_ops_amount_positive, and uk_payment_completed_provider_ref';
     });
 
     $runTest('R4', 'COD remains Pet Store-only and COD checkout commits confirmed order + reservation without temporary hold', static function () use ($pdo, $petStoreId, $vetClinicId, $groomingId, $createCustomer, $createProduct, $setCart, $snapshotInventory, &$tracked): string {
@@ -1640,6 +2382,7 @@ PHP;
     }
 
     echo "\n=== Diagnostics & Cleanup Summary ===\n";
+    echo "Verified lock-contention barriers: " . count($diagnostics['lock_observations']) . " (mode={$lockInspectionMode})\n";
     echo "Deadlocks observed: {$diagnostics['deadlocks']}\n";
     echo "Lock wait timeouts observed: {$diagnostics['lock_wait_timeouts']}\n";
     echo "Duplicate-key errors observed (unexpected): {$diagnostics['duplicate_key_errors']}\n";
