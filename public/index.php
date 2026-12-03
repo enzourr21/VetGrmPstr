@@ -63,6 +63,7 @@ $r->get('/appointments/new', 'AppointmentController', 'create');
 $r->post('/appointments', 'AppointmentController', 'store');
 $r->get('/appointments/{id}', 'AppointmentController', 'show');
 $r->post('/appointments/{id}/accept-proposal', 'AppointmentController', 'acceptProposal');
+$r->post('/appointments/{id}/propose-schedule', 'AppointmentController', 'proposeSchedule');
 
 // Shop, carts, orders
 $r->get('/shop', 'ShopController', 'index');

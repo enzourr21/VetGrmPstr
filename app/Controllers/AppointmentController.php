@@ -202,6 +202,44 @@ final class AppointmentController extends Controller
         $this->redirect("/appointments/{$id}");
     }
 
+    public function proposeSchedule(int $id): void
+    {
+        [$uid, $cid] = $this->requireCustomer();
+        CSRF::check();
+
+        $proposedDate = $this->post('proposed_date');
+        $proposedTime = $this->post('proposed_time');
+        $proposalNote = $this->post('proposal_note');
+
+        $res = GroomingWorkflowService::customerProposeGroomingSchedule(
+            $this->db,
+            $id,
+            $uid,
+            $cid,
+            $proposedDate,
+            $proposedTime,
+            $proposalNote
+        );
+
+        if (!$res['ok']) {
+            $code = (int)($res['code'] ?? 422);
+            $msg = (string)($res['error'] ?? 'Unable to send your proposed schedule.');
+            if ($code === 404) {
+                $this->notFound();
+            }
+            if ($code === 403) {
+                $this->forbidden($msg);
+            }
+            Session::flash('error', $msg);
+            $this->redirect("/appointments/{$id}");
+        }
+
+        $dateDisp = date('F j, Y', strtotime((string)$res['preferred_date']));
+        $timeDisp = date('g:i A', strtotime((string)$res['preferred_time']));
+        Session::flash('success', "Your alternative schedule ({$dateDisp} at {$timeDisp}) has been sent to the receptionist for review.");
+        $this->redirect("/appointments/{$id}");
+    }
+
     public static function lines(\PDO $db, int $appointmentId): array
     {
         $s = $db->prepare('SELECT p.pet_name, p.species, sv.service_name, rps.requested_price, sv.estimated_duration_minutes

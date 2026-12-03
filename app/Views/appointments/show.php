@@ -6,6 +6,7 @@ $parsed = is_array($parsedNotes ?? null)
     : \App\Services\GroomingWorkflowService::parseCustomerAppointmentNotes($a['notes'] ?? null);
 $customerNotes = (string)($parsed['customer_notes'] ?? '');
 $proposal = is_array($parsed['proposal'] ?? null) ? $parsed['proposal'] : null;
+$counterProposal = is_array($parsed['customer_counter_proposal'] ?? null) ? $parsed['customer_counter_proposal'] : null;
 $decline = is_array($parsed['decline'] ?? null) ? $parsed['decline'] : null;
 $canAccept = !empty($canAcceptProposal);
 $durationMins = max(15, (int)($totalDurationMinutes ?? 60));
@@ -67,13 +68,65 @@ $isConfirmedSchedule = !empty($a['appointment_begin']);
     </div>
   <?php endif; ?>
 
-  <form method="post" action="/appointments/<?= $apptId ?>/accept-proposal" id="accept-proposal-form" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem;">
-    <?= \App\Core\CSRF::field() ?>
-    <p class="caption muted" style="margin: 0;">Availability will be verified when you confirm this schedule.</p>
-    <button type="submit" class="btn primary" id="accept-proposal-btn">Accept Proposed Schedule</button>
-  </form>
+  <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem;">
+    <p class="caption muted" style="margin: 0;">Availability is verified when you confirm or send a different time.</p>
+    <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
+      <button type="button" class="btn secondary" id="toggle-counter-propose-btn" aria-expanded="false" aria-controls="counter-propose-panel" onclick="toggleCounterProposePanel()">
+        Propose a Different Time
+      </button>
+      <form method="post" action="/appointments/<?= $apptId ?>/accept-proposal" id="accept-proposal-form" style="margin: 0;">
+        <?= \App\Core\CSRF::field() ?>
+        <button type="submit" class="btn primary" id="accept-proposal-btn">Accept Proposed Schedule</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="counter-propose-panel" hidden style="margin-top: 1.15rem; padding-top: 1.15rem; border-top: 1px dashed var(--line-strong, #d1d5db);">
+    <h3 style="margin: 0 0 0.25rem 0; font-size: 1rem;">Propose a Different Schedule</h3>
+    <p class="caption muted" style="margin: 0 0 0.9rem 0;">Pick a date and time that works better for you. Your request will go back to the receptionist for confirmation.</p>
+
+    <form method="post" action="/appointments/<?= $apptId ?>/propose-schedule" id="counter-propose-form">
+      <?= \App\Core\CSRF::field() ?>
+      <div class="form-grid-2">
+        <div class="field" style="margin-bottom: 0;">
+          <div class="field-label-row"><label for="counter_proposed_date" style="margin: 0;">Preferred Date *</label></div>
+          <input id="counter_proposed_date" name="proposed_date" type="date" required min="<?= e(date('Y-m-d')) ?>" value="<?= e($prefDate >= date('Y-m-d') ? $prefDate : date('Y-m-d')) ?>">
+        </div>
+        <div class="field" style="margin-bottom: 0;">
+          <div class="field-label-row"><label for="counter_proposed_time" style="margin: 0;">Preferred Time *</label></div>
+          <input id="counter_proposed_time" name="proposed_time" type="time" required value="<?= e($prefTime !== '' ? substr($prefTime, 0, 5) : '10:00') ?>">
+        </div>
+      </div>
+
+      <div class="field" style="margin-top: 0.85rem; margin-bottom: 1rem;">
+        <div class="field-label-row"><label for="counter_proposal_note" style="margin: 0;">Note for Receptionist</label><span class="label-optional">Optional</span></div>
+        <input id="counter_proposal_note" name="proposal_note" type="text" maxlength="300" placeholder="e.g. Afternoon works better after 2 PM">
+      </div>
+
+      <div style="display: flex; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap;">
+        <button type="button" class="btn ghost btn-sm" onclick="toggleCounterProposePanel(false)">Cancel</button>
+        <button type="submit" class="btn primary btn-sm" id="counter-propose-submit-btn">Send Proposed Time</button>
+      </div>
+    </form>
+  </div>
 </section>
 <script>
+function toggleCounterProposePanel(forceState) {
+  var panel = document.getElementById('counter-propose-panel');
+  var btn = document.getElementById('toggle-counter-propose-btn');
+  if (!panel || !btn) return;
+  var shouldOpen = (typeof forceState === 'boolean') ? forceState : panel.hasAttribute('hidden');
+  if (shouldOpen) {
+    panel.removeAttribute('hidden');
+    btn.setAttribute('aria-expanded', 'true');
+    var dateInput = document.getElementById('counter_proposed_date');
+    if (dateInput) dateInput.focus();
+  } else {
+    panel.setAttribute('hidden', '');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+}
+
 document.addEventListener('DOMContentLoaded', function() {
   var f = document.getElementById('accept-proposal-form');
   var btn = document.getElementById('accept-proposal-btn');
@@ -83,6 +136,17 @@ document.addEventListener('DOMContentLoaded', function() {
       f._submitting = true;
       btn.setAttribute('disabled', 'disabled');
       btn.textContent = 'Confirming Schedule...';
+    });
+  }
+
+  var cf = document.getElementById('counter-propose-form');
+  var cbtn = document.getElementById('counter-propose-submit-btn');
+  if (cf && cbtn) {
+    cf.addEventListener('submit', function(e) {
+      if (cf._submitting) { e.preventDefault(); return false; }
+      cf._submitting = true;
+      cbtn.setAttribute('disabled', 'disabled');
+      cbtn.textContent = 'Sending Proposal...';
     });
   }
 });
@@ -107,7 +171,16 @@ document.addEventListener('DOMContentLoaded', function() {
   <?php if ($statusName === 'Rejected' && $decline && $decline['reason'] !== ''): ?>
     <p class="muted" style="margin-bottom: 0;"><strong>Receptionist note:</strong> <?= e($decline['reason']) ?></p>
   <?php elseif ($statusName === 'Pending' && !$isConfirmedSchedule): ?>
-    <p class="notice" style="margin-bottom:0">This is a request, not a confirmed appointment. The receptionist will review it.</p>
+    <?php if ($counterProposal): ?>
+      <p class="notice" style="margin-bottom:0">
+        Your proposed schedule (<?= e($prefDateLabel) ?> at <?= e($prefTimeLabel) ?>) has been sent to the receptionist for review.
+        <?php if ($counterProposal['note'] !== '' && $counterProposal['note'] !== 'Customer suggested a different schedule'): ?>
+          Note: <?= e($counterProposal['note']) ?>
+        <?php endif; ?>
+      </p>
+    <?php else: ?>
+      <p class="notice" style="margin-bottom:0">This is a request, not a confirmed appointment. The receptionist will review it.</p>
+    <?php endif; ?>
   <?php elseif ($statusName === 'Awaiting Customer Response' && !$canAccept): ?>
     <p class="notice" style="margin-bottom:0">The receptionist proposed an alternative schedule. Please contact the clinic to confirm.</p>
   <?php endif; ?>

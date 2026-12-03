@@ -1403,6 +1403,7 @@ final class GroomingWorkflowService
      * @return array{
      *   customer_notes: string,
      *   proposal: ?array{proposed_at: string, proposed_date: string, proposed_time: string, explanation: string},
+     *   customer_counter_proposal: ?array{proposed_at: string, proposed_date: string, proposed_time: string, note: string},
      *   decline: ?array{declined_at: string, reason: string}
      * }
      */
@@ -1410,7 +1411,7 @@ final class GroomingWorkflowService
     {
         $text = trim((string)($rawNotes ?? ''));
         if ($text === '') {
-            return ['customer_notes' => '', 'proposal' => null, 'decline' => null];
+            return ['customer_notes' => '', 'proposal' => null, 'customer_counter_proposal' => null, 'decline' => null];
         }
 
         // If notes holds structured JSON (e.g., billing or walk-in metadata), extract only its human 'raw' field
@@ -1422,10 +1423,11 @@ final class GroomingWorkflowService
         }
 
         if ($text === '') {
-            return ['customer_notes' => '', 'proposal' => null, 'decline' => null];
+            return ['customer_notes' => '', 'proposal' => null, 'customer_counter_proposal' => null, 'decline' => null];
         }
 
         $proposal = null;
+        $counterProposal = null;
         $decline = null;
         $cleanLines = [];
 
@@ -1444,6 +1446,18 @@ final class GroomingWorkflowService
                     'proposed_date' => trim($m[2]),
                     'proposed_time' => trim($m[3]),
                     'explanation' => trim($m[4]),
+                ];
+                continue;
+            }
+
+            // Customer counter-proposal marker:
+            // [Counter-Proposed by Customer: <when> -> New Date: <date>, New Time: <time>. Note: <note>]
+            if (preg_match('/^\[Counter-Proposed by Customer:\s*(.*?)\s*->\s*New Date:\s*([^,\]]+),\s*New Time:\s*([^\.\]]+)\.\s*Note:\s*(.*?)\]$/i', $trimmed, $m)) {
+                $counterProposal = [
+                    'proposed_at' => trim($m[1]),
+                    'proposed_date' => trim($m[2]),
+                    'proposed_time' => trim($m[3]),
+                    'note' => trim($m[4]),
                 ];
                 continue;
             }
@@ -1475,6 +1489,7 @@ final class GroomingWorkflowService
         return [
             'customer_notes' => implode("\n", $cleanLines),
             'proposal' => $proposal,
+            'customer_counter_proposal' => $counterProposal,
             'decline' => $decline,
         ];
     }
@@ -1773,5 +1788,232 @@ final class GroomingWorkflowService
             'appointment_end' => $endDt,
             'duration_minutes' => $durationMinutes,
         ];
+    }
+
+    /**
+     * Customer counter-proposal for a Grooming appointment currently in 'Awaiting Customer Response'.
+     *
+     * Enforces:
+     * - Unit 3 isolation and strict customer_id ownership.
+     * - Status MUST be 'Awaiting Customer Response' with appointment_begin IS NULL.
+     * - Proposed date is today or future in unit timezone; valid 24h time; operating hours (if configured);
+     *   and AppointmentScheduleValidator::validateAppointment() availability check under FOR UPDATE lock.
+     * - Transitions status back to 'Pending' (still unscheduled — hidden from Salon Workers, visible in
+     *   Receptionist's Appointment Requests inbox for review), updates preferred_date/preferred_time,
+     *   preserves existing notes with a structured customer counter-proposal marker, and records Audit::record().
+     *
+     * @return array{
+     *   ok: bool,
+     *   code: int,
+     *   error?: string,
+     *   appointment_id?: int,
+     *   preferred_date?: string,
+     *   preferred_time?: string,
+     *   duration_minutes?: int
+     * }
+     */
+    public static function customerProposeGroomingSchedule(
+        PDO $db,
+        int $appointmentId,
+        int $actorUserId,
+        int $customerId,
+        string $proposedDate,
+        string $proposedTime,
+        string $proposalNote = '',
+        ?DateTimeImmutable $now = null
+    ): array {
+        if ($appointmentId <= 0) {
+            return ['ok' => false, 'code' => 404, 'error' => 'Appointment not found.'];
+        }
+        if ($customerId <= 0) {
+            return ['ok' => false, 'code' => 403, 'error' => 'Authenticated customer account is required.'];
+        }
+
+        $tz = self::resolveUnitTimezone($db, self::UNIT_ID);
+        $todayLocal = self::todayInTimezone($tz, $now);
+
+        $cleanDate = trim($proposedDate);
+        $dObj = DateTimeImmutable::createFromFormat('!Y-m-d', $cleanDate, $tz);
+        if (!$dObj || $dObj->format('Y-m-d') !== $cleanDate) {
+            return ['ok' => false, 'code' => 422, 'error' => 'Enter a valid proposed date (YYYY-MM-DD).'];
+        }
+        if ($cleanDate < $todayLocal) {
+            return ['ok' => false, 'code' => 422, 'error' => 'Choose today or a future date for your proposed schedule.'];
+        }
+
+        $rawTime = trim($proposedTime);
+        if ($rawTime === '' || !preg_match('/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/', $rawTime)) {
+            return ['ok' => false, 'code' => 422, 'error' => 'Enter a valid proposed time.'];
+        }
+        $cleanTime = strlen($rawTime) === 5 ? $rawTime . ':00' : $rawTime;
+
+        $cleanNote = trim($proposalNote);
+        if (mb_strlen($cleanNote) > 300) {
+            return ['ok' => false, 'code' => 422, 'error' => 'Your message must be 300 characters or fewer.'];
+        }
+
+        // Check operating hours if configured for Grooming Services
+        try {
+            $dayOfWeek = (int)$dObj->format('N'); // 1 (Mon) .. 7 (Sun)
+            $ohStmt = $db->prepare('SELECT is_open, open_time, close_time FROM operating_hours WHERE business_unit_id = ? AND day_of_week = ? LIMIT 1');
+            $ohStmt->execute([self::UNIT_ID, $dayOfWeek]);
+            $oh = $ohStmt->fetch(PDO::FETCH_ASSOC);
+            if ($oh) {
+                if (empty($oh['is_open'])) {
+                    return ['ok' => false, 'code' => 422, 'error' => 'Grooming Services is closed on ' . $dObj->format('l') . 's. Please choose another day.'];
+                }
+                if (!empty($oh['open_time']) && !empty($oh['close_time'])) {
+                    if ($cleanTime < (string)$oh['open_time'] || $cleanTime >= (string)$oh['close_time']) {
+                        $openDisp = date('g:i A', strtotime((string)$oh['open_time']));
+                        $closeDisp = date('g:i A', strtotime((string)$oh['close_time']));
+                        return ['ok' => false, 'code' => 422, 'error' => "Please choose a time within Grooming operating hours ({$openDisp} – {$closeDisp})."];
+                    }
+                }
+            }
+        } catch (Throwable) {
+            // Gracefully skip if operating_hours is unavailable in minimal test fixtures
+        }
+
+        try {
+            $boundary = self::beginAtomicBoundary($db);
+        } catch (Throwable) {
+            return [
+                'ok' => false,
+                'code' => 500,
+                'error' => 'Unable to establish a transaction boundary for your schedule proposal. Please try again.',
+            ];
+        }
+
+        $abortWith = static function (int $code, string $message) use ($db, $boundary): array {
+            $cleaned = self::rollbackAtomicBoundary($db, $boundary);
+            if (!$cleaned) {
+                return [
+                    'ok' => false,
+                    'code' => 500,
+                    'error' => 'Schedule proposal could not be saved and transaction cleanup failed; please refresh.',
+                ];
+            }
+            return ['ok' => false, 'code' => $code, 'error' => $message];
+        };
+
+        try {
+            $apptStmt = $db->prepare(
+                "SELECT a.*, st.status_name
+                 FROM appointment a
+                 JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+                 WHERE a.appointment_id = ?
+                   AND a.business_unit_id = ?
+                 FOR UPDATE"
+            );
+            $apptStmt->execute([$appointmentId, self::UNIT_ID]);
+            $appt = $apptStmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$appt) {
+                return $abortWith(404, 'Grooming appointment not found.');
+            }
+            if ((int)$appt['customer_id'] !== $customerId) {
+                return $abortWith(403, 'You are not authorized to propose a schedule for this appointment.');
+            }
+
+            $currentStatus = (string)($appt['status_name'] ?? '');
+            $currentStatusId = (int)$appt['appointment_status_id'];
+            if ($currentStatus === 'Confirmed' || !empty($appt['appointment_begin'])) {
+                return $abortWith(409, 'This appointment has already been confirmed and cannot be counter-proposed here.');
+            }
+            if ($currentStatus !== 'Awaiting Customer Response') {
+                return $abortWith(422, 'You can only propose a different time when the appointment is awaiting your response.');
+            }
+
+            $durationMinutes = self::calculateAppointmentDurationMinutes($db, $appointmentId);
+
+            // Validate availability of the customer's proposed schedule under business_settings lock
+            $valResult = AppointmentScheduleValidator::validateAppointment(
+                $db,
+                self::UNIT_ID,
+                $cleanDate,
+                $cleanTime,
+                $durationMinutes,
+                $appointmentId,
+                null,
+                true
+            );
+            if (!$valResult['valid']) {
+                return $abortWith(409, 'That time is not available: ' . (string)$valResult['error']);
+            }
+
+            $pendingStatusId = (int)$db->query(
+                "SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Pending' LIMIT 1"
+            )->fetchColumn();
+            if ($pendingStatusId <= 0) {
+                return $abortWith(500, 'Pending appointment status is not configured.');
+            }
+
+            $existingNotes = trim((string)($appt['notes'] ?? ''));
+            $nowLocal = ($now ?? new DateTimeImmutable('now', new DateTimeZone('UTC')))->setTimezone($tz);
+            $shortTime = substr($cleanTime, 0, 5);
+            $marker = '[Counter-Proposed by Customer: ' . $nowLocal->format('M j, Y g:i A')
+                . " -> New Date: {$cleanDate}, New Time: {$shortTime}. Note: "
+                . ($cleanNote !== '' ? $cleanNote : 'Customer suggested a different schedule') . ']';
+            $updatedNotes = $existingNotes !== '' ? ($existingNotes . "\n" . $marker) : $marker;
+
+            $upStmt = $db->prepare(
+                "UPDATE appointment
+                 SET appointment_status_id = ?,
+                     preferred_date = ?,
+                     preferred_time = ?,
+                     notes = ?,
+                     updated_at = NOW()
+                 WHERE appointment_id = ?
+                   AND business_unit_id = ?
+                   AND appointment_status_id = ?
+                   AND appointment_begin IS NULL"
+            );
+            $upStmt->execute([
+                $pendingStatusId,
+                $cleanDate,
+                $cleanTime,
+                $updatedNotes,
+                $appointmentId,
+                self::UNIT_ID,
+                $currentStatusId,
+            ]);
+
+            if ($upStmt->rowCount() !== 1) {
+                return $abortWith(409, 'This appointment was already updated by another request. Please refresh.');
+            }
+
+            Audit::record(
+                $db,
+                'grooming.appointment.customer_counter_proposed',
+                "Customer counter-proposed Grooming schedule for appointment #{$appointmentId}: {$cleanDate} {$shortTime} ({$durationMinutes} min).",
+                self::UNIT_ID,
+                $actorUserId > 0 ? $actorUserId : null,
+                null,
+                $currentStatus,
+                'Pending',
+                'appointment',
+                $appointmentId
+            );
+
+            self::commitAtomicBoundary($db, $boundary);
+
+            return [
+                'ok' => true,
+                'code' => 200,
+                'appointment_id' => $appointmentId,
+                'preferred_date' => $cleanDate,
+                'preferred_time' => $cleanTime,
+                'duration_minutes' => $durationMinutes,
+            ];
+        } catch (Throwable) {
+            $cleaned = self::rollbackAtomicBoundary($db, $boundary);
+            return [
+                'ok' => false,
+                'code' => 500,
+                'error' => $cleaned
+                    ? 'Unable to send your proposed schedule due to a system error. Changes were rolled back.'
+                    : 'Unable to send your proposed schedule and automatic rollback cleanup failed.',
+            ];
+        }
     }
 }

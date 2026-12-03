@@ -273,9 +273,39 @@ final class ProposalFakePdo extends PDO
             return ['rows' => $out];
         }
 
-        // 8. Status ID lookup for Confirmed
+        // 8. Status ID lookup for Confirmed or Pending
         if (str_contains($norm, "FROM appointment_status WHERE status_name = 'Confirmed'")) {
             return ['rows' => [['appointment_status_id' => 3]]];
+        }
+        if (str_contains($norm, "FROM appointment_status WHERE status_name = 'Pending'")) {
+            return ['rows' => [['appointment_status_id' => 1]]];
+        }
+
+        // 8b. Operating hours check (no row => gracefully skipped)
+        if (str_contains($norm, 'FROM operating_hours')) {
+            return ['rows' => []];
+        }
+
+        // 9b. Optimistic UPDATE appointment for customer counter-proposal
+        if (str_starts_with($norm, 'UPDATE appointment SET appointment_status_id = ?, preferred_date = ?, preferred_time = ?, notes = ?')) {
+            [$pendId, $newDate, $newTime, $newNotes, $aid, $unitId, $curStId] = [
+                (int)$params[0], (string)$params[1], (string)$params[2], (string)$params[3],
+                (int)$params[4], (int)$params[5], (int)$params[6],
+            ];
+            $a = $this->appointments[$aid] ?? null;
+            if (
+                $a
+                && (int)$a['business_unit_id'] === $unitId
+                && (int)$a['appointment_status_id'] === $curStId
+                && empty($a['appointment_begin'])
+            ) {
+                $this->appointments[$aid]['appointment_status_id'] = $pendId;
+                $this->appointments[$aid]['preferred_date'] = $newDate;
+                $this->appointments[$aid]['preferred_time'] = $newTime;
+                $this->appointments[$aid]['notes'] = $newNotes;
+                return ['affected' => 1];
+            }
+            return ['affected' => 0];
         }
 
         // 9. Optimistic UPDATE appointment to Confirmed
@@ -538,6 +568,53 @@ assertSame('2026-12-07 11:30:00', $recRes['appointment_end'], 'Receptionist acce
 assertSame('grooming.appointment.accept', $db->auditLogs[0]['action_code'], 'Receptionist acceptance logs grooming.appointment.accept');
 
 // =========================================================================
+// 4b. Customer Counter-Proposal (Propose a Different Time)
+// =========================================================================
+$cpDb = makeProposalPdo();
+$cpOk = GroomingWorkflowService::customerProposeGroomingSchedule(
+    $cpDb,
+    10,
+    501,
+    10,
+    '2026-12-08',
+    '15:30',
+    'Afternoon works better after 3 PM',
+    $now
+);
+assertSame(true, $cpOk['ok'], 'Eligible customer can counter-propose a different date/time');
+assertSame(200, $cpOk['code'], 'Customer counter-proposal returns 200');
+assertSame('2026-12-08', $cpDb->appointments[10]['preferred_date'], 'Counter-proposal updates preferred_date');
+assertSame('15:30:00', $cpDb->appointments[10]['preferred_time'], 'Counter-proposal updates preferred_time');
+assertSame(1, $cpDb->appointments[10]['appointment_status_id'], 'Counter-proposal moves status back to Pending for receptionist review');
+assertSame(null, $cpDb->appointments[10]['appointment_begin'], 'Counter-proposal keeps appointment_begin NULL (hidden from Salon Workers)');
+assertSame(1, count($cpDb->auditLogs), 'Counter-proposal writes 1 audit log');
+assertSame('grooming.appointment.customer_counter_proposed', $cpDb->auditLogs[0]['action_code'], 'Audit action_code records customer counter-proposal');
+
+// Repeated counter-proposal after returning to Pending is rejected
+$cpRepeat = GroomingWorkflowService::customerProposeGroomingSchedule($cpDb, 10, 501, 10, '2026-12-08', '16:00', '', $now);
+assertSame(false, $cpRepeat['ok'], 'Customer cannot counter-propose again while status is already Pending');
+assertSame(422, $cpRepeat['code'], 'Counter-proposing a Pending request returns 422');
+
+// Ownership, conflict, past date, and invalid time guards
+$cpDb2 = makeProposalPdo();
+$cpOther = GroomingWorkflowService::customerProposeGroomingSchedule($cpDb2, 10, 999, 999, '2026-12-08', '15:00', '', $now);
+assertSame(false, $cpOther['ok'], 'Another customer cannot counter-propose');
+assertSame(403, $cpOther['code'], 'Another customer counter-proposal returns 403');
+
+$cpConflict = GroomingWorkflowService::customerProposeGroomingSchedule($cpDb2, 10, 501, 10, '2026-12-09', '10:30', '', $now);
+assertSame(false, $cpConflict['ok'], 'Conflicting counter-proposed time is rejected');
+assertSame(409, $cpConflict['code'], 'Conflicting counter-proposed time returns 409');
+
+$cpPast = GroomingWorkflowService::customerProposeGroomingSchedule($cpDb2, 10, 501, 10, '2026-12-01', '10:00', '', $now);
+assertSame(false, $cpPast['ok'], 'Past counter-proposed date is rejected');
+assertSame(422, $cpPast['code'], 'Past counter-proposed date returns 422');
+
+$cpParsed = GroomingWorkflowService::parseCustomerAppointmentNotes($cpDb->appointments[10]['notes']);
+assertSame('Please be gentle.', $cpParsed['customer_notes'], 'Counter-proposal marker stripped from customer_notes');
+assertTrue($cpParsed['customer_counter_proposal'] !== null, 'Counter-proposal metadata parsed cleanly');
+assertSame('Afternoon works better after 3 PM', $cpParsed['customer_counter_proposal']['note'], 'Customer counter-proposal note extracted cleanly');
+
+// =========================================================================
 // 5. Customer Notes Parser & appointments/show.php Rendering
 // =========================================================================
 $parsed = GroomingWorkflowService::parseCustomerAppointmentNotes($db->appointments[10]['notes']);
@@ -573,9 +650,12 @@ $showProposalHtml = $renderShow([
 assertTrue(str_contains($showProposalHtml, 'Proposed Alternative Schedule'), 'show.php renders Proposed Alternative Schedule card');
 assertTrue(str_contains($showProposalHtml, 'Accept Proposed Schedule'), 'show.php renders Accept Proposed Schedule button');
 assertTrue(str_contains($showProposalHtml, 'action="/appointments/10/accept-proposal"'), 'show.php posts to /appointments/{id}/accept-proposal');
+assertTrue(str_contains($showProposalHtml, 'Propose a Different Time'), 'show.php renders Propose a Different Time toggle');
+assertTrue(str_contains($showProposalHtml, 'action="/appointments/10/propose-schedule"'), 'show.php renders customer counter-proposal form');
 assertTrue(str_contains($showProposalHtml, 'name="csrf_token"'), 'show.php proposal form includes CSRF token');
 assertTrue(str_contains($showProposalHtml, 'Morning slot is full; 2 PM is open with Master Stylist.'), 'show.php displays receptionist explanation cleanly');
 assertTrue(!str_contains($showProposalHtml, '[Proposed by Receptionist:'), 'show.php NEVER exposes internal proposal marker formatting');
+assertTrue(!str_contains($showProposalHtml, '[Counter-Proposed by Customer:'), 'show.php NEVER exposes internal counter-proposal marker formatting');
 
 $showPendingHtml = $renderShow([
     'a' => array_merge($db->appointments[11], ['status_name' => 'Pending', 'created_at' => '2026-12-03 10:00:00', 'appointment_begin' => null]),
