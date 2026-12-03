@@ -89,22 +89,22 @@ $downRaw = file_get_contents($downFile) ?: '';
 $upStmts = $splitMigrationSql($upRaw);
 $downStmts = $splitMigrationSql($downRaw);
 
-$upNoProcDdl = true;
+$upSafeAborts = true;
 foreach ($upStmts as $s) {
-    if (preg_match('/^\s*(CREATE|DROP)\s+PROCEDURE\b/i', $s) === 1) {
-        $upNoProcDdl = false;
+    if (preg_match('/^\s*(CREATE|DROP)\s+PROCEDURE\b/i', $s) === 1 || preg_match('/\bSELECT\s+1\s+FROM\s+err_/i', $s) === 1) {
+        $upSafeAborts = false;
     }
 }
-$downNoProcDdl = true;
+$downSafeAborts = true;
 foreach ($downStmts as $s) {
-    if (preg_match('/^\s*(CREATE|DROP)\s+PROCEDURE\b/i', $s) === 1) {
-        $downNoProcDdl = false;
+    if (preg_match('/^\s*(CREATE|DROP)\s+PROCEDURE\b/i', $s) === 1 || preg_match('/\bSELECT\s+1\s+FROM\s+err_/i', $s) === 1) {
+        $downSafeAborts = false;
     }
 }
 
 check(
-    'Migration 036 up/down parse cleanly with migrate.php splitter and contain zero CREATE/DROP PROCEDURE DDL',
-    count($upStmts) >= 20 && count($downStmts) >= 20 && $upNoProcDdl && $downNoProcDdl
+    'Migration 036 up/down parse cleanly with migrate.php splitter, zero PROCEDURE DDL, and zero err_* sentinel lookups',
+    count($upStmts) >= 20 && count($downStmts) >= 20 && $upSafeAborts && $downSafeAborts
 );
 
 // Ensure clean pre-036 state before fixture seeding
@@ -338,7 +338,8 @@ try {
     check(
         'Forward migration detects pre-existing _p_mig_036_preflight, aborts before DDL/DML, and preserves original procedure',
         $upProcCollisionErr !== null
-        && str_contains($upProcCollisionErr, 'err_mig_036_preexisting_p_mig_036_preflight_detected')
+        && str_contains($upProcCollisionErr, 'ABORT_MIG_036:')
+        && str_contains($upProcCollisionErr, '_p_mig_036_preflight')
         && ($upProcRow['sentinel'] ?? '') === 'preexisting-up-sentinel'
         && $manifestAfterUpColl === 0
     );
@@ -547,9 +548,24 @@ try {
     // ============================================================================
     // Each guard abort must leave ZERO stale _p_mig_036_down_guard behind so subsequent retries
     // work immediately after resolving each blocker without any manual DROP PROCEDURE.
+    // Guard 1 + err_* sentinel-table collision: even if err_036_down_appointment_grooming_participant_has_rows
+    // already exists as a real table, rollback MUST still reliably abort and leave both tables untouched.
+    $pdo->exec("CREATE TABLE err_036_down_appointment_grooming_participant_has_rows (id INT PRIMARY KEY) ENGINE=InnoDB");
+    $pdo->exec("INSERT INTO err_036_down_appointment_grooming_participant_has_rows VALUES (202)");
     $downBlockedAgp = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
         $execSqlFile($pdo, $downFile);
     });
+    $downSentinelVal = (int)$pdo->query("SELECT id FROM err_036_down_appointment_grooming_participant_has_rows WHERE id = 202")->fetchColumn();
+    $agpStillIntact = (int)$pdo->query("SELECT COUNT(*) FROM appointment_grooming_participant WHERE participant_id = {$agpId}")->fetchColumn();
+    $pdo->exec("DROP TABLE err_036_down_appointment_grooming_participant_has_rows");
+    check(
+        'Rollback guard reliably aborts despite pre-existing err_* sentinel table and leaves sentinel + live rows untouched',
+        $downBlockedAgp !== null
+        && str_contains($downBlockedAgp, 'ABORT_MIG_036_DOWN:')
+        && str_contains($downBlockedAgp, 'appointment_grooming_participant')
+        && $downSentinelVal === 202
+        && $agpStillIntact === 1
+    );
     $pdo->prepare("DELETE FROM appointment_grooming_participant WHERE participant_id = ?")->execute([$agpId]);
     $cleanup['participants'] = [];
 
@@ -609,7 +625,8 @@ try {
     check(
         'Down migration detects pre-existing _p_mig_036_down_guard, aborts before DDL/DML, and preserves original procedure',
         $downProcCollisionErr !== null
-        && str_contains($downProcCollisionErr, 'err_mig_036_down_preexisting_p_mig_036_down_guard_detected')
+        && str_contains($downProcCollisionErr, 'ABORT_MIG_036_DOWN:')
+        && str_contains($downProcCollisionErr, '_p_mig_036_down_guard')
         && ($downProcRow['sentinel'] ?? '') === 'preexisting-down-sentinel'
         && $manifestAfterDownColl === 1
     );
@@ -663,9 +680,11 @@ try {
     // ============================================================================
     // Part E: Pre-existing manifest & backup tables rejected safely and preserved
     // ============================================================================
-    // E1. Unrelated pre-existing mig_036_ownership_manifest (arbitrary schema + row)
+    // E1. Unrelated pre-existing mig_036_ownership_manifest (arbitrary schema + row) + err_* sentinel table collision
     $pdo->exec("CREATE TABLE mig_036_ownership_manifest (custom_id INT PRIMARY KEY, note VARCHAR(50) NOT NULL) ENGINE=InnoDB");
     $pdo->exec("INSERT INTO mig_036_ownership_manifest VALUES (42, 'keep-me')");
+    $pdo->exec("CREATE TABLE err_mig_036_preexisting_mig_036_ownership_manifest (id INT PRIMARY KEY) ENGINE=InnoDB");
+    $pdo->exec("INSERT INTO err_mig_036_preexisting_mig_036_ownership_manifest VALUES (101)");
     $upBlockedManifest = $expectSqlError(static function () use ($pdo, $upFile, $execSqlFile): void {
         $execSqlFile($pdo, $upFile);
     });
@@ -673,7 +692,19 @@ try {
         $execSqlFile($pdo, $downFile);
     });
     $manifestKept = (string)$pdo->query("SELECT note FROM mig_036_ownership_manifest WHERE custom_id = 42")->fetchColumn();
+    $upSentinelVal = (int)$pdo->query("SELECT id FROM err_mig_036_preexisting_mig_036_ownership_manifest WHERE id = 101")->fetchColumn();
+    $swAfterBlockedUp = (int)$pdo->query("SELECT COUNT(*) FROM role WHERE role_name = 'SALON_WORKER'")->fetchColumn();
+    $pdo->exec("DROP TABLE err_mig_036_preexisting_mig_036_ownership_manifest");
     $pdo->exec("DROP TABLE mig_036_ownership_manifest");
+    check(
+        'Forward preflight reliably aborts despite pre-existing err_* sentinel table and leaves sentinel + manifest untouched',
+        $upBlockedManifest !== null
+        && str_contains($upBlockedManifest, 'ABORT_MIG_036:')
+        && str_contains($upBlockedManifest, 'mig_036_ownership_manifest')
+        && $upSentinelVal === 101
+        && $manifestKept === 'keep-me'
+        && $swAfterBlockedUp === 0
+    );
 
     // E2. Pre-existing mig_036_ownership_manifest with matching columns but non-036 ownership (0)
     $pdo->exec("CREATE TABLE mig_036_ownership_manifest (object_type VARCHAR(40) NOT NULL, object_key VARCHAR(128) NOT NULL, created_by_mig_036 TINYINT(1) NOT NULL, PRIMARY KEY (object_type, object_key)) ENGINE=InnoDB");

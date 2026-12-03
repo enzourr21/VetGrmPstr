@@ -5,9 +5,10 @@
 --
 -- Design & Safety Notes:
 --   1. Parses cleanly with database/migrate.php statement splitter (statements terminate at ";\n",
---      no stored procedures or compound blocks; preflight checks abort via prepared
---      SELECT 1 FROM err_* statements, matching Migration 020, so aborted runs leave zero
---      stale helper procedures behind and retry cleanly once the blocking condition is resolved).
+--      no stored procedures or compound blocks; preflight checks abort via schema-independent
+--      parser-guaranteed PREPARE failures ('ABORT_MIG_036: ...') rather than sentinel table lookups
+--      or helper procedures, so pre-existing err_* tables cannot bypass guards and aborted runs
+--      leave zero stale helper artifacts behind).
 --   2. One position, one RBAC role for Grooming Services (unit 3):
 --      - All Bather, Stylist, and Master Stylist employees (regardless of active/inactive
 --        employee_status; runtime access remains governed separately by employee_status and
@@ -48,8 +49,9 @@
 --        time_zone = '+00:00'; application writes should pass UTC_TIMESTAMP() / gmdate).
 
 -- 0. Preflight checks BEFORE any DDL or DML changes
---    Uses prepared SELECT 1 FROM err_* aborts (no CREATE/DROP PROCEDURE) so failed preflights
---    never leave stale helper procedures behind and never touch pre-existing routines.
+--    Uses schema-independent parser-guaranteed PREPARE aborts ('ABORT_MIG_036: ...') with zero
+--    stored procedures and zero sentinel table lookups, so pre-existing err_* tables cannot
+--    bypass any guard and failed preflights leave zero stale helper artifacts behind.
 -- 0.0 Detect pre-existing _p_mig_036_preflight and abort BEFORE any DDL/DML without dropping or modifying it
 SET @pre_proc_036 = (
     SELECT COUNT(*)
@@ -60,7 +62,7 @@ SET @pre_proc_036 = (
 );
 SET @sql_pf_proc_036 = IF(
     @pre_proc_036 > 0,
-    'SELECT 1 FROM err_mig_036_preexisting_p_mig_036_preflight_detected',
+    'ABORT_MIG_036: pre-existing _p_mig_036_preflight procedure detected',
     'DO 0'
 );
 PREPARE s_pf_proc_036 FROM @sql_pf_proc_036;
@@ -88,7 +90,7 @@ SET @prereq_036_tables = (
 );
 SET @sql_pf_tables_036 = IF(
     @prereq_036_tables < 12,
-    'SELECT 1 FROM err_mig_036_preflight_required_tables_missing',
+    'ABORT_MIG_036: required prerequisite tables missing',
     'DO 0'
 );
 PREPARE s_pf_tables_036 FROM @sql_pf_tables_036;
@@ -103,7 +105,7 @@ SET @grooming_unit_id_036 = (
 );
 SET @sql_pf_unit_036 = IF(
     @grooming_unit_id_036 IS NULL OR @grooming_unit_id_036 <> 3,
-    'SELECT 1 FROM err_mig_036_preflight_grooming_unit_id_3_missing',
+    'ABORT_MIG_036: Grooming Services business unit (ID 3) missing',
     'DO 0'
 );
 PREPARE s_pf_unit_036 FROM @sql_pf_unit_036;
@@ -119,7 +121,7 @@ SET @has_emp_uq_036 = (
 );
 SET @sql_pf_emp_uq_036 = IF(
     @has_emp_uq_036 = 0,
-    'SELECT 1 FROM err_mig_036_preflight_employee_uq_id_unit_missing',
+    'ABORT_MIG_036: employee.uq_employee_id_unit missing (apply Migration 035 first)',
     'DO 0'
 );
 PREPARE s_pf_emp_uq_036 FROM @sql_pf_emp_uq_036;
@@ -134,7 +136,7 @@ SET @bad_ps_status_036 = (
 );
 SET @sql_pf_ps_036 = IF(
     @bad_ps_status_036 > 0,
-    'SELECT 1 FROM err_mig_036_preflight_invalid_performed_status_rows',
+    'ABORT_MIG_036: invalid performed_service.performed_status rows exist',
     'DO 0'
 );
 PREPARE s_pf_ps_036 FROM @sql_pf_ps_036;
@@ -151,7 +153,7 @@ SET @pre_manifest_036 = (
 );
 SET @sql_pf_manifest_036 = IF(
     @pre_manifest_036 > 0,
-    'SELECT 1 FROM err_mig_036_preexisting_mig_036_ownership_manifest',
+    'ABORT_MIG_036: pre-existing mig_036_ownership_manifest detected',
     'DO 0'
 );
 PREPARE s_pf_manifest_036 FROM @sql_pf_manifest_036;
@@ -166,7 +168,7 @@ SET @pre_ar_bkp_036 = (
 );
 SET @sql_pf_ar_bkp_036 = IF(
     @pre_ar_bkp_036 > 0,
-    'SELECT 1 FROM err_mig_036_preexisting_mig_036_grooming_account_role_backup',
+    'ABORT_MIG_036: pre-existing mig_036_grooming_account_role_backup detected',
     'DO 0'
 );
 PREPARE s_pf_ar_bkp_036 FROM @sql_pf_ar_bkp_036;
@@ -181,7 +183,7 @@ SET @pre_eir_bkp_036 = (
 );
 SET @sql_pf_eir_bkp_036 = IF(
     @pre_eir_bkp_036 > 0,
-    'SELECT 1 FROM err_mig_036_preexisting_mig_036_grooming_invitation_role_backup',
+    'ABORT_MIG_036: pre-existing mig_036_grooming_invitation_role_backup detected',
     'DO 0'
 );
 PREPARE s_pf_eir_bkp_036 FROM @sql_pf_eir_bkp_036;
@@ -196,7 +198,7 @@ SET @pre_stage1_tables_036 = (
 );
 SET @sql_pf_conflict_036 = IF(
     @pre_stage1_tables_036 > 0,
-    'SELECT 1 FROM err_mig_036_preflight_conflicting_stage1_tables_detected',
+    'ABORT_MIG_036: conflicting pre-existing Stage 1 table(s) detected',
     'DO 0'
 );
 PREPARE s_pf_conflict_036 FROM @sql_pf_conflict_036;
