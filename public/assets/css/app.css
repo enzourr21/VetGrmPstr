@@ -3805,9 +3805,9 @@ body:has(.grooming-weekly-calendar-card) main {
 
 body.has-calendar-view .topbar-inner,
 body:has(.grooming-weekly-calendar-card) .topbar-inner {
-  max-width: min(96vw, 1440px);
-  padding-left: 1.5rem;
-  padding-right: 1.5rem;
+  width: 100%;
+  max-width: none;
+  margin: 0;
 }
 
 body.has-calendar-view .scenic-rail,
