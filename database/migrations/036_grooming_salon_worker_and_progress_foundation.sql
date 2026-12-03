@@ -5,7 +5,9 @@
 --
 -- Design & Safety Notes:
 --   1. Parses cleanly with database/migrate.php statement splitter (statements terminate at ";\n",
---      single-statement helper procedure has no internal semicolons).
+--      no stored procedures or compound blocks; preflight checks abort via prepared
+--      SELECT 1 FROM err_* statements, matching Migration 020, so aborted runs leave zero
+--      stale helper procedures behind and retry cleanly once the blocking condition is resolved).
 --   2. One position, one RBAC role for Grooming Services (unit 3):
 --      - All Bather, Stylist, and Master Stylist employees (regardless of active/inactive
 --        employee_status; runtime access remains governed separately by employee_status and
@@ -46,6 +48,8 @@
 --        time_zone = '+00:00'; application writes should pass UTC_TIMESTAMP() / gmdate).
 
 -- 0. Preflight checks BEFORE any DDL or DML changes
+--    Uses prepared SELECT 1 FROM err_* aborts (no CREATE/DROP PROCEDURE) so failed preflights
+--    never leave stale helper procedures behind and never touch pre-existing routines.
 -- 0.0 Detect pre-existing _p_mig_036_preflight and abort BEFORE any DDL/DML without dropping or modifying it
 SET @pre_proc_036 = (
     SELECT COUNT(*)
@@ -62,10 +66,6 @@ SET @sql_pf_proc_036 = IF(
 PREPARE s_pf_proc_036 FROM @sql_pf_proc_036;
 EXECUTE s_pf_proc_036;
 DEALLOCATE PREPARE s_pf_proc_036;
-
-CREATE PROCEDURE _p_mig_036_preflight(IN p_msg VARCHAR(128))
-SIGNAL SQLSTATE '45000'
-    SET MESSAGE_TEXT = p_msg;
 
 SET @prereq_036_tables = (
     SELECT COUNT(*)
@@ -88,7 +88,7 @@ SET @prereq_036_tables = (
 );
 SET @sql_pf_tables_036 = IF(
     @prereq_036_tables < 12,
-    "CALL _p_mig_036_preflight('Mig 036 preflight failed: required tables missing.')",
+    'SELECT 1 FROM err_mig_036_preflight_required_tables_missing',
     'DO 0'
 );
 PREPARE s_pf_tables_036 FROM @sql_pf_tables_036;
@@ -103,7 +103,7 @@ SET @grooming_unit_id_036 = (
 );
 SET @sql_pf_unit_036 = IF(
     @grooming_unit_id_036 IS NULL OR @grooming_unit_id_036 <> 3,
-    "CALL _p_mig_036_preflight('Mig 036 preflight failed: Grooming Services unit must exist with ID 3.')",
+    'SELECT 1 FROM err_mig_036_preflight_grooming_unit_id_3_missing',
     'DO 0'
 );
 PREPARE s_pf_unit_036 FROM @sql_pf_unit_036;
@@ -119,7 +119,7 @@ SET @has_emp_uq_036 = (
 );
 SET @sql_pf_emp_uq_036 = IF(
     @has_emp_uq_036 = 0,
-    "CALL _p_mig_036_preflight('Mig 036 preflight failed: employee.uq_employee_id_unit missing (apply Mig 035 first).')",
+    'SELECT 1 FROM err_mig_036_preflight_employee_uq_id_unit_missing',
     'DO 0'
 );
 PREPARE s_pf_emp_uq_036 FROM @sql_pf_emp_uq_036;
@@ -134,7 +134,7 @@ SET @bad_ps_status_036 = (
 );
 SET @sql_pf_ps_036 = IF(
     @bad_ps_status_036 > 0,
-    "CALL _p_mig_036_preflight('Mig 036 preflight failed: invalid performed_service.performed_status rows exist.')",
+    'SELECT 1 FROM err_mig_036_preflight_invalid_performed_status_rows',
     'DO 0'
 );
 PREPARE s_pf_ps_036 FROM @sql_pf_ps_036;
@@ -151,7 +151,7 @@ SET @pre_manifest_036 = (
 );
 SET @sql_pf_manifest_036 = IF(
     @pre_manifest_036 > 0,
-    "CALL _p_mig_036_preflight('Mig 036 preflight failed: pre-existing mig_036_ownership_manifest detected.')",
+    'SELECT 1 FROM err_mig_036_preexisting_mig_036_ownership_manifest',
     'DO 0'
 );
 PREPARE s_pf_manifest_036 FROM @sql_pf_manifest_036;
@@ -166,7 +166,7 @@ SET @pre_ar_bkp_036 = (
 );
 SET @sql_pf_ar_bkp_036 = IF(
     @pre_ar_bkp_036 > 0,
-    "CALL _p_mig_036_preflight('Mig 036 preflight failed: pre-existing mig_036_grooming_account_role_backup detected.')",
+    'SELECT 1 FROM err_mig_036_preexisting_mig_036_grooming_account_role_backup',
     'DO 0'
 );
 PREPARE s_pf_ar_bkp_036 FROM @sql_pf_ar_bkp_036;
@@ -181,7 +181,7 @@ SET @pre_eir_bkp_036 = (
 );
 SET @sql_pf_eir_bkp_036 = IF(
     @pre_eir_bkp_036 > 0,
-    "CALL _p_mig_036_preflight('Mig 036 preflight failed: pre-existing mig_036_grooming_invitation_role_backup detected.')",
+    'SELECT 1 FROM err_mig_036_preexisting_mig_036_grooming_invitation_role_backup',
     'DO 0'
 );
 PREPARE s_pf_eir_bkp_036 FROM @sql_pf_eir_bkp_036;
@@ -196,15 +196,12 @@ SET @pre_stage1_tables_036 = (
 );
 SET @sql_pf_conflict_036 = IF(
     @pre_stage1_tables_036 > 0,
-    "CALL _p_mig_036_preflight('Mig 036 preflight failed: conflicting pre-existing Stage 1 table(s) detected.')",
+    'SELECT 1 FROM err_mig_036_preflight_conflicting_stage1_tables_detected',
     'DO 0'
 );
 PREPARE s_pf_conflict_036 FROM @sql_pf_conflict_036;
 EXECUTE s_pf_conflict_036;
 DEALLOCATE PREPARE s_pf_conflict_036;
-
--- All preflight checks passed: drop the helper procedure created by this execution
-DROP PROCEDURE _p_mig_036_preflight;
 
 -- 1. Create ownership manifest (strict CREATE TABLE) and record ownership of all Migration 036 objects
 CREATE TABLE mig_036_ownership_manifest (

@@ -20,11 +20,12 @@
 --   2. Reconcile any performed_service rows with performed_status = 'in_progress' back to
 --      'pending', 'completed', or 'cancelled' (if Migration 036 added 'in_progress').
 --   3. Empty the archived Stage 1 child tables and remove unbacked post-036 SALON_WORKER grants.
---   4. If a previous rollback attempt aborted on a Step 0 guard, verify and drop the migration-created
---      _p_mig_036_down_guard procedure before retrying.
---   5. Execute this rollback script and remove 036 from schema_migrations.
+--   4. Re-run this rollback script (Step 0 guards create no helper procedures, so retrying after a
+--      blocked attempt requires zero manual routine cleanup) and remove 036 from schema_migrations.
 
 -- 0. Preflight fail-closed checks BEFORE any writes or DDL
+--    Uses prepared SELECT 1 FROM err_* aborts (no CREATE/DROP PROCEDURE) so blocked rollbacks
+--    leave zero stale helper procedures behind and retry cleanly once blockers are resolved.
 -- 0.0 Detect pre-existing _p_mig_036_down_guard and abort BEFORE any DDL/DML without dropping or modifying it
 SET @pre_down_proc_036 = (
     SELECT COUNT(*)
@@ -41,10 +42,6 @@ SET @sql_guard_proc_036 = IF(
 PREPARE s_guard_proc_036 FROM @sql_guard_proc_036;
 EXECUTE s_guard_proc_036;
 DEALLOCATE PREPARE s_guard_proc_036;
-
-CREATE PROCEDURE _p_mig_036_down_guard(IN p_msg VARCHAR(128))
-SIGNAL SQLSTATE '45000'
-    SET MESSAGE_TEXT = p_msg;
 
 -- 0A. Verify ownership manifest exists, has expected schema, and is explicitly owned by Migration 036
 SET @manifest_exists_036 = (
@@ -87,7 +84,7 @@ SET @pspl_exists_036 = (
 
 SET @sql_guard_manifest_missing_036 = IF(
     @manifest_exists_036 = 0,
-    "CALL _p_mig_036_down_guard('Abort 036 down: mig_036_ownership_manifest missing; cannot safely verify ownership.')",
+    'SELECT 1 FROM err_036_down_mig_036_ownership_manifest_missing',
     'DO 0'
 );
 PREPARE s_guard_manifest_missing_036 FROM @sql_guard_manifest_missing_036;
@@ -96,7 +93,7 @@ DEALLOCATE PREPARE s_guard_manifest_missing_036;
 
 SET @sql_guard_manifest_schema_036 = IF(
     @manifest_cols_ok_036 < 3,
-    "CALL _p_mig_036_down_guard('Abort 036 down: unrelated mig_036_ownership_manifest schema detected; refusing to touch or drop.')",
+    'SELECT 1 FROM err_036_down_unrelated_mig_036_ownership_manifest_schema',
     'DO 0'
 );
 PREPARE s_guard_manifest_schema_036 FROM @sql_guard_manifest_schema_036;
@@ -115,7 +112,7 @@ DEALLOCATE PREPARE s_own_manifest_036;
 
 SET @sql_guard_manifest_owner_036 = IF(
     @own_manifest_036 <> 1,
-    "CALL _p_mig_036_down_guard('Abort 036 down: mig_036_ownership_manifest is not owned by Migration 036.')",
+    'SELECT 1 FROM err_036_down_mig_036_ownership_manifest_not_owned',
     'DO 0'
 );
 PREPARE s_guard_manifest_owner_036 FROM @sql_guard_manifest_owner_036;
@@ -130,7 +127,7 @@ DEALLOCATE PREPARE s_own_ar_bkp_036;
 
 SET @sql_guard_ar_bkp_036 = IF(
     @ar_bkp_exists_036 > 0 AND @own_ar_bkp_036 <> 1,
-    "CALL _p_mig_036_down_guard('Abort 036 down: mig_036_grooming_account_role_backup is not owned by Migration 036.')",
+    'SELECT 1 FROM err_036_down_account_role_backup_not_owned_by_036',
     'DO 0'
 );
 PREPARE s_guard_ar_bkp_036 FROM @sql_guard_ar_bkp_036;
@@ -145,7 +142,7 @@ DEALLOCATE PREPARE s_own_eir_bkp_036;
 
 SET @sql_guard_eir_bkp_036 = IF(
     @eir_bkp_exists_036 > 0 AND @own_eir_bkp_036 <> 1,
-    "CALL _p_mig_036_down_guard('Abort 036 down: mig_036_grooming_invitation_role_backup is not owned by Migration 036.')",
+    'SELECT 1 FROM err_036_down_invitation_role_backup_not_owned_by_036',
     'DO 0'
 );
 PREPARE s_guard_eir_bkp_036 FROM @sql_guard_eir_bkp_036;
@@ -165,7 +162,7 @@ DEALLOCATE PREPARE s_cnt_agp_036;
 
 SET @sql_guard_agp_036 = IF(
     @agp_cnt_036 > 0,
-    "CALL _p_mig_036_down_guard('Abort 036 down: appointment_grooming_participant has rows; archive before rollback.')",
+    'SELECT 1 FROM err_036_down_appointment_grooming_participant_has_rows',
     'DO 0'
 );
 PREPARE s_guard_agp_036 FROM @sql_guard_agp_036;
@@ -185,7 +182,7 @@ DEALLOCATE PREPARE s_cnt_pspl_036;
 
 SET @sql_guard_pspl_036 = IF(
     @pspl_cnt_036 > 0,
-    "CALL _p_mig_036_down_guard('Abort 036 down: performed_service_progress_log has rows; archive before rollback.')",
+    'SELECT 1 FROM err_036_down_performed_service_progress_log_has_rows',
     'DO 0'
 );
 PREPARE s_guard_pspl_036 FROM @sql_guard_pspl_036;
@@ -210,7 +207,7 @@ SET @ps_in_prog_cnt_036 = (
 );
 SET @sql_guard_ps_036 = IF(
     @own_enum_036 = 1 AND @ps_in_prog_cnt_036 > 0,
-    "CALL _p_mig_036_down_guard('Abort 036 down: performed_service has in_progress rows; reconcile before rollback.')",
+    'SELECT 1 FROM err_036_down_performed_service_has_in_progress_rows',
     'DO 0'
 );
 PREPARE s_guard_ps_036 FROM @sql_guard_ps_036;
@@ -235,7 +232,7 @@ DEALLOCATE PREPARE s_cnt_untracked_ar_036;
 
 SET @sql_guard_ar_036 = IF(
     @untracked_sw_ar_036 > 0,
-    "CALL _p_mig_036_down_guard('Abort 036 down: unbacked post-migration SALON_WORKER account_role grants exist.')",
+    'SELECT 1 FROM err_036_down_unbacked_salon_worker_account_role_grants',
     'DO 0'
 );
 PREPARE s_guard_ar_036 FROM @sql_guard_ar_036;
@@ -260,15 +257,12 @@ DEALLOCATE PREPARE s_cnt_untracked_eir_036;
 
 SET @sql_guard_eir_036 = IF(
     @untracked_sw_eir_036 > 0,
-    "CALL _p_mig_036_down_guard('Abort 036 down: unbacked post-migration SALON_WORKER invitation_role grants exist.')",
+    'SELECT 1 FROM err_036_down_unbacked_salon_worker_invitation_role_grants',
     'DO 0'
 );
 PREPARE s_guard_eir_036 FROM @sql_guard_eir_036;
 EXECUTE s_guard_eir_036;
 DEALLOCATE PREPARE s_guard_eir_036;
-
--- All rollback guards passed: drop the helper procedure created by this execution
-DROP PROCEDURE _p_mig_036_down_guard;
 
 -- 1. Restore exact original account_role and pending employee_invitation_role grants from 036-owned backups
 SET @sql_restore_ar_036 = IF(

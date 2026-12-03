@@ -89,22 +89,22 @@ $downRaw = file_get_contents($downFile) ?: '';
 $upStmts = $splitMigrationSql($upRaw);
 $downStmts = $splitMigrationSql($downRaw);
 
-$upProcOkay = true;
+$upNoProcDdl = true;
 foreach ($upStmts as $s) {
-    if (preg_match('/^\s*CREATE\s+PROCEDURE\b/i', $s) === 1 && !str_contains($s, 'SIGNAL SQLSTATE')) {
-        $upProcOkay = false;
+    if (preg_match('/^\s*(CREATE|DROP)\s+PROCEDURE\b/i', $s) === 1) {
+        $upNoProcDdl = false;
     }
 }
-$downProcOkay = true;
+$downNoProcDdl = true;
 foreach ($downStmts as $s) {
-    if (preg_match('/^\s*CREATE\s+PROCEDURE\b/i', $s) === 1 && !str_contains($s, 'SIGNAL SQLSTATE')) {
-        $downProcOkay = false;
+    if (preg_match('/^\s*(CREATE|DROP)\s+PROCEDURE\b/i', $s) === 1) {
+        $downNoProcDdl = false;
     }
 }
 
 check(
-    'Migration 036 up/down parse cleanly with migrate.php splitter',
-    count($upStmts) >= 20 && count($downStmts) >= 20 && $upProcOkay && $downProcOkay
+    'Migration 036 up/down parse cleanly with migrate.php splitter and contain zero CREATE/DROP PROCEDURE DDL',
+    count($upStmts) >= 20 && count($downStmts) >= 20 && $upNoProcDdl && $downNoProcDdl
 );
 
 // Ensure clean pre-036 state before fixture seeding
@@ -357,9 +357,13 @@ try {
     $rawRerunErr = $expectSqlError(static function () use ($pdo, $upFile, $execSqlFile): void {
         $execSqlFile($pdo, $upFile);
     });
-    // Clean up migration-created _p_mig_036_preflight left by intentional preflight abort
-    $pdo->exec("DROP PROCEDURE IF EXISTS _p_mig_036_preflight");
-    check('Raw re-execution of 036 fails preflight when ownership manifest already exists', $rawRerunErr !== null && str_contains($rawRerunErr, 'mig_036_ownership_manifest'));
+    $upHelperAfterAbort = (int)$pdo->query(
+        "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME = '_p_mig_036_preflight' AND ROUTINE_TYPE = 'PROCEDURE'"
+    )->fetchColumn();
+    check(
+        'Raw re-execution of 036 fails preflight cleanly without creating any stale _p_mig_036_preflight procedure',
+        $rawRerunErr !== null && str_contains($rawRerunErr, 'mig_036_ownership_manifest') && $upHelperAfterAbort === 0
+    );
 
     // 1. Role & permissions created cleanly
     $swPerms = $pdo->query(
@@ -539,19 +543,19 @@ try {
     );
 
     // ============================================================================
-    // Part D: Fail-closed rollback guards, procedure collision & lossless restoration
+    // Part D: Fail-closed rollback guards, zero stale helpers, procedure collision & restoration
     // ============================================================================
+    // Each guard abort must leave ZERO stale _p_mig_036_down_guard behind so subsequent retries
+    // work immediately after resolving each blocker without any manual DROP PROCEDURE.
     $downBlockedAgp = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
         $execSqlFile($pdo, $downFile);
     });
-    $pdo->exec("DROP PROCEDURE IF EXISTS _p_mig_036_down_guard");
     $pdo->prepare("DELETE FROM appointment_grooming_participant WHERE participant_id = ?")->execute([$agpId]);
     $cleanup['participants'] = [];
 
     $downBlockedPspl = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
         $execSqlFile($pdo, $downFile);
     });
-    $pdo->exec("DROP PROCEDURE IF EXISTS _p_mig_036_down_guard");
     $pdo->exec('DELETE FROM performed_service_progress_log WHERE progress_log_id IN (' . implode(',', $cleanup['progress_logs']) . ')');
     $cleanup['progress_logs'] = [];
 
@@ -559,7 +563,6 @@ try {
     $downBlockedInProg = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
         $execSqlFile($pdo, $downFile);
     });
-    $pdo->exec("DROP PROCEDURE IF EXISTS _p_mig_036_down_guard");
     $pdo->prepare("UPDATE performed_service SET performed_status = 'pending' WHERE performed_service_id = ?")->execute([$groomPsId]);
 
     $swRoleId = (int)$pdo->query("SELECT role_id FROM role WHERE role_name = 'SALON_WORKER'")->fetchColumn();
@@ -568,7 +571,6 @@ try {
     $downBlockedUnbackedAr = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
         $execSqlFile($pdo, $downFile);
     });
-    $pdo->exec("DROP PROCEDURE IF EXISTS _p_mig_036_down_guard");
     $pdo->prepare("DELETE FROM account_role WHERE user_account_id = ? AND role_id = ? AND business_unit_id = 3")
         ->execute([$receptUid, $swRoleId]);
 
@@ -577,17 +579,21 @@ try {
     $downBlockedUnbackedEir = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
         $execSqlFile($pdo, $downFile);
     });
-    $pdo->exec("DROP PROCEDURE IF EXISTS _p_mig_036_down_guard");
     $pdo->prepare("DELETE FROM employee_invitation_role WHERE invitation_id = ? AND role_id = ?")
         ->execute([$invPendingVetId, $swRoleId]);
 
+    $downHelperAfterAborts = (int)$pdo->query(
+        "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME = '_p_mig_036_down_guard' AND ROUTINE_TYPE = 'PROCEDURE'"
+    )->fetchColumn();
+
     check(
-        'Rollback aborts fail-closed without deleting participation, progress logs, in_progress state, or unbacked SALON_WORKER grants',
+        'Rollback aborts fail-closed across all 5 guards with zero stale helper procedures left behind',
         $downBlockedAgp !== null && str_contains($downBlockedAgp, 'appointment_grooming_participant')
         && $downBlockedPspl !== null && str_contains($downBlockedPspl, 'performed_service_progress_log')
         && $downBlockedInProg !== null && str_contains($downBlockedInProg, 'in_progress')
         && $downBlockedUnbackedAr !== null && str_contains($downBlockedUnbackedAr, 'account_role')
         && $downBlockedUnbackedEir !== null && str_contains($downBlockedUnbackedEir, 'invitation_role')
+        && $downHelperAfterAborts === 0
     );
 
     // Pre-existing _p_mig_036_down_guard collision rejected & preserved before any rollback DDL/DML
@@ -663,11 +669,9 @@ try {
     $upBlockedManifest = $expectSqlError(static function () use ($pdo, $upFile, $execSqlFile): void {
         $execSqlFile($pdo, $upFile);
     });
-    $pdo->exec("DROP PROCEDURE IF EXISTS _p_mig_036_preflight");
     $downBlockedManifest = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
         $execSqlFile($pdo, $downFile);
     });
-    $pdo->exec("DROP PROCEDURE IF EXISTS _p_mig_036_down_guard");
     $manifestKept = (string)$pdo->query("SELECT note FROM mig_036_ownership_manifest WHERE custom_id = 42")->fetchColumn();
     $pdo->exec("DROP TABLE mig_036_ownership_manifest");
 
@@ -677,11 +681,9 @@ try {
     $upBlockedManifest0 = $expectSqlError(static function () use ($pdo, $upFile, $execSqlFile): void {
         $execSqlFile($pdo, $upFile);
     });
-    $pdo->exec("DROP PROCEDURE IF EXISTS _p_mig_036_preflight");
     $downBlockedManifest0 = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
         $execSqlFile($pdo, $downFile);
     });
-    $pdo->exec("DROP PROCEDURE IF EXISTS _p_mig_036_down_guard");
     $manifest0Kept = (int)$pdo->query("SELECT COUNT(*) FROM mig_036_ownership_manifest WHERE object_key = 'mig_036_ownership_manifest' AND created_by_mig_036 = 0")->fetchColumn();
     $pdo->exec("DROP TABLE mig_036_ownership_manifest");
 
@@ -699,11 +701,9 @@ try {
     $upBlockedArBkp = $expectSqlError(static function () use ($pdo, $upFile, $execSqlFile): void {
         $execSqlFile($pdo, $upFile);
     });
-    $pdo->exec("DROP PROCEDURE IF EXISTS _p_mig_036_preflight");
     $downBlockedArBkp = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
         $execSqlFile($pdo, $downFile);
     });
-    $pdo->exec("DROP PROCEDURE IF EXISTS _p_mig_036_down_guard");
     $arBkpKept = (int)$pdo->query("SELECT sentinel FROM mig_036_grooming_account_role_backup WHERE sentinel = 7")->fetchColumn();
     $pdo->exec("DROP TABLE mig_036_grooming_account_role_backup");
 
@@ -713,11 +713,9 @@ try {
     $upBlockedEirBkp = $expectSqlError(static function () use ($pdo, $upFile, $execSqlFile): void {
         $execSqlFile($pdo, $upFile);
     });
-    $pdo->exec("DROP PROCEDURE IF EXISTS _p_mig_036_preflight");
     $downBlockedEirBkp = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
         $execSqlFile($pdo, $downFile);
     });
-    $pdo->exec("DROP PROCEDURE IF EXISTS _p_mig_036_down_guard");
     $eirBkpKept = (int)$pdo->query("SELECT sentinel FROM mig_036_grooming_invitation_role_backup WHERE sentinel = 9")->fetchColumn();
     $pdo->exec("DROP TABLE mig_036_grooming_invitation_role_backup");
 
