@@ -1209,14 +1209,24 @@ final class GroomingReceptionistController extends Controller
         $stmt->execute([$id, self::UNIT_ID]);
         $row = $stmt->fetch();
 
+        $wantsJson = strtolower(trim((string)$this->get('format'))) === 'json'
+            || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json');
+
         if (!$row) {
+            if ($wantsJson) {
+                $this->json(['ok' => false, 'error' => 'Receipt not found.'], 404);
+            }
             $this->notFound();
         }
 
         $isPaid = (string)($row['invoice_status'] ?? '') === 'paid';
         $statusName = (string)($row['status_name'] ?? '');
         if (!$isPaid && $statusName !== 'Completed') {
-            $this->flash('error', "An invoice or receipt can only be generated for Completed appointments (current status: {$statusName}).");
+            $errMsg = "An invoice or receipt can only be generated for Completed appointments (current status: {$statusName}).";
+            if ($wantsJson) {
+                $this->json(['ok' => false, 'error' => $errMsg], 422);
+            }
+            $this->flash('error', $errMsg);
             $this->redirect('/grooming/receptionist/billing');
         }
 
@@ -1275,12 +1285,60 @@ final class GroomingReceptionistController extends Controller
             ? round((float)($billingMeta['change'] ?? max(0.0, $paymentReceived - $finalTotal)), 2)
             : 0.0;
 
+        $invoiceIdVal = !empty($row['invoice_id']) ? (int)$row['invoice_id'] : null;
+        $invoiceDateStr = (string)($row['invoice_date'] ?? ($billingMeta['billed_at'] ?? date('Y-m-d H:i:s')));
+
+        if ($wantsJson) {
+            $pmKey = strtolower(trim($paymentMethod));
+            $pmLabel = match ($pmKey) {
+                'cash' => 'Cash',
+                'gcash' => 'GCash',
+                'maya' => 'Maya',
+                'other' => 'Other / Card',
+                'waived', 'complimentary' => 'Waived / Complimentary (₱0.00)',
+                default => $isPaid ? ($finalTotal <= 0.0 ? 'Waived / Complimentary (₱0.00)' : 'Cash') : 'Pending Payment',
+            };
+            $this->json([
+                'ok' => true,
+                'receipt' => [
+                    'appointment_id' => $id,
+                    'invoice_id' => $invoiceIdVal,
+                    'doc_number' => $invoiceIdVal ? ('#INV-' . $invoiceIdVal) : ('#DRAFT-' . $id),
+                    'doc_title' => $isPaid ? 'Official Service Receipt' : 'Service Invoice',
+                    'is_paid' => $isPaid,
+                    'issued_display' => date('F j, Y · g:i A', strtotime($invoiceDateStr)),
+                    'business' => [
+                        'name' => (string)$bizSettings['business_name'],
+                        'email' => trim((string)($bizSettings['business_email'] ?? '')),
+                        'phone' => trim((string)($bizSettings['contact_number'] ?? '')),
+                    ],
+                    'customer' => [
+                        'name' => (string)($hydrated['customer_display_name'] ?? 'Customer'),
+                        'id_display' => $hydrated['customer_id_display'] ?? null,
+                        'phone' => (string)($hydrated['customer_phone'] ?? ''),
+                        'email' => (string)($hydrated['email'] ?? ''),
+                    ],
+                    'pets_summary' => (string)($hydrated['pets_summary'] ?? '—'),
+                    'formatted_date' => (string)($hydrated['formatted_date'] ?? ''),
+                    'time_coverage' => (string)($hydrated['time_coverage'] ?? ''),
+                    'billed_by_name' => $billedByName,
+                    'items' => array_values($items),
+                    'original_total' => $originalTotal,
+                    'discount_total' => $discountTotal,
+                    'final_total' => $finalTotal,
+                    'payment_method_label' => $pmLabel,
+                    'payment_received' => $paymentReceived,
+                    'change_given' => $changeGiven,
+                ],
+            ]);
+        }
+
         $this->render('grooming_receptionist/receipt', [
             'title' => ($isPaid ? 'Official Receipt' : 'Service Invoice') . " · Appointment #{$id}",
             'record' => $hydrated,
             'isPaid' => $isPaid,
-            'invoiceId' => !empty($row['invoice_id']) ? (int)$row['invoice_id'] : null,
-            'invoiceDate' => (string)($row['invoice_date'] ?? ($billingMeta['billed_at'] ?? date('Y-m-d H:i:s'))),
+            'invoiceId' => $invoiceIdVal,
+            'invoiceDate' => $invoiceDateStr,
             'items' => $items,
             'originalTotal' => $originalTotal,
             'discountTotal' => $discountTotal,
@@ -1476,7 +1534,7 @@ final class GroomingReceptionistController extends Controller
                 . ($discountTotal > 0.0 ? " (Discounts: -₱" . number_format($discountTotal, 2) . ")" : '')
                 . ($totalCost > 0.0 ? ", Change: ₱" . number_format($change, 2) : ' — Waived') . "."
             );
-            $this->redirect("/grooming/receptionist/billing/appointments/{$apptId}/receipt?settled=1");
+            $this->redirect("/grooming/receptionist/billing?receipt={$apptId}");
         } catch (\Throwable $e) {
             if ($this->db->inTransaction()) {
                 $this->db->rollBack();

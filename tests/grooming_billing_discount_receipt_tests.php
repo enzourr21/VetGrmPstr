@@ -251,13 +251,18 @@ assertTrue(str_contains($routesSrc, '/grooming/receptionist/billing/appointments
 
 $ctrlSrc = file_get_contents(APP_ROOT . '/app/Controllers/GroomingReceptionistController.php') ?: '';
 assertTrue(str_contains($ctrlSrc, 'if ($totalCost > 0.0)'), 'settleBilling guards payment INSERT to totalCost > 0.0 (honoring chk_payment_amount_positive)');
-assertTrue(str_contains($ctrlSrc, '/grooming/receptionist/billing/appointments/{$apptId}/receipt?settled=1'), 'settleBilling redirects straight to printable Official Receipt after payment');
+assertTrue(str_contains($ctrlSrc, '/grooming/receptionist/billing?receipt={$apptId}'), 'settleBilling redirects to Billing with receipt modal trigger');
+assertTrue(str_contains($ctrlSrc, "strtolower(trim((string)\$this->get('format'))) === 'json'"), 'receipt() supports JSON payload for in-page receipt modal');
 
 $billingSrc = file_get_contents(APP_ROOT . '/app/Views/grooming_receptionist/billing.php') ?: '';
 assertTrue(str_contains($billingSrc, 'Completed Appointments Awaiting Payment'), 'Billing page lists Completed Appointments Awaiting Payment');
 assertTrue(str_contains($billingSrc, 'toggleWaiveService('), 'Billing modal exposes one-click Charge ₱0 toggle');
 assertTrue(str_contains($billingSrc, 'adjustments['), 'Billing form submits per-service adjustments');
-assertTrue(str_contains($billingSrc, 'View Receipt'), 'Settled billing list links directly to View Receipt');
+assertTrue(str_contains($billingSrc, 'openGroomingReceiptModal(') && str_contains($billingSrc, 'View Receipt'), 'Settled billing list opens in-page Receipt modal');
+
+$recordsSrc = file_get_contents(APP_ROOT . '/app/Views/grooming_receptionist/records.php') ?: '';
+assertTrue(!str_contains($recordsSrc, 'Details &rarr;'), 'Records table removes redundant Details button (rows are directly clickable)');
+assertTrue(str_contains($recordsSrc, 'openGroomingReceiptModal(') && str_contains($recordsSrc, 'openReceiptFromDetailModal()'), 'Records opens Receipt modal in place from table and details modal');
 
 // 8. Strictly DB-free assertion
 $dbRef = new ReflectionClass(Database::class);

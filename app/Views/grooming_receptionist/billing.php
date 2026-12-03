@@ -522,9 +522,9 @@ $completed = $recentlyCompleted ?? [];
               </td>
               <td style="text-align: center;"><span class="status ok">Paid</span></td>
               <td style="text-align: right;">
-                <a href="/grooming/receptionist/billing/appointments/<?= (int)$c['appointment_id'] ?>/receipt" class="btn ghost btn-sm">
+                <button type="button" class="btn ghost btn-sm" onclick="openGroomingReceiptModal(<?= (int)$c['appointment_id'] ?>)">
                   View Receipt
-                </a>
+                </button>
               </td>
             </tr>
           <?php endforeach; ?>
@@ -1178,13 +1178,20 @@ document.addEventListener('DOMContentLoaded', function() {
     });
   }
 
-  // Support deep link /grooming/receptionist/billing?bill={id} from Service Invoice page
+  // Support deep links /grooming/receptionist/billing?bill={id} and ?receipt={id}
   try {
     var params = new URLSearchParams(window.location.search);
     var billId = parseInt(params.get('bill') || '0', 10);
+    var receiptId = parseInt(params.get('receipt') || '0', 10);
     if (billId > 0) {
       startBillingForAppointment(billId);
+    } else if (receiptId > 0 && typeof openGroomingReceiptModal === 'function') {
+      openGroomingReceiptModal(receiptId);
+      if (window.history && typeof window.history.replaceState === 'function') {
+        window.history.replaceState({}, '', '/grooming/receptionist/billing');
+      }
     }
   } catch (e) {}
 });
 </script>
+<?php require __DIR__ . '/_receipt_modal.php'; ?>

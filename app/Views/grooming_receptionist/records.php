@@ -273,7 +273,7 @@ $recList = $records ?? [];
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase;">Services</th>
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; text-align: right;">Total Cost</th>
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; text-align: center;">Status</th>
-            <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; text-align: right;">Action</th>
+            <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; text-align: right;">Receipt</th>
           </tr>
         </thead>
         <tbody>
@@ -284,7 +284,7 @@ $recList = $records ?? [];
             $stText = $isPaid ? 'Completed' : ($isPendingPay ? 'Pending Payment' : $r['display_status']);
             $stBadge = $isPaid ? 'ok' : ($isPendingPay ? 'warn' : $r['status_badge_class']);
             ?>
-            <tr style="border-bottom: 1px solid var(--color-border, #f3f4f6); cursor: pointer;" onclick="openRecordDetailModal(<?= (int)$r['appointment_id'] ?>)" onmouseover="this.style.background='var(--color-bg-subtle, #f9fafb)'" onmouseout="this.style.background='transparent'">
+            <tr tabindex="0" role="button" aria-label="View session details for appointment #<?= (int)$r['appointment_id'] ?>" style="border-bottom: 1px solid var(--color-border, #f3f4f6); cursor: pointer;" onclick="openRecordDetailModal(<?= (int)$r['appointment_id'] ?>)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openRecordDetailModal(<?= (int)$r['appointment_id'] ?>);}" onmouseover="this.style.background='var(--color-bg-subtle, #f9fafb)'" onmouseout="this.style.background='transparent'">
               <td style="padding: 0.75rem 1rem; font-weight: 700; color: var(--brand, #0e8a75);">
                 #<?= (int)$r['appointment_id'] ?>
               </td>
@@ -322,14 +322,9 @@ $recList = $records ?? [];
                 </span>
               </td>
               <td style="padding: 0.75rem 1rem; text-align: right;">
-                <div style="display: flex; justify-content: flex-end; gap: 0.35rem; flex-wrap: wrap;">
-                  <a href="/grooming/receptionist/billing/appointments/<?= (int)$r['appointment_id'] ?>/receipt" class="btn ghost btn-sm" onclick="event.stopPropagation();">
-                    Receipt
-                  </a>
-                  <button type="button" class="btn ghost btn-sm" onclick="event.stopPropagation(); openRecordDetailModal(<?= (int)$r['appointment_id'] ?>)">
-                    Details &rarr;
-                  </button>
-                </div>
+                <button type="button" class="btn ghost btn-sm" onclick="event.stopPropagation(); openGroomingReceiptModal(<?= (int)$r['appointment_id'] ?>)">
+                  Receipt
+                </button>
               </td>
             </tr>
           <?php endforeach; ?>
@@ -457,12 +452,21 @@ $recList = $records ?? [];
 
     <!-- Sticky Footer -->
     <div class="gr-rd-footer">
-      <a href="#" id="rd-receipt-link" class="btn primary btn-sm" style="display: none;">Print Receipt</a>
+      <button type="button" id="rd-receipt-link" class="btn primary btn-sm" style="display: none;" onclick="openReceiptFromDetailModal()">Print Receipt</button>
     </div>
   </div>
 </dialog>
 
 <script>
+var currentDetailApptId = 0;
+
+function openReceiptFromDetailModal() {
+  var id = currentDetailApptId;
+  closeRecordDetailModal();
+  if (id > 0 && typeof openGroomingReceiptModal === 'function') {
+    openGroomingReceiptModal(id);
+  }
+}
 function formatPaymentMethodLabel(raw, isPaid, total) {
   var m = String(raw || '').trim().toLowerCase();
   if (m === 'cash') return 'Cash';
@@ -483,6 +487,7 @@ function openRecordDetailModal(id) {
         return;
       }
       var r = data.record;
+      currentDetailApptId = parseInt(r.appointment_id || 0, 10);
       document.getElementById('rd-modal-title').textContent = '#' + r.appointment_id;
 
       var invRefEl = document.getElementById('rd-invoice-ref');
@@ -610,7 +615,6 @@ function openRecordDetailModal(id) {
       var recLink = document.getElementById('rd-receipt-link');
       if (recLink) {
         if (r.receipt_url) {
-          recLink.href = r.receipt_url;
           recLink.textContent = 'Print Receipt';
           recLink.style.display = 'inline-flex';
         } else {
@@ -665,4 +669,5 @@ document.addEventListener('DOMContentLoaded', function() {
   });
 });
 </script>
+<?php require __DIR__ . '/_receipt_modal.php'; ?>
 
