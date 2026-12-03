@@ -4,6 +4,12 @@ $isIsolatedChrome = !empty($isolateSessionChrome);
 $isSignedIn = !$isIsolatedChrome && (bool)\App\Core\Session::get('user_id');
 $baseContext = $isIsolatedChrome ? 'customer' : (string)\App\Core\Session::get('base_context', \App\Core\Session::get('employee_id') ? 'employee' : 'customer');
 $activeContext = $isIsolatedChrome ? 'customer' : (string)\App\Core\Session::get('active_context', $baseContext);
+$authMethod = $isIsolatedChrome ? 'email' : (string)\App\Core\Session::get('auth_method', 'email');
+$isEmployeeProfileRoute = ($curPath === '/profile')
+    && $isSignedIn
+    && $baseContext === 'employee'
+    && $activeContext === 'employee'
+    && $authMethod !== 'username';
 $isWorkspaceRoute = str_starts_with($curPath, '/super-admin')
     || str_starts_with($curPath, '/sysadmin')
     || str_starts_with($curPath, '/manager')
@@ -12,7 +18,8 @@ $isWorkspaceRoute = str_starts_with($curPath, '/super-admin')
     || str_starts_with($curPath, '/vetclinic/receptionist')
     || str_starts_with($curPath, '/vetclinic/vet')
     || str_starts_with($curPath, '/delivery')
-    || (str_starts_with($curPath, '/staff') && !str_starts_with($curPath, '/staffs') && $curPath !== '/staff/login');
+    || (str_starts_with($curPath, '/staff') && !str_starts_with($curPath, '/staffs') && $curPath !== '/staff/login')
+    || $isEmployeeProfileRoute;
 
 // Staff / Administrator identification & role resolution
 $isSuperAdmin = false;
@@ -501,6 +508,40 @@ if ($isVetWorkspace) {
       <a href="/staff/appointments" class="<?= str_starts_with($curPath, '/staff/appointments') ? 'is-current' : '' ?>">Appointments</a>
       <?php endif; ?>
       <a href="/customer-interface">Customer Interface</a>
+      <?php endif; ?>
+
+  <?php elseif ($isEmployeeProfileRoute): ?>
+      <?php
+        $isProfileSalonWorkerNav = false;
+        if (is_array($switcherCtx)) {
+            if ($activeWorkspaceInterface === 'grooming-salon-worker') {
+                $isProfileSalonWorkerNav = true;
+            } elseif (
+                !$isSuperAdmin
+                && !$isSysAdmin
+                && !$hasBmRole
+                && !$hasImRole
+                && $currentUnitId === \App\Services\InterfaceSwitcherService::UNIT_GROOMING
+                && \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit(
+                    $switcherCtx,
+                    \App\Services\InterfaceSwitcherService::UNIT_GROOMING,
+                    ['SALON_WORKER']
+                )
+                && !\App\Services\InterfaceSwitcherService::hasAnyRoleInUnit(
+                    $switcherCtx,
+                    \App\Services\InterfaceSwitcherService::UNIT_GROOMING,
+                    ['RECEPTIONIST']
+                )
+            ) {
+                $isProfileSalonWorkerNav = true;
+            }
+        }
+      ?>
+      <?php if ($isProfileSalonWorkerNav): ?>
+      <a href="/staff/overview">Overview</a>
+      <a href="/staff/appointments">Appointments</a>
+      <?php else: ?>
+      <a href="/workspace">Back to Workspace</a>
       <?php endif; ?>
   <?php endif; ?>
 

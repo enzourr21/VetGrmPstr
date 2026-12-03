@@ -1,3 +1,87 @@
+<?php if (!empty($isEmployeeProfile)): ?>
+  <?php
+    $emp = is_array($emp ?? null) ? $emp : [];
+    $hasEmployeeRecord = !empty($hasEmployeeRecord);
+    $empEmail = (string)($emp['email'] ?? '');
+    $empVerified = !empty($emp['email_verified_at']);
+    $empPosition = (string)($emp['position'] ?? '');
+    $empUnitName = (string)($emp['business_unit_name'] ?? '');
+  ?>
+  <div class="page-header">
+    <div>
+      <h1>My Profile</h1>
+      <p class="muted">View your work assignment and manage your personal contact details.</p>
+    </div>
+  </div>
+
+  <?php if (!empty($formError)): ?>
+    <div class="flash error" role="alert" style="margin-bottom:1.15rem"><?= e((string)$formError) ?></div>
+  <?php endif; ?>
+
+  <section class="card" style="margin-bottom:1.15rem" aria-labelledby="employee-assignment-title">
+    <div class="row" style="justify-content:space-between; align-items:flex-start; gap:0.75rem; margin-bottom:1rem">
+      <div>
+        <h2 id="employee-assignment-title" style="margin:0">Account &amp; Work Assignment</h2>
+        <p class="caption" style="margin-top:0.25rem">Managed by your administrator and shown read-only here.</p>
+      </div>
+      <?php if ($empVerified): ?>
+        <span class="status ok">Email verified</span>
+      <?php else: ?>
+        <span class="status warn">Email not verified</span>
+      <?php endif; ?>
+    </div>
+
+    <div class="form-grid-3">
+      <div class="field" style="margin-bottom:0">
+        <div class="field-label-row"><span class="caption" style="font-weight:600">Email</span></div>
+        <div style="font-weight:600; word-break:break-word"><?= e($empEmail) ?></div>
+      </div>
+      <div class="field" style="margin-bottom:0">
+        <div class="field-label-row"><span class="caption" style="font-weight:600">Position</span></div>
+        <div style="font-weight:600"><?= e($empPosition !== '' ? $empPosition : '—') ?></div>
+      </div>
+      <div class="field" style="margin-bottom:0">
+        <div class="field-label-row"><span class="caption" style="font-weight:600">Business Unit</span></div>
+        <div style="font-weight:600"><?= e($empUnitName !== '' ? $empUnitName : '—') ?></div>
+      </div>
+    </div>
+  </section>
+
+  <?php if ($hasEmployeeRecord): ?>
+    <form method="post" action="/profile" class="card">
+      <?= \App\Core\CSRF::field() ?>
+      <h2 style="margin-top:0">Personal information</h2>
+      <div class="form-grid-2">
+        <div class="field">
+          <div class="field-label-row"><label for="first_name" style="margin:0">First name</label></div>
+          <input id="first_name" name="first_name" type="text" maxlength="100" required value="<?= e((string)($emp['first_name'] ?? '')) ?>">
+          <?php if (isset($errors['first_name'])): ?><div class="field-error"><?= e($errors['first_name']) ?></div><?php endif; ?>
+        </div>
+        <div class="field">
+          <div class="field-label-row"><label for="last_name" style="margin:0">Last name</label></div>
+          <input id="last_name" name="last_name" type="text" maxlength="100" required value="<?= e((string)($emp['last_name'] ?? '')) ?>">
+          <?php if (isset($errors['last_name'])): ?><div class="field-error"><?= e($errors['last_name']) ?></div><?php endif; ?>
+        </div>
+      </div>
+
+      <div class="field" style="margin-top:0.85rem">
+        <div class="field-label-row"><label for="phone" style="margin:0">Phone number</label><span class="label-optional">Optional</span></div>
+        <input id="phone" name="phone" type="text" maxlength="30" value="<?= e((string)($emp['phone'] ?? '')) ?>">
+        <?php if (isset($errors['phone'])): ?><div class="field-error"><?= e($errors['phone']) ?></div><?php endif; ?>
+      </div>
+
+      <div style="margin-top:1.25rem"><button class="btn" type="submit">Save changes</button></div>
+    </form>
+  <?php else: ?>
+    <section class="card" aria-labelledby="superadmin-profile-note-title">
+      <h2 id="superadmin-profile-note-title" style="margin-top:0">Super Administrator Account</h2>
+      <p class="muted" style="margin-bottom:0">
+        This Super Administrator account does not have an assigned employee roster record, so employee contact details are not editable here.
+        You can switch to the Customer Interface from your profile menu if you want to manage personal customer details.
+      </p>
+    </section>
+  <?php endif; ?>
+<?php else: ?>
 <div class="page-header">
   <div>
     <h1>Your profile</h1>
@@ -117,3 +201,4 @@
     <?php endforeach; ?>
   </div>
 </section>
+<?php endif; ?>
