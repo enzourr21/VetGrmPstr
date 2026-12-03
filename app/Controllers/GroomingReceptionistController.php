@@ -8,6 +8,7 @@ use App\Core\CSRF;
 use App\Core\Session;
 use App\Models\Audit;
 use App\Models\Units;
+use App\Services\GroomingWorkflowService;
 use PDO;
 
 final class GroomingReceptionistController extends Controller
@@ -179,7 +180,7 @@ final class GroomingReceptionistController extends Controller
      */
     public function appointments(): void
     {
-        [$uid, , $unitId] = $this->checkGroomingReceptionist();
+        [$uid, $empId, $unitId] = $this->checkGroomingReceptionist();
 
         $activeTab = $this->get('tab') === 'calendar' ? 'calendar' : 'requests';
 
@@ -295,7 +296,64 @@ final class GroomingReceptionistController extends Controller
             'groomers' => $groomers,
             'weekOffset' => $weekOffset ?? 0,
             'maxOverlapMinutes' => \App\Models\AppointmentScheduleValidator::getMaxOverlapMinutes($this->db, $unitId),
+            'canCorrectServices' => GroomingWorkflowService::assertAuthorizedGroomingReceptionist($this->db, $uid, $empId)['ok'],
         ]);
+    }
+
+    /**
+     * Correct a completed Grooming performed service back to 'in_progress' or 'pending'.
+     * Delegates authorization, validation, row locking, progress logging, and audit recording
+     * exclusively to GroomingWorkflowService::correctCompletedService().
+     */
+    public function correctServiceProgress(int $id): void
+    {
+        [$uid, $empId] = $this->checkGroomingReceptionist();
+        CSRF::check();
+
+        $performedServiceId = (int)$this->post('performed_service_id');
+        $targetStatus = trim((string)$this->post('target_status'));
+        $correctionReason = (string)$this->post('correction_reason');
+
+        $returnStart = trim((string)$this->post('return_start'));
+        $returnTo = trim((string)$this->post('return_to'));
+
+        if ($returnTo === "/staff/appointments/{$id}") {
+            $redirectUrl = $returnTo;
+        } else {
+            $queryParts = ['tab=calendar'];
+            if ($returnStart !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $returnStart)) {
+                $queryParts[] = 'start=' . rawurlencode($returnStart);
+            }
+            $queryParts[] = 'select=' . $id;
+            $redirectUrl = '/grooming/receptionist/appointments?' . implode('&', $queryParts);
+        }
+
+        $result = GroomingWorkflowService::correctCompletedService(
+            $this->db,
+            $id,
+            $performedServiceId,
+            $targetStatus,
+            $correctionReason,
+            $uid,
+            $empId
+        );
+
+        if (!$result['ok']) {
+            $code = (int)($result['code'] ?? 422);
+            $msg = (string)($result['error'] ?? 'Unable to correct service progress.');
+            if ($code === 403) {
+                $this->forbidden($msg);
+            }
+            if ($code === 404) {
+                $this->notFound();
+            }
+            $this->flash('error', $msg);
+            $this->redirect($redirectUrl);
+        }
+
+        $newLabel = ($result['new_status'] ?? '') === 'in_progress' ? 'In Progress' : 'Pending';
+        $this->flash('success', "Service progress corrected from Completed to {$newLabel}.");
+        $this->redirect($redirectUrl);
     }
 
     /**
@@ -1381,18 +1439,11 @@ final class GroomingReceptionistController extends Controller
             }
         }
 
-        // Read recorded Grooming participants from appointment_grooming_participant (read-only)
-        $partStmt = $this->db->prepare(
-            "SELECT CONCAT(e.first_name, ' ', e.last_name) AS participant_name,
-                    agp.position_snapshot
-             FROM appointment_grooming_participant agp
-             JOIN employee e ON e.employee_id = agp.employee_id
-             WHERE agp.appointment_id = ? AND agp.business_unit_id = ?
-             ORDER BY agp.first_participated_at ASC, agp.participant_id ASC"
-        );
-        $partStmt->execute([$apptId, self::UNIT_ID]);
+        // Read recorded Grooming participants (appointment_grooming_participant), performed services,
+        // and append-only progress history via centralized read-only monitoring query.
+        $monitoring = GroomingWorkflowService::loadAppointmentProgressMonitoring($this->db, $apptId, self::UNIT_ID);
         $participatingEmployees = [];
-        foreach ($partStmt->fetchAll() as $pr) {
+        foreach ($monitoring['participants'] as $pr) {
             $pName = trim((string)($pr['participant_name'] ?? ''));
             if ($pName !== '') {
                 $participatingEmployees[$pName] = $pName . ' (' . ($pr['position_snapshot'] ?: 'Staff') . ')';
@@ -1493,6 +1544,10 @@ final class GroomingReceptionistController extends Controller
         $appt['participating_employees'] = $participatingEmployees ? array_values($participatingEmployees) : [];
         $appt['assigned_employee'] = $participatingEmployees ? implode(', ', $participatingEmployees) : 'No participants yet';
         $appt['assigned_employee_display'] = $appt['assigned_employee'];
+        $appt['performed_services'] = $monitoring['services'];
+        $appt['progress_history'] = $monitoring['progress_history'];
+        $appt['participants'] = $monitoring['participants'];
+        $appt['progress_summary'] = $monitoring['summary'];
         $appt['display_status'] = $displayStatus;
         $appt['status_badge_class'] = $statusBadge;
         $appt['color_class'] = $colorClass;

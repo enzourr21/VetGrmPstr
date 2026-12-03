@@ -218,6 +218,7 @@ $r->get('/grooming/receptionist/appointments', 'GroomingReceptionistController',
 $r->post('/grooming/receptionist/appointments/requests/{id}/accept', 'GroomingReceptionistController', 'acceptRequest');
 $r->post('/grooming/receptionist/appointments/requests/{id}/propose', 'GroomingReceptionistController', 'proposeSchedule');
 $r->post('/grooming/receptionist/appointments/requests/{id}/reject', 'GroomingReceptionistController', 'rejectRequest');
+$r->post('/grooming/receptionist/appointments/{id}/services/correct', 'GroomingReceptionistController', 'correctServiceProgress');
 $r->post('/grooming/receptionist/appointments/walk-in', 'GroomingReceptionistController', 'createWalkIn');
 $r->get('/grooming/receptionist/customers/search', 'GroomingReceptionistController', 'searchCustomers');
 $r->get('/grooming/receptionist/customers/{id}/pets', 'GroomingReceptionistController', 'customerPets');

@@ -10,6 +10,7 @@ use App\Models\Audit;
 use App\Models\InventoryAccessKey;
 use App\Models\OtpService;
 use App\Models\Units;
+use App\Services\GroomingWorkflowService;
 use App\Services\OrderPaymentService;
 use App\Services\Payment\UnitPaymentConfigService;
 use PDO;
@@ -1148,20 +1149,15 @@ final class ManagerController extends Controller
             }
         }
 
-        // Read recorded Grooming participants from appointment_grooming_participant (read-only)
-        $partStmt = $this->db->prepare(
-            "SELECT CONCAT(e.first_name, ' ', e.last_name) AS participant_name
-             FROM appointment_grooming_participant agp
-             JOIN employee e ON e.employee_id = agp.employee_id
-             WHERE agp.appointment_id = ? AND agp.business_unit_id = ?
-             ORDER BY agp.first_participated_at ASC, agp.participant_id ASC"
-        );
-        $partStmt->execute([$apptId, Units::groomingId()]);
+        // Read recorded Grooming participants (appointment_grooming_participant), performed services,
+        // and append-only progress history via centralized read-only monitoring query (unit 3 only).
+        $apptUnitId = isset($appt['business_unit_id']) ? (int)$appt['business_unit_id'] : Units::groomingId();
+        $monitoring = GroomingWorkflowService::loadAppointmentProgressMonitoring($this->db, $apptId, $apptUnitId);
         $participatingEmployees = [];
-        foreach ($partStmt->fetchAll() as $pr) {
+        foreach ($monitoring['participants'] as $pr) {
             $pName = trim((string)($pr['participant_name'] ?? ''));
             if ($pName !== '') {
-                $participatingEmployees[$pName] = $pName;
+                $participatingEmployees[$pName] = $pName . ' (' . ($pr['position_snapshot'] ?: 'Staff') . ')';
             }
         }
 
@@ -1224,6 +1220,10 @@ final class ManagerController extends Controller
         $appt['services_summary'] = $serviceNames ? implode(', ', $serviceNames) : 'Standard Grooming';
         $appt['participating_employees'] = array_values($participatingEmployees);
         $appt['assigned_employee'] = $participatingEmployees ? implode(', ', $participatingEmployees) : '';
+        $appt['performed_services'] = $monitoring['services'];
+        $appt['progress_history'] = $monitoring['progress_history'];
+        $appt['participants'] = $monitoring['participants'];
+        $appt['progress_summary'] = $monitoring['summary'];
         $appt['performer_employee_id'] = null;
         $appt['duration_minutes'] = $totalDurationMinutes;
         $appt['start_minutes'] = $startMinutes;

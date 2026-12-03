@@ -67,10 +67,34 @@
         <?php endif; ?>
       </div>
 
-      <!-- 3. Grooming Services Involved -->
+      <!-- 3. Grooming Services Involved (Read-Only Progress) -->
       <div class="grooming-wide-appt-col">
         <span class="caption" style="display: block; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700; color: var(--ink-secondary); margin-bottom: 0.35rem;">Grooming Services</span>
-        <?php if (!empty($currentAppointment['service_list'])): ?>
+        <?php if (!empty($currentAppointment['performed_services'])): ?>
+          <div style="display: flex; flex-direction: column; gap: 0.35rem;">
+            <?php foreach ($currentAppointment['performed_services'] as $ovPs): ?>
+              <?php
+                $ovSt = (string)($ovPs['performed_status'] ?? 'pending');
+                $ovLabel = match ($ovSt) {
+                    'in_progress' => 'In Progress',
+                    'completed' => 'Completed',
+                    'cancelled' => 'Cancelled',
+                    default => 'Pending',
+                };
+                $ovBadge = match ($ovSt) {
+                    'in_progress' => 'warn',
+                    'completed' => 'ok',
+                    'cancelled' => 'err',
+                    default => '',
+                };
+              ?>
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; font-size: 0.88rem;">
+                <span style="font-weight: 600; color: var(--ink);">&bull; <?= e($ovPs['service_name']) ?></span>
+                <span class="status <?= e($ovBadge) ?>"><?= e($ovLabel) ?></span>
+              </div>
+            <?php endforeach; ?>
+          </div>
+        <?php elseif (!empty($currentAppointment['service_list'])): ?>
           <div style="display: flex; flex-direction: column; gap: 0.35rem;">
             <?php foreach ($currentAppointment['service_list'] as $sName): ?>
               <div style="font-size: 0.92rem; font-weight: 600; color: var(--ink);">

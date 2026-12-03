@@ -701,11 +701,17 @@ final class StaffController extends Controller
         $s->execute([$id, $unit]);
         $a = $s->fetch() ?: $this->notFound();
 
+        $progressMonitoring = null;
+        $canCorrectServices = false;
         if ($isAllAccess) {
             $petsStmt = $this->db->prepare('SELECT p.pet_name, p.species, p.breed, p.sex, p.weight_kg, p.notes FROM appointment_pet ap JOIN pet p ON p.pet_id=ap.pet_id WHERE ap.appointment_id=?');
             $petsStmt->execute([$id]);
             $pets = $petsStmt->fetchAll();
             $lines = AppointmentController::lines($this->db, $id);
+            $progressMonitoring = GroomingWorkflowService::loadAppointmentProgressMonitoring($this->db, $id, $unit);
+            $canCorrectServices = !$this->isSuperAdmin()
+                && in_array('RECEPTIONIST', $roles, true)
+                && GroomingWorkflowService::assertAuthorizedGroomingReceptionist($this->db, $uid, $eid)['ok'];
         } else {
             $workerPosition = self::getEmployeePosition($this->db, $eid, $unit);
             $detail = self::resolveWorkerAppointmentDetailView($this->db, $id, (string)$a['status_name'], $workerPosition);
@@ -722,6 +728,8 @@ final class StaffController extends Controller
             'next' => $isAllAccess ? (self::TRANSITIONS[$a['status_name']] ?? []) : [],
             'canManage' => $isAllAccess,
             'isSalonWorker' => !$isAllAccess && in_array('SALON_WORKER', $roles, true),
+            'progressMonitoring' => $progressMonitoring,
+            'canCorrectServices' => $canCorrectServices,
         ]);
     }
 

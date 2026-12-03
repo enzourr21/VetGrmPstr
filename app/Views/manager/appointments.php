@@ -194,8 +194,22 @@
               <dd><?= e($appt['services_summary']) ?></dd>
             </div>
             <div>
-              <dt>Participating Staff</dt>
-              <dd><strong><?= e($appt['assigned_employee'] ?: 'No participants yet') ?></strong></dd>
+              <dt>Participating Salon Workers</dt>
+              <dd>
+                <?php $bmParticipants = $appt['participants'] ?? []; ?>
+                <?php if (!empty($bmParticipants)): ?>
+                  <div style="display: flex; flex-direction: column; gap: 0.2rem;">
+                    <?php foreach ($bmParticipants as $bp): ?>
+                      <div>
+                        <strong><?= e($bp['participant_name']) ?></strong>
+                        <span class="caption muted">(<?= e($bp['position_snapshot']) ?>)</span>
+                      </div>
+                    <?php endforeach; ?>
+                  </div>
+                <?php else: ?>
+                  <strong><?= e($appt['assigned_employee'] ?: 'No participants yet') ?></strong>
+                <?php endif; ?>
+              </dd>
             </div>
             <?php if (!empty($appt['notes'])): ?>
               <div>
@@ -204,6 +218,93 @@
               </div>
             <?php endif; ?>
           </dl>
+
+          <!-- Read-Only Service Progress & History Monitoring (Business Manager) -->
+          <?php
+            $bmServices = $appt['performed_services'] ?? [];
+            $bmHistory = $appt['progress_history'] ?? [];
+            $bmFormatPs = static function (?string $st): array {
+                return match ($st) {
+                    'in_progress' => ['In Progress', 'warn'],
+                    'completed' => ['Completed', 'ok'],
+                    'cancelled' => ['Cancelled', 'err'],
+                    'pending' => ['Pending', ''],
+                    default => [ucfirst((string)$st), ''],
+                };
+            };
+          ?>
+          <div class="grooming-progress-section" data-progress-monitor="manager-readonly">
+            <h4 class="grooming-progress-heading">Service Progress (Read-Only)</h4>
+            <?php if (empty($bmServices)): ?>
+              <p class="caption muted" style="margin: 0;">No performed services seeded yet.</p>
+            <?php else: ?>
+              <div class="grooming-progress-list">
+                <?php foreach ($bmServices as $bps): ?>
+                  <?php [$bpsLabel, $bpsBadge] = $bmFormatPs((string)($bps['performed_status'] ?? 'pending')); ?>
+                  <div class="grooming-progress-item">
+                    <div class="grooming-progress-item-row">
+                      <div>
+                        <strong><?= e($bps['service_name']) ?></strong>
+                        <?php if (!empty($bps['pet_name'])): ?>
+                          <span class="caption muted"> &middot; <?= e($bps['pet_name']) ?></span>
+                        <?php endif; ?>
+                      </div>
+                      <span class="status <?= e($bpsBadge) ?>"><?= e($bpsLabel) ?></span>
+                    </div>
+                  </div>
+                <?php endforeach; ?>
+              </div>
+            <?php endif; ?>
+          </div>
+
+          <div class="grooming-progress-section" data-progress-history="manager-readonly">
+            <h4 class="grooming-progress-heading">Progress History (<?= count($bmHistory) ?>)</h4>
+            <?php if (empty($bmHistory)): ?>
+              <p class="caption muted" style="margin: 0;">No service progress transitions recorded yet.</p>
+            <?php else: ?>
+              <div class="grooming-history-list">
+                <?php foreach ($bmHistory as $bh): ?>
+                  <?php
+                    [$bPrevLabel] = $bmFormatPs($bh['previous_status'] ?? null);
+                    [$bNewLabel, $bNewBadge] = $bmFormatPs($bh['new_status'] ?? 'pending');
+                  ?>
+                  <div class="grooming-history-item">
+                    <div class="grooming-progress-item-row">
+                      <span>
+                        <strong><?= e($bh['service_name']) ?></strong>
+                        <?php if (!empty($bh['pet_name'])): ?>
+                          <span class="caption muted">(<?= e($bh['pet_name']) ?>)</span>
+                        <?php endif; ?>
+                      </span>
+                      <span style="display: inline-flex; gap: 0.25rem; align-items: center;">
+                        <?php if (!empty($bh['is_correction'])): ?>
+                          <span class="status warn">Correction</span>
+                        <?php endif; ?>
+                        <span class="status <?= e($bNewBadge) ?>"><?= e($bNewLabel) ?></span>
+                      </span>
+                    </div>
+                    <div class="grooming-history-meta tabular">
+                      <?= $bh['previous_status'] !== null ? e($bPrevLabel) . ' &rarr; ' : '' ?><?= e($bNewLabel) ?>
+                      &middot; <?= e($bh['actor_name']) ?> (<?= e($bh['actor_position_snapshot']) ?>)
+                      <?php if (!empty($bh['created_at'])): ?>
+                        &middot; <?= e($bh['created_at']) ?> UTC
+                      <?php endif; ?>
+                    </div>
+                    <?php if (!empty($bh['correction_reason'])): ?>
+                      <div class="grooming-history-reason">
+                        <strong>Reason:</strong> <?= e($bh['correction_reason']) ?>
+                      </div>
+                    <?php endif; ?>
+                    <?php if (!empty($bh['notes'])): ?>
+                      <div class="grooming-history-reason">
+                        <strong>Note:</strong> <?= e($bh['notes']) ?>
+                      </div>
+                    <?php endif; ?>
+                  </div>
+                <?php endforeach; ?>
+              </div>
+            <?php endif; ?>
+          </div>
 
           <!-- Appointment Management Controls Scoped by Status & Permission Rules -->
           <div class="grooming-bubble-actions">

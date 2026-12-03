@@ -4041,8 +4041,10 @@ body:has(.grooming-weekly-calendar-card) .scenic-rail {
 .grooming-speech-bubble {
   position: absolute;
   z-index: 100;
-  width: 360px;
+  width: 400px;
   max-width: calc(100vw - 2rem);
+  max-height: 78vh;
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
@@ -4144,6 +4146,83 @@ body:has(.grooming-weekly-calendar-card) .scenic-rail {
   border-radius: var(--radius-sm);
   padding: 0.55rem 0.7rem;
   line-height: 1.4;
+}
+
+.grooming-progress-section {
+  margin-top: 0.75rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--line);
+}
+
+.grooming-progress-heading {
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+  margin: 0 0 0.45rem 0;
+}
+
+.grooming-progress-list,
+.grooming-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.grooming-progress-item,
+.grooming-history-item {
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 0.45rem 0.6rem;
+  font-size: 0.8rem;
+}
+
+.grooming-progress-item-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.grooming-correction-details {
+  margin-top: 0.45rem;
+  padding-top: 0.4rem;
+  border-top: 1px dashed var(--line);
+}
+
+.grooming-correction-details summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--brand);
+}
+
+.grooming-correction-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-top: 0.45rem;
+}
+
+.grooming-correction-form select,
+.grooming-correction-form input[type="text"] {
+  width: 100%;
+  font-size: 0.8rem;
+  padding: 0.3rem 0.5rem;
+}
+
+.grooming-history-meta {
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-top: 0.15rem;
+}
+
+.grooming-history-reason {
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+  margin-top: 0.2rem;
 }
 
 /* Grooming Services Catalog Table (Horizontal Overflow Prevention) */

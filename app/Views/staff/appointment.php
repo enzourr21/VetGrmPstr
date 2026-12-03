@@ -96,6 +96,152 @@
 </table>
 
 <?php if (empty($isSalonWorker)): ?>
+<?php
+  $mon = is_array($progressMonitoring ?? null) ? $progressMonitoring : null;
+  $monServices = $mon['services'] ?? [];
+  $monHistory = $mon['progress_history'] ?? [];
+  $monParticipants = $mon['participants'] ?? [];
+  $canCorrectHere = !empty($canCorrectServices)
+    && !in_array((string)($a['status_name'] ?? ''), \App\Services\GroomingWorkflowService::NON_CORRECTABLE_APPOINTMENT_STATUSES, true);
+  $fmtStatus = static function (?string $st): array {
+      return match ($st) {
+          'in_progress' => ['In Progress', 'warn'],
+          'completed' => ['Completed', 'ok'],
+          'cancelled' => ['Cancelled', 'err'],
+          'pending' => ['Pending', ''],
+          default => [ucfirst((string)$st), ''],
+      };
+  };
+?>
+<?php if ($mon !== null): ?>
+<div class="card" style="margin-top: 1.5rem;" data-staff-progress-monitor="<?= $canCorrectHere ? 'receptionist' : 'readonly' ?>">
+  <h2 style="margin-top: 0;">Service Progress &amp; Salon Worker Participation</h2>
+  <p class="caption muted" style="margin-top: -0.35rem; margin-bottom: 1rem;">
+    <strong>Participating Salon Workers:</strong>
+    <?php if (empty($monParticipants)): ?>
+      No Salon Worker participation recorded yet.
+    <?php else: ?>
+      <?php
+        $partLabels = array_map(
+            static fn(array $p): string => $p['participant_name'] . ' (' . $p['position_snapshot'] . ')',
+            $monParticipants
+        );
+      ?>
+      <?= e(implode(', ', $partLabels)) ?>
+    <?php endif; ?>
+  </p>
+
+  <?php if (empty($monServices)): ?>
+    <p class="muted">No performed services have been seeded for this appointment yet.</p>
+  <?php else: ?>
+    <table>
+      <thead>
+        <tr>
+          <th>Pet</th>
+          <th>Service</th>
+          <th>Current Status</th>
+          <?php if ($canCorrectHere): ?>
+            <th>Receptionist Correction</th>
+          <?php endif; ?>
+        </tr>
+      </thead>
+      <tbody>
+        <?php foreach ($monServices as $ms): ?>
+          <?php
+            $msId = (int)$ms['performed_service_id'];
+            $msStatus = (string)($ms['performed_status'] ?? 'pending');
+            [$msLabel, $msBadge] = $fmtStatus($msStatus);
+            $corrTargets = $canCorrectHere
+              ? \App\Services\GroomingWorkflowService::allowedReceptionistCorrectionTargets($msStatus)
+              : [];
+          ?>
+          <tr>
+            <td><strong><?= e($ms['pet_name']) ?></strong></td>
+            <td><?= e($ms['service_name']) ?></td>
+            <td><span class="status <?= e($msBadge) ?>"><?= e($msLabel) ?></span></td>
+            <?php if ($canCorrectHere): ?>
+              <td>
+                <?php if (!empty($corrTargets)): ?>
+                  <form method="post"
+                        action="/grooming/receptionist/appointments/<?= (int)$a['appointment_id'] ?>/services/correct"
+                        class="row"
+                        style="gap: 0.4rem; align-items: center; flex-wrap: wrap; margin: 0;">
+                    <?= \App\Core\CSRF::field() ?>
+                    <input type="hidden" name="performed_service_id" value="<?= $msId ?>">
+                    <input type="hidden" name="return_to" value="/staff/appointments/<?= (int)$a['appointment_id'] ?>">
+                    <select name="target_status" required style="font-size: 0.84rem; padding: 0.3rem 0.5rem;">
+                      <option value="in_progress">In Progress</option>
+                      <option value="pending">Pending</option>
+                    </select>
+                    <input type="text"
+                           name="correction_reason"
+                           required
+                           maxlength="500"
+                           placeholder="Correction reason (required)"
+                           style="width: 210px; font-size: 0.84rem; padding: 0.3rem 0.5rem;">
+                    <button class="btn secondary btn-sm" type="submit">Apply Correction</button>
+                  </form>
+                <?php else: ?>
+                  <span class="caption muted">No correction available</span>
+                <?php endif; ?>
+              </td>
+            <?php endif; ?>
+          </tr>
+        <?php endforeach; ?>
+      </tbody>
+    </table>
+  <?php endif; ?>
+
+  <h3 style="margin-top: 1.25rem; margin-bottom: 0.5rem; font-size: 1rem;">Progress History</h3>
+  <?php if (empty($monHistory)): ?>
+    <p class="caption muted" style="margin: 0;">No service progress transitions recorded yet.</p>
+  <?php else: ?>
+    <table>
+      <thead>
+        <tr>
+          <th>Timestamp (UTC)</th>
+          <th>Service</th>
+          <th>Transition</th>
+          <th>Actor</th>
+          <th>Type</th>
+          <th>Reason / Notes</th>
+        </tr>
+      </thead>
+      <tbody>
+        <?php foreach ($monHistory as $he): ?>
+          <?php
+            [$prevLbl] = $fmtStatus($he['previous_status'] ?? null);
+            [$newLbl, $newBdg] = $fmtStatus($he['new_status'] ?? 'pending');
+          ?>
+          <tr>
+            <td class="tabular"><?= e($he['created_at']) ?></td>
+            <td><strong><?= e($he['service_name']) ?></strong> <span class="caption muted">(<?= e($he['pet_name']) ?>)</span></td>
+            <td><?= $he['previous_status'] !== null ? e($prevLbl) . ' &rarr; ' : '' ?><span class="status <?= e($newBdg) ?>"><?= e($newLbl) ?></span></td>
+            <td><?= e($he['actor_name']) ?> <span class="caption muted">(<?= e($he['actor_position_snapshot']) ?>)</span></td>
+            <td>
+              <?php if (!empty($he['is_correction'])): ?>
+                <span class="status warn">Correction</span>
+              <?php else: ?>
+                <span class="caption muted">Progress Update</span>
+              <?php endif; ?>
+            </td>
+            <td>
+              <?php if (!empty($he['correction_reason'])): ?>
+                <strong>Reason:</strong> <?= e($he['correction_reason']) ?>
+              <?php elseif (!empty($he['notes'])): ?>
+                <?= e($he['notes']) ?>
+              <?php else: ?>
+                <span class="caption muted">&mdash;</span>
+              <?php endif; ?>
+            </td>
+          </tr>
+        <?php endforeach; ?>
+      </tbody>
+    </table>
+  <?php endif; ?>
+</div>
+<?php endif; ?>
+
 <div class="card" style="margin-top: 1.5rem;">
   <h2 style="margin-top: 0;">Process request</h2>
   <?php if ($next): ?>
