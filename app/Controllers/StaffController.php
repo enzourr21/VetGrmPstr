@@ -485,7 +485,7 @@ final class StaffController extends Controller
      * Authoritative position-to-service eligibility check for Grooming Salon Workers.
      * Uses stable catalog service_id (2) for Full Grooming (Bath + Haircut) and exact
      * grooming_category matching — never service-name substring matching.
-     * Denies NULL/unrecognized categories and non-worker positions by default.
+     * Denies NULL/unrecognized categories (even for service_id = 2) and unknown positions by default.
      */
     public static function isPositionEligibleForGroomingService(
         string $position,
@@ -496,16 +496,19 @@ final class StaffController extends Controller
         if (!in_array($pos, ['Bather', 'Stylist', 'Master Stylist'], true)) {
             return false;
         }
+        if (
+            $groomingCategory === null
+            || !in_array($groomingCategory, ['Bathing & Brushing', 'Styling', 'Wellness', 'Specialized'], true)
+        ) {
+            return false;
+        }
         if ($serviceId === self::FULL_GROOMING_SERVICE_ID) {
             return $pos === 'Master Stylist';
         }
-        if ($groomingCategory === null || $groomingCategory === '') {
-            return false;
-        }
         return match ($pos) {
-            'Bather' => in_array($groomingCategory, ['Bathing & Brushing', 'Wellness'], true),
-            'Stylist' => in_array($groomingCategory, ['Styling', 'Wellness'], true),
-            'Master Stylist' => in_array($groomingCategory, ['Bathing & Brushing', 'Styling', 'Wellness', 'Specialized'], true),
+            'Bather' => in_array($groomingCategory, ['Bathing & Brushing', 'Wellness', 'Specialized'], true),
+            'Stylist' => in_array($groomingCategory, ['Styling', 'Specialized'], true),
+            'Master Stylist' => true,
             default => false,
         };
     }
@@ -521,16 +524,16 @@ final class StaffController extends Controller
         $a = $serviceAlias;
         return match ($pos) {
             'Bather' => [
-                "({$a}.service_id <> ? AND {$a}.grooming_category IN ('Bathing & Brushing', 'Wellness'))",
+                "({$a}.service_id <> ? AND {$a}.grooming_category IN ('Bathing & Brushing', 'Wellness', 'Specialized'))",
                 [self::FULL_GROOMING_SERVICE_ID],
             ],
             'Stylist' => [
-                "({$a}.service_id <> ? AND {$a}.grooming_category IN ('Styling', 'Wellness'))",
+                "({$a}.service_id <> ? AND {$a}.grooming_category IN ('Styling', 'Specialized'))",
                 [self::FULL_GROOMING_SERVICE_ID],
             ],
             'Master Stylist' => [
-                "({$a}.service_id = ? OR {$a}.grooming_category IN ('Bathing & Brushing', 'Styling', 'Wellness', 'Specialized'))",
-                [self::FULL_GROOMING_SERVICE_ID],
+                "({$a}.grooming_category IN ('Bathing & Brushing', 'Styling', 'Wellness', 'Specialized'))",
+                [],
             ],
             default => ['1 = 0', []],
         };
