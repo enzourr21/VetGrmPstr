@@ -5,6 +5,17 @@ declare(strict_types=1);
  * PawCariño — Grooming Services Stage 1 Database & Migration Foundation Test Suite
  *
  * Targets only an explicitly allowlisted disposable test database (never vetgrpet_db).
+ * Verifies:
+ *  - migrate.php splitter compatibility & idempotent re-execution
+ *  - One position, one RBAC role (Bather/Stylist/Master Stylist -> SALON_WORKER only,
+ *    including Owen Bennett & pending invitations; genuine Receptionists preserved)
+ *  - Original role restoration without unused original_account_role_id column
+ *  - Ownership-safe rollback (never drops pre-existing role/permission/role_permission/grant/index)
+ *  - DB-enforced performed_service_progress_log service-to-appointment & unit FK chain
+ *  - Append-only structure (no updated_at, no triggers, corrections insert new rows)
+ *  - Historical performer_employee_id preservation, in_progress ENUM, participation uniqueness,
+ *    cross-unit rejection, and fail-closed rollback guards
+ *
  * Usage: tools\php83\php.exe tests\grooming_stage1_migration_tests.php
  */
 
@@ -93,14 +104,12 @@ foreach ($downStmts as $s) {
 
 check(
     'Migration 036 up/down parse cleanly with migrate.php splitter',
-    count($upStmts) >= 15 && count($downStmts) >= 15 && $upProcOkay && $downProcOkay
+    count($upStmts) >= 20 && count($downStmts) >= 20 && $upProcOkay && $downProcOkay
 );
 
-// Check precondition: ensure we can run from a clean pre-036 state on vetgrpet_test
-$mig036Recorded = (int)$pdo->query("SELECT COUNT(*) FROM schema_migrations WHERE filename = " . $pdo->quote($migName))->fetchColumn();
+// Ensure clean pre-036 state before fixture seeding
 $hasAgpPre = (int)$pdo->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointment_grooming_participant'")->fetchColumn();
 if ($hasAgpPre > 0) {
-    // Only auto-revert during test setup if the Stage 1 child tables are still empty (fresh/test state)
     $agpCnt = (int)$pdo->query("SELECT COUNT(*) FROM appointment_grooming_participant")->fetchColumn();
     $psplCnt = (int)$pdo->query("SELECT COUNT(*) FROM performed_service_progress_log")->fetchColumn();
     if ($agpCnt > 0 || $psplCnt > 0) {
@@ -125,6 +134,7 @@ $cleanup = [
     'invitations' => [],
     'employees' => [],
     'users' => [],
+    'preexisting_cleanup' => false,
 ];
 
 $roleIds = [];
@@ -137,7 +147,7 @@ $vetBranchId = (int)$pdo->query("SELECT branch_id FROM branch WHERE business_uni
 $groomSvcId = (int)$pdo->query("SELECT service_id FROM service WHERE service_category = 'grooming' LIMIT 1")->fetchColumn();
 $vetSvcId = (int)$pdo->query("SELECT service_id FROM service WHERE service_category = 'medical' LIMIT 1")->fetchColumn();
 
-$createEmp = static function (string $email, int $unitId, string $position, array $roles) use ($pdo, $pwHash, $roleIds, &$cleanup): array {
+$createEmp = static function (string $email, int $unitId, string $position, array $roles, ?string $createdAt = null) use ($pdo, $pwHash, $roleIds, &$cleanup): array {
     $pdo->prepare("INSERT INTO user_account (email, password_hash, account_status, is_super_admin) VALUES (?, ?, 'active', 0)")
         ->execute([$email, $pwHash]);
     $uid = (int)$pdo->lastInsertId();
@@ -148,9 +158,15 @@ $createEmp = static function (string $email, int $unitId, string $position, arra
     $eid = (int)$pdo->lastInsertId();
     $cleanup['employees'][] = $eid;
 
-    $insAr = $pdo->prepare("INSERT INTO account_role (user_account_id, role_id, business_unit_id) VALUES (?, ?, ?)");
+    $insAr = $createdAt !== null
+        ? $pdo->prepare("INSERT INTO account_role (user_account_id, role_id, business_unit_id, created_at) VALUES (?, ?, ?, ?)")
+        : $pdo->prepare("INSERT INTO account_role (user_account_id, role_id, business_unit_id) VALUES (?, ?, ?)");
     foreach ($roles as $rName) {
-        $insAr->execute([$uid, $roleIds[$rName], $unitId]);
+        if ($createdAt !== null) {
+            $insAr->execute([$uid, $roleIds[$rName], $unitId, $createdAt]);
+        } else {
+            $insAr->execute([$uid, $roleIds[$rName], $unitId]);
+        }
     }
     return [$uid, $eid];
 };
@@ -215,20 +231,22 @@ try {
     // ============================================================================
     // Part B: Seed pre-036 fixtures across Grooming, Vet Clinic & Pet Store
     // ============================================================================
-    [$batherUid, $batherEmpId] = $createEmp("s1_bather_{$sfx}@test.invalid", 3, 'Bather', ['BATHER_WORKSPACE']);
-    [$stylistUid, $stylistEmpId] = $createEmp("s1_stylist_{$sfx}@test.invalid", 3, 'Stylist', ['STYLIST_WORKSPACE']);
-    [$masterUid, $masterEmpId] = $createEmp("s1_master_{$sfx}@test.invalid", 3, 'Master Stylist', ['BATHER_WORKSPACE', 'STYLIST_WORKSPACE', 'RECEPTIONIST']);
-    [$receptUid, $receptEmpId] = $createEmp("s1_recept_{$sfx}@test.invalid", 3, 'Receptionist', ['RECEPTIONIST']);
+    $origCreatedAt = '2026-01-15 08:30:00';
+    [$batherUid, $batherEmpId] = $createEmp("s1_bather_{$sfx}@test.invalid", 3, 'Bather', ['BATHER_WORKSPACE'], $origCreatedAt);
+    [$stylistUid, $stylistEmpId] = $createEmp("s1_stylist_{$sfx}@test.invalid", 3, 'Stylist', ['STYLIST_WORKSPACE'], $origCreatedAt);
+    [$masterUid, $masterEmpId] = $createEmp("s1_master_{$sfx}@test.invalid", 3, 'Master Stylist', ['BATHER_WORKSPACE', 'STYLIST_WORKSPACE', 'RECEPTIONIST'], $origCreatedAt);
+    [$receptUid, $receptEmpId] = $createEmp("s1_recept_{$sfx}@test.invalid", 3, 'Receptionist', ['RECEPTIONIST'], $origCreatedAt);
     [$vetUid, $vetEmpId] = $createEmp("s1_vet_{$sfx}@test.invalid", 2, 'Veterinarian (DVM)', ['VETERINARIAN_WORKSPACE']);
     [$delivUid, $delivEmpId] = $createEmp("s1_deliv_{$sfx}@test.invalid", 1, 'Delivery Personnel', ['DELIVERY_PERSONNEL']);
 
     // Pending & historical invitations
     $invPendingBatherId = $createInv("s1_inv_bather_{$sfx}@test.invalid", 3, 'Bather', 'pending', null, null, ['BATHER_WORKSPACE']);
     $invPendingMasterId = $createInv("s1_inv_master_{$sfx}@test.invalid", 3, 'Master Stylist', 'pending', null, null, ['BATHER_WORKSPACE', 'STYLIST_WORKSPACE', 'RECEPTIONIST']);
+    $invPendingReceptId = $createInv("s1_inv_recept_{$sfx}@test.invalid", 3, 'Receptionist', 'pending', null, null, ['RECEPTIONIST']);
     $invRevokedStylistId = $createInv("s1_inv_revoked_{$sfx}@test.invalid", 3, 'Stylist', 'revoked', null, null, ['STYLIST_WORKSPACE']);
     $invPendingVetId = $createInv("s1_inv_vet_{$sfx}@test.invalid", 2, 'Veterinarian (DVM)', 'pending', null, null, ['VETERINARIAN_WORKSPACE']);
 
-    // Customer + Pet + Grooming & Vet appointments + historical performer_employee_id rows
+    // Customer + Pet + two Grooming appointments & one Vet appointment + historical performer_employee_id rows
     $pdo->prepare("INSERT INTO user_account (email, password_hash, account_status) VALUES (?, ?, 'active')")
         ->execute(["s1_cust_{$sfx}@test.invalid", $pwHash]);
     $custUid = (int)$pdo->lastInsertId();
@@ -242,6 +260,7 @@ try {
     $petId = (int)$pdo->lastInsertId();
     $cleanup['pets'][] = $petId;
 
+    // Grooming Appointment #1
     $pdo->prepare(
         "INSERT INTO appointment (business_unit_id, branch_id, customer_id, appointment_status_id, appointment_type, preferred_date, preferred_time)
          VALUES (3, ?, ?, ?, 'grooming', '2026-12-05', '10:00:00')"
@@ -262,6 +281,18 @@ try {
         ->execute([$groomRpsId, $groomApId, $groomSvcId, $stylistEmpId]);
     $groomPsId = (int)$pdo->lastInsertId();
     $cleanup['performed_services'][] = $groomPsId;
+
+    // Grooming Appointment #2 (for proving progress log cannot attach performed_service #1 to appointment #2)
+    $pdo->prepare(
+        "INSERT INTO appointment (business_unit_id, branch_id, customer_id, appointment_status_id, appointment_type, preferred_date, preferred_time)
+         VALUES (3, ?, ?, ?, 'grooming', '2026-12-05', '14:00:00')"
+    )->execute([$groomBranchId, $custId, $confirmedStatusId]);
+    $groomAppt2Id = (int)$pdo->lastInsertId();
+    $cleanup['appointments'][] = $groomAppt2Id;
+
+    $pdo->prepare("INSERT INTO appointment_pet (appointment_id, pet_id) VALUES (?, ?)")->execute([$groomAppt2Id, $petId]);
+    $groomAp2Id = (int)$pdo->lastInsertId();
+    $cleanup['appointment_pets'][] = $groomAp2Id;
 
     // Vet appointment & performed_service
     $pdo->prepare(
@@ -303,17 +334,18 @@ try {
     )->fetchAll(PDO::FETCH_COLUMN);
     check('SALON_WORKER created with appointment.view and grooming.progress.update', $swPerms === ['appointment.view', 'grooming.progress.update']);
 
-    // 2. Existing Grooming worker assignments & Master Stylist single SALON_WORKER grant
-    check('Bather migrated from BATHER_WORKSPACE to SALON_WORKER', $getUserRoles($pdo, $batherUid, 3) === ['SALON_WORKER']);
-    check('Stylist migrated from STYLIST_WORKSPACE to SALON_WORKER', $getUserRoles($pdo, $stylistUid, 3) === ['SALON_WORKER']);
-    check('Master Stylist holds one SALON_WORKER role plus preserved RECEPTIONIST role', $getUserRoles($pdo, $masterUid, 3) === ['RECEPTIONIST', 'SALON_WORKER']);
+    // 2. One position, one RBAC role (Master Stylist & Owen Bennett lose RECEPTIONIST; genuine Receptionist kept)
+    check('Bather migrated exclusively to SALON_WORKER', $getUserRoles($pdo, $batherUid, 3) === ['SALON_WORKER']);
+    check('Stylist migrated exclusively to SALON_WORKER', $getUserRoles($pdo, $stylistUid, 3) === ['SALON_WORKER']);
+    check('Master Stylist holds strictly one SALON_WORKER role (retained RECEPTIONIST removed)', $getUserRoles($pdo, $masterUid, 3) === ['SALON_WORKER']);
     if ($owenUid > 0) {
-        check('Existing seed employee Owen Bennett holds one SALON_WORKER + RECEPTIONIST role', $getUserRoles($pdo, $owenUid, 3) === ['RECEPTIONIST', 'SALON_WORKER']);
+        check('Existing seed Master Stylist Owen Bennett holds strictly one SALON_WORKER role', $getUserRoles($pdo, $owenUid, 3) === ['SALON_WORKER']);
     }
 
-    // 3. Pending invitation-role assignments migrated; historical revoked untouched
-    check('Pending Bather invitation migrated to SALON_WORKER', $getInvRoles($pdo, $invPendingBatherId) === ['SALON_WORKER']);
-    check('Pending Master Stylist invitation deduplicated to one SALON_WORKER + RECEPTIONIST', $getInvRoles($pdo, $invPendingMasterId) === ['RECEPTIONIST', 'SALON_WORKER']);
+    // 3. Pending invitations follow same one-position-one-role rule; genuine Receptionist & historical untouched
+    check('Pending Bather invitation migrated exclusively to SALON_WORKER', $getInvRoles($pdo, $invPendingBatherId) === ['SALON_WORKER']);
+    check('Pending Master Stylist invitation holds strictly one SALON_WORKER role (RECEPTIONIST removed)', $getInvRoles($pdo, $invPendingMasterId) === ['SALON_WORKER']);
+    check('Pending genuine Grooming Receptionist invitation preserves RECEPTIONIST', $getInvRoles($pdo, $invPendingReceptId) === ['RECEPTIONIST']);
     check('Historical revoked invitation preserves original STYLIST_WORKSPACE', $getInvRoles($pdo, $invRevokedStylistId) === ['STYLIST_WORKSPACE']);
     check('Pending Veterinary invitation remains untouched', $getInvRoles($pdo, $invPendingVetId) === ['VETERINARIAN_WORKSPACE']);
 
@@ -323,19 +355,26 @@ try {
          WHERE r.role_name = 'RECEPTIONIST' ORDER BY p.permission_code"
     )->fetchAll(PDO::FETCH_COLUMN);
     check(
-        'Unrelated employee roles and RECEPTIONIST permissions remain unchanged',
+        'Genuine Grooming Receptionist, Vet/Pet Store roles, and RECEPTIONIST permissions remain unchanged',
         $getUserRoles($pdo, $receptUid, 3) === ['RECEPTIONIST']
         && $getUserRoles($pdo, $vetUid, 2) === ['VETERINARIAN_WORKSPACE']
         && $getUserRoles($pdo, $delivUid, 1) === ['DELIVERY_PERSONNEL']
         && $receptPerms === ['appointment.process', 'appointment.view']
     );
 
-    // 5. Historical performer_employee_id values preserved
+    // 5. Backup schema does not keep unused original_account_role_id column
+    $hasOrigArIdCol = (int)$pdo->query(
+        "SELECT COUNT(*) FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mig_036_grooming_account_role_backup' AND COLUMN_NAME = 'original_account_role_id'"
+    )->fetchColumn();
+    check('Backup table omits unused original_account_role_id surrogate column', $hasOrigArIdCol === 0);
+
+    // 6. Historical performer_employee_id values preserved
     $groomPerfAfter = (int)$pdo->query("SELECT performer_employee_id FROM performed_service WHERE performed_service_id = {$groomPsId}")->fetchColumn();
     $vetPerfAfter = (int)$pdo->query("SELECT performer_employee_id FROM performed_service WHERE performed_service_id = {$vetPsId}")->fetchColumn();
     check('Historical Grooming and Vet performer_employee_id values preserved', $groomPerfAfter === $stylistEmpId && $vetPerfAfter === $vetEmpId);
 
-    // 6. performed_status accepts in_progress + existing lowercase values
+    // 7. performed_status accepts in_progress + existing lowercase values
     $pdo->prepare("UPDATE performed_service SET performed_status = 'in_progress' WHERE performed_service_id = ?")->execute([$groomPsId]);
     $statusInProg = (string)$pdo->query("SELECT performed_status FROM performed_service WHERE performed_service_id = {$groomPsId}")->fetchColumn();
     $pdo->prepare("UPDATE performed_service SET performed_status = 'completed' WHERE performed_service_id = ?")->execute([$groomPsId]);
@@ -343,7 +382,7 @@ try {
     $pdo->prepare("UPDATE performed_service SET performed_status = 'pending' WHERE performed_service_id = ?")->execute([$groomPsId]);
     check('performed_service.performed_status accepts in_progress and preserves pending/completed/cancelled', $statusInProg === 'in_progress');
 
-    // 7. Participation uniqueness + cross-unit DB-level rejection
+    // 8. Participation uniqueness + cross-unit DB-level rejection
     $nowUtc = gmdate('Y-m-d H:i:s');
     $pdo->prepare(
         "INSERT INTO appointment_grooming_participant (appointment_id, business_unit_id, employee_id, position_snapshot, first_participated_at, last_participated_at)
@@ -383,58 +422,101 @@ try {
         $crossUnitEmpErr !== null && $crossUnitApptErr !== null && $nonGroomUnitErr !== null
     );
 
-    // 8. Progress log constraints (FKs + correction reason CHECK)
-    $emptyCorrErr = $expectSqlError(static function () use ($pdo, $groomPsId, $groomApptId, $receptUid, $receptEmpId, $nowUtc): void {
+    // 9. Progress log DB-enforced service-to-appointment FK chain, append-only design & constraints
+    $wrongApptSameApErr = $expectSqlError(static function () use ($pdo, $groomPsId, $groomApId, $groomAppt2Id, $batherUid, $batherEmpId, $nowUtc): void {
+        // Real performed_service #1 + its appointment_pet #1 paired with WRONG Grooming appointment #2
         $pdo->prepare(
             "INSERT INTO performed_service_progress_log
-             (performed_service_id, appointment_id, business_unit_id, previous_status, new_status, actor_user_id, actor_employee_id, actor_position_snapshot, is_correction, correction_reason, created_at)
-             VALUES (?, ?, 3, 'completed', 'in_progress', ?, ?, 'Receptionist', 1, '   ', ?)"
-        )->execute([$groomPsId, $groomApptId, $receptUid, $receptEmpId, $nowUtc]);
+             (performed_service_id, appointment_pet_id, appointment_id, business_unit_id, previous_status, new_status, actor_user_id, actor_employee_id, actor_position_snapshot, is_correction, created_at)
+             VALUES (?, ?, ?, 3, 'pending', 'in_progress', ?, ?, 'Bather', 0, ?)"
+        )->execute([$groomPsId, $groomApId, $groomAppt2Id, $batherUid, $batherEmpId, $nowUtc]);
     });
-    $crossUnitLogErr = $expectSqlError(static function () use ($pdo, $groomPsId, $groomApptId, $vetUid, $vetEmpId, $nowUtc): void {
+    $wrongApSameAppt2Err = $expectSqlError(static function () use ($pdo, $groomPsId, $groomAp2Id, $groomAppt2Id, $batherUid, $batherEmpId, $nowUtc): void {
+        // Real performed_service #1 paired with Grooming appointment #2's appointment_pet #2
         $pdo->prepare(
             "INSERT INTO performed_service_progress_log
-             (performed_service_id, appointment_id, business_unit_id, previous_status, new_status, actor_user_id, actor_employee_id, actor_position_snapshot, is_correction, created_at)
-             VALUES (?, ?, 3, 'pending', 'in_progress', ?, ?, 'Veterinarian (DVM)', 0, ?)"
-        )->execute([$groomPsId, $groomApptId, $vetUid, $vetEmpId, $nowUtc]);
+             (performed_service_id, appointment_pet_id, appointment_id, business_unit_id, previous_status, new_status, actor_user_id, actor_employee_id, actor_position_snapshot, is_correction, created_at)
+             VALUES (?, ?, ?, 3, 'pending', 'in_progress', ?, ?, 'Bather', 0, ?)"
+        )->execute([$groomPsId, $groomAp2Id, $groomAppt2Id, $batherUid, $batherEmpId, $nowUtc]);
     });
+    $vetPsOnGroomApptErr = $expectSqlError(static function () use ($pdo, $vetPsId, $vetApId, $groomApptId, $batherUid, $batherEmpId, $nowUtc): void {
+        $pdo->prepare(
+            "INSERT INTO performed_service_progress_log
+             (performed_service_id, appointment_pet_id, appointment_id, business_unit_id, previous_status, new_status, actor_user_id, actor_employee_id, actor_position_snapshot, is_correction, created_at)
+             VALUES (?, ?, ?, 3, 'pending', 'in_progress', ?, ?, 'Bather', 0, ?)"
+        )->execute([$vetPsId, $vetApId, $groomApptId, $batherUid, $batherEmpId, $nowUtc]);
+    });
+    check(
+        'DB FKs reject associating a performed_service with the wrong appointment or appointment_pet',
+        $wrongApptSameApErr !== null && $wrongApSameAppt2Err !== null && $vetPsOnGroomApptErr !== null
+    );
+
+    $emptyCorrErr = $expectSqlError(static function () use ($pdo, $groomPsId, $groomApId, $groomApptId, $receptUid, $receptEmpId, $nowUtc): void {
+        $pdo->prepare(
+            "INSERT INTO performed_service_progress_log
+             (performed_service_id, appointment_pet_id, appointment_id, business_unit_id, previous_status, new_status, actor_user_id, actor_employee_id, actor_position_snapshot, is_correction, correction_reason, created_at)
+             VALUES (?, ?, ?, 3, 'completed', 'in_progress', ?, ?, 'Receptionist', 1, '   ', ?)"
+        )->execute([$groomPsId, $groomApId, $groomApptId, $receptUid, $receptEmpId, $nowUtc]);
+    });
+    $crossUnitLogErr = $expectSqlError(static function () use ($pdo, $groomPsId, $groomApId, $groomApptId, $vetUid, $vetEmpId, $nowUtc): void {
+        $pdo->prepare(
+            "INSERT INTO performed_service_progress_log
+             (performed_service_id, appointment_pet_id, appointment_id, business_unit_id, previous_status, new_status, actor_user_id, actor_employee_id, actor_position_snapshot, is_correction, created_at)
+             VALUES (?, ?, ?, 3, 'pending', 'in_progress', ?, ?, 'Veterinarian (DVM)', 0, ?)"
+        )->execute([$groomPsId, $groomApId, $groomApptId, $vetUid, $vetEmpId, $nowUtc]);
+    });
+    // Valid worker transition + append-only Receptionist correction (creates 2nd row)
     $pdo->prepare(
         "INSERT INTO performed_service_progress_log
-         (performed_service_id, appointment_id, business_unit_id, previous_status, new_status, actor_user_id, actor_employee_id, actor_position_snapshot, is_correction, correction_reason, notes, created_at)
-         VALUES (?, ?, 3, 'pending', 'in_progress', ?, ?, 'Bather', 0, NULL, 'Started warm bath', ?)"
-    )->execute([$groomPsId, $groomApptId, $batherUid, $batherEmpId, $nowUtc]);
-    $psplId = (int)$pdo->lastInsertId();
-    $cleanup['progress_logs'][] = $psplId;
+         (performed_service_id, appointment_pet_id, appointment_id, business_unit_id, previous_status, new_status, actor_user_id, actor_employee_id, actor_position_snapshot, is_correction, correction_reason, notes, created_at)
+         VALUES (?, ?, ?, 3, 'pending', 'in_progress', ?, ?, 'Bather', 0, NULL, 'Started warm bath', ?)"
+    )->execute([$groomPsId, $groomApId, $groomApptId, $batherUid, $batherEmpId, $nowUtc]);
+    $psplId1 = (int)$pdo->lastInsertId();
+    $cleanup['progress_logs'][] = $psplId1;
+
+    $pdo->prepare(
+        "INSERT INTO performed_service_progress_log
+         (performed_service_id, appointment_pet_id, appointment_id, business_unit_id, previous_status, new_status, actor_user_id, actor_employee_id, actor_position_snapshot, is_correction, correction_reason, notes, created_at)
+         VALUES (?, ?, ?, 3, 'completed', 'in_progress', ?, ?, 'Receptionist', 1, 'Reopened after owner requested ear trim check', NULL, ?)"
+    )->execute([$groomPsId, $groomApId, $groomApptId, $receptUid, $receptEmpId, $nowUtc]);
+    $psplId2 = (int)$pdo->lastInsertId();
+    $cleanup['progress_logs'][] = $psplId2;
+
+    $hasUpdatedAtCol = (int)$pdo->query(
+        "SELECT COUNT(*) FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'performed_service_progress_log' AND COLUMN_NAME = 'updated_at'"
+    )->fetchColumn();
+    $triggerCnt = (int)$pdo->query(
+        "SELECT COUNT(*) FROM information_schema.TRIGGERS
+         WHERE TRIGGER_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE IN ('performed_service_progress_log', 'appointment_grooming_participant')"
+    )->fetchColumn();
+
     check(
-        'Progress log enforces correction reason CHECK, rejects cross-unit actor, and persists worker log',
-        $emptyCorrErr !== null && $crossUnitLogErr !== null && $psplId > 0
+        'Progress log enforces correction CHECK, rejects cross-unit actor, supports append-only rows without updated_at or triggers',
+        $emptyCorrErr !== null && $crossUnitLogErr !== null && $psplId1 > 0 && $psplId2 > $psplId1 && $hasUpdatedAtCol === 0 && $triggerCnt === 0
     );
 
     // ============================================================================
     // Part D: Fail-closed rollback guards & lossless role restoration
     // ============================================================================
-    // Guard 1: blocked when appointment_grooming_participant has rows
     $downBlockedAgp = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
         $execSqlFile($pdo, $downFile);
     });
     $pdo->prepare("DELETE FROM appointment_grooming_participant WHERE participant_id = ?")->execute([$agpId]);
     $cleanup['participants'] = [];
 
-    // Guard 2: blocked when performed_service_progress_log has rows
     $downBlockedPspl = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
         $execSqlFile($pdo, $downFile);
     });
-    $pdo->prepare("DELETE FROM performed_service_progress_log WHERE progress_log_id = ?")->execute([$psplId]);
+    $pdo->exec('DELETE FROM performed_service_progress_log WHERE progress_log_id IN (' . implode(',', $cleanup['progress_logs']) . ')');
     $cleanup['progress_logs'] = [];
 
-    // Guard 3: blocked when performed_service has in_progress row
     $pdo->prepare("UPDATE performed_service SET performed_status = 'in_progress' WHERE performed_service_id = ?")->execute([$groomPsId]);
     $downBlockedInProg = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
         $execSqlFile($pdo, $downFile);
     });
     $pdo->prepare("UPDATE performed_service SET performed_status = 'pending' WHERE performed_service_id = ?")->execute([$groomPsId]);
 
-    // Guard 4 & 5: blocked when unbacked SALON_WORKER account_role or invitation_role exists
     $swRoleId = (int)$pdo->query("SELECT role_id FROM role WHERE role_name = 'SALON_WORKER'")->fetchColumn();
     $pdo->prepare("INSERT INTO account_role (user_account_id, role_id, business_unit_id) VALUES (?, ?, 3)")
         ->execute([$receptUid, $swRoleId]);
@@ -461,7 +543,7 @@ try {
         && $downBlockedUnbackedEir !== null && str_contains($downBlockedUnbackedEir, 'invitation_role')
     );
 
-    // Execute clean rollback and assert exact restoration of pre-036 roles
+    // Clean rollback & exact restoration check (including restored created_at timestamps)
     $execSqlFile($pdo, $downFile);
     $pdo->prepare("DELETE FROM schema_migrations WHERE filename = ?")->execute([$migName]);
 
@@ -469,24 +551,88 @@ try {
     $permLeft = (int)$pdo->query("SELECT COUNT(*) FROM permission WHERE permission_code = 'grooming.progress.update'")->fetchColumn();
     $tablesLeft = (int)$pdo->query(
         "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()
-         AND TABLE_NAME IN ('appointment_grooming_participant','performed_service_progress_log','mig_036_grooming_account_role_backup','mig_036_grooming_invitation_role_backup')"
+         AND TABLE_NAME IN ('appointment_grooming_participant','performed_service_progress_log','mig_036_grooming_account_role_backup','mig_036_grooming_invitation_role_backup','mig_036_ownership_manifest')"
+    )->fetchColumn();
+    $indexesLeft = (int)$pdo->query(
+        "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()
+         AND ((TABLE_NAME = 'appointment' AND INDEX_NAME = 'uq_appt_id_unit')
+           OR (TABLE_NAME = 'appointment_pet' AND INDEX_NAME = 'uq_appt_pet_id_appt')
+           OR (TABLE_NAME = 'performed_service' AND INDEX_NAME = 'uq_ps_id_appt_pet'))"
+    )->fetchColumn();
+    $restoredCreatedAt = (string)$pdo->query(
+        "SELECT ar.created_at FROM account_role ar JOIN role r ON r.role_id = ar.role_id
+         WHERE ar.user_account_id = {$masterUid} AND ar.business_unit_id = 3 AND r.role_name = 'RECEPTIONIST'"
     )->fetchColumn();
 
     check(
-        'Rollback restores exact pre-036 employee & invitation roles and drops Stage 1 schema objects',
+        'Rollback restores exact pre-036 employee/invitation roles & timestamps and drops 036-owned objects',
         $swRoleLeft === 0
         && $permLeft === 0
         && $tablesLeft === 0
+        && $indexesLeft === 0
+        && $restoredCreatedAt === $origCreatedAt
         && $getUserRoles($pdo, $batherUid, 3) === ['BATHER_WORKSPACE']
         && $getUserRoles($pdo, $stylistUid, 3) === ['STYLIST_WORKSPACE']
         && $getUserRoles($pdo, $masterUid, 3) === ['BATHER_WORKSPACE', 'RECEPTIONIST', 'STYLIST_WORKSPACE']
         && ($owenUid === 0 || $getUserRoles($pdo, $owenUid, 3) === $owenPreRoles)
         && $getInvRoles($pdo, $invPendingBatherId) === ['BATHER_WORKSPACE']
         && $getInvRoles($pdo, $invPendingMasterId) === ['BATHER_WORKSPACE', 'RECEPTIONIST', 'STYLIST_WORKSPACE']
+        && $getInvRoles($pdo, $invPendingReceptId) === ['RECEPTIONIST']
         && $getInvRoles($pdo, $invRevokedStylistId) === ['STYLIST_WORKSPACE']
     );
+
+    // ============================================================================
+    // Part E: Ownership-safe rollback preserves pre-existing objects
+    // ============================================================================
+    $cleanup['preexisting_cleanup'] = true;
+    $pdo->exec("INSERT INTO permission (permission_code, description) VALUES ('grooming.progress.update', 'Pre-existing custom permission')");
+    $pdo->exec("INSERT INTO role (role_name, description) VALUES ('SALON_WORKER', 'Pre-existing custom role')");
+    $pdo->exec(
+        "INSERT INTO role_permission (role_id, permission_id)
+         SELECT r.role_id, p.permission_id FROM role r JOIN permission p ON p.permission_code = 'appointment.view'
+         WHERE r.role_name = 'SALON_WORKER'"
+    );
+    $preSwRoleId = (int)$pdo->query("SELECT role_id FROM role WHERE role_name = 'SALON_WORKER'")->fetchColumn();
+    $pdo->prepare("INSERT INTO account_role (user_account_id, role_id, business_unit_id) VALUES (?, ?, 3)")
+        ->execute([$receptUid, $preSwRoleId]);
+    $pdo->exec("ALTER TABLE appointment ADD UNIQUE KEY uq_appt_id_unit (appointment_id, business_unit_id)");
+
+    // Run 036 forward over pre-existing objects, then roll back 036
+    $execSqlFile($pdo, $upFile);
+    $execSqlFile($pdo, $downFile);
+
+    $preRoleKept = (int)$pdo->query("SELECT COUNT(*) FROM role WHERE role_name = 'SALON_WORKER'")->fetchColumn();
+    $prePermKept = (int)$pdo->query("SELECT COUNT(*) FROM permission WHERE permission_code = 'grooming.progress.update'")->fetchColumn();
+    $preRpApptViewKept = (int)$pdo->query(
+        "SELECT COUNT(*) FROM role r JOIN role_permission rp ON rp.role_id = r.role_id JOIN permission p ON p.permission_id = rp.permission_id
+         WHERE r.role_name = 'SALON_WORKER' AND p.permission_code = 'appointment.view'"
+    )->fetchColumn();
+    $migRpProgressRemoved = (int)$pdo->query(
+        "SELECT COUNT(*) FROM role r JOIN role_permission rp ON rp.role_id = r.role_id JOIN permission p ON p.permission_id = rp.permission_id
+         WHERE r.role_name IN ('SALON_WORKER', 'SUPER_ADMINISTRATOR') AND p.permission_code = 'grooming.progress.update'"
+    )->fetchColumn();
+    $preGrantKept = in_array('SALON_WORKER', $getUserRoles($pdo, $receptUid, 3), true);
+    $preIdxApptKept = (int)$pdo->query(
+        "SELECT COUNT(*) FROM information_schema.STATISTICS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointment' AND INDEX_NAME = 'uq_appt_id_unit'"
+    )->fetchColumn();
+    $migIdxRemoved = (int)$pdo->query(
+        "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()
+         AND ((TABLE_NAME = 'appointment_pet' AND INDEX_NAME = 'uq_appt_pet_id_appt')
+           OR (TABLE_NAME = 'performed_service' AND INDEX_NAME = 'uq_ps_id_appt_pet'))"
+    )->fetchColumn();
+
+    check(
+        'Rollback preserves pre-existing role, permission, role_permission, grant, and index while dropping only 036-owned objects',
+        $preRoleKept === 1
+        && $prePermKept === 1
+        && $preRpApptViewKept === 1
+        && $migRpProgressRemoved === 0
+        && $preGrantKept === true
+        && $preIdxApptKept > 0
+        && $migIdxRemoved === 0
+    );
 } finally {
-    // Cleanup synthetic fixtures while database is cleanly at pre-036 or post-036 state
     if ($cleanup['progress_logs']) {
         $pdo->exec('DELETE FROM performed_service_progress_log WHERE progress_log_id IN (' . implode(',', $cleanup['progress_logs']) . ')');
     }
@@ -516,6 +662,10 @@ try {
     }
     if ($cleanup['users']) {
         $uList = implode(',', $cleanup['users']);
+        $hasBkpAr = (int)$pdo->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mig_036_grooming_account_role_backup'")->fetchColumn();
+        if ($hasBkpAr > 0) {
+            $pdo->exec("DELETE FROM mig_036_grooming_account_role_backup WHERE user_account_id IN ({$uList})");
+        }
         $pdo->exec("DELETE FROM account_role WHERE user_account_id IN ({$uList})");
     }
     if ($cleanup['employees']) {
@@ -523,6 +673,18 @@ try {
     }
     if ($cleanup['users']) {
         $pdo->exec('DELETE FROM user_account WHERE user_account_id IN (' . implode(',', $cleanup['users']) . ')');
+    }
+    if ($cleanup['preexisting_cleanup']) {
+        $pdo->exec("DELETE rp FROM role_permission rp JOIN role r ON r.role_id = rp.role_id WHERE r.role_name = 'SALON_WORKER'");
+        $pdo->exec("DELETE FROM role WHERE role_name = 'SALON_WORKER'");
+        $pdo->exec("DELETE FROM permission WHERE permission_code = 'grooming.progress.update'");
+        $hasPreIdx = (int)$pdo->query(
+            "SELECT COUNT(*) FROM information_schema.STATISTICS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointment' AND INDEX_NAME = 'uq_appt_id_unit'"
+        )->fetchColumn();
+        if ($hasPreIdx > 0) {
+            $pdo->exec("ALTER TABLE appointment DROP INDEX uq_appt_id_unit");
+        }
     }
 }
 
