@@ -7,6 +7,18 @@ $oldNotes = (string)($old['notes'] ?? '');
 $todayDate = (string)($todayDate ?? date('Y-m-d'));
 $operatingHours = is_array($operatingHours ?? null) ? $operatingHours : [];
 
+$initialActivePetIds = [];
+foreach ($pets as $pItem) {
+    $pItemId = (int)$pItem['pet_id'];
+    if (!empty($selected[$pItemId])) {
+        $initialActivePetIds[] = $pItemId;
+    }
+}
+if (!$initialActivePetIds && count($pets) === 1) {
+    $initialActivePetIds[] = (int)$pets[0]['pet_id'];
+}
+$hasInitialActivePets = count($initialActivePetIds) > 0;
+
 $formatServiceDesc = static function (?string $raw): array {
     $clean = trim((string)$raw);
     $clean = (string)preg_replace('/^\s*\[SAMPLE\]\s*/i', '', $clean);
@@ -66,6 +78,143 @@ $scheduleConfig = [
     margin: 0;
   }
 
+  /* Step 1: Pet selector card */
+  .appt-pet-selector {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-xs, 0 1px 2px rgba(12, 18, 16, 0.04));
+    overflow: hidden;
+    margin-bottom: 1rem;
+    text-align: left;
+  }
+  .appt-pet-selector.has-error {
+    border-color: var(--err-border);
+  }
+  .appt-pet-selector-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+    padding: 0.95rem 1.2rem;
+    background: var(--surface-raised);
+    border-bottom: 1px solid var(--line);
+  }
+  .appt-pet-selector-head h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--ink-strong);
+    letter-spacing: -0.01em;
+  }
+  .appt-pet-selector-head p {
+    margin: 0.14rem 0 0;
+    font-size: 0.82rem;
+    color: var(--muted);
+  }
+  .appt-pet-selector-body {
+    padding: 1rem 1.2rem;
+  }
+  .appt-pet-toggle-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+  }
+  .appt-pet-toggle {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.65rem;
+    padding: 0.62rem 0.95rem;
+    min-width: 170px;
+    border-radius: var(--radius-md);
+    border: 1.5px solid var(--line);
+    background: var(--surface);
+    color: var(--ink);
+    cursor: pointer;
+    text-align: left;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), transform var(--dur-press) var(--ease-apple);
+  }
+  .appt-pet-toggle:hover {
+    background: var(--surface-raised);
+    border-color: var(--brand-border);
+  }
+  .appt-pet-toggle:active {
+    transform: scale(0.98);
+  }
+  .appt-pet-toggle.is-active {
+    background: var(--surface-tint);
+    border-color: var(--brand);
+    box-shadow: 0 2px 8px rgba(13, 110, 87, 0.12);
+  }
+  .appt-pet-check {
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    border: 1.5px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--brand-ink);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+  }
+  .appt-pet-check svg {
+    width: 12px;
+    height: 12px;
+    opacity: 0;
+    transform: scale(0.7);
+    transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-apple);
+  }
+  .appt-pet-toggle.is-active .appt-pet-check {
+    background: var(--brand);
+    border-color: var(--brand);
+  }
+  .appt-pet-toggle.is-active .appt-pet-check svg {
+    opacity: 1;
+    transform: scale(1);
+  }
+  .appt-pet-toggle-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .appt-pet-toggle-name {
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: var(--ink-strong);
+    line-height: 1.25;
+  }
+  .appt-pet-toggle-sub {
+    font-size: 0.76rem;
+    color: var(--muted);
+    line-height: 1.25;
+    margin-top: 0.08rem;
+  }
+  .appt-pet-toggle.is-active .appt-pet-toggle-sub {
+    color: var(--brand-text);
+    font-weight: 600;
+  }
+  .appt-pet-selector-errors {
+    margin-top: 0.7rem;
+  }
+  .appt-pet-selector-errors .field-error {
+    margin: 0;
+  }
+
+  .appt-services-empty {
+    padding: 1.1rem 1.25rem;
+    margin-bottom: 1rem;
+    border-radius: var(--radius-lg);
+    border: 1px dashed var(--line-strong);
+    background: var(--surface-raised);
+    color: var(--muted);
+    font-size: 0.88rem;
+    text-align: left;
+  }
+
   /* Summary bar */
   .appt-req .selection-summary-bar {
     display: flex;
@@ -74,11 +223,14 @@ $scheduleConfig = [
     justify-content: space-between;
     gap: 0.75rem;
     padding: 0.85rem 1.1rem;
-    margin-bottom: 1.15rem;
+    margin-bottom: 1rem;
     background: var(--surface-tint);
     border: 1px solid var(--brand-border);
     border-radius: var(--radius-md);
     text-align: left;
+  }
+  .appt-req .selection-summary-bar[hidden] {
+    display: none;
   }
   .appt-req .selection-summary-bar strong {
     font-size: 0.92rem;
@@ -97,6 +249,9 @@ $scheduleConfig = [
     box-shadow: var(--shadow-xs, 0 1px 2px rgba(12, 18, 16, 0.04));
     text-align: left;
   }
+  .appt-pet-card[hidden] {
+    display: none;
+  }
   .appt-pet-head {
     display: flex;
     align-items: center;
@@ -105,6 +260,28 @@ $scheduleConfig = [
     padding: 0.9rem 1.2rem;
     background: var(--surface-raised);
     border-bottom: 1px solid var(--line);
+  }
+  .appt-pet-head-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-shrink: 0;
+  }
+  .appt-pet-remove {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 0.78rem;
+    font-weight: 600;
+    padding: 0.2rem 0.45rem;
+    border-radius: var(--radius-xs);
+    cursor: pointer;
+    transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+  }
+  .appt-pet-remove:hover {
+    color: var(--err);
+    background: var(--err-bg);
   }
   .appt-pet-ident {
     display: flex;
@@ -425,7 +602,13 @@ $scheduleConfig = [
   .appt-cal-days {
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
-    gap: 0.24rem;
+    column-gap: 0.24rem;
+    row-gap: 0.28rem;
+  }
+  .appt-cal-days {
+    grid-template-rows: repeat(6, 36px);
+    align-items: center;
+    justify-items: center;
   }
   .appt-cal-weekdays {
     margin-bottom: 0.3rem;
@@ -440,14 +623,14 @@ $scheduleConfig = [
     padding: 0.25rem 0;
   }
   .appt-cal-spacer {
-    aspect-ratio: 1;
+    width: 36px;
+    height: 36px;
   }
   .appt-cal-day {
     appearance: none;
     position: relative;
-    width: 100%;
-    aspect-ratio: 1;
-    max-height: 40px;
+    width: 36px;
+    height: 36px;
     border-radius: 999px;
     border: 1.5px solid transparent;
     background: transparent;
@@ -653,13 +836,15 @@ $scheduleConfig = [
   }
 
   /* Focus ring consistency */
+  .appt-pet-toggle:focus-visible,
   .appt-cal-day:focus-visible,
   .appt-cal-nav-btn:focus-visible,
   .appt-quick-chip:focus-visible,
   .appt-slot-btn:focus-visible,
   .appt-any-btn:focus-visible {
-    outline: 2px solid var(--brand);
-    outline-offset: 2px;
+    outline: none;
+    border-color: var(--brand);
+    box-shadow: 0 0 0 3px var(--brand-ring);
   }
 
   /* Responsive */
@@ -673,6 +858,8 @@ $scheduleConfig = [
     }
   }
   @media (max-width: 580px) {
+    .appt-pet-selector-head,
+    .appt-pet-selector-body,
     .appt-pet-head,
     .appt-schedule-head,
     .appt-cal-pane,
@@ -680,6 +867,10 @@ $scheduleConfig = [
     .appt-notes-card {
       padding-left: 0.95rem;
       padding-right: 0.95rem;
+    }
+    .appt-pet-toggle {
+      flex: 1 1 140px;
+      min-width: 0;
     }
     .appt-req label.appt-svc-row {
       grid-template-columns: 20px minmax(0, 1fr);
@@ -761,20 +952,71 @@ $scheduleConfig = [
         <div class="flash flash-error" role="alert"><?= e($errors['pets']) ?></div>
       <?php endif; ?>
 
-      <div class="selection-summary-bar" aria-live="polite">
-        <strong data-appointment-summary>Select at least one <?= $isMedical ? 'veterinary' : 'grooming' ?> service for your pet(s) below.</strong>
-        <a class="action-link" href="/pets/new">+ Register another pet</a>
+      <section class="appt-pet-selector<?= isset($errors['pets']) ? ' has-error' : '' ?>" aria-labelledby="select-pets-heading" data-pet-selector>
+        <div class="appt-pet-selector-head">
+          <div>
+            <h2 id="select-pets-heading">Select Pet(s)</h2>
+            <p>Choose which pet(s) to include in this appointment.</p>
+          </div>
+          <a class="action-link" href="/pets/new">+ Register another pet</a>
+        </div>
+        <div class="appt-pet-selector-body">
+          <div class="appt-pet-toggle-grid" role="group" aria-label="Registered pets">
+            <?php foreach ($pets as $p):
+              $pid = (int)$p['pet_id'];
+              $isActivePet = in_array($pid, $initialActivePetIds, true);
+            ?>
+              <button
+                type="button"
+                class="appt-pet-toggle<?= $isActivePet ? ' is-active' : '' ?>"
+                data-pet-toggle="<?= $pid ?>"
+                data-pet-name="<?= e($p['pet_name']) ?>"
+                data-pet-species="<?= e($p['species']) ?>"
+                aria-pressed="<?= $isActivePet ? 'true' : 'false' ?>"
+              >
+                <span class="appt-pet-check" aria-hidden="true">
+                  <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <path d="M2.8 7.3L5.6 10.1L11.2 4.2" stroke-linecap="round" stroke-linejoin="round"></path>
+                  </svg>
+                </span>
+                <span class="appt-pet-toggle-info">
+                  <span class="appt-pet-toggle-name"><?= e($p['pet_name']) ?></span>
+                  <span class="appt-pet-toggle-sub" data-pet-pill-meta="<?= $pid ?>"><?= e($p['species']) ?></span>
+                </span>
+              </button>
+            <?php endforeach; ?>
+          </div>
+          <div class="appt-pet-selector-errors" data-pet-errors hidden>
+            <div class="field-error" role="alert" data-pet-client-error hidden></div>
+          </div>
+        </div>
+      </section>
+
+      <div class="selection-summary-bar" aria-live="polite" data-summary-bar<?= $hasInitialActivePets ? '' : ' hidden' ?>>
+        <strong data-appointment-summary>Select at least one <?= $isMedical ? 'veterinary' : 'grooming' ?> service for your selected pet(s) below.</strong>
       </div>
 
-      <?php foreach ($pets as $p): $pid = (int)$p['pet_id']; ?>
-        <fieldset class="appt-pet-card" data-pet-card="<?= $pid ?>">
+      <div class="appt-services-empty" data-services-empty<?= $hasInitialActivePets ? ' hidden' : '' ?>>
+        Select one or more pets above to choose <?= $isMedical ? 'veterinary' : 'grooming' ?> services.
+      </div>
+
+      <?php foreach ($pets as $p):
+        $pid = (int)$p['pet_id'];
+        $isActivePet = in_array($pid, $initialActivePetIds, true);
+      ?>
+        <fieldset class="appt-pet-card" data-pet-card="<?= $pid ?>" data-pet-name="<?= e($p['pet_name']) ?>"<?= $isActivePet ? '' : ' hidden' ?>>
           <legend class="sr-only"><?= e($p['pet_name']) ?> (<?= e($p['species']) ?>) services</legend>
           <div class="appt-pet-head">
             <div class="appt-pet-ident">
               <span class="appt-pet-name"><?= e($p['pet_name']) ?></span>
               <span class="appt-pet-species"><?= e($p['species']) ?></span>
             </div>
-            <span class="appt-pet-count" data-pet-badge="<?= $pid ?>">0 selected</span>
+            <div class="appt-pet-head-actions">
+              <span class="appt-pet-count" data-pet-badge="<?= $pid ?>">0 selected</span>
+              <?php if (count($pets) > 1): ?>
+                <button type="button" class="appt-pet-remove" data-pet-remove="<?= $pid ?>" aria-label="Remove <?= e($p['pet_name']) ?> from this appointment">Remove</button>
+              <?php endif; ?>
+            </div>
           </div>
           <div class="appt-svc-list">
             <?php foreach ($services as $s):
@@ -915,11 +1157,50 @@ $scheduleConfig = [
   var form = document.querySelector('[data-appointment-form]');
   if (!form) return;
 
-  // ---- Per-pet selected count & row highlight sync --------------------
+  // ---- Pet-first selection & per-pet service count sync ---------------
+  var petSelector = form.querySelector('[data-pet-selector]');
+  var petErrorsWrap = form.querySelector('[data-pet-errors]');
+  var petClientErrEl = form.querySelector('[data-pet-client-error]');
+  var summaryBar = form.querySelector('[data-summary-bar]');
+  var servicesEmptyEl = form.querySelector('[data-services-empty]');
+
+  function clearPetClientError() {
+    if (petClientErrEl) {
+      petClientErrEl.textContent = '';
+      petClientErrEl.setAttribute('hidden', 'hidden');
+    }
+    if (petErrorsWrap) petErrorsWrap.setAttribute('hidden', 'hidden');
+    if (petSelector) petSelector.classList.remove('has-error');
+  }
+
+  function showPetClientError(msg) {
+    if (petClientErrEl) {
+      petClientErrEl.textContent = msg;
+      petClientErrEl.removeAttribute('hidden');
+    }
+    if (petErrorsWrap) petErrorsWrap.removeAttribute('hidden');
+    if (petSelector) petSelector.classList.add('has-error');
+  }
+
+  function getActivePetCards() {
+    var active = [];
+    form.querySelectorAll('[data-pet-card]').forEach(function (card) {
+      if (!card.hasAttribute('hidden')) active.push(card);
+    });
+    return active;
+  }
+
   function syncPetSelectionUI() {
+    var activeCount = 0;
     form.querySelectorAll('[data-pet-card]').forEach(function (card) {
       var petId = card.getAttribute('data-pet-card');
+      var isActive = !card.hasAttribute('hidden');
+      if (isActive) activeCount += 1;
+
       var badge = card.querySelector('[data-pet-badge="' + petId + '"]');
+      var pillBtn = form.querySelector('[data-pet-toggle="' + petId + '"]');
+      var pillMeta = form.querySelector('[data-pet-pill-meta="' + petId + '"]');
+      var species = pillBtn ? (pillBtn.getAttribute('data-pet-species') || '') : '';
       var boxes = card.querySelectorAll('input[type="checkbox"][data-pet-id]');
       var count = 0;
       var mins = 0;
@@ -935,11 +1216,83 @@ $scheduleConfig = [
         badge.textContent = count === 0 ? '0 selected' : count + ' selected · ' + mins + ' min';
         badge.classList.toggle('has-selection', count > 0);
       }
+      if (pillBtn) {
+        pillBtn.classList.toggle('is-active', isActive);
+        pillBtn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      }
+      if (pillMeta) {
+        if (!isActive) {
+          pillMeta.textContent = species;
+        } else if (count > 0) {
+          pillMeta.textContent = species + ' · ' + count + ' service' + (count === 1 ? '' : 's');
+        } else {
+          pillMeta.textContent = species + ' · Selected';
+        }
+      }
     });
+
+    if (summaryBar) {
+      if (activeCount > 0) {
+        summaryBar.removeAttribute('hidden');
+      } else {
+        summaryBar.setAttribute('hidden', 'hidden');
+      }
+    }
+    if (servicesEmptyEl) {
+      if (activeCount > 0) {
+        servicesEmptyEl.setAttribute('hidden', 'hidden');
+      } else {
+        servicesEmptyEl.removeAttribute('hidden');
+      }
+    }
   }
 
+  function setPetActive(petId, shouldActivate) {
+    var card = form.querySelector('[data-pet-card="' + petId + '"]');
+    if (!card) return;
+    if (shouldActivate) {
+      card.removeAttribute('hidden');
+    } else {
+      card.setAttribute('hidden', 'hidden');
+      var boxes = card.querySelectorAll('input[type="checkbox"][data-pet-id]');
+      var changed = false;
+      boxes.forEach(function (cb) {
+        if (cb.checked) {
+          cb.checked = false;
+          changed = true;
+          cb.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      });
+      if (!changed) {
+        syncPetSelectionUI();
+      }
+    }
+    clearPetClientError();
+    syncPetSelectionUI();
+  }
+
+  form.querySelectorAll('[data-pet-toggle]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var petId = btn.getAttribute('data-pet-toggle');
+      var card = form.querySelector('[data-pet-card="' + petId + '"]');
+      if (!card) return;
+      var currentlyActive = !card.hasAttribute('hidden');
+      setPetActive(petId, !currentlyActive);
+    });
+  });
+
+  form.querySelectorAll('[data-pet-remove]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var petId = btn.getAttribute('data-pet-remove');
+      setPetActive(petId, false);
+    });
+  });
+
   form.querySelectorAll('input[type="checkbox"][data-pet-id]').forEach(function (cb) {
-    cb.addEventListener('change', syncPetSelectionUI);
+    cb.addEventListener('change', function () {
+      clearPetClientError();
+      syncPetSelectionUI();
+    });
   });
   syncPetSelectionUI();
 
@@ -1408,6 +1761,45 @@ $scheduleConfig = [
   }
 
   form.addEventListener('submit', function (ev) {
+    var activeCards = getActivePetCards();
+    if (activeCards.length === 0) {
+      ev.preventDefault();
+      showPetClientError('Please select at least one pet for this appointment.');
+      if (petSelector) {
+        petSelector.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        var firstToggle = petSelector.querySelector('[data-pet-toggle]');
+        if (firstToggle) firstToggle.focus();
+      }
+      return;
+    }
+
+    var missingServicePets = [];
+    var totalChecked = 0;
+    activeCards.forEach(function (card) {
+      var checkedInCard = card.querySelectorAll('input[type="checkbox"][data-pet-id]:checked').length;
+      totalChecked += checkedInCard;
+      if (checkedInCard === 0) {
+        missingServicePets.push(card.getAttribute('data-pet-name') || 'your pet');
+      }
+    });
+
+    if (totalChecked === 0 || missingServicePets.length > 0) {
+      ev.preventDefault();
+      var msg = totalChecked === 0
+        ? 'Please choose at least one service for your selected pet(s).'
+        : 'Please choose at least one service for ' + missingServicePets.join(', ') + ', or remove them from this appointment.';
+      showPetClientError(msg);
+      var firstMissingCard = activeCards.find(function (card) {
+        return card.querySelectorAll('input[type="checkbox"][data-pet-id]:checked').length === 0;
+      }) || activeCards[0];
+      if (firstMissingCard) {
+        firstMissingCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        var firstBox = firstMissingCard.querySelector('input[type="checkbox"][data-pet-id]');
+        if (firstBox) firstBox.focus();
+      }
+      return;
+    }
+
     if (!dateInput || !dateInput.value) {
       ev.preventDefault();
       showClientError('Please select a preferred date for your appointment.');
