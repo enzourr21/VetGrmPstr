@@ -341,6 +341,18 @@ final class StaffController extends Controller
         return $stmt->fetchAll(\PDO::FETCH_COLUMN);
     }
 
+    /**
+     * Determine whether the given Grooming Services unit roles grant operational
+     * access to Grooming appointment routes (/staff/appointments and detail).
+     */
+    public static function hasGroomingOperationalAccess(array $roles, bool $isSuperAdmin = false): bool
+    {
+        return $isSuperAdmin
+            || in_array('RECEPTIONIST', $roles, true)
+            || in_array('BUSINESS_MANAGER', $roles, true)
+            || in_array('SALON_WORKER', $roles, true);
+    }
+
     public function appointments(): void
     {
         $unit = Units::groomingId();
@@ -348,16 +360,9 @@ final class StaffController extends Controller
         $uid = (int)Session::get('user_id');
         $roles = $this->getStaffRoles($uid, $unit);
 
-        // System Administrator and Inventory Manager have no operational appointment access by default
-        if (!$this->isSuperAdmin()) {
-            $hasOperationalAccess = in_array('RECEPTIONIST', $roles, true)
-                || in_array('BUSINESS_MANAGER', $roles, true)
-                || in_array('SALON_WORKER', $roles, true)
-                || in_array('STYLIST_WORKSPACE', $roles, true)
-                || in_array('BATHER_WORKSPACE', $roles, true);
-            if (!$hasOperationalAccess) {
-                $this->forbidden('Operational appointment access is not granted to this role.');
-            }
+        // System Administrator, Inventory Manager, and retired legacy workspace roles have no operational appointment access
+        if (!self::hasGroomingOperationalAccess($roles, $this->isSuperAdmin())) {
+            $this->forbidden('Operational appointment access is not granted to this role.');
         }
 
         $isAllAccess = $this->isSuperAdmin()
@@ -402,15 +407,8 @@ final class StaffController extends Controller
         $uid = (int)Session::get('user_id');
         $roles = $this->getStaffRoles($uid, $unit);
 
-        if (!$this->isSuperAdmin()) {
-            $hasOperationalAccess = in_array('RECEPTIONIST', $roles, true)
-                || in_array('BUSINESS_MANAGER', $roles, true)
-                || in_array('SALON_WORKER', $roles, true)
-                || in_array('STYLIST_WORKSPACE', $roles, true)
-                || in_array('BATHER_WORKSPACE', $roles, true);
-            if (!$hasOperationalAccess) {
-                $this->forbidden('Operational appointment access is not granted to this role.');
-            }
+        if (!self::hasGroomingOperationalAccess($roles, $this->isSuperAdmin())) {
+            $this->forbidden('Operational appointment access is not granted to this role.');
         }
 
         $isAllAccess = $this->isSuperAdmin()
