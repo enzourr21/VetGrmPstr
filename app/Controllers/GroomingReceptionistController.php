@@ -133,11 +133,23 @@ final class GroomingReceptionistController extends Controller
         $svcStmt->execute();
         $services = $svcStmt->fetchAll();
 
-        // C. Today's Appointment Summary: Pending and Completed counts
+        // C. Today's Appointment Summary:
+        //    - Pending Requests: matches the Incoming Appointment Requests queue (unaccepted Pending or Awaiting Customer Response)
+        //    - Completed Sessions: sessions completed today (in Grooming unit timezone) or scheduled today and Completed
+        $tz = GroomingWorkflowService::resolveUnitTimezone($this->db, $unitId);
+        $todayLocal = GroomingWorkflowService::todayInTimezone($tz);
+        $todayBounds = GroomingWorkflowService::utcBoundsForLocalDate($todayLocal, $tz);
+        $hasWorkflowCols = GroomingWorkflowService::hasAppointmentWorkflowColumns($this->db);
+        $completedExpr = $hasWorkflowCols
+            ? 'COALESCE(a.completed_at, a.appointment_end, a.updated_at)'
+            : 'COALESCE(a.appointment_end, a.updated_at)';
+
         $pendingStmt = $this->db->prepare(
             "SELECT COUNT(*) FROM appointment a
              JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-             WHERE a.business_unit_id = ? AND a.preferred_date = CURDATE() AND st.status_name = 'Pending'"
+             WHERE a.business_unit_id = ?
+               AND st.status_name IN ('Pending', 'Awaiting Customer Response')
+               AND a.appointment_begin IS NULL"
         );
         $pendingStmt->execute([$unitId]);
         $pendingCount = (int)$pendingStmt->fetchColumn();
@@ -145,9 +157,14 @@ final class GroomingReceptionistController extends Controller
         $completedStmt = $this->db->prepare(
             "SELECT COUNT(*) FROM appointment a
              JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-             WHERE a.business_unit_id = ? AND a.preferred_date = CURDATE() AND st.status_name = 'Completed'"
+             WHERE a.business_unit_id = ?
+               AND st.status_name = 'Completed'
+               AND (
+                   a.preferred_date = ?
+                   OR ({$completedExpr} >= ? AND {$completedExpr} < ?)
+               )"
         );
-        $completedStmt->execute([$unitId]);
+        $completedStmt->execute([$unitId, $todayLocal, $todayBounds['start_utc'], $todayBounds['end_utc']]);
         $completedCount = (int)$completedStmt->fetchColumn();
 
         // D. Employees Present (Grooming unit employees on duty; preserves manual work_status only)
