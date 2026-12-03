@@ -408,7 +408,7 @@ final class GroomingWorkflowService
                     JOIN service sv_ps ON sv_ps.service_id = ps_chk.service_id
                     WHERE ap_chk_ps.appointment_id = {$apptAlias}.appointment_id
                       AND ps_chk.performed_status <> 'cancelled'
-                      AND (sv_ps.service_category <> 'grooming' OR NOT {$eligPsSql})
+                      AND (sv_ps.service_category <> 'grooming' OR sv_ps.grooming_category IS NULL OR NOT {$eligPsSql})
                 )
             )
             OR (
@@ -433,7 +433,7 @@ final class GroomingWorkflowService
                     JOIN service sv_rps ON sv_rps.service_id = rps_chk.service_id
                     WHERE ap_chk_rps.appointment_id = {$apptAlias}.appointment_id
                       AND rps_chk.request_status <> 'declined'
-                      AND (sv_rps.service_category <> 'grooming' OR NOT {$eligRpsSql})
+                      AND (sv_rps.service_category <> 'grooming' OR sv_rps.grooming_category IS NULL OR NOT {$eligRpsSql})
                 )
             )
         )";
@@ -523,7 +523,7 @@ final class GroomingWorkflowService
         if (!$row) {
             // Super Administrator operating in the Salon Worker interface may also progress Grooming appointments
             $saStmt = $db->prepare(
-                "SELECT ua.user_account_id, ua.is_super_admin, e.employee_id, r.role_name
+                "SELECT ua.user_account_id, ua.is_super_admin, e.employee_id, e.business_unit_id AS employee_business_unit_id, r.role_name
                  FROM user_account ua
                  LEFT JOIN employee e ON e.user_account_id = ua.user_account_id
                                       AND e.employee_status = 'active'
@@ -539,6 +539,7 @@ final class GroomingWorkflowService
             $saRow = $saStmt->fetch(PDO::FETCH_ASSOC);
             if ($saRow) {
                 $saEmpId = !empty($saRow['employee_id']) ? (int)$saRow['employee_id'] : null;
+                $saEmpUnitId = !empty($saRow['employee_business_unit_id']) ? (int)$saRow['employee_business_unit_id'] : null;
                 if ($employeeId !== null && $employeeId > 0 && $saEmpId !== null && $saEmpId !== $employeeId) {
                     return [
                         'ok' => false,
@@ -551,6 +552,7 @@ final class GroomingWorkflowService
                     'code' => 200,
                     'user_id' => $userId,
                     'employee_id' => $saEmpId,
+                    'employee_unit_id' => $saEmpUnitId,
                     'position' => 'Master Stylist',
                     'is_super_admin' => true,
                 ];
@@ -586,6 +588,7 @@ final class GroomingWorkflowService
             'code' => 200,
             'user_id' => $userId,
             'employee_id' => $resolvedEmpId,
+            'employee_unit_id' => self::UNIT_ID,
             'position' => $position,
         ];
     }
@@ -794,6 +797,9 @@ final class GroomingWorkflowService
         $empId = (isset($auth['employee_id']) && $auth['employee_id'] !== null && (int)$auth['employee_id'] > 0)
             ? (int)$auth['employee_id']
             : null;
+        $empUnitId = isset($auth['employee_unit_id']) && $auth['employee_unit_id'] !== null
+            ? (int)$auth['employee_unit_id']
+            : null;
         $positionSnapshot = (string)$auth['position'];
         $actorLabel = !empty($auth['is_super_admin']) ? 'Super Administrator' : $positionSnapshot;
         $tz = self::resolveUnitTimezone($db, self::UNIT_ID);
@@ -953,8 +959,9 @@ final class GroomingWorkflowService
                 );
             }
 
-            // Record appointment-level Salon Worker participation when actor has an employee record
-            if ($empId !== null) {
+            // Record appointment-level Grooming Salon Worker participation when actor has a unit-3 employee record
+            // (appointment_grooming_participant enforces composite FK (employee_id, business_unit_id=3))
+            if ($empId !== null && $empUnitId === self::UNIT_ID) {
                 $partStmt = $db->prepare(
                     'INSERT INTO appointment_grooming_participant (
                          appointment_id, business_unit_id, employee_id,

@@ -226,6 +226,8 @@ $r->get('/grooming/receptionist/customers/{id}/pets', 'GroomingReceptionistContr
 $r->get('/grooming/receptionist/billing', 'GroomingReceptionistController', 'billing');
 $r->get('/grooming/receptionist/billing/search-appointments', 'GroomingReceptionistController', 'searchBillingAppointments');
 $r->get('/grooming/receptionist/billing/appointments/{id}', 'GroomingReceptionistController', 'billingAppointmentDetails');
+$r->get('/grooming/receptionist/billing/appointments/{id}/receipt', 'GroomingReceptionistController', 'receipt');
+$r->get('/grooming/receptionist/billing/appointments/{id}/invoice', 'GroomingReceptionistController', 'receipt');
 $r->post('/grooming/receptionist/billing/settle', 'GroomingReceptionistController', 'settleBilling');
 $r->get('/grooming/receptionist/records', 'GroomingReceptionistController', 'records');
 $r->get('/grooming/receptionist/records/{id}', 'GroomingReceptionistController', 'recordDetails');

@@ -114,9 +114,16 @@ $curFilter = $statusFilter ?? 'all';
                 </span>
               </td>
               <td style="padding: 0.75rem 1rem; text-align: right;">
-                <button type="button" class="btn ghost btn-sm" onclick="event.stopPropagation(); openRecordDetailModal(<?= (int)$r['appointment_id'] ?>)">
-                  Details &rarr;
-                </button>
+                <div style="display: flex; justify-content: flex-end; gap: 0.35rem; flex-wrap: wrap;">
+                  <?php if ($isPaid || (string)($r['status_name'] ?? '') === 'Completed'): ?>
+                    <a href="/grooming/receptionist/billing/appointments/<?= (int)$r['appointment_id'] ?>/receipt" class="btn ghost btn-sm" onclick="event.stopPropagation();">
+                      <?= $isPaid ? 'Receipt' : 'Invoice' ?>
+                    </a>
+                  <?php endif; ?>
+                  <button type="button" class="btn ghost btn-sm" onclick="event.stopPropagation(); openRecordDetailModal(<?= (int)$r['appointment_id'] ?>)">
+                    Details &rarr;
+                  </button>
+                </div>
               </td>
             </tr>
           <?php endforeach; ?>
@@ -207,8 +214,9 @@ $curFilter = $statusFilter ?? 'all';
       </div>
     </div>
 
-    <div style="display: flex; justify-content: flex-end;">
-      <button type="button" class="btn ghost btn-sm" onclick="closeRecordDetailModal()">Close</button>
+    <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">
+      <a href="#" id="rd-receipt-link" class="btn primary btn-sm" style="display: none;">View / Print Receipt</a>
+      <button type="button" class="btn ghost btn-sm" onclick="closeRecordDetailModal()" style="margin-left: auto;">Close</button>
     </div>
   </div>
 </div>
@@ -270,8 +278,13 @@ function openRecordDetailModal(id) {
       var bHtml = '';
       if (r.billing_breakdown && r.billing_breakdown.items) {
         r.billing_breakdown.items.forEach(function(it) {
+          var disc = parseFloat(it.discount_amount || 0);
+          var discLabel = it.waived
+            ? ' <span class="status ok" style="font-size:0.7rem;">Waived ₱0</span>'
+            : (disc > 0 ? ' <span class="caption" style="color:#059669;">(-₱' + disc.toFixed(2) + ')</span>' : '');
+          var reasonNote = it.reason ? '<div class="caption muted">' + escapeHtml(it.reason) + '</div>' : '';
           bHtml += '<tr style="border-bottom: 1px solid #f3f4f6;">' +
-                     '<td style="padding: 0.35rem 0.6rem;">' + escapeHtml(it.service_name) + '</td>' +
+                     '<td style="padding: 0.35rem 0.6rem;">' + escapeHtml(it.service_name) + discLabel + reasonNote + '</td>' +
                      '<td style="padding: 0.35rem 0.6rem; text-align: center;">' + it.quantity + '</td>' +
                      '<td style="padding: 0.35rem 0.6rem; text-align: right;">₱' + parseFloat(it.unit_price).toFixed(2) + '</td>' +
                      '<td style="padding: 0.35rem 0.6rem; text-align: right; font-weight: 600;">₱' + parseFloat(it.subtotal).toFixed(2) + '</td>' +
@@ -280,11 +293,32 @@ function openRecordDetailModal(id) {
       }
       bTbody.innerHTML = bHtml;
 
-      document.getElementById('rd-total-cost').textContent = '₱' + parseFloat(r.total_amount || 0).toFixed(2);
-      document.getElementById('rd-payment-method').textContent = r.payment_method || (isPaid ? 'Cash' : 'Unpaid');
-      document.getElementById('rd-payment-received').textContent = r.payment_amount ? '₱' + parseFloat(r.payment_amount).toFixed(2) : (isPaid ? '₱' + parseFloat(r.total_amount || 0).toFixed(2) : '—');
-      document.getElementById('rd-change').textContent = isPaid ? '₱0.00' : '—';
+      var bMeta = r.billing_meta || {};
+      var recTotal = parseFloat(r.total_amount || 0);
+      var recMethod = r.payment_method || (isPaid ? (recTotal <= 0 ? 'Waived' : 'Cash') : 'Unpaid');
+      var recReceived = (typeof bMeta.payment_received !== 'undefined')
+        ? parseFloat(bMeta.payment_received)
+        : (r.payment_amount ? parseFloat(r.payment_amount) : (isPaid ? recTotal : null));
+      var recChange = (typeof bMeta.change !== 'undefined')
+        ? parseFloat(bMeta.change)
+        : (isPaid ? 0 : null);
+
+      document.getElementById('rd-total-cost').textContent = '₱' + recTotal.toFixed(2);
+      document.getElementById('rd-payment-method').textContent = recMethod;
+      document.getElementById('rd-payment-received').textContent = recReceived !== null ? '₱' + recReceived.toFixed(2) : '—';
+      document.getElementById('rd-change').textContent = recChange !== null ? '₱' + recChange.toFixed(2) : '—';
       document.getElementById('rd-billing-staff').textContent = 'Grooming Receptionist';
+
+      var recLink = document.getElementById('rd-receipt-link');
+      if (recLink) {
+        if (r.receipt_url) {
+          recLink.href = r.receipt_url;
+          recLink.textContent = isPaid ? 'View / Print Receipt' : 'View / Print Invoice';
+          recLink.style.display = 'inline-flex';
+        } else {
+          recLink.style.display = 'none';
+        }
+      }
 
       document.getElementById('record-detail-modal').style.display = 'flex';
       document.getElementById('record-detail-modal').removeAttribute('hidden');

@@ -844,36 +844,234 @@ final class GroomingReceptionistController extends Controller
      * - Recently Completed Appointments card
      * - + Add Billing modal (Walk-in Customer vs Reserved Booking)
      */
+    /**
+     * Pure, server-authoritative per-service discount and charge-zero (waive) calculator.
+     * Uses DB-derived unit_price / quantity / subtotal from $breakdown only; never trusts client prices.
+     *
+     * @param array{items: array<int, array<string, mixed>>, total: float} $breakdown
+     * @param array<mixed, mixed> $adjustmentsInput
+     * @return array{
+     *   ok: bool,
+     *   error?: string,
+     *   items: array<int, array<string, mixed>>,
+     *   original_total: float,
+     *   discount_total: float,
+     *   final_total: float,
+     *   has_adjustments: bool,
+     *   waived_count: int
+     * }
+     */
+    public static function applyBillingAdjustments(array $breakdown, array $adjustmentsInput): array
+    {
+        $rawItems = is_array($breakdown['items'] ?? null) ? $breakdown['items'] : [];
+        $adjustedItems = [];
+        $originalTotal = 0.0;
+        $discountTotal = 0.0;
+        $waivedCount = 0;
+
+        foreach ($rawItems as $item) {
+            $sid = (int)($item['service_id'] ?? 0);
+            $qty = max(1, (int)($item['quantity'] ?? 1));
+            $origUnit = round(max(0.0, (float)($item['unit_price'] ?? 0.0)), 2);
+            $origSubtotal = round($origUnit * $qty, 2);
+            $svcName = (string)($item['service_name'] ?? 'Grooming Service');
+
+            $adj = $adjustmentsInput[$sid] ?? $adjustmentsInput[(string)$sid] ?? [];
+            if (!is_array($adj)) {
+                $adj = [];
+            }
+
+            $chargeZeroRaw = $adj['charge_zero'] ?? false;
+            $chargeZero = $chargeZeroRaw === true
+                || $chargeZeroRaw === 1
+                || $chargeZeroRaw === '1'
+                || strtolower(trim((string)$chargeZeroRaw)) === 'true'
+                || strtolower(trim((string)$chargeZeroRaw)) === 'on';
+
+            $mode = strtolower(trim((string)($adj['mode'] ?? 'none')));
+            if ($chargeZero || $mode === 'waive' || $mode === 'zero') {
+                $mode = 'waive';
+                $chargeZero = true;
+            } elseif (!in_array($mode, ['none', 'fixed', 'percent'], true)) {
+                return [
+                    'ok' => false,
+                    'error' => "Invalid discount mode for {$svcName}.",
+                    'items' => [],
+                    'original_total' => 0.0,
+                    'discount_total' => 0.0,
+                    'final_total' => 0.0,
+                    'has_adjustments' => false,
+                    'waived_count' => 0,
+                ];
+            }
+
+            $rawVal = $adj['value'] ?? '';
+            $reason = trim((string)($adj['reason'] ?? ''));
+            if (mb_strlen($reason) > 120) {
+                $reason = mb_substr($reason, 0, 120);
+            }
+
+            $discountValue = 0.0;
+            $discountAmount = 0.0;
+            $waived = false;
+
+            if ($mode === 'waive') {
+                $discountValue = $origSubtotal;
+                $discountAmount = $origSubtotal;
+                $waived = true;
+            } elseif ($mode === 'fixed') {
+                if ($rawVal !== '' && !is_numeric($rawVal)) {
+                    return [
+                        'ok' => false,
+                        'error' => "Enter a valid discount amount for {$svcName}.",
+                        'items' => [],
+                        'original_total' => 0.0,
+                        'discount_total' => 0.0,
+                        'final_total' => 0.0,
+                        'has_adjustments' => false,
+                        'waived_count' => 0,
+                    ];
+                }
+                $discountValue = round((float)($rawVal === '' ? 0 : $rawVal), 2);
+                if ($discountValue < 0.0) {
+                    return [
+                        'ok' => false,
+                        'error' => "Discount for {$svcName} cannot be negative.",
+                        'items' => [],
+                        'original_total' => 0.0,
+                        'discount_total' => 0.0,
+                        'final_total' => 0.0,
+                        'has_adjustments' => false,
+                        'waived_count' => 0,
+                    ];
+                }
+                if ($discountValue - $origSubtotal > 0.005) {
+                    return [
+                        'ok' => false,
+                        'error' => "Discount for {$svcName} (₱" . number_format($discountValue, 2) . ") cannot exceed its subtotal (₱" . number_format($origSubtotal, 2) . ").",
+                        'items' => [],
+                        'original_total' => 0.0,
+                        'discount_total' => 0.0,
+                        'final_total' => 0.0,
+                        'has_adjustments' => false,
+                        'waived_count' => 0,
+                    ];
+                }
+                $discountAmount = min($origSubtotal, $discountValue);
+                if ($discountAmount >= $origSubtotal && $origSubtotal > 0.0) {
+                    $waived = true;
+                }
+            } elseif ($mode === 'percent') {
+                if ($rawVal !== '' && !is_numeric($rawVal)) {
+                    return [
+                        'ok' => false,
+                        'error' => "Enter a valid percentage discount for {$svcName}.",
+                        'items' => [],
+                        'original_total' => 0.0,
+                        'discount_total' => 0.0,
+                        'final_total' => 0.0,
+                        'has_adjustments' => false,
+                        'waived_count' => 0,
+                    ];
+                }
+                $discountValue = round((float)($rawVal === '' ? 0 : $rawVal), 2);
+                if ($discountValue < 0.0 || $discountValue > 100.0) {
+                    return [
+                        'ok' => false,
+                        'error' => "Percentage discount for {$svcName} must be between 0% and 100%.",
+                        'items' => [],
+                        'original_total' => 0.0,
+                        'discount_total' => 0.0,
+                        'final_total' => 0.0,
+                        'has_adjustments' => false,
+                        'waived_count' => 0,
+                    ];
+                }
+                $discountAmount = round($origSubtotal * ($discountValue / 100.0), 2);
+                if ($discountValue >= 100.0 || ($discountAmount >= $origSubtotal && $origSubtotal > 0.0)) {
+                    $discountAmount = $origSubtotal;
+                    $waived = true;
+                }
+            }
+
+            $netSubtotal = round(max(0.0, $origSubtotal - $discountAmount), 2);
+            $netUnitPrice = $netSubtotal <= 0.0 ? 0.0 : round($netSubtotal / $qty, 2);
+            if ($waived) {
+                $waivedCount++;
+            }
+
+            $originalTotal += $origSubtotal;
+            $discountTotal += $discountAmount;
+
+            $adjustedItems[] = [
+                'service_id' => $sid,
+                'service_name' => $svcName,
+                'category' => (string)($item['category'] ?? 'Grooming'),
+                'is_package' => !empty($item['is_package']),
+                'quantity' => $qty,
+                'original_unit_price' => $origUnit,
+                'original_subtotal' => $origSubtotal,
+                'discount_mode' => $mode,
+                'discount_value' => $discountValue,
+                'discount_amount' => $discountAmount,
+                'waived' => $waived,
+                'net_unit_price' => $netUnitPrice,
+                'net_subtotal' => $netSubtotal,
+                'reason' => $reason,
+            ];
+        }
+
+        $originalTotal = round($originalTotal, 2);
+        $discountTotal = round($discountTotal, 2);
+        $finalTotal = round(max(0.0, $originalTotal - $discountTotal), 2);
+
+        return [
+            'ok' => true,
+            'items' => $adjustedItems,
+            'original_total' => $originalTotal,
+            'discount_total' => $discountTotal,
+            'final_total' => $finalTotal,
+            'has_adjustments' => $discountTotal > 0.0 || $waivedCount > 0,
+            'waived_count' => $waivedCount,
+        ];
+    }
+
     public function billing(): void
     {
         [$uid, , $unitId] = $this->checkGroomingReceptionist();
         GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
 
-        // 1. Upcoming / Ongoing Appointments for today (eligible for finishing services and billing)
-        $ongoingStmt = $this->db->prepare(
+        // 1. Completed Grooming Appointments Awaiting Payment (ready for invoicing & settlement)
+        $hasWorkflowCols = GroomingWorkflowService::hasAppointmentWorkflowColumns($this->db);
+        $orderExpr = $hasWorkflowCols
+            ? 'COALESCE(a.completed_at, a.appointment_end, a.updated_at) DESC'
+            : 'COALESCE(a.appointment_end, a.updated_at) DESC';
+        $awaitingStmt = $this->db->prepare(
             "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.appointment_end,
                     a.notes, st.status_name, c.customer_id, c.first_name, c.last_name, c.phone,
-                    (SELECT COUNT(*) FROM performed_service ps JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id WHERE ap.appointment_id = a.appointment_id AND ps.performed_status = 'completed') AS completed_svc_count,
-                    (SELECT COUNT(*) FROM performed_service ps JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id WHERE ap.appointment_id = a.appointment_id) AS total_svc_count,
-                    (SELECT si.invoice_status FROM service_invoice si WHERE si.appointment_id = a.appointment_id LIMIT 1) AS invoice_status
+                    si.invoice_id, si.invoice_status
              FROM appointment a
              JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
              JOIN customer c ON c.customer_id = a.customer_id
+             LEFT JOIN service_invoice si ON si.appointment_id = a.appointment_id
              WHERE a.business_unit_id = ?
-               AND a.preferred_date = CURDATE()
-               AND st.status_name IN ('Confirmed', 'In Progress')
-             ORDER BY a.appointment_begin DESC, a.appointment_id DESC"
+               AND st.status_name = 'Completed'
+               AND (si.invoice_status IS NULL OR si.invoice_status <> 'paid')
+             ORDER BY {$orderExpr}, a.appointment_id DESC"
         );
-        $ongoingStmt->execute([$unitId]);
-        $rawOngoing = $ongoingStmt->fetchAll();
+        $awaitingStmt->execute([$unitId]);
+        $rawAwaiting = $awaitingStmt->fetchAll();
 
-        $ongoingAppointments = [];
-        foreach ($rawOngoing as $row) {
+        $awaitingAppointments = [];
+        foreach ($rawAwaiting as $row) {
             $hydrated = $this->hydrateAppointmentDetails($row);
-            $ongoingAppointments[] = $hydrated;
+            $breakdown = $this->calculateBillingBreakdown((int)$row['appointment_id']);
+            $hydrated['billing_breakdown'] = $breakdown;
+            $hydrated['total_amount'] = $breakdown['total'];
+            $awaitingAppointments[] = $hydrated;
         }
 
-        // 2. Recently Completed Appointments (paid today)
+        // 2. Recently Completed & Settled Appointments (paid invoices)
         $completedStmt = $this->db->prepare(
             "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.appointment_end,
                     a.notes, st.status_name, c.customer_id, c.first_name, c.last_name, c.phone,
@@ -887,19 +1085,26 @@ final class GroomingReceptionistController extends Controller
              WHERE a.business_unit_id = ?
                AND si.invoice_status = 'paid'
              ORDER BY si.invoice_date DESC, a.appointment_id DESC
-             LIMIT 10"
+             LIMIT 15"
         );
         $completedStmt->execute([$unitId]);
         $rawCompleted = $completedStmt->fetchAll();
 
         $recentlyCompleted = [];
         foreach ($rawCompleted as $row) {
-            $recentlyCompleted[] = $this->hydrateAppointmentDetails($row);
+            $hydrated = $this->hydrateAppointmentDetails($row);
+            $notesObj = json_decode((string)($row['notes'] ?? ''), true);
+            $billingMeta = (is_array($notesObj) && is_array($notesObj['billing'] ?? null)) ? $notesObj['billing'] : [];
+            $hydrated['billing_meta'] = $billingMeta;
+            if (empty($hydrated['payment_method']) && !empty($billingMeta['payment_method'])) {
+                $hydrated['payment_method'] = (string)$billingMeta['payment_method'];
+            }
+            $recentlyCompleted[] = $hydrated;
         }
 
         $this->render('grooming_receptionist/billing', [
             'title' => 'Billing · Grooming Services Receptionist',
-            'ongoingAppointments' => $ongoingAppointments,
+            'ongoingAppointments' => $awaitingAppointments,
             'recentlyCompleted' => $recentlyCompleted,
         ]);
     }
@@ -1020,12 +1225,119 @@ final class GroomingReceptionistController extends Controller
     }
 
     /**
-     * Settle Billing (Submit Payment):
-     * - Validates Payment Method before Total Cost.
-     * - Validates Payment Received >= Total Cost.
-     * - Calculates Change = Payment Received - Total Cost.
-     * - Marks service_invoice as 'paid', marks appointment as 'Completed'.
-     * - Prevents duplicate billing.
+     * Printable Official Receipt / Service Invoice for a Completed or Paid Grooming Appointment.
+     * - Paid appointments display Official Receipt with exact settled items, discounts/waivers, payment received, and change.
+     * - Unpaid Completed appointments display Service Invoice preview ready for printing or payment settlement.
+     * - Incomplete / non-Completed unpaid appointments are refused (never fabricates invoices for uncompleted sessions).
+     */
+    public function receipt(int $id): void
+    {
+        $this->checkGroomingReceptionist();
+
+        $stmt = $this->db->prepare(
+            "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.appointment_end,
+                    a.notes, a.created_at, st.status_name,
+                    c.customer_id, c.first_name, c.last_name, c.phone, ua.email,
+                    si.invoice_id, si.total_amount, si.invoice_date, si.invoice_status,
+                    p.payment_id, p.payment_method, p.amount AS payment_amount, p.payment_date, p.payment_status
+             FROM appointment a
+             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+             JOIN customer c ON c.customer_id = a.customer_id
+             LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
+             LEFT JOIN service_invoice si ON si.appointment_id = a.appointment_id
+             LEFT JOIN payment p ON p.invoice_id = si.invoice_id
+             WHERE a.appointment_id = ? AND a.business_unit_id = ?"
+        );
+        $stmt->execute([$id, self::UNIT_ID]);
+        $row = $stmt->fetch();
+
+        if (!$row) {
+            $this->notFound();
+        }
+
+        $isPaid = (string)($row['invoice_status'] ?? '') === 'paid';
+        $statusName = (string)($row['status_name'] ?? '');
+        if (!$isPaid && $statusName !== 'Completed') {
+            $this->flash('error', "An invoice or receipt can only be generated for Completed appointments (current status: {$statusName}).");
+            $this->redirect('/grooming/receptionist/billing');
+        }
+
+        $hydrated = $this->hydrateAppointmentDetails($row);
+        $notesObj = json_decode((string)($row['notes'] ?? ''), true);
+        $billingMeta = (is_array($notesObj) && is_array($notesObj['billing'] ?? null)) ? $notesObj['billing'] : [];
+
+        // Build authoritative line items (use historical settled breakdown when paid, else live DB breakdown)
+        if ($isPaid && !empty($billingMeta['items']) && is_array($billingMeta['items'])) {
+            $items = $billingMeta['items'];
+            $originalTotal = round((float)($billingMeta['original_subtotal'] ?? $row['total_amount'] ?? 0), 2);
+            $discountTotal = round((float)($billingMeta['discount_total'] ?? 0), 2);
+            $finalTotal = round((float)($row['total_amount'] ?? $billingMeta['total_cost'] ?? 0), 2);
+        } else {
+            $live = $this->calculateBillingBreakdown($id);
+            $normalized = self::applyBillingAdjustments($live, []);
+            $items = $normalized['items'];
+            $originalTotal = $normalized['original_total'];
+            $discountTotal = 0.0;
+            $finalTotal = $isPaid ? round((float)($row['total_amount'] ?? $normalized['final_total']), 2) : $normalized['final_total'];
+        }
+
+        // Load Grooming business settings for receipt header
+        $bsStmt = $this->db->prepare('SELECT business_name, business_email, contact_number FROM business_settings WHERE business_unit_id = ? LIMIT 1');
+        $bsStmt->execute([self::UNIT_ID]);
+        $bizSettings = $bsStmt->fetch() ?: [
+            'business_name' => 'PawCariño Grooming Services',
+            'business_email' => '',
+            'contact_number' => '',
+        ];
+
+        // Resolve cashier / receptionist display name if recorded
+        $billedByName = 'Grooming Receptionist';
+        $billedByEmpId = (int)($billingMeta['billed_by_employee_id'] ?? 0);
+        if ($billedByEmpId > 0) {
+            $empStmt = $this->db->prepare('SELECT first_name, last_name FROM employee WHERE employee_id = ? LIMIT 1');
+            $empStmt->execute([$billedByEmpId]);
+            $empRow = $empStmt->fetch();
+            if ($empRow) {
+                $fullName = trim((string)($empRow['first_name'] ?? '') . ' ' . (string)($empRow['last_name'] ?? ''));
+                if ($fullName !== '') {
+                    $billedByName = $fullName;
+                }
+            }
+        }
+
+        $paymentMethod = (string)($row['payment_method'] ?? ($billingMeta['payment_method'] ?? ($isPaid && $finalTotal <= 0.0 ? 'waived' : '')));
+        $paymentReceived = $isPaid
+            ? round((float)($billingMeta['payment_received'] ?? ($row['payment_amount'] ?? $finalTotal)), 2)
+            : 0.0;
+        $changeGiven = $isPaid
+            ? round((float)($billingMeta['change'] ?? max(0.0, $paymentReceived - $finalTotal)), 2)
+            : 0.0;
+
+        $this->render('grooming_receptionist/receipt', [
+            'title' => ($isPaid ? 'Official Receipt' : 'Service Invoice') . " · Appointment #{$id}",
+            'record' => $hydrated,
+            'isPaid' => $isPaid,
+            'invoiceId' => !empty($row['invoice_id']) ? (int)$row['invoice_id'] : null,
+            'invoiceDate' => (string)($row['invoice_date'] ?? ($billingMeta['billed_at'] ?? date('Y-m-d H:i:s'))),
+            'items' => $items,
+            'originalTotal' => $originalTotal,
+            'discountTotal' => $discountTotal,
+            'finalTotal' => $finalTotal,
+            'paymentMethod' => $paymentMethod,
+            'paymentReceived' => $paymentReceived,
+            'changeGiven' => $changeGiven,
+            'billedByName' => $billedByName,
+            'businessSettings' => $bizSettings,
+            'justSettled' => $this->get('settled') === '1',
+        ]);
+    }
+
+    /**
+     * Settle Billing (Submit Payment with optional per-service discounts or ₱0.00 waivers):
+     * - Validates per-service discounts / charge-zero adjustments server-side against DB prices.
+     * - Validates Payment Method and Payment Received >= Final Total Cost (handles ₱0.00 fully waived totals cleanly).
+     * - Persists adjusted unit prices in invoice_item, final total in service_invoice, and payment (when > 0).
+     * - Prevents duplicate billing and redirects straight to the printable Official Receipt.
      */
     public function settleBilling(): void
     {
@@ -1034,13 +1346,8 @@ final class GroomingReceptionistController extends Controller
 
         $apptId = (int)$this->post('appointment_id');
         $paymentMethod = strtolower(trim((string)$this->post('payment_method')));
-        $paymentReceived = (float)$this->post('payment_received');
-
-        $allowedMethods = ['cash', 'gcash', 'maya', 'other'];
-        if (!in_array($paymentMethod, $allowedMethods, true)) {
-            $this->flash('error', 'Please choose a valid payment method (Cash, GCash, Maya, Other).');
-            $this->redirect('/grooming/receptionist/billing');
-        }
+        $paymentReceived = round((float)$this->post('payment_received'), 2);
+        $rawAdjustments = is_array($_POST['adjustments'] ?? null) ? $_POST['adjustments'] : [];
 
         // Verify appointment existence and eligibility
         $stmt = $this->db->prepare(
@@ -1061,7 +1368,7 @@ final class GroomingReceptionistController extends Controller
 
         if (!empty($appt['invoice_status']) && $appt['invoice_status'] === 'paid') {
             $this->flash('error', 'This appointment has already been settled and paid. Duplicate billing is prohibited.');
-            $this->redirect('/grooming/receptionist/billing');
+            $this->redirect("/grooming/receptionist/billing/appointments/{$apptId}/receipt");
         }
 
         if ((string)($appt['status_name'] ?? '') !== 'Completed') {
@@ -1069,22 +1376,46 @@ final class GroomingReceptionistController extends Controller
             $this->redirect('/grooming/receptionist/billing');
         }
 
-        // Calculate accurate total cost
+        // Calculate authoritative DB breakdown and validate per-service discounts / charge-zero adjustments
         $breakdown = $this->calculateBillingBreakdown($apptId);
-        $totalCost = (float)$breakdown['total'];
-
-        if ($paymentReceived < $totalCost) {
-            $this->flash('error', "Payment Received (₱" . number_format($paymentReceived, 2) . ") cannot be less than Total Cost (₱" . number_format($totalCost, 2) . ").");
+        $adjusted = self::applyBillingAdjustments($breakdown, $rawAdjustments);
+        if (!$adjusted['ok']) {
+            $this->flash('error', (string)($adjusted['error'] ?? 'Invalid billing discount adjustment.'));
             $this->redirect('/grooming/receptionist/billing');
         }
 
-        $change = $paymentReceived - $totalCost;
+        $originalSubtotal = (float)$adjusted['original_total'];
+        $discountTotal = (float)$adjusted['discount_total'];
+        $totalCost = (float)$adjusted['final_total'];
+
+        $allowedMethods = ['cash', 'gcash', 'maya', 'other'];
+        if ($totalCost <= 0.0) {
+            $paymentMethod = 'waived';
+            $paymentReceived = 0.0;
+            $change = 0.0;
+        } else {
+            if (!in_array($paymentMethod, $allowedMethods, true)) {
+                $this->flash('error', 'Please choose a valid payment method (Cash, GCash, Maya, Other).');
+                $this->redirect('/grooming/receptionist/billing');
+            }
+            if ($paymentReceived + 0.0001 < $totalCost) {
+                $this->flash('error', "Payment Received (₱" . number_format($paymentReceived, 2) . ") cannot be less than Total Cost (₱" . number_format($totalCost, 2) . ").");
+                $this->redirect('/grooming/receptionist/billing');
+            }
+            $change = round(max(0.0, $paymentReceived - $totalCost), 2);
+        }
+
+        // Map adjusted net unit prices by service_id for invoice_item persistence
+        $netPriceByServiceId = [];
+        foreach ($adjusted['items'] as $adjItem) {
+            $netPriceByServiceId[(int)$adjItem['service_id']] = (float)$adjItem['net_unit_price'];
+        }
 
         $completedStatusId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Completed'")->fetchColumn();
 
         $this->db->beginTransaction();
         try {
-            // 1. Create or update service_invoice (billing never fabricates performed_service completion)
+            // 1. Create or update service_invoice (billing never fabricates appointment completion)
             $invoiceId = !empty($appt['invoice_id']) ? (int)$appt['invoice_id'] : 0;
             if ($invoiceId > 0) {
                 $upInv = $this->db->prepare(
@@ -1102,12 +1433,13 @@ final class GroomingReceptionistController extends Controller
                 $invoiceId = (int)$this->db->lastInsertId();
             }
 
-            // 3. Record invoice_item rows
+            // 2. Record invoice_item rows using adjusted net unit prices (including ₱0.00 waived lines)
             $psRowsStmt = $this->db->prepare(
-                "SELECT ps.performed_service_id, ps.performed_price, ps.quantity
+                "SELECT ps.performed_service_id, ps.service_id, ps.performed_price, ps.quantity
                  FROM performed_service ps
                  JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                 WHERE ap.appointment_id = ?"
+                 WHERE ap.appointment_id = ?
+                   AND ps.performed_status <> 'cancelled'"
             );
             $psRowsStmt->execute([$apptId]);
             $performedRows = $psRowsStmt->fetchAll();
@@ -1117,18 +1449,24 @@ final class GroomingReceptionistController extends Controller
             if ((int)$checkIi->fetchColumn() === 0) {
                 $insItem = $this->db->prepare("INSERT INTO invoice_item (invoice_id, performed_service_id, unit_price, quantity) VALUES (?, ?, ?, ?)");
                 foreach ($performedRows as $prow) {
-                    $insItem->execute([$invoiceId, $prow['performed_service_id'], $prow['performed_price'], $prow['quantity'] ?: 1]);
+                    $sid = (int)$prow['service_id'];
+                    $finalUnitPrice = array_key_exists($sid, $netPriceByServiceId)
+                        ? $netPriceByServiceId[$sid]
+                        : (float)$prow['performed_price'];
+                    $insItem->execute([$invoiceId, $prow['performed_service_id'], $finalUnitPrice, $prow['quantity'] ?: 1]);
                 }
             }
 
-            // 4. Create payment record
-            $insPay = $this->db->prepare(
-                "INSERT INTO payment (invoice_id, payment_type, amount, payment_method, payment_status)
-                 VALUES (?, 'payment', ?, ?, 'completed')"
-            );
-            $insPay->execute([$invoiceId, $totalCost, $paymentMethod]);
+            // 3. Create payment record only when final total > 0 (payment.amount enforces CHECK amount > 0)
+            if ($totalCost > 0.0) {
+                $insPay = $this->db->prepare(
+                    "INSERT INTO payment (invoice_id, payment_type, amount, payment_method, payment_status)
+                     VALUES (?, 'payment', ?, ?, 'completed')"
+                );
+                $insPay->execute([$invoiceId, $totalCost, $paymentMethod]);
+            }
 
-            // 5. Preserve Completed appointment status (billing never fabricates appointment completion)
+            // 4. Preserve Completed appointment status (billing never fabricates appointment completion)
             $upAppt = $this->db->prepare(
                 "UPDATE appointment
                  SET appointment_end = COALESCE(appointment_end, NOW()), updated_at = NOW()
@@ -1136,7 +1474,7 @@ final class GroomingReceptionistController extends Controller
             );
             $upAppt->execute([$apptId, $completedStatusId]);
 
-            // 6. Record billing metadata into notes
+            // 5. Record complete itemized billing & discount metadata into notes
             $rawNotes = (string)($appt['notes'] ?? '');
             $notesObj = json_decode($rawNotes, true);
             if (!is_array($notesObj)) {
@@ -1144,7 +1482,10 @@ final class GroomingReceptionistController extends Controller
             }
             $notesObj['billing'] = [
                 'invoice_id' => $invoiceId,
+                'original_subtotal' => $originalSubtotal,
+                'discount_total' => $discountTotal,
                 'total_cost' => $totalCost,
+                'items' => $adjusted['items'],
                 'payment_method' => $paymentMethod,
                 'payment_received' => $paymentReceived,
                 'change' => $change,
@@ -1154,15 +1495,33 @@ final class GroomingReceptionistController extends Controller
             $upNotes = $this->db->prepare("UPDATE appointment SET notes = ? WHERE appointment_id = ?");
             $upNotes->execute([json_encode($notesObj, JSON_UNESCAPED_SLASHES), $apptId]);
 
-            Audit::log('grooming.billing.settle', "Settled payment of ₱" . number_format($totalCost, 2) . " via " . ucfirst($paymentMethod) . " for Appointment #$apptId (Change: ₱" . number_format($change, 2) . ").", $unitId, 'appointment', $apptId, $uid);
+            $discountNote = $discountTotal > 0.0
+                ? ' (Original: ₱' . number_format($originalSubtotal, 2) . ', Discounts/Waivers: -₱' . number_format($discountTotal, 2) . ')'
+                : '';
+            $methodLabel = $paymentMethod === 'waived' ? 'Waived (₱0.00)' : ucfirst($paymentMethod);
+            Audit::log(
+                'grooming.billing.settle',
+                "Settled invoice #INV-{$invoiceId} of ₱" . number_format($totalCost, 2) . " via {$methodLabel} for Appointment #{$apptId}{$discountNote} (Change: ₱" . number_format($change, 2) . ").",
+                $unitId,
+                'appointment',
+                $apptId,
+                $uid
+            );
             $this->db->commit();
-            $this->flash('success', "Payment settled successfully for Appointment #$apptId. Total: ₱" . number_format($totalCost, 2) . ", Change: ₱" . number_format($change, 2) . ".");
+            $this->flash(
+                'success',
+                "Receipt #INV-{$invoiceId} issued for Appointment #{$apptId}. Final Total: ₱" . number_format($totalCost, 2)
+                . ($discountTotal > 0.0 ? " (Discounts: -₱" . number_format($discountTotal, 2) . ")" : '')
+                . ($totalCost > 0.0 ? ", Change: ₱" . number_format($change, 2) : ' — Waived') . "."
+            );
+            $this->redirect("/grooming/receptionist/billing/appointments/{$apptId}/receipt?settled=1");
         } catch (\Throwable $e) {
-            $this->db->rollBack();
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
             $this->flash('error', 'Failed to settle billing: ' . $e->getMessage());
+            $this->redirect('/grooming/receptionist/billing');
         }
-
-        $this->redirect('/grooming/receptionist/billing');
     }
 
     /**
@@ -1248,9 +1607,37 @@ final class GroomingReceptionistController extends Controller
         }
 
         $hydrated = $this->hydrateAppointmentDetails($row);
+        $notesObj = json_decode((string)($row['notes'] ?? ''), true);
+        $billingMeta = (is_array($notesObj) && is_array($notesObj['billing'] ?? null)) ? $notesObj['billing'] : [];
         $breakdown = $this->calculateBillingBreakdown($id);
-        $hydrated['billing_breakdown'] = $breakdown;
-        $hydrated['total_amount'] = !empty($row['total_amount']) ? (float)$row['total_amount'] : (float)$breakdown['total'];
+        $isPaid = (string)($row['invoice_status'] ?? '') === 'paid';
+        if ($isPaid && !empty($billingMeta['items']) && is_array($billingMeta['items'])) {
+            $hydrated['billing_breakdown'] = [
+                'items' => array_map(static fn(array $it): array => [
+                    'service_id' => (int)($it['service_id'] ?? 0),
+                    'service_name' => (string)($it['service_name'] ?? 'Grooming Service'),
+                    'quantity' => max(1, (int)($it['quantity'] ?? 1)),
+                    'unit_price' => (float)($it['original_unit_price'] ?? $it['net_unit_price'] ?? 0),
+                    'discount_amount' => (float)($it['discount_amount'] ?? 0),
+                    'waived' => !empty($it['waived']),
+                    'reason' => (string)($it['reason'] ?? ''),
+                    'subtotal' => (float)($it['net_subtotal'] ?? 0),
+                ], $billingMeta['items']),
+                'original_total' => (float)($billingMeta['original_subtotal'] ?? $row['total_amount'] ?? 0),
+                'discount_total' => (float)($billingMeta['discount_total'] ?? 0),
+                'total' => (float)($row['total_amount'] ?? $billingMeta['total_cost'] ?? 0),
+            ];
+        } else {
+            $hydrated['billing_breakdown'] = $breakdown;
+        }
+        $hydrated['billing_meta'] = $billingMeta;
+        $hydrated['total_amount'] = $isPaid ? (float)($row['total_amount'] ?? $billingMeta['total_cost'] ?? 0) : (float)$breakdown['total'];
+        if (empty($hydrated['payment_method']) && !empty($billingMeta['payment_method'])) {
+            $hydrated['payment_method'] = (string)$billingMeta['payment_method'];
+        }
+        $hydrated['receipt_url'] = ($isPaid || (string)($row['status_name'] ?? '') === 'Completed')
+            ? "/grooming/receptionist/billing/appointments/{$id}/receipt"
+            : null;
 
         $this->json(['ok' => true, 'record' => $hydrated]);
     }
@@ -1581,34 +1968,52 @@ final class GroomingReceptionistController extends Controller
      */
     private function calculateBillingBreakdown(int $appointmentId): array
     {
-        $stmt = $this->db->prepare(
-            "SELECT s.service_id, s.service_name, s.grooming_category, s.base_price,
-                    COUNT(DISTINCT ap.appointment_pet_id) AS pet_count
+        $psStmt = $this->db->prepare(
+            "SELECT s.service_id, s.service_name, s.grooming_category,
+                    COALESCE(ps.performed_price, s.base_price) AS effective_price,
+                    SUM(GREATEST(1, COALESCE(ps.quantity, 1))) AS pet_count
              FROM appointment_pet ap
-             LEFT JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-             LEFT JOIN requested_pet_service rps ON rps.appointment_pet_id = ap.appointment_pet_id
-             JOIN service s ON s.service_id = COALESCE(ps.service_id, rps.service_id)
+             JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
+             JOIN service s ON s.service_id = ps.service_id
              WHERE ap.appointment_id = ?
-             GROUP BY s.service_id, s.service_name, s.grooming_category, s.base_price
-             ORDER BY s.base_price DESC"
+               AND ps.performed_status <> 'cancelled'
+             GROUP BY s.service_id, s.service_name, s.grooming_category, COALESCE(ps.performed_price, s.base_price)
+             ORDER BY effective_price DESC, s.service_id ASC"
         );
-        $stmt->execute([$appointmentId]);
-        $rows = $stmt->fetchAll();
+        $psStmt->execute([$appointmentId]);
+        $rows = $psStmt->fetchAll();
+
+        if (empty($rows)) {
+            $rpsStmt = $this->db->prepare(
+                "SELECT s.service_id, s.service_name, s.grooming_category,
+                        COALESCE(rps.requested_price, s.base_price) AS effective_price,
+                        COUNT(DISTINCT ap.appointment_pet_id) AS pet_count
+                 FROM appointment_pet ap
+                 JOIN requested_pet_service rps ON rps.appointment_pet_id = ap.appointment_pet_id
+                 JOIN service s ON s.service_id = rps.service_id
+                 WHERE ap.appointment_id = ?
+                   AND rps.request_status <> 'declined'
+                 GROUP BY s.service_id, s.service_name, s.grooming_category, COALESCE(rps.requested_price, s.base_price)
+                 ORDER BY effective_price DESC, s.service_id ASC"
+            );
+            $rpsStmt->execute([$appointmentId]);
+            $rows = $rpsStmt->fetchAll();
+        }
 
         $items = [];
         $total = 0.0;
 
         foreach ($rows as $r) {
-            $unitPrice = (float)$r['base_price'];
+            $unitPrice = round((float)$r['effective_price'], 2);
             $qty = max(1, (int)$r['pet_count']);
-            $subtotal = $unitPrice * $qty;
+            $subtotal = round($unitPrice * $qty, 2);
             $total += $subtotal;
 
-            $isPackage = stripos($r['service_name'], 'Full Grooming') !== false || stripos($r['service_name'], 'Package') !== false;
+            $isPackage = stripos((string)$r['service_name'], 'Full Grooming') !== false || stripos((string)$r['service_name'], 'Package') !== false;
 
             $items[] = [
                 'service_id' => (int)$r['service_id'],
-                'service_name' => $r['service_name'],
+                'service_name' => (string)$r['service_name'],
                 'category' => (string)($r['grooming_category'] ?: 'Grooming'),
                 'is_package' => $isPackage,
                 'unit_price' => $unitPrice,
@@ -1619,7 +2024,7 @@ final class GroomingReceptionistController extends Controller
 
         return [
             'items' => $items,
-            'total' => $total,
+            'total' => round($total, 2),
         ];
     }
 

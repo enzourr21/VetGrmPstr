@@ -20,13 +20,13 @@ $completed = $recentlyCompleted ?? [];
   </div>
 </div>
 
-<!-- SECTION 1: Upcoming / Ongoing Appointments Card -->
+<!-- SECTION 1: Completed Appointments Awaiting Payment (Pending Payment) -->
 <section class="card" style="margin-bottom: 1.5rem; padding: 1.5rem;">
   <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
     <div>
-      <h2 style="margin: 0; font-size: 1.25rem;">Upcoming / Ongoing Studio Appointments (<?= count($ongoing) ?>)</h2>
+      <h2 style="margin: 0; font-size: 1.25rem;">Completed Appointments Awaiting Payment (<?= count($ongoing) ?>)</h2>
       <p class="caption muted" style="margin: 0.2rem 0 0 0;">
-        Today's scheduled grooming visits. When all services are performed, sessions transition to <strong>Pending Payment</strong> for billing.
+        Completed grooming sessions ready for invoicing, per-service discounts or ₱0 waivers, and payment settlement.
       </p>
     </div>
     <span class="caption muted"><?= date('F j, Y') ?></span>
@@ -34,7 +34,7 @@ $completed = $recentlyCompleted ?? [];
 
   <?php if (empty($ongoing)): ?>
     <div class="empty" style="padding: 2rem 1rem; text-align: center;">
-      <p class="muted" style="margin: 0;">No active ongoing grooming appointments scheduled for today.</p>
+      <p class="muted" style="margin: 0;">No completed grooming appointments are currently awaiting payment.</p>
     </div>
   <?php else: ?>
     <div style="overflow-x: auto; width: 100%;">
@@ -43,18 +43,14 @@ $completed = $recentlyCompleted ?? [];
           <tr style="border-bottom: 1px solid var(--color-border, #e5e7eb); text-align: left; background: var(--color-bg-subtle, #f9fafb);">
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase;">Appt #</th>
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase;">Customer &amp; Pet</th>
-            <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase;">Scheduled Time</th>
+            <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase;">Schedule</th>
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase;">Services</th>
-            <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; text-align: center;">Session Status</th>
+            <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; text-align: right;">Subtotal</th>
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; text-align: right;">Billing Action</th>
           </tr>
         </thead>
         <tbody>
           <?php foreach ($ongoing as $item): ?>
-            <?php
-            $isPaid = ($item['invoice_status'] ?? '') === 'paid';
-            $isReady = !empty($item['is_pending_payment']);
-            ?>
             <tr style="border-bottom: 1px solid var(--color-border, #f3f4f6);">
               <td style="padding: 0.75rem 1rem; font-weight: 700; color: var(--color-text, #111827);">
                 #<?= (int)$item['appointment_id'] ?>
@@ -69,26 +65,30 @@ $completed = $recentlyCompleted ?? [];
                   <?php endif; ?>
                 </div>
                 <div class="caption muted" style="margin-top: 0.15rem;">
-                  🐾 <?= e($item['pets_summary']) ?>
+                  <?= e($item['pets_summary']) ?>
                 </div>
               </td>
               <td style="padding: 0.75rem 1rem;">
                 <div style="font-weight: 500; color: var(--color-text, #374151);">
-                  <?= e($item['time_coverage']) ?>
+                  <?= e($item['formatted_date'] ?? '') ?>
                 </div>
+                <div class="caption muted"><?= e($item['time_coverage']) ?></div>
               </td>
               <td style="padding: 0.75rem 1rem; font-size: 0.85rem; color: var(--color-text, #4b5563);">
                 <?= e($item['services_summary']) ?>
               </td>
-              <td style="padding: 0.75rem 1rem; text-align: center;">
-                <span class="status <?= e($item['status_badge_class']) ?>">
-                  <?= e($item['display_status']) ?>
-                </span>
+              <td class="tabular" style="padding: 0.75rem 1rem; text-align: right; font-weight: 700; color: var(--brand, #0e8a75);">
+                ₱<?= number_format((float)($item['total_amount'] ?? 0), 2) ?>
               </td>
               <td style="padding: 0.75rem 1rem; text-align: right;">
-                <button type="button" class="btn primary btn-sm" onclick="startBillingForAppointment(<?= (int)$item['appointment_id'] ?>)">
-                  💳 Process Bill
-                </button>
+                <div style="display: flex; justify-content: flex-end; gap: 0.4rem; flex-wrap: wrap;">
+                  <a href="/grooming/receptionist/billing/appointments/<?= (int)$item['appointment_id'] ?>/receipt" class="btn ghost btn-sm">
+                    Invoice
+                  </a>
+                  <button type="button" class="btn primary btn-sm" onclick="startBillingForAppointment(<?= (int)$item['appointment_id'] ?>)">
+                    Process Bill
+                  </button>
+                </div>
               </td>
             </tr>
           <?php endforeach; ?>
@@ -104,7 +104,7 @@ $completed = $recentlyCompleted ?? [];
     <div>
       <h2 style="margin: 0; font-size: 1.25rem;">Recently Completed &amp; Settled Appointments (<?= count($completed) ?>)</h2>
       <p class="caption muted" style="margin: 0.2rem 0 0 0;">
-        Recent Grooming sessions with fully settled payments and verified service invoices.
+        Recent Grooming sessions with settled payments and printable service receipts.
       </p>
     </div>
   </div>
@@ -124,10 +124,23 @@ $completed = $recentlyCompleted ?? [];
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase;">Method</th>
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; text-align: right;">Amount Settled</th>
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; text-align: center;">Invoice Status</th>
+            <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; text-align: right;">Receipt</th>
           </tr>
         </thead>
         <tbody>
           <?php foreach ($completed as $c): ?>
+            <?php
+              $bMeta = is_array($c['billing_meta'] ?? null) ? $c['billing_meta'] : [];
+              $cDiscount = (float)($bMeta['discount_total'] ?? 0);
+              $cMethod = strtolower((string)($c['payment_method'] ?? ''));
+              $cMethodLabel = match ($cMethod) {
+                  'gcash' => 'GCash',
+                  'maya' => 'Maya',
+                  'other' => 'Other / Card',
+                  'waived', 'complimentary' => 'Waived',
+                  default => ((float)($c['total_amount'] ?? 0) <= 0.0 ? 'Waived' : 'Cash'),
+              };
+            ?>
             <tr style="border-bottom: 1px solid var(--color-border, #f3f4f6);">
               <td style="padding: 0.75rem 1rem; font-weight: 600; color: var(--color-text, #111827);">
                 #INV-<?= (int)($c['invoice_id'] ?? 0) ?>
@@ -139,20 +152,28 @@ $completed = $recentlyCompleted ?? [];
                 <div style="font-weight: 600; color: var(--color-text, #111827);">
                   <?= e($c['customer_display_name']) ?>
                 </div>
-                <div class="caption muted">🐾 <?= e($c['pets_summary']) ?></div>
+                <div class="caption muted"><?= e($c['pets_summary']) ?></div>
               </td>
               <td style="padding: 0.75rem 1rem;">
                 <span class="meta-label">
-                  <?= e($c['payment_method'] ?? 'Cash') ?>
+                  <?= e($cMethodLabel) ?>
                 </span>
               </td>
-              <td style="padding: 0.75rem 1rem; text-align: right; font-weight: 700; color: #059669; font-size: 1rem;">
+              <td class="tabular" style="padding: 0.75rem 1rem; text-align: right; font-weight: 700; color: #059669; font-size: 1rem;">
                 ₱<?= number_format((float)($c['total_amount'] ?? 0), 2) ?>
+                <?php if ($cDiscount > 0.0): ?>
+                  <div class="caption" style="color: #059669; font-weight: 600;">Discount: -₱<?= number_format($cDiscount, 2) ?></div>
+                <?php endif; ?>
               </td>
               <td style="padding: 0.75rem 1rem; text-align: center;">
                 <span class="status ok">
                   Paid
                 </span>
+              </td>
+              <td style="padding: 0.75rem 1rem; text-align: right;">
+                <a href="/grooming/receptionist/billing/appointments/<?= (int)$c['appointment_id'] ?>/receipt" class="btn ghost btn-sm">
+                  View Receipt
+                </a>
               </td>
             </tr>
           <?php endforeach; ?>
@@ -166,7 +187,7 @@ $completed = $recentlyCompleted ?? [];
 <!-- MODAL: + ADD BILLING (Step 1: Type Selection -> Step 2: Settle Payment)   -->
 <!-- ========================================================================= -->
 <dialog class="modal modal-wide" id="add-billing-modal" aria-labelledby="add-billing-modal-title">
-  <div class="card" style="width: 100%; max-width: 680px; max-height: 90vh; overflow-y: auto; padding: 1.75rem; border: none; box-shadow: none;">
+  <div class="card" style="width: 100%; max-width: 780px; max-height: 92vh; overflow-y: auto; padding: 1.75rem; border: none; box-shadow: none;">
     
     <div class="modal-head" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; border-bottom: 1px solid var(--color-border, #e5e7eb); padding: 0 0 0.75rem 0;">
       <div>
@@ -217,10 +238,10 @@ $completed = $recentlyCompleted ?? [];
       </div>
     </div>
 
-    <!-- Step 2: Billing Breakdown & Payment Settlement Form -->
+    <!-- Step 2: Billing Breakdown, Per-Service Discounts / Waivers & Payment Settlement Form -->
     <div id="billing-step-2" style="display: none;">
       <div style="background: var(--color-bg-subtle, #f9fafb); padding: 1rem; border-radius: 8px; border: 1px solid var(--color-border, #e5e7eb); margin-bottom: 1.25rem;">
-        <div style="display: flex; justify-content: space-between; align-items: baseline;">
+        <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 0.5rem;">
           <div>
             <div style="font-weight: 700; font-size: 1.1rem; color: var(--color-text, #111827);" id="b-appt-title">
               Appointment #---
@@ -228,39 +249,47 @@ $completed = $recentlyCompleted ?? [];
             <div class="caption muted" id="b-customer-info">Customer: ---</div>
             <div class="caption muted" id="b-pets-info">Pets: ---</div>
           </div>
-          <button type="button" class="btn ghost btn-sm" onclick="backToBillingSelection()">&larr; Change Appointment</button>
+          <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+            <a href="#" id="b-preview-invoice-link" class="btn ghost btn-sm" target="_blank" rel="noopener">Preview Invoice</a>
+            <button type="button" class="btn ghost btn-sm" onclick="backToBillingSelection()">&larr; Change Appointment</button>
+          </div>
         </div>
       </div>
 
-      <!-- Itemized Billing Breakdown Table -->
-      <div style="margin-bottom: 1.25rem;">
-        <h3 style="margin: 0 0 0.5rem 0; font-size: 1rem;">Billing Breakdown</h3>
-        <div style="border: 1px solid var(--color-border, #e5e7eb); border-radius: 6px; overflow: hidden;">
-          <table style="width: 100%; border-collapse: collapse; font-size: 0.85rem;">
-            <thead>
-              <tr style="background: var(--color-bg-subtle, #f9fafb); border-bottom: 1px solid var(--color-border, #e5e7eb); text-align: left;">
-                <th style="padding: 0.5rem 0.75rem;">Service / Package Item</th>
-                <th style="padding: 0.5rem 0.75rem; text-align: center;">Qty (Pets)</th>
-                <th style="padding: 0.5rem 0.75rem; text-align: right;">Unit Price</th>
-                <th style="padding: 0.5rem 0.75rem; text-align: right;">Subtotal</th>
-              </tr>
-            </thead>
-            <tbody id="billing-breakdown-tbody">
-              <!-- Line items injected via JS -->
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Payment Section: Payment Method appears BEFORE Total Cost -->
+      <!-- Form wraps both per-service discounts/waivers and payment settlement -->
       <form method="post" action="/grooming/receptionist/billing/settle" id="settle-payment-form">
         <?= \App\Core\CSRF::field() ?>
         <input type="hidden" name="appointment_id" id="b-hidden-appt-id">
 
+        <!-- Itemized Billing Breakdown Table with Per-Service Discounts / Charge ₱0 -->
+        <div style="margin-bottom: 1.25rem;">
+          <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.5rem; flex-wrap: wrap; gap: 0.5rem;">
+            <h3 style="margin: 0; font-size: 1rem;">Billing Breakdown &amp; Per-Service Adjustments</h3>
+            <span class="caption muted">Apply a ₱ or % discount, or click <strong>Charge ₱0</strong> to waive a service.</span>
+          </div>
+          <div style="border: 1px solid var(--color-border, #e5e7eb); border-radius: 8px; overflow-x: auto;">
+            <table style="width: 100%; border-collapse: collapse; font-size: 0.85rem;">
+              <thead>
+                <tr style="background: var(--color-bg-subtle, #f9fafb); border-bottom: 1px solid var(--color-border, #e5e7eb); text-align: left;">
+                  <th style="padding: 0.55rem 0.7rem;">Service</th>
+                  <th style="padding: 0.55rem 0.5rem; text-align: center;">Qty</th>
+                  <th style="padding: 0.55rem 0.6rem; text-align: right;">Base</th>
+                  <th style="padding: 0.55rem 0.7rem; min-width: 245px;">Discount / Charge ₱0</th>
+                  <th style="padding: 0.55rem 0.7rem; text-align: right;">Net</th>
+                </tr>
+              </thead>
+              <tbody id="billing-breakdown-tbody">
+                <!-- Line items injected via JS -->
+              </tbody>
+            </table>
+          </div>
+          <div id="b-adjustment-error" class="caption" style="color: #dc2626; margin-top: 0.45rem; font-weight: 600; display: none;"></div>
+        </div>
+
         <div style="background: #fdfefe; border: 1.5px solid #d1fae5; border-radius: 8px; padding: 1.25rem; margin-bottom: 1.25rem;">
           <h4 style="margin: 0 0 0.75rem 0; font-size: 0.95rem; color: #065f46;">Payment Settlement</h4>
 
-          <!-- Payment Method: Placed BEFORE Total Cost as explicitly requested -->
+          <!-- Payment Method: Placed BEFORE Total Cost -->
           <div class="field" style="margin-bottom: 0.75rem;">
             <label for="b-payment-method" class="caption" style="display: block; font-weight: 600; margin-bottom: 0.25rem;">
               Payment Method *
@@ -270,13 +299,24 @@ $completed = $recentlyCompleted ?? [];
               <option value="gcash">GCash</option>
               <option value="maya">Maya</option>
               <option value="other">Other / Card</option>
+              <option value="waived" hidden>Waived / Complimentary (₱0.00)</option>
             </select>
           </div>
 
-          <!-- Total Cost Display -->
-          <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.75rem; padding: 0.5rem 0; border-top: 1px dashed #d1d5db; border-bottom: 1px dashed #d1d5db;">
-            <span style="font-weight: 600; font-size: 1.05rem; color: var(--color-text, #111827);">Total Cost</span>
-            <span style="font-weight: 800; font-size: 1.35rem; color: var(--brand, #0e8a75);" id="b-total-cost-display">₱0.00</span>
+          <!-- Subtotal, Discounts & Final Total Cost Display -->
+          <div style="margin-bottom: 0.75rem; padding: 0.65rem 0; border-top: 1px dashed #d1d5db; border-bottom: 1px dashed #d1d5db; display: flex; flex-direction: column; gap: 0.35rem;">
+            <div style="display: flex; justify-content: space-between; align-items: baseline; font-size: 0.88rem;">
+              <span class="muted">Original Subtotal</span>
+              <span class="tabular" id="b-original-subtotal-display">₱0.00</span>
+            </div>
+            <div id="b-discount-summary-row" style="display: none; justify-content: space-between; align-items: baseline; font-size: 0.88rem; color: #059669; font-weight: 600;">
+              <span>Total Discounts / Waivers</span>
+              <span class="tabular" id="b-total-discount-display">-₱0.00</span>
+            </div>
+            <div style="display: flex; justify-content: space-between; align-items: baseline; margin-top: 0.15rem;">
+              <span style="font-weight: 700; font-size: 1.05rem; color: var(--color-text, #111827);">Final Total Cost</span>
+              <span class="tabular" style="font-weight: 800; font-size: 1.35rem; color: var(--brand, #0e8a75);" id="b-total-cost-display">₱0.00</span>
+            </div>
           </div>
 
           <!-- Payment Received Input -->
@@ -290,7 +330,7 @@ $completed = $recentlyCompleted ?? [];
           <!-- Change Calculation Display -->
           <div style="display: flex; justify-content: space-between; align-items: baseline; background: #fff; padding: 0.65rem 0.75rem; border-radius: 6px; border: 1px solid #e5e7eb;">
             <span class="caption" style="font-weight: 600; text-transform: uppercase;">Change Due</span>
-            <span style="font-size: 1.15rem; font-weight: 700; color: #111827;" id="b-change-display">₱0.00</span>
+            <span class="tabular" style="font-size: 1.15rem; font-weight: 700; color: #111827;" id="b-change-display">₱0.00</span>
           </div>
           <!-- Warning uses visibility: hidden to prevent layout shift while typing -->
           <div id="b-payment-warning" class="caption" style="color: #dc2626; margin-top: 0.4rem; font-weight: 600; min-height: 1.25rem; visibility: hidden;">
@@ -301,7 +341,7 @@ $completed = $recentlyCompleted ?? [];
         <div style="display: flex; justify-content: space-between; align-items: center;">
           <button type="button" class="btn ghost btn-sm" onclick="closeAddBillingModal()">Cancel</button>
           <button type="submit" class="btn primary btn-sm" id="b-submit-settle-btn">
-            ✓ Settle &amp; Complete Appointment
+            ✓ Settle &amp; Generate Receipt
           </button>
         </div>
       </form>
@@ -311,7 +351,10 @@ $completed = $recentlyCompleted ?? [];
 
 <script>
 var currentBillingType = 'walkin';
+var currentOriginalTotal = 0.0;
 var currentTotalAmount = 0.0;
+var currentBillingItems = [];
+var billingHasAdjustmentError = false;
 var billingSearchTimer = null;
 var billingSearchAbortController = null;
 
@@ -457,38 +500,69 @@ function loadAppointmentForBilling(apptId) {
       document.getElementById('b-appt-title').textContent = 'Appointment #' + a.appointment_id + ' — ' + a.formatted_date;
       document.getElementById('b-customer-info').textContent = 'Customer: ' + a.customer_display_name + (a.customer_phone ? ' (' + a.customer_phone + ')' : '');
       document.getElementById('b-pets-info').textContent = 'Pets: ' + a.pets_summary;
-
-      currentTotalAmount = parseFloat(a.total_amount || 0);
-      document.getElementById('b-total-cost-display').textContent = '₱' + currentTotalAmount.toFixed(2);
-      document.getElementById('b-payment-received').value = '';
-      document.getElementById('b-change-display').textContent = '₱0.00';
-      var warning = document.getElementById('b-payment-warning');
-      if (warning) {
-        warning.style.visibility = 'hidden';
-      }
-      var submitBtn = document.getElementById('b-submit-settle-btn');
-      if (submitBtn) {
-        submitBtn.removeAttribute('disabled');
-        submitBtn.textContent = '✓ Settle & Complete Appointment';
+      var previewLink = document.getElementById('b-preview-invoice-link');
+      if (previewLink) {
+        previewLink.href = '/grooming/receptionist/billing/appointments/' + a.appointment_id + '/receipt';
       }
 
-      // Build breakdown table
+      currentBillingItems = (a.billing_breakdown && a.billing_breakdown.items) ? a.billing_breakdown.items : [];
+      currentOriginalTotal = parseFloat(a.total_amount || 0);
+      currentTotalAmount = currentOriginalTotal;
+      billingHasAdjustmentError = false;
+
+      var settleForm = document.getElementById('settle-payment-form');
+      if (settleForm) settleForm._submitting = false;
+
+      var methodSel = document.getElementById('b-payment-method');
+      if (methodSel) {
+        methodSel.value = 'cash';
+      }
+      var recInput = document.getElementById('b-payment-received');
+      if (recInput) {
+        recInput.value = '';
+      }
+
+      // Build breakdown table with per-service discount / Charge ₱0 controls
       var tbody = document.getElementById('billing-breakdown-tbody');
       var bHtml = '';
-      if (a.billing_breakdown && a.billing_breakdown.items) {
-        a.billing_breakdown.items.forEach(function(it) {
-          bHtml += '<tr style="border-bottom: 1px solid #f3f4f6;">' +
-                     '<td style="padding: 0.5rem 0.75rem;">' +
-                       '<strong>' + escapeHtml(it.service_name) + '</strong>' +
-                       (it.is_package ? ' <span class="meta-label">Package</span>' : '') +
-                     '</td>' +
-                     '<td style="padding: 0.5rem 0.75rem; text-align: center;">' + it.quantity + '</td>' +
-                     '<td style="padding: 0.5rem 0.75rem; text-align: right;">₱' + parseFloat(it.unit_price).toFixed(2) + '</td>' +
-                     '<td style="padding: 0.5rem 0.75rem; text-align: right; font-weight: 600;">₱' + parseFloat(it.subtotal).toFixed(2) + '</td>' +
-                   '</tr>';
-        });
-      }
+      currentBillingItems.forEach(function(it) {
+        var sid = parseInt(it.service_id, 10);
+        var origSub = parseFloat(it.subtotal || 0);
+        var unitP = parseFloat(it.unit_price || 0);
+        bHtml += '<tr data-billing-service-row="' + sid + '" data-original-subtotal="' + origSub.toFixed(2) + '" style="border-bottom: 1px solid #f3f4f6; vertical-align: top;">' +
+                   '<td style="padding: 0.6rem 0.7rem;">' +
+                     '<strong>' + escapeHtml(it.service_name) + '</strong>' +
+                     (it.is_package ? ' <span class="meta-label">Package</span>' : '') +
+                     '<div style="margin-top: 0.35rem; display: none;" data-reason-wrap="' + sid + '">' +
+                       '<input type="text" name="adjustments[' + sid + '][reason]" maxlength="120" placeholder="Reason (optional, e.g. Promo / Complimentary)" style="width: 100%; font-size: 0.78rem; padding: 0.3rem 0.5rem;">' +
+                     '</div>' +
+                   '</td>' +
+                   '<td class="tabular" style="padding: 0.6rem 0.5rem; text-align: center;">' + it.quantity + '</td>' +
+                   '<td class="tabular" style="padding: 0.6rem 0.6rem; text-align: right;">' +
+                     '<div>₱' + origSub.toFixed(2) + '</div>' +
+                     '<div class="caption muted" style="font-size: 0.74rem;">₱' + unitP.toFixed(2) + '/ea</div>' +
+                   '</td>' +
+                   '<td style="padding: 0.6rem 0.7rem;">' +
+                     '<div style="display: flex; gap: 0.35rem; align-items: center; flex-wrap: wrap;">' +
+                       '<select name="adjustments[' + sid + '][mode]" data-adj-mode="' + sid + '" onchange="onServiceAdjustmentChange(' + sid + ')" style="font-size: 0.8rem; padding: 0.3rem 0.45rem; width: auto; min-width: 112px;">' +
+                         '<option value="none">No Discount</option>' +
+                         '<option value="fixed">₱ Off</option>' +
+                         '<option value="percent">% Off</option>' +
+                         '<option value="waive">Charge ₱0</option>' +
+                       '</select>' +
+                       '<input type="number" name="adjustments[' + sid + '][value]" data-adj-value="' + sid + '" step="0.01" min="0" placeholder="0.00" disabled oninput="recalculateBillingTotals()" style="font-size: 0.8rem; padding: 0.3rem 0.45rem; width: 78px;">' +
+                       '<input type="hidden" name="adjustments[' + sid + '][charge_zero]" data-adj-zero="' + sid + '" value="0">' +
+                       '<button type="button" class="btn ghost btn-sm" data-waive-btn="' + sid + '" onclick="toggleWaiveService(' + sid + ')" style="font-size: 0.76rem; padding: 0.28rem 0.5rem;">Charge ₱0</button>' +
+                     '</div>' +
+                   '</td>' +
+                   '<td class="tabular" style="padding: 0.6rem 0.7rem; text-align: right; font-weight: 700;" data-net-subtotal="' + sid + '">' +
+                     '₱' + origSub.toFixed(2) +
+                   '</td>' +
+                 '</tr>';
+      });
       tbody.innerHTML = bHtml;
+
+      recalculateBillingTotals();
 
       document.getElementById('billing-step-1').style.display = 'none';
       document.getElementById('billing-step-2').style.display = 'block';
@@ -500,13 +574,184 @@ function backToBillingSelection() {
   document.getElementById('billing-step-2').style.display = 'none';
 }
 
+function onServiceAdjustmentChange(sid) {
+  var modeEl = document.querySelector('[data-adj-mode="' + sid + '"]');
+  var valEl = document.querySelector('[data-adj-value="' + sid + '"]');
+  var zeroEl = document.querySelector('[data-adj-zero="' + sid + '"]');
+  var btnEl = document.querySelector('[data-waive-btn="' + sid + '"]');
+  var reasonWrap = document.querySelector('[data-reason-wrap="' + sid + '"]');
+  if (!modeEl || !valEl || !zeroEl) return;
+
+  var mode = modeEl.value;
+  if (mode === 'waive') {
+    zeroEl.value = '1';
+    valEl.value = '';
+    valEl.setAttribute('disabled', 'disabled');
+    if (btnEl) {
+      btnEl.textContent = 'Undo ₱0';
+      btnEl.classList.remove('ghost');
+      btnEl.classList.add('secondary');
+    }
+    if (reasonWrap) reasonWrap.style.display = 'block';
+  } else if (mode === 'fixed' || mode === 'percent') {
+    zeroEl.value = '0';
+    valEl.removeAttribute('disabled');
+    valEl.placeholder = mode === 'percent' ? '0%' : '0.00';
+    if (btnEl) {
+      btnEl.textContent = 'Charge ₱0';
+      btnEl.classList.remove('secondary');
+      btnEl.classList.add('ghost');
+    }
+    if (reasonWrap) reasonWrap.style.display = 'block';
+  } else {
+    zeroEl.value = '0';
+    valEl.value = '';
+    valEl.setAttribute('disabled', 'disabled');
+    if (btnEl) {
+      btnEl.textContent = 'Charge ₱0';
+      btnEl.classList.remove('secondary');
+      btnEl.classList.add('ghost');
+    }
+    if (reasonWrap) reasonWrap.style.display = 'none';
+  }
+  recalculateBillingTotals();
+}
+
+function toggleWaiveService(sid) {
+  var modeEl = document.querySelector('[data-adj-mode="' + sid + '"]');
+  if (!modeEl) return;
+  modeEl.value = (modeEl.value === 'waive') ? 'none' : 'waive';
+  onServiceAdjustmentChange(sid);
+}
+
+function recalculateBillingTotals() {
+  var origSum = 0.0;
+  var discSum = 0.0;
+  var errorMsg = '';
+
+  var rows = document.querySelectorAll('[data-billing-service-row]');
+  rows.forEach(function(row) {
+    var sid = row.getAttribute('data-billing-service-row');
+    var origSub = parseFloat(row.getAttribute('data-original-subtotal') || '0') || 0;
+    var modeEl = document.querySelector('[data-adj-mode="' + sid + '"]');
+    var valEl = document.querySelector('[data-adj-value="' + sid + '"]');
+    var netCell = document.querySelector('[data-net-subtotal="' + sid + '"]');
+    var mode = modeEl ? modeEl.value : 'none';
+    var rawVal = valEl ? parseFloat(valEl.value) : 0;
+    if (isNaN(rawVal)) rawVal = 0;
+
+    var disc = 0.0;
+    var waived = false;
+
+    if (mode === 'waive') {
+      disc = origSub;
+      waived = true;
+    } else if (mode === 'fixed') {
+      if (rawVal < 0) {
+        errorMsg = 'Discount amounts cannot be negative.';
+      } else if (rawVal - origSub > 0.005) {
+        errorMsg = 'A service discount cannot exceed its base subtotal (₱' + origSub.toFixed(2) + ').';
+        disc = origSub;
+      } else {
+        disc = Math.round(rawVal * 100) / 100;
+        if (disc >= origSub && origSub > 0) waived = true;
+      }
+    } else if (mode === 'percent') {
+      if (rawVal < 0 || rawVal > 100) {
+        errorMsg = 'Percentage discounts must be between 0% and 100%.';
+      } else {
+        disc = Math.round((origSub * (rawVal / 100.0)) * 100) / 100;
+        if (rawVal >= 100 || (disc >= origSub && origSub > 0)) {
+          disc = origSub;
+          waived = true;
+        }
+      }
+    }
+
+    var net = Math.max(0, Math.round((origSub - disc) * 100) / 100);
+    origSum += origSub;
+    discSum += disc;
+
+    if (netCell) {
+      if (waived) {
+        netCell.innerHTML = '<span style="color: #059669;">₱0.00</span><div class="caption" style="color: #059669; font-weight: 600;">Waived</div>';
+      } else if (disc > 0) {
+        netCell.innerHTML = '<div>₱' + net.toFixed(2) + '</div><div class="caption" style="color: #059669;">-₱' + disc.toFixed(2) + '</div>';
+      } else {
+        netCell.textContent = '₱' + net.toFixed(2);
+      }
+    }
+  });
+
+  origSum = Math.round(origSum * 100) / 100;
+  discSum = Math.round(discSum * 100) / 100;
+  currentOriginalTotal = origSum;
+  currentTotalAmount = Math.max(0, Math.round((origSum - discSum) * 100) / 100);
+  billingHasAdjustmentError = errorMsg !== '';
+
+  var errEl = document.getElementById('b-adjustment-error');
+  if (errEl) {
+    errEl.textContent = errorMsg;
+    errEl.style.display = errorMsg ? 'block' : 'none';
+  }
+
+  var origDisp = document.getElementById('b-original-subtotal-display');
+  if (origDisp) origDisp.textContent = '₱' + origSum.toFixed(2);
+
+  var discRow = document.getElementById('b-discount-summary-row');
+  var discDisp = document.getElementById('b-total-discount-display');
+  if (discRow && discDisp) {
+    discRow.style.display = discSum > 0 ? 'flex' : 'none';
+    discDisp.textContent = '-₱' + discSum.toFixed(2);
+  }
+
+  var totalDisp = document.getElementById('b-total-cost-display');
+  if (totalDisp) totalDisp.textContent = '₱' + currentTotalAmount.toFixed(2);
+
+  var methodSel = document.getElementById('b-payment-method');
+  var waivedOpt = methodSel ? methodSel.querySelector('option[value="waived"]') : null;
+  var recInput = document.getElementById('b-payment-received');
+  if (currentTotalAmount <= 0) {
+    if (waivedOpt) waivedOpt.hidden = false;
+    if (methodSel) methodSel.value = 'waived';
+    if (recInput && (recInput.value === '' || parseFloat(recInput.value) > 0)) {
+      recInput.value = '0.00';
+    }
+  } else {
+    if (waivedOpt) waivedOpt.hidden = true;
+    if (methodSel && methodSel.value === 'waived') methodSel.value = 'cash';
+  }
+
+  calculateChange();
+}
+
 function calculateChange() {
   var recInput = document.getElementById('b-payment-received');
-  var recVal = parseFloat(recInput ? recInput.value : 0) || 0;
-  var change = recVal - currentTotalAmount;
+  var recVal = parseFloat(recInput ? recInput.value : 0);
+  if (isNaN(recVal)) recVal = 0;
+  var change = Math.round((recVal - currentTotalAmount) * 100) / 100;
   var warning = document.getElementById('b-payment-warning');
   var submitBtn = document.getElementById('b-submit-settle-btn');
   var changeDisplay = document.getElementById('b-change-display');
+
+  if (billingHasAdjustmentError) {
+    if (submitBtn) submitBtn.setAttribute('disabled', '');
+    return;
+  }
+
+  if (currentTotalAmount <= 0) {
+    if (changeDisplay) changeDisplay.textContent = '₱0.00';
+    if (warning) warning.style.visibility = 'hidden';
+    if (submitBtn) {
+      submitBtn.removeAttribute('disabled');
+      submitBtn.textContent = '✓ Settle & Generate Receipt (₱0.00)';
+    }
+    return;
+  }
+
+  if (submitBtn) {
+    submitBtn.textContent = '✓ Settle & Generate Receipt';
+  }
 
   if (change < 0) {
     if (changeDisplay) changeDisplay.textContent = '₱0.00';
@@ -557,6 +802,15 @@ document.addEventListener('DOMContentLoaded', function() {
       settleForm._submitting = true;
     });
   }
+
+  // Support deep link /grooming/receptionist/billing?bill={id} from Service Invoice page
+  try {
+    var params = new URLSearchParams(window.location.search);
+    var billId = parseInt(params.get('bill') || '0', 10);
+    if (billId > 0) {
+      startBillingForAppointment(billId);
+    }
+  } catch (e) {}
 });
 </script>
 

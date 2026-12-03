@@ -348,9 +348,11 @@ final class SalonWorkflowFakePdo extends PDO
                         return true;
                     }
                     $empId = null;
+                    $empUnitId = null;
                     foreach ($this->pdo->employees as $e) {
                         if ((int)$e['user_account_id'] === $userId && ($e['employee_status'] ?? '') === 'active') {
                             $empId = (int)$e['employee_id'];
+                            $empUnitId = (int)($e['business_unit_id'] ?? 0);
                             break;
                         }
                     }
@@ -358,6 +360,7 @@ final class SalonWorkflowFakePdo extends PDO
                         'user_account_id' => $userId,
                         'is_super_admin' => (int)($ua['is_super_admin'] ?? 0),
                         'employee_id' => $empId,
+                        'employee_business_unit_id' => $empUnitId,
                         'role_name' => $superRoleName,
                     ];
                     return true;
@@ -1065,21 +1068,31 @@ check(
         && \App\Controllers\StaffController::isSalonWorkerAppointmentView([], true, '') === true
 );
 
-// Super Admin operating in Salon Worker interface can progress Pending -> In Progress -> Completed
+// Super Admin with unit-1 employee row operating in Salon Worker interface can progress Pending -> In Progress -> Completed
+// without violating appointment_grooming_participant's composite FK (employee_id, business_unit_id=3)
 $saPdo = buildWorkflowPdo();
 $saPdo->users[99] = ['user_account_id' => 99, 'account_status' => 'active', 'is_super_admin' => 1];
+$saPdo->employees[150] = ['employee_id' => 150, 'user_account_id' => 99, 'business_unit_id' => 1, 'position' => 'Super Administrator', 'employee_status' => 'active'];
 GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($saPdo, $atMidnight);
-$saStart = GroomingWorkflowService::transitionAppointmentStatus($saPdo, 503, 'In Progress', 99, null, $atMidnight);
-$saComp = GroomingWorkflowService::transitionAppointmentStatus($saPdo, 503, 'Completed', 99, null, $atMidnight);
+$saStart = GroomingWorkflowService::transitionAppointmentStatus($saPdo, 503, 'In Progress', 99, 150, $atMidnight);
+$saComp = GroomingWorkflowService::transitionAppointmentStatus($saPdo, 503, 'Completed', 99, 150, $atMidnight);
 check(
-    'Super Admin in Salon Worker interface progresses Pending -> In Progress -> Completed cleanly without Receptionist triage buttons',
+    'Super Admin (even with unit-1 employee row) in Salon Worker interface progresses Pending -> In Progress -> Completed cleanly without Receptionist triage buttons or participant FK violation',
     $saStart['ok'] === true
         && $saStart['new_status'] === 'In Progress'
         && $saComp['ok'] === true
         && $saComp['new_status'] === 'Completed'
+        && !isset($saPdo->participants['503:150'])
         && !str_contains($detailPendingHtml, 'Awaiting Customer Response')
         && !str_contains($detailPendingHtml, 'Confirmed')
         && !str_contains($detailPendingHtml, 'Rejected')
+);
+
+[$eligSqlMs] = GroomingWorkflowService::buildWorkerAppointmentEligibilitySql('Master Stylist', 'a');
+check(
+    'buildWorkerAppointmentEligibilitySql explicitly rejects NULL grooming_category (no SQL three-valued logic leak)',
+    str_contains($eligSqlMs, 'sv_ps.grooming_category IS NULL')
+        && str_contains($eligSqlMs, 'sv_rps.grooming_category IS NULL')
 );
 
 $dbProp = new ReflectionProperty(\App\Core\Database::class, 'pdo');
