@@ -666,6 +666,7 @@ final class StaffController extends Controller
             $pid = (int)($row['pet_id'] ?? 0);
             if (!isset($petsById[$pid])) {
                 $petsById[$pid] = [
+                    'pet_id' => $pid,
                     'pet_name' => $row['pet_name'] ?? '',
                     'species' => $row['species'] ?? '',
                     'breed' => $row['breed'] ?? '',
@@ -787,9 +788,15 @@ final class StaffController extends Controller
         $a = $s->fetch() ?: $this->notFound();
 
         if ($isAllAccess) {
-            $petsStmt = $this->db->prepare('SELECT p.pet_name, p.species, p.breed, p.sex, p.weight_kg, p.notes FROM appointment_pet ap JOIN pet p ON p.pet_id=ap.pet_id WHERE ap.appointment_id=?');
-            $petsStmt->execute([$id]);
-            $pets = $petsStmt->fetchAll();
+            try {
+                $petsStmt = $this->db->prepare('SELECT p.pet_id, p.pet_name, p.species, p.breed, p.sex, p.date_of_birth, p.weight_kg, p.color_markings, p.image_url, p.notes FROM appointment_pet ap JOIN pet p ON p.pet_id=ap.pet_id WHERE ap.appointment_id=? ORDER BY p.pet_name');
+                $petsStmt->execute([$id]);
+                $pets = $petsStmt->fetchAll();
+            } catch (\Throwable) {
+                $petsStmt = $this->db->prepare('SELECT p.pet_id, p.pet_name, p.species, p.breed, p.sex, p.weight_kg, p.notes FROM appointment_pet ap JOIN pet p ON p.pet_id=ap.pet_id WHERE ap.appointment_id=? ORDER BY p.pet_name');
+                $petsStmt->execute([$id]);
+                $pets = $petsStmt->fetchAll();
+            }
             $lines = AppointmentController::lines($this->db, $id);
         } else {
             $workerPosition = self::getEmployeePosition($this->db, $eid, $unit);
@@ -800,6 +807,27 @@ final class StaffController extends Controller
             }
             $pets = $detail['pets'];
             $lines = $detail['lines'];
+            if ($pets !== []) {
+                try {
+                    $extraStmt = $this->db->prepare('SELECT p.pet_id, p.date_of_birth, p.color_markings, p.image_url FROM appointment_pet ap JOIN pet p ON p.pet_id=ap.pet_id WHERE ap.appointment_id=?');
+                    $extraStmt->execute([$id]);
+                    $extraById = [];
+                    foreach ($extraStmt->fetchAll() as $er) {
+                        $extraById[(int)$er['pet_id']] = $er;
+                    }
+                    foreach ($pets as &$pRow) {
+                        $pidKey = (int)($pRow['pet_id'] ?? 0);
+                        if ($pidKey > 0 && isset($extraById[$pidKey])) {
+                            $pRow['date_of_birth'] = $extraById[$pidKey]['date_of_birth'] ?? null;
+                            $pRow['color_markings'] = $extraById[$pidKey]['color_markings'] ?? null;
+                            $pRow['image_url'] = $extraById[$pidKey]['image_url'] ?? null;
+                        }
+                    }
+                    unset($pRow);
+                } catch (\Throwable) {
+                    // Optional pet metadata columns unavailable in minimal schemas
+                }
+            }
         }
 
         $statusName = (string)$a['status_name'];
@@ -810,7 +838,7 @@ final class StaffController extends Controller
         $canCancel = GroomingWorkflowService::isCancellableStatus($statusName)
             && ($isReceptionist || ($isSalonWorker && $isScheduled) || (!$isSalonWorker && $isAllAccess));
 
-        $this->render('staff/appointment', [
+        $viewData = [
             'title' => 'Appointment #' . $id,
             'unitId' => $unit,
             'a' => $a,
@@ -822,7 +850,25 @@ final class StaffController extends Controller
             'allowedNextStatus' => $allowedNextStatus,
             'canCancel' => $canCancel,
             'cancellationReasons' => GroomingWorkflowService::CANCELLATION_REASONS,
-        ]);
+        ];
+
+        if (isset($_GET['modal']) && (string)$_GET['modal'] === '1') {
+            $viewData['isModalPartial'] = true;
+            $rawReturnTo = trim((string)($_GET['return_to'] ?? ''));
+            $viewData['returnToPath'] = in_array($rawReturnTo, ['/staff/appointments', '/staff/overview'], true) ? $rawReturnTo : '';
+            header('Content-Type: text/html; charset=UTF-8');
+            extract($viewData, EXTR_SKIP);
+            require dirname(__DIR__) . '/Views/staff/_appointment_detail_parts.php';
+            return;
+        }
+
+        $this->render('staff/appointment', $viewData);
+    }
+
+    private function resolveAllowedReturnTo(string $fallback): string
+    {
+        $raw = trim((string)($_POST['return_to'] ?? ''));
+        return in_array($raw, ['/staff/appointments', '/staff/overview'], true) ? $raw : $fallback;
     }
 
     public function startAppointment(int $id): void
@@ -854,7 +900,7 @@ final class StaffController extends Controller
         }
 
         Session::flash('success', "Appointment #{$id} is now In Progress.");
-        $this->redirect("/staff/appointments/$id");
+        $this->redirect($this->resolveAllowedReturnTo("/staff/appointments/$id"));
     }
 
     public function completeAppointment(int $id): void
@@ -886,7 +932,7 @@ final class StaffController extends Controller
         }
 
         Session::flash('success', "Appointment #{$id} marked as Completed.");
-        $this->redirect('/staff/appointments');
+        $this->redirect($this->resolveAllowedReturnTo('/staff/appointments'));
     }
 
     public function setStatus(int $id): void

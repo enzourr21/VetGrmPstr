@@ -264,7 +264,7 @@ final class AppointmentController extends Controller
 
     public static function lines(\PDO $db, int $appointmentId): array
     {
-        $s = $db->prepare('SELECT p.pet_name, p.species, sv.service_name, rps.requested_price, sv.estimated_duration_minutes
+        $s = $db->prepare('SELECT p.pet_id, p.pet_name, p.species, sv.service_name, rps.requested_price, sv.estimated_duration_minutes
             FROM appointment_pet ap JOIN pet p ON p.pet_id=ap.pet_id
             JOIN requested_pet_service rps ON rps.appointment_pet_id=ap.appointment_pet_id
             JOIN service sv ON sv.service_id=rps.service_id

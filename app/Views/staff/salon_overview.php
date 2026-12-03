@@ -22,6 +22,36 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
   </div>
 </div>
 
+<style>
+  .appt-clickable-row {
+    cursor: pointer;
+    transition: background-color 140ms ease;
+  }
+  .appt-clickable-row:hover {
+    background: var(--surface-tint, #eef6f3);
+  }
+  .appt-clickable-row:focus-visible {
+    outline: 2px solid var(--brand, #0d6e57);
+    outline-offset: -2px;
+  }
+  .appt-actions-cell {
+    text-align: right;
+    white-space: nowrap;
+  }
+  .appt-actions-inline {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.45rem;
+    flex-wrap: nowrap;
+    white-space: nowrap;
+  }
+  .appt-actions-inline form {
+    display: inline-flex;
+    margin: 0;
+  }
+</style>
+
 <!-- Exactly 3 Overview Trackers -->
 <section class="grid grid-3" style="margin-bottom: 1.5rem; gap: 1rem;" aria-label="Salon Worker Appointment Trackers" data-salon-worker-trackers>
   <article class="card" data-tracker="completed-all-time">
@@ -63,7 +93,9 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
             <th>Services</th>
             <th>Schedule</th>
             <th>Status</th>
-            <th style="text-align: right;">Actions</th>
+            <?php if (empty($isSuper)): ?>
+              <th style="text-align: right;">Actions</th>
+            <?php endif; ?>
           </tr>
         </thead>
         <tbody>
@@ -74,32 +106,39 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
               $isPending = ($st === 'Pending');
               $isInProgress = ($st === 'In Progress');
             ?>
-            <tr data-appointment-id="<?= $aid ?>" data-status="<?= e($st) ?>">
+            <tr
+              class="appt-clickable-row"
+              data-appointment-id="<?= $aid ?>"
+              data-appointment-href="/staff/appointments/<?= $aid ?>"
+              data-status="<?= e($st) ?>"
+              tabindex="0"
+            >
               <td class="tabular"><a href="/staff/appointments/<?= $aid ?>"><strong>#<?= $aid ?></strong></a></td>
               <td><strong><?= e($appt['customer_name'] ?? '') ?></strong></td>
               <td><?= e($appt['pets'] ?? '') ?></td>
               <td><?= e($appt['services_summary'] ?? '') ?></td>
               <td class="tabular"><?= e($appt['preferred_date'] ?? '') ?> <?= e(!empty($appt['preferred_time']) ? substr((string)$appt['preferred_time'], 0, 5) : '') ?></td>
               <td><span class="status <?= $isInProgress ? 'ok' : 'warn' ?>"><?= e($st) ?></span></td>
-              <td style="text-align: right;">
-                <div class="row" style="justify-content: flex-end; gap: 0.4rem; flex-wrap: wrap;">
-                  <?php if (empty($isSuper)): ?>
+              <?php if (empty($isSuper)): ?>
+                <td class="appt-actions-cell">
+                  <div class="appt-actions-inline">
                     <?php if ($isPending): ?>
-                      <form method="post" action="/staff/appointments/<?= $aid ?>/start" style="margin: 0;">
+                      <form method="post" action="/staff/appointments/<?= $aid ?>/start">
                         <?= \App\Core\CSRF::field() ?>
+                        <input type="hidden" name="return_to" value="/staff/overview">
                         <button type="submit" class="btn secondary btn-sm">Start</button>
                       </form>
                       <button type="button" class="btn ghost btn-sm" style="color: var(--err); border-color: var(--err);" onclick="openGroomingCancelDialog(<?= $aid ?>, '/staff/appointments/<?= $aid ?>/cancel')">Cancel</button>
                     <?php elseif ($isInProgress): ?>
-                      <form method="post" action="/staff/appointments/<?= $aid ?>/complete" style="margin: 0;">
+                      <form method="post" action="/staff/appointments/<?= $aid ?>/complete">
                         <?= \App\Core\CSRF::field() ?>
+                        <input type="hidden" name="return_to" value="/staff/overview">
                         <button type="submit" class="btn primary btn-sm">Complete</button>
                       </form>
                     <?php endif; ?>
-                  <?php endif; ?>
-                  <a href="/staff/appointments/<?= $aid ?>" class="btn ghost btn-sm">Open</a>
-                </div>
-              </td>
+                  </div>
+                </td>
+              <?php endif; ?>
             </tr>
           <?php endforeach; ?>
         </tbody>
@@ -152,3 +191,8 @@ function closeGroomingCancelDialog() {
   else dlg.removeAttribute('open');
 }
 </script>
+
+<?php
+  $apptModalReturnTo = '/staff/overview';
+  require __DIR__ . '/_appointment_modal.php';
+?>

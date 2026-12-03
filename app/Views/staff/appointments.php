@@ -16,13 +16,12 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
     <?php if (!$isWorkerView): ?>
       <a href="/staff/workspace" class="btn ghost btn-sm">Employee Workspace</a>
     <?php endif; ?>
-    <form method="get" action="/staff/appointments" class="row">
-      <label for="status" style="margin:0">Status</label>
-      <select id="status" name="status" style="width:auto">
+    <form method="get" action="/staff/appointments" class="row" style="align-items: center; gap: 0.5rem; margin: 0;">
+      <label for="status" style="margin: 0; white-space: nowrap;">Status</label>
+      <select id="status" name="status" style="width: auto; min-width: 140px;" onchange="this.form.submit()">
         <option value=""><?= $isWorkerView ? 'All Active' : 'All' ?></option>
-        <?php foreach ($statuses as $s): ?><option <?= $filter === $s ? 'selected' : '' ?>><?= e($s) ?></option><?php endforeach; ?>
+        <?php foreach ($statuses as $s): ?><option value="<?= e($s) ?>" <?= $filter === $s ? 'selected' : '' ?>><?= e($s) ?></option><?php endforeach; ?>
       </select>
-      <button class="btn secondary" type="submit">Filter</button>
     </form>
   </div>
 </div>
@@ -30,6 +29,36 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
 <?php if (!$rows): ?>
   <div class="card"><p class="muted"><?= $isWorkerView ? 'No Pending or In Progress appointments found.' : 'No requests found.' ?></p></div>
 <?php else: ?>
+<style>
+  .appt-clickable-row {
+    cursor: pointer;
+    transition: background-color 140ms ease;
+  }
+  .appt-clickable-row:hover {
+    background: var(--surface-tint, #eef6f3);
+  }
+  .appt-clickable-row:focus-visible {
+    outline: 2px solid var(--brand, #0d6e57);
+    outline-offset: -2px;
+  }
+  .appt-actions-cell {
+    text-align: right;
+    white-space: nowrap;
+  }
+  .appt-actions-inline {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.45rem;
+    flex-wrap: nowrap;
+    white-space: nowrap;
+  }
+  .appt-actions-inline form {
+    display: inline-flex;
+    margin: 0;
+  }
+</style>
+
 <div class="table-wrap">
 <table>
   <thead>
@@ -49,7 +78,13 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
       $aid = (int)$r['appointment_id'];
       $st = (string)$r['status_name'];
     ?>
-    <tr data-appointment-id="<?= $aid ?>" data-status="<?= e($st) ?>">
+    <tr
+      class="appt-clickable-row"
+      data-appointment-id="<?= $aid ?>"
+      data-appointment-href="/staff/appointments/<?= $aid ?>"
+      data-status="<?= e($st) ?>"
+      tabindex="0"
+    >
       <td class="tabular"><a href="/staff/appointments/<?= $aid ?>"><strong>#<?= $aid ?></strong></a></td>
       <td><strong><?= e($r['customer_name']) ?></strong></td>
       <td><?= e($r['pets']) ?></td>
@@ -61,21 +96,22 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
         </span>
       </td>
       <?php if ($isWorkerView): ?>
-        <td style="text-align: right;">
-          <div class="row" style="justify-content: flex-end; gap: 0.4rem; flex-wrap: wrap;">
+        <td class="appt-actions-cell">
+          <div class="appt-actions-inline">
             <?php if ($st === 'Pending'): ?>
-              <form method="post" action="/staff/appointments/<?= $aid ?>/start" style="margin: 0;">
+              <form method="post" action="/staff/appointments/<?= $aid ?>/start">
                 <?= \App\Core\CSRF::field() ?>
+                <input type="hidden" name="return_to" value="/staff/appointments">
                 <button type="submit" class="btn secondary btn-sm">Start</button>
               </form>
               <button type="button" class="btn ghost btn-sm" style="color: var(--err); border-color: var(--err);" onclick="openGroomingCancelDialog(<?= $aid ?>, '/staff/appointments/<?= $aid ?>/cancel')">Cancel</button>
             <?php elseif ($st === 'In Progress'): ?>
-              <form method="post" action="/staff/appointments/<?= $aid ?>/complete" style="margin: 0;">
+              <form method="post" action="/staff/appointments/<?= $aid ?>/complete">
                 <?= \App\Core\CSRF::field() ?>
+                <input type="hidden" name="return_to" value="/staff/appointments">
                 <button type="submit" class="btn primary btn-sm">Complete</button>
               </form>
             <?php endif; ?>
-            <a href="/staff/appointments/<?= $aid ?>" class="btn ghost btn-sm">Open</a>
           </div>
         </td>
       <?php endif; ?>
@@ -84,9 +120,12 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
   </tbody>
 </table>
 </div>
+<?php
+  $apptModalReturnTo = '/staff/appointments';
+  require __DIR__ . '/_appointment_modal.php';
+?>
 <?php endif; ?>
 
-<?php if ($isWorkerView): ?>
 <dialog class="modal" id="grooming-cancel-dialog" aria-labelledby="grooming-cancel-dialog-title">
   <div class="modal-head">
     <h3 id="grooming-cancel-dialog-title" style="margin: 0;">Cancel Appointment</h3>
@@ -131,4 +170,3 @@ function closeGroomingCancelDialog() {
   else dlg.removeAttribute('open');
 }
 </script>
-<?php endif; ?>
