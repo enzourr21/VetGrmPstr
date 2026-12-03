@@ -521,6 +521,41 @@ final class GroomingWorkflowService
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
 
         if (!$row) {
+            // Super Administrator operating in the Salon Worker interface may also progress Grooming appointments
+            $saStmt = $db->prepare(
+                "SELECT ua.user_account_id, ua.is_super_admin, e.employee_id, r.role_name
+                 FROM user_account ua
+                 LEFT JOIN employee e ON e.user_account_id = ua.user_account_id
+                                      AND e.employee_status = 'active'
+                 LEFT JOIN account_role ar ON ar.user_account_id = ua.user_account_id
+                 LEFT JOIN role r ON r.role_id = ar.role_id
+                                 AND r.role_name = 'SUPER_ADMINISTRATOR'
+                 WHERE ua.user_account_id = ?
+                   AND ua.account_status = 'active'
+                   AND (ua.is_super_admin = 1 OR r.role_name = 'SUPER_ADMINISTRATOR')
+                 LIMIT 1"
+            );
+            $saStmt->execute([$userId]);
+            $saRow = $saStmt->fetch(PDO::FETCH_ASSOC);
+            if ($saRow) {
+                $saEmpId = !empty($saRow['employee_id']) ? (int)$saRow['employee_id'] : null;
+                if ($employeeId !== null && $employeeId > 0 && $saEmpId !== null && $saEmpId !== $employeeId) {
+                    return [
+                        'ok' => false,
+                        'code' => 403,
+                        'error' => 'Employee identity mismatch for Grooming Salon Worker action.',
+                    ];
+                }
+                return [
+                    'ok' => true,
+                    'code' => 200,
+                    'user_id' => $userId,
+                    'employee_id' => $saEmpId,
+                    'position' => 'Master Stylist',
+                    'is_super_admin' => true,
+                ];
+            }
+
             return [
                 'ok' => false,
                 'code' => 403,
@@ -575,13 +610,16 @@ final class GroomingWorkflowService
         }
 
         $workerAuth = self::assertAuthorizedSalonWorker($db, $userId, $employeeId);
-        if ($workerAuth['ok']) {
+        if ($workerAuth['ok'] && (empty($workerAuth['is_super_admin']) || !$allowReceptionistOrManager)) {
+            $resolvedEmp = isset($workerAuth['employee_id']) && $workerAuth['employee_id'] !== null && (int)$workerAuth['employee_id'] > 0
+                ? (int)$workerAuth['employee_id']
+                : null;
             return [
                 'ok' => true,
                 'code' => 200,
                 'user_id' => $userId,
-                'employee_id' => (int)$workerAuth['employee_id'],
-                'position' => (string)$workerAuth['position'],
+                'employee_id' => $resolvedEmp,
+                'position' => !empty($workerAuth['is_super_admin']) ? 'Super Administrator' : (string)$workerAuth['position'],
                 'role_scope' => 'SALON_WORKER',
             ];
         }
@@ -753,8 +791,11 @@ final class GroomingWorkflowService
             ];
         }
 
-        $empId = (int)$auth['employee_id'];
+        $empId = (isset($auth['employee_id']) && $auth['employee_id'] !== null && (int)$auth['employee_id'] > 0)
+            ? (int)$auth['employee_id']
+            : null;
         $positionSnapshot = (string)$auth['position'];
+        $actorLabel = !empty($auth['is_super_admin']) ? 'Super Administrator' : $positionSnapshot;
         $tz = self::resolveUnitTimezone($db, self::UNIT_ID);
         $todayLocal = self::todayInTimezone($tz, $now);
         $hasCols = self::hasAppointmentWorkflowColumns($db);
@@ -912,25 +953,28 @@ final class GroomingWorkflowService
                 );
             }
 
-            // Record appointment-level Salon Worker participation (deduplicated per appointment + employee)
-            $partStmt = $db->prepare(
-                'INSERT INTO appointment_grooming_participant (
-                     appointment_id, business_unit_id, employee_id,
-                     position_snapshot, first_participated_at, last_participated_at
-                 ) VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())
-                 ON DUPLICATE KEY UPDATE
-                     last_participated_at = GREATEST(last_participated_at, VALUES(last_participated_at)),
-                     updated_at = CURRENT_TIMESTAMP'
-            );
-            $partStmt->execute([$appointmentId, self::UNIT_ID, $empId, $positionSnapshot]);
+            // Record appointment-level Salon Worker participation when actor has an employee record
+            if ($empId !== null) {
+                $partStmt = $db->prepare(
+                    'INSERT INTO appointment_grooming_participant (
+                         appointment_id, business_unit_id, employee_id,
+                         position_snapshot, first_participated_at, last_participated_at
+                     ) VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())
+                     ON DUPLICATE KEY UPDATE
+                         last_participated_at = GREATEST(last_participated_at, VALUES(last_participated_at)),
+                         updated_at = CURRENT_TIMESTAMP'
+                );
+                $partStmt->execute([$appointmentId, self::UNIT_ID, $empId, $positionSnapshot]);
+            }
 
             $actionCode = $normalizedTarget === 'In Progress'
                 ? 'grooming.appointment.start'
                 : 'grooming.appointment.complete';
+            $actorSuffix = $empId !== null ? " (employee #{$empId})" : " (user #{$actorUserId})";
             Audit::record(
                 $db,
                 $actionCode,
-                "Grooming appointment #{$appointmentId} status changed from {$effectiveStatus} to {$normalizedTarget} by {$positionSnapshot} (employee #{$empId}).",
+                "Grooming appointment #{$appointmentId} status changed from {$effectiveStatus} to {$normalizedTarget} by {$actorLabel}{$actorSuffix}.",
                 self::UNIT_ID,
                 $actorUserId,
                 $empId,

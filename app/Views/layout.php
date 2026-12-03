@@ -78,7 +78,12 @@ if (str_starts_with($curPath, '/petstore/receptionist') || str_starts_with($curP
     $activeUnitId = 1;
 } elseif (str_starts_with($curPath, '/vetclinic/receptionist') || str_starts_with($curPath, '/vetclinic/vet')) {
     $activeUnitId = 2;
-} elseif (str_starts_with($curPath, '/grooming/receptionist') || str_starts_with($curPath, '/staff/appointments')) {
+} elseif (
+    str_starts_with($curPath, '/grooming/receptionist')
+    || str_starts_with($curPath, '/staff/appointments')
+    || str_starts_with($curPath, '/staff/overview')
+    || ($activeWorkspaceInterface === 'grooming-salon-worker' && (str_starts_with($curPath, '/staff') || $isEmployeeProfileRoute))
+) {
     $activeUnitId = 3;
 } elseif (preg_match('#/units/(\d+)#', $curPath, $matches)) {
     $activeUnitId = (int)$matches[1];

@@ -328,6 +328,41 @@ final class SalonWorkflowFakePdo extends PDO
                     return true;
                 }
 
+                // 4b. Super Admin fallback in assertAuthorizedSalonWorker
+                if (str_contains($this->sql, "AND r.role_name = 'SUPER_ADMINISTRATOR'") && str_contains($this->sql, 'ua.is_super_admin = 1')) {
+                    $userId = (int)$params[0];
+                    $ua = $this->pdo->users[$userId] ?? null;
+                    if (!$ua || ($ua['account_status'] ?? '') !== 'active') {
+                        return true;
+                    }
+                    $isSuper = !empty($ua['is_super_admin']);
+                    $superRoleName = null;
+                    foreach (($this->pdo->accountRoles[$userId] ?? []) as $ar) {
+                        if (($ar['role_name'] ?? '') === 'SUPER_ADMINISTRATOR') {
+                            $isSuper = true;
+                            $superRoleName = 'SUPER_ADMINISTRATOR';
+                            break;
+                        }
+                    }
+                    if (!$isSuper) {
+                        return true;
+                    }
+                    $empId = null;
+                    foreach ($this->pdo->employees as $e) {
+                        if ((int)$e['user_account_id'] === $userId && ($e['employee_status'] ?? '') === 'active') {
+                            $empId = (int)$e['employee_id'];
+                            break;
+                        }
+                    }
+                    $this->rows[] = [
+                        'user_account_id' => $userId,
+                        'is_super_admin' => (int)($ua['is_super_admin'] ?? 0),
+                        'employee_id' => $empId,
+                        'role_name' => $superRoleName,
+                    ];
+                    return true;
+                }
+
                 // 5. Management canceller auth check
                 if (str_contains($this->sql, "r.role_name IN ('RECEPTIONIST', 'BUSINESS_MANAGER')")) {
                     $unitId = (int)$params[0];
@@ -945,8 +980,10 @@ check(
 );
 
 check(
-    'layout.php Salon Worker nav has strictly Overview and Appointments, and employee profile dropdown has My Profile, Switch Interface, Dark Mode, Sign Out',
-    str_contains($layoutSrc, '<a href="/staff/overview"')
+    'layout.php Salon Worker nav has strictly Overview and Appointments, resolves /staff/overview to Grooming unit 3, and employee profile dropdown has My Profile, Switch Interface, Dark Mode, Sign Out',
+    str_contains($layoutSrc, "str_starts_with(\$curPath, '/staff/overview')")
+        && str_contains($layoutSrc, "\$activeWorkspaceInterface === 'grooming-salon-worker'")
+        && str_contains($layoutSrc, '<a href="/staff/overview"')
         && str_contains($layoutSrc, '<a href="/staff/appointments"')
         && str_contains($layoutSrc, '<span>My Profile</span>')
         && str_contains($layoutSrc, '<span>Switch Interface</span>')
@@ -1015,6 +1052,34 @@ check(
         && str_contains($detailInProgHtml, 'action="/staff/appointments/500/complete"')
         && !str_contains($detailInProgHtml, 'open-cancel-dialog-btn')
         && !str_contains($detailInProgHtml, '/cancel')
+);
+
+check(
+    'Salon Worker interface mode applies to SALON_WORKER, dual-role staff switched to grooming-salon-worker, and Super Admin on /staff/appointments*, while Receptionist-only stays in Receptionist view',
+    \App\Controllers\StaffController::isSalonWorkerAppointmentView(['SALON_WORKER'], false, '') === true
+        && \App\Controllers\StaffController::isSalonWorkerAppointmentView(['SALON_WORKER', 'RECEPTIONIST'], false, 'grooming-salon-worker') === true
+        && \App\Controllers\StaffController::isSalonWorkerAppointmentView(['SALON_WORKER', 'RECEPTIONIST'], false, '') === false
+        && \App\Controllers\StaffController::isSalonWorkerAppointmentView(['RECEPTIONIST'], false, '') === false
+        && \App\Controllers\StaffController::isSalonWorkerAppointmentView(['BUSINESS_MANAGER'], false, '') === false
+        && \App\Controllers\StaffController::isSalonWorkerAppointmentView([], true, 'grooming-salon-worker') === true
+        && \App\Controllers\StaffController::isSalonWorkerAppointmentView([], true, '') === true
+);
+
+// Super Admin operating in Salon Worker interface can progress Pending -> In Progress -> Completed
+$saPdo = buildWorkflowPdo();
+$saPdo->users[99] = ['user_account_id' => 99, 'account_status' => 'active', 'is_super_admin' => 1];
+GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($saPdo, $atMidnight);
+$saStart = GroomingWorkflowService::transitionAppointmentStatus($saPdo, 503, 'In Progress', 99, null, $atMidnight);
+$saComp = GroomingWorkflowService::transitionAppointmentStatus($saPdo, 503, 'Completed', 99, null, $atMidnight);
+check(
+    'Super Admin in Salon Worker interface progresses Pending -> In Progress -> Completed cleanly without Receptionist triage buttons',
+    $saStart['ok'] === true
+        && $saStart['new_status'] === 'In Progress'
+        && $saComp['ok'] === true
+        && $saComp['new_status'] === 'Completed'
+        && !str_contains($detailPendingHtml, 'Awaiting Customer Response')
+        && !str_contains($detailPendingHtml, 'Confirmed')
+        && !str_contains($detailPendingHtml, 'Rejected')
 );
 
 $dbProp = new ReflectionProperty(\App\Core\Database::class, 'pdo');

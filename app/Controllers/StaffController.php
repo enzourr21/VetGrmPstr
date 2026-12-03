@@ -188,6 +188,7 @@ final class StaffController extends Controller
             $overview = GroomingWorkflowService::loadSalonWorkerOverview($this->db, $workerPosition);
             $this->render('staff/salon_overview', [
                 'title' => 'Overview · Salon Worker',
+                'unitId' => Units::groomingId(),
                 'emp' => $emp,
                 'isSuper' => $isSuper,
                 'overview' => $overview,
@@ -682,28 +683,47 @@ final class StaffController extends Controller
         ];
     }
 
+    /**
+     * Determine whether the current /staff/appointments* request is in Salon Worker mode.
+     * - Regular SALON_WORKER accounts (and dual-role staff who explicitly switched to grooming-salon-worker)
+     *   always get the Salon Worker interface.
+     * - Super Admin always gets the Salon Worker interface on /staff/appointments* (Receptionist actions live at
+     *   /grooming/receptionist/* and Business Manager views live at /manager/*).
+     *
+     * @param array<int, string> $roles
+     */
+    public static function isSalonWorkerAppointmentView(array $roles, bool $isSuperAdmin, string $activeWorkspaceInterface): bool
+    {
+        if ($isSuperAdmin) {
+            return true;
+        }
+        if ($activeWorkspaceInterface === 'grooming-salon-worker' && in_array('SALON_WORKER', $roles, true)) {
+            return true;
+        }
+        $hasReceptionistOrManager = in_array('RECEPTIONIST', $roles, true)
+            || in_array('BUSINESS_MANAGER', $roles, true);
+        return !$hasReceptionistOrManager && in_array('SALON_WORKER', $roles, true);
+    }
+
     public function appointments(): void
     {
         $unit = Units::groomingId();
         $eid = $this->requireStaff('appointment.view', $unit);
         $uid = (int)Session::get('user_id');
         $roles = $this->getStaffRoles($uid, $unit);
-
         // System Administrator, Inventory Manager, and retired legacy workspace roles have no operational appointment access
         if (!self::hasGroomingOperationalAccess($roles, $this->isSuperAdmin())) {
             $this->forbidden('Operational appointment access is not granted to this role.');
         }
+        $isSuper = $this->isSuperAdmin();
 
         GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
 
-        $isAllAccess = $this->isSuperAdmin()
-            || in_array('RECEPTIONIST', $roles, true)
-            || in_array('BUSINESS_MANAGER', $roles, true);
-
-        $isSalonWorker = !$isAllAccess && in_array('SALON_WORKER', $roles, true);
+        $activeIface = (string)Session::get('active_workspace_interface', '');
+        $isSalonWorker = self::isSalonWorkerAppointmentView($roles, $isSuper, $activeIface);
 
         if ($isSalonWorker) {
-            $workerPosition = self::getEmployeePosition($this->db, $eid, $unit);
+            $workerPosition = $isSuper ? 'Master Stylist' : self::getEmployeePosition($this->db, $eid, $unit);
             $rows = GroomingWorkflowService::loadSalonWorkerActiveAppointments($this->db, $workerPosition);
             $filter = $this->get('status');
             if ($filter !== '' && in_array($filter, GroomingWorkflowService::WORKER_ACTIVE_APPOINTMENT_STATUSES, true)) {
@@ -713,6 +733,7 @@ final class StaffController extends Controller
             }
             $this->render('staff/appointments', [
                 'title' => 'Appointments · Salon Worker',
+                'unitId' => $unit,
                 'rows' => $rows,
                 'statuses' => GroomingWorkflowService::WORKER_ACTIVE_APPOINTMENT_STATUSES,
                 'filter' => $filter,
@@ -729,6 +750,7 @@ final class StaffController extends Controller
         $statuses = $this->db->query('SELECT status_name FROM appointment_status ORDER BY sort_order')->fetchAll(\PDO::FETCH_COLUMN);
         $this->render('staff/appointments', [
             'title' => 'Grooming appointment requests',
+            'unitId' => $unit,
             'rows' => $q->fetchAll(),
             'statuses' => $statuses,
             'filter' => $filter,
@@ -743,14 +765,17 @@ final class StaffController extends Controller
         $eid = $this->requireStaff('appointment.view', $unit);
         $uid = (int)Session::get('user_id');
         $roles = $this->getStaffRoles($uid, $unit);
-
         if (!self::hasGroomingOperationalAccess($roles, $this->isSuperAdmin())) {
             $this->forbidden('Operational appointment access is not granted to this role.');
         }
+        $isSuper = $this->isSuperAdmin();
 
         GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
 
-        $isAllAccess = $this->isSuperAdmin()
+        $activeIface = (string)Session::get('active_workspace_interface', '');
+        $isSalonWorker = self::isSalonWorkerAppointmentView($roles, $isSuper, $activeIface);
+        $isReceptionist = !$isSalonWorker && in_array('RECEPTIONIST', $roles, true);
+        $isAllAccess = $isSuper
             || in_array('RECEPTIONIST', $roles, true)
             || in_array('BUSINESS_MANAGER', $roles, true);
 
@@ -761,7 +786,6 @@ final class StaffController extends Controller
         $s->execute([$id, $unit]);
         $a = $s->fetch() ?: $this->notFound();
 
-        $isSalonWorker = !$isAllAccess && in_array('SALON_WORKER', $roles, true);
         if ($isAllAccess) {
             $petsStmt = $this->db->prepare('SELECT p.pet_name, p.species, p.breed, p.sex, p.weight_kg, p.notes FROM appointment_pet ap JOIN pet p ON p.pet_id=ap.pet_id WHERE ap.appointment_id=?');
             $petsStmt->execute([$id]);
@@ -779,19 +803,21 @@ final class StaffController extends Controller
         }
 
         $statusName = (string)$a['status_name'];
-        $allowedNextStatus = $isSalonWorker
+        $isScheduled = !empty($a['appointment_begin']) || !empty($a['confirmed_at']);
+        $allowedNextStatus = ($isSalonWorker && ($statusName === 'In Progress' || $isScheduled))
             ? GroomingWorkflowService::allowedNextAppointmentStatus($statusName)
             : null;
         $canCancel = GroomingWorkflowService::isCancellableStatus($statusName)
-            && ($isAllAccess || ($isSalonWorker && (!empty($a['appointment_begin']) || !empty($a['confirmed_at']))));
+            && ($isReceptionist || ($isSalonWorker && $isScheduled) || (!$isSalonWorker && $isAllAccess));
 
         $this->render('staff/appointment', [
             'title' => 'Appointment #' . $id,
+            'unitId' => $unit,
             'a' => $a,
             'pets' => $pets,
             'lines' => $lines,
-            'next' => $isAllAccess ? (self::TRANSITIONS[$statusName] ?? []) : [],
-            'canManage' => $isAllAccess,
+            'next' => $isReceptionist ? (self::TRANSITIONS[$statusName] ?? []) : [],
+            'canManage' => $isReceptionist,
             'isSalonWorker' => $isSalonWorker,
             'allowedNextStatus' => $allowedNextStatus,
             'canCancel' => $canCancel,
@@ -993,10 +1019,11 @@ final class StaffController extends Controller
             true
         );
 
-        $isSalonWorker = !$this->isSuperAdmin()
-            && !in_array('RECEPTIONIST', $roles, true)
-            && !in_array('BUSINESS_MANAGER', $roles, true)
-            && in_array('SALON_WORKER', $roles, true);
+        $isSalonWorker = self::isSalonWorkerAppointmentView(
+            $roles,
+            $this->isSuperAdmin(),
+            (string)Session::get('active_workspace_interface', '')
+        );
 
         if (!$result['ok']) {
             $code = (int)($result['code'] ?? 422);
