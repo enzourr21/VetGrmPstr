@@ -206,14 +206,8 @@ final class Checkpoint3WorkflowFakePdo extends PDO
             if (!$this->inTx || !array_key_exists($name, $this->savepoints)) {
                 throw new RuntimeException("SAVEPOINT {$name} does not exist");
             }
-            $kept = [];
-            foreach ($this->savepoints as $spName => $spSnap) {
-                if ($spName === $name) {
-                    break;
-                }
-                $kept[$spName] = $spSnap;
-            }
-            $this->savepoints = $kept;
+            // MySQL InnoDB removes only the named savepoint; later savepoints remain available
+            unset($this->savepoints[$name]);
             $this->savepointLog[] = $trimmed;
             return 0;
         }
@@ -1007,6 +1001,34 @@ check(
         && count($spRelCommitPdo->participants) === 0
         && count($spRelCommitPdo->progressLogs) === 0
         && count($spRelCommitPdo->auditLogs) === 0
+);
+
+// 4k. MySQL InnoDB RELEASE SAVEPOINT semantics: releasing an earlier savepoint keeps later savepoints usable
+$spSemPdo = buildSeededPdo();
+$spSemPdo->beginTransaction();
+$spSemPdo->performedServices[1005]['notes'] = 'Before sp_first';
+$spSemPdo->exec('SAVEPOINT sp_first');
+$spSemPdo->performedServices[1005]['notes'] = 'Between sp_first and sp_second';
+$spSemPdo->exec('SAVEPOINT sp_second');
+$spSemPdo->performedServices[1005]['notes'] = 'After sp_second';
+$spSemPdo->exec('RELEASE SAVEPOINT sp_first');
+$spSecondStillExistsAfterFirstRelease = !array_key_exists('sp_first', $spSemPdo->savepoints)
+    && array_key_exists('sp_second', $spSemPdo->savepoints);
+$outerTxUnchangedAfterRelease = $spSemPdo->inTransaction() === true
+    && $spSemPdo->commitCount === 0
+    && $spSemPdo->rollbackCount === 0;
+$spSemPdo->exec('ROLLBACK TO SAVEPOINT sp_second');
+$noteAfterRollbackToSecond = $spSemPdo->performedServices[1005]['notes'];
+$spSemPdo->exec('RELEASE SAVEPOINT sp_second');
+check(
+    'RELEASE SAVEPOINT removes only the named savepoint, keeping later savepoints available for rollback and release while outer tx stays active',
+    $spSecondStillExistsAfterFirstRelease
+        && $outerTxUnchangedAfterRelease
+        && $noteAfterRollbackToSecond === 'Between sp_first and sp_second'
+        && count($spSemPdo->savepoints) === 0
+        && $spSemPdo->inTransaction() === true
+        && $spSemPdo->commitCount === 0
+        && $spSemPdo->rollbackCount === 0
 );
 
 echo "\n=== 5. Route, Controller & Legacy Completion Endpoint Integration ===\n";
