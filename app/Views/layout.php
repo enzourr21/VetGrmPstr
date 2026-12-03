@@ -580,38 +580,6 @@ if ($isVetWorkspace) {
 <main id="main">
 <?= $content ?>
 </main>
-<?php if ($inStaffWorkspace): ?>
-<footer class="foot foot-workspace">
-  <div class="foot-workspace-inner">
-    <a class="foot-logo-link" href="/" aria-label="PawCariño Home">
-      <img class="foot-logo-compact" src="/assets/images/branding/pawcarino-logo-horizontal.svg" alt="PawCariño" width="126" height="34" loading="lazy" decoding="async">
-    </a>
-    <span>PawCariño · Pet Store · Veterinary Clinic · Grooming Services · Sample data marked [SAMPLE]</span>
-  </div>
-</footer>
-<?php else: ?>
-<footer class="foot foot-customer">
-  <div class="foot-customer-inner">
-    <div class="foot-brand-col">
-      <a class="foot-logo-link" href="/" aria-label="PawCariño Home">
-        <img class="foot-logo-horizontal" src="/assets/images/branding/pawcarino-logo-horizontal.svg" alt="PawCariño" width="150" height="40" loading="lazy" decoding="async">
-      </a>
-      <p class="foot-tagline">Veterinary Clinic · Grooming Services · Pet Store</p>
-    </div>
-    <nav class="foot-links" aria-label="Footer">
-      <a href="/products">Products</a>
-      <a href="/services">Services</a>
-      <a href="/staffs">Staffs</a>
-      <a href="/reviews">Customer Reviews</a>
-      <?php if (!$isSignedIn): ?>
-        <a href="/login">Sign in</a>
-        <a href="/register">Create account</a>
-      <?php endif; ?>
-    </nav>
-  </div>
-  <div class="foot-meta">PawCariño · Pet Store · Veterinary Clinic · Grooming Services · Sample data marked [SAMPLE]</div>
-</footer>
-<?php endif; ?>
 <div class="ui-toast-region" data-ui-toast-region aria-live="polite" aria-atomic="false">
 <?php foreach ($flashes as [$type, $msg]):
   $toastType = in_array($type, ['success', 'error', 'warn', 'info'], true) ? $type : 'info';

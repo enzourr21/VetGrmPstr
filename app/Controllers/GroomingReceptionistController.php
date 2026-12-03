@@ -1586,6 +1586,20 @@ final class GroomingReceptionistController extends Controller
         if (empty($hydrated['payment_method']) && !empty($billingMeta['payment_method'])) {
             $hydrated['payment_method'] = (string)$billingMeta['payment_method'];
         }
+        $billedByName = null;
+        $billedByEmpId = (int)($billingMeta['billed_by_employee_id'] ?? 0);
+        if ($billedByEmpId > 0) {
+            $empStmt = $this->db->prepare('SELECT first_name, last_name FROM employee WHERE employee_id = ? LIMIT 1');
+            $empStmt->execute([$billedByEmpId]);
+            $empRow = $empStmt->fetch();
+            if ($empRow) {
+                $fullName = trim((string)($empRow['first_name'] ?? '') . ' ' . (string)($empRow['last_name'] ?? ''));
+                if ($fullName !== '') {
+                    $billedByName = $fullName;
+                }
+            }
+        }
+        $hydrated['billed_by_name'] = $billedByName;
         $hydrated['receipt_url'] = ($isPaid || (string)($row['status_name'] ?? '') === 'Completed')
             ? "/grooming/receptionist/billing/appointments/{$id}/receipt"
             : null;
