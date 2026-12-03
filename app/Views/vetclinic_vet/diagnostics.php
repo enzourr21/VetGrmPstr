@@ -19,16 +19,18 @@ $q = (string)($filters['q'] ?? '');
       <h1>Diagnostic Results</h1>
       <p class="vet-subtitle">Track pending orders, enter authorized findings, and review results linked to patient charts.</p>
     </div>
-    <div class="vet-page-actions">
-      <?php if ($activeRecords !== []): ?>
-        <button type="button" class="vet-btn vet-btn-primary" data-open-modal="modal-quick-order-diag">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-          <span>Order Diagnostic Test</span>
-        </button>
-      <?php else: ?>
-        <a href="/vetclinic/vet/medical-records/new" class="vet-btn vet-btn-primary">Start Chart to Order Test</a>
-      <?php endif; ?>
-    </div>
+    <?php if (empty($vet['is_oversight'])): ?>
+      <div class="vet-page-actions">
+        <?php if ($activeRecords !== []): ?>
+          <button type="button" class="vet-btn vet-btn-primary" data-open-modal="modal-quick-order-diag">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            <span>Order Diagnostic Test</span>
+          </button>
+        <?php else: ?>
+          <a href="/vetclinic/vet/medical-records/new" class="vet-btn vet-btn-primary">Start Chart to Order Test</a>
+        <?php endif; ?>
+      </div>
+    <?php endif; ?>
   </header>
 
   <div class="vet-status-strip" role="tablist" aria-label="Filter diagnostic tests" data-vet-stagger>
@@ -133,20 +135,24 @@ $q = (string)($filters['q'] ?? '');
                   <?php endif; ?>
                 </td>
                 <td class="vet-td-actions">
-                  <button
-                    type="button"
-                    class="vet-btn <?= in_array($dSt, ['PENDING', 'IN_PROGRESS'], true) ? 'vet-btn-primary' : 'vet-btn-secondary' ?> vet-btn-sm"
-                    data-open-diag-modal
-                    data-diag-id="<?= (int)$dg['diagnostic_test_id'] ?>"
-                    data-diag-name="<?= e($dg['test_name'] . ' — ' . $dg['pet_name']) ?>"
-                    data-diag-status="<?= e($dSt) ?>"
-                    data-diag-summary="<?= e((string)($dg['result_summary'] ?? '')) ?>"
-                    data-diag-ref="<?= e((string)($dg['reference_range'] ?? '')) ?>"
-                    data-diag-interp="<?= e((string)($dg['clinical_interpretation'] ?? '')) ?>"
-                    data-diag-abnormal="<?= !empty($dg['is_abnormal']) ? '1' : '0' ?>"
-                  >
-                    <?= in_array($dSt, ['PENDING', 'IN_PROGRESS'], true) ? 'Enter Result' : 'Review' ?>
-                  </button>
+                  <?php if (empty($vet['is_oversight'])): ?>
+                    <button
+                      type="button"
+                      class="vet-btn <?= in_array($dSt, ['PENDING', 'IN_PROGRESS'], true) ? 'vet-btn-primary' : 'vet-btn-secondary' ?> vet-btn-sm"
+                      data-open-diag-modal
+                      data-diag-id="<?= (int)$dg['diagnostic_test_id'] ?>"
+                      data-diag-name="<?= e($dg['test_name'] . ' — ' . $dg['pet_name']) ?>"
+                      data-diag-status="<?= e($dSt) ?>"
+                      data-diag-summary="<?= e((string)($dg['result_summary'] ?? '')) ?>"
+                      data-diag-ref="<?= e((string)($dg['reference_range'] ?? '')) ?>"
+                      data-diag-interp="<?= e((string)($dg['clinical_interpretation'] ?? '')) ?>"
+                      data-diag-abnormal="<?= !empty($dg['is_abnormal']) ? '1' : '0' ?>"
+                    >
+                      <?= in_array($dSt, ['PENDING', 'IN_PROGRESS'], true) ? 'Enter Result' : 'Review' ?>
+                    </button>
+                  <?php else: ?>
+                    <a href="/vetclinic/vet/medical-records/<?= (int)$dg['medical_record_id'] ?>#diagnostics-section" class="vet-btn vet-btn-ghost vet-btn-sm">Chart</a>
+                  <?php endif; ?>
                 </td>
               </tr>
             <?php endforeach; ?>

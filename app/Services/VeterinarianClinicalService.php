@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Models\Audit;
+use App\Services\EmployeeInvitationService;
 use PDO;
 use RuntimeException;
 
@@ -104,6 +105,129 @@ final class VeterinarianClinicalService
         'Inhaled',
         'Other',
     ];
+
+    /**
+     * Canonical SQL predicate defining a Veterinary Clinic patient.
+     *
+     * A pet belongs to Veterinary Clinic clinical access ONLY if it has:
+     *  1. At least one Veterinary Clinic medical appointment (business_unit_id = 2,
+     *     appointment_type = 'medical') linked via appointment_pet with matching owner, OR
+     *  2. At least one existing Veterinary Clinic medical record (business_unit_id = 2)
+     *     with matching owner.
+     *
+     * Grooming appointments (Unit 3) and Pet Store orders/sales (Unit 1) never qualify.
+     */
+    public static function vetClinicPatientExistsSql(string $petAlias = 'p'): string
+    {
+        return "(
+            EXISTS (
+                SELECT 1
+                FROM appointment_pet ap_vc
+                JOIN appointment a_vc ON a_vc.appointment_id = ap_vc.appointment_id
+                WHERE ap_vc.pet_id = {$petAlias}.pet_id
+                  AND a_vc.customer_id = {$petAlias}.customer_id
+                  AND a_vc.business_unit_id = 2
+                  AND a_vc.appointment_type = 'medical'
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM medical_record mr_vc
+                WHERE mr_vc.pet_id = {$petAlias}.pet_id
+                  AND mr_vc.customer_id = {$petAlias}.customer_id
+                  AND mr_vc.business_unit_id = 2
+            )
+        )";
+    }
+
+    /**
+     * Verify whether a pet is an established Veterinary Clinic patient.
+     */
+    public static function isVeterinaryClinicPatient(PDO $db, int $petId): bool
+    {
+        if ($petId <= 0) {
+            return false;
+        }
+        $stmt = $db->prepare(
+            "SELECT 1
+             FROM pet p
+             WHERE p.pet_id = ?
+               AND p.pet_status <> 'inactive'
+               AND " . self::vetClinicPatientExistsSql('p') . "
+             LIMIT 1"
+        );
+        $stmt->execute([$petId]);
+        return (bool)$stmt->fetchColumn();
+    }
+
+    /**
+     * Server-side & service-level authorization guard for clinical write operations.
+     *
+     * Ensures direct service calls cannot bypass:
+     * - Active user_account status
+     * - Resolved employee invitation acceptance
+     * - Active Veterinary Clinic (business_unit_id = 2) employee record matching actorUserId
+     * - Authorized veterinarian role (VETERINARIAN_WORKSPACE or VETERINARIAN) +
+     *   clinical.records.manage permission scoped to business_unit_id = 2
+     *
+     * Lead Vet and Associate Vet receive 100% identical authority (no job-title branching).
+     * Vet Nurse, Vet Assistant, Receptionist, Business Manager, System Admin, cross-unit staff,
+     * and read-only Super Administrator oversight sessions without a Unit 2 veterinarian role
+     * are all strictly rejected (HTTP 403).
+     *
+     * @return array{ok:bool, code:int, error:?string}
+     */
+    public static function assertAuthorizedVeterinarianActor(PDO $db, int $actorUserId, ?int $vetEmpId): array
+    {
+        if ($actorUserId <= 0 || $vetEmpId === null || $vetEmpId <= 0) {
+            return [
+                'ok' => false,
+                'code' => 403,
+                'error' => 'Active Veterinary Clinic veterinarian authorization is required to perform clinical actions.',
+            ];
+        }
+
+        if (EmployeeInvitationService::isAccountBlockedByUnacceptedInvitation($db, $actorUserId)) {
+            return [
+                'ok' => false,
+                'code' => 403,
+                'error' => 'Employee invitation activation must be completed before performing clinical actions.',
+            ];
+        }
+
+        $stmt = $db->prepare(
+            "SELECT 1
+             FROM user_account ua
+             JOIN employee e
+               ON e.user_account_id = ua.user_account_id
+              AND e.employee_id = ?
+              AND e.business_unit_id = ?
+              AND e.employee_status = 'active'
+             JOIN account_role ar
+               ON ar.user_account_id = ua.user_account_id
+              AND ar.business_unit_id = ?
+             JOIN role r
+               ON r.role_id = ar.role_id
+              AND r.role_name IN ('VETERINARIAN_WORKSPACE', 'VETERINARIAN')
+             JOIN role_permission rp
+               ON rp.role_id = r.role_id
+             JOIN permission p
+               ON p.permission_id = rp.permission_id
+              AND p.permission_code = 'clinical.records.manage'
+             WHERE ua.user_account_id = ?
+               AND ua.account_status = 'active'
+             LIMIT 1"
+        );
+        $stmt->execute([$vetEmpId, self::UNIT_ID, self::UNIT_ID, $actorUserId]);
+        if (!$stmt->fetchColumn()) {
+            return [
+                'ok' => false,
+                'code' => 403,
+                'error' => 'Veterinarian clinical authorization in the Veterinary Clinic is required for this action.',
+            ];
+        }
+
+        return ['ok' => true, 'code' => 200, 'error' => null];
+    }
 
     /**
      * Format a human-readable age from a pet's date_of_birth.
@@ -583,14 +707,21 @@ final class VeterinarianClinicalService
         string $targetStatus,
         int $actorUserId,
         ?int $vetEmpId,
-        bool $isSuper
+        bool $isSuper = false
     ): array {
+        $auth = self::assertAuthorizedVeterinarianActor($db, $actorUserId, $vetEmpId);
+        if (!$auth['ok']) {
+            return $auth;
+        }
+
         $allowedTransitions = [
             'Confirmed' => ['In Progress'],
             'In Progress' => ['Completed'],
         ];
 
-        $detail = self::getAppointmentDetail($db, $appointmentId, $vetEmpId, $isSuper);
+        // Even if actor happens to be a Super Admin who is ALSO an active Unit 2 vet,
+        // consultation mutation strictly enforces assignment to that veterinarian.
+        $detail = self::getAppointmentDetail($db, $appointmentId, $vetEmpId, false);
         if (!$detail['ok']) {
             return $detail;
         }
@@ -618,31 +749,26 @@ final class VeterinarianClinicalService
                 $db->prepare(
                     "UPDATE appointment
                      SET appointment_status_id = ?, appointment_begin = COALESCE(appointment_begin, NOW()), updated_at = NOW()
-                     WHERE appointment_id = ? AND business_unit_id = ?"
+                     WHERE appointment_id = ? AND business_unit_id = ? AND appointment_type = 'medical'"
                 )->execute([$targetStatusId, $appointmentId, self::UNIT_ID]);
             } else {
                 $db->prepare(
                     "UPDATE appointment
                      SET appointment_status_id = ?, appointment_end = NOW(), updated_at = NOW()
-                     WHERE appointment_id = ? AND business_unit_id = ?"
+                     WHERE appointment_id = ? AND business_unit_id = ? AND appointment_type = 'medical'"
                 )->execute([$targetStatusId, $appointmentId, self::UNIT_ID]);
 
                 // Mark assigned performed_service rows as completed (does NOT generate invoices or trigger payment)
-                if ($vetEmpId !== null && !$isSuper) {
-                    $db->prepare(
-                        "UPDATE performed_service ps
-                         JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                         SET ps.performed_status = 'completed', ps.updated_at = NOW()
-                         WHERE ap.appointment_id = ? AND ps.performer_employee_id = ? AND ps.performed_status = 'pending'"
-                    )->execute([$appointmentId, $vetEmpId]);
-                } else {
-                    $db->prepare(
-                        "UPDATE performed_service ps
-                         JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                         SET ps.performed_status = 'completed', ps.updated_at = NOW()
-                         WHERE ap.appointment_id = ? AND ps.performed_status = 'pending'"
-                    )->execute([$appointmentId]);
-                }
+                $db->prepare(
+                    "UPDATE performed_service ps
+                     JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+                     JOIN appointment a ON a.appointment_id = ap.appointment_id
+                     SET ps.performed_status = 'completed', ps.updated_at = NOW()
+                     WHERE ap.appointment_id = ?
+                       AND a.business_unit_id = ?
+                       AND ps.performer_employee_id = ?
+                       AND ps.performed_status = 'pending'"
+                )->execute([$appointmentId, self::UNIT_ID, $vetEmpId]);
             }
 
             Audit::record(
@@ -763,35 +889,55 @@ final class VeterinarianClinicalService
 
     public static function listPatients(PDO $db, string $scope = 'clinic', string $q = '', string $species = ''): array
     {
-        $scope = $scope === 'all' ? 'all' : 'clinic';
+        // Strictly scoped to Veterinary Clinic patients only:
+        // 'clinic' (default): all established Veterinary Clinic patients (historical & active)
+        // 'active_care': subset with an open medical record or upcoming Veterinary Clinic visit
+        $scope = $scope === 'active_care' ? 'active_care' : 'clinic';
         $q = trim($q);
         $species = trim($species);
+        $vetPatientPredicate = self::vetClinicPatientExistsSql('p');
 
         $sql = "SELECT p.pet_id, p.pet_name, p.species, p.breed, p.sex, p.date_of_birth,
                        p.weight_kg, p.color_markings, p.image_url, p.notes, p.pet_status,
                        c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS owner_name,
                        c.phone AS owner_phone, ua.email AS owner_email,
-                       (SELECT COUNT(*) FROM medical_record mr WHERE mr.pet_id = p.pet_id AND mr.business_unit_id = 2) AS record_count,
-                       (SELECT MAX(mr.consultation_date) FROM medical_record mr WHERE mr.pet_id = p.pet_id AND mr.business_unit_id = 2) AS last_record_date,
+                       (SELECT COUNT(*) FROM medical_record mr WHERE mr.pet_id = p.pet_id AND mr.customer_id = p.customer_id AND mr.business_unit_id = 2) AS record_count,
+                       (SELECT MAX(mr.consultation_date) FROM medical_record mr WHERE mr.pet_id = p.pet_id AND mr.customer_id = p.customer_id AND mr.business_unit_id = 2) AS last_record_date,
                        (SELECT COUNT(*) FROM medical_diagnostic_test mdt WHERE mdt.pet_id = p.pet_id AND mdt.business_unit_id = 2 AND mdt.status IN ('PENDING','IN_PROGRESS')) AS pending_diagnostics,
-                       (SELECT COUNT(*) FROM medical_prescription mp WHERE mp.pet_id = p.pet_id AND mp.business_unit_id = 2 AND mp.rx_status = 'ACTIVE') AS active_prescriptions,
+                       (SELECT COUNT(*) FROM medical_prescription mp WHERE mp.pet_id = p.pet_id AND mp.customer_id = p.customer_id AND mp.business_unit_id = 2 AND mp.rx_status = 'ACTIVE') AS active_prescriptions,
                        (SELECT COUNT(DISTINCT a.appointment_id)
                         FROM appointment_pet ap
                         JOIN appointment a ON a.appointment_id = ap.appointment_id
-                        WHERE ap.pet_id = p.pet_id AND a.business_unit_id = 2) AS vet_visit_count
+                        WHERE ap.pet_id = p.pet_id
+                          AND a.customer_id = p.customer_id
+                          AND a.business_unit_id = 2
+                          AND a.appointment_type = 'medical') AS vet_visit_count
                 FROM pet p
                 JOIN customer c ON c.customer_id = p.customer_id
                 LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
-                WHERE p.pet_status <> 'inactive'";
+                WHERE p.pet_status <> 'inactive'
+                  AND {$vetPatientPredicate}";
         $params = [];
 
-        if ($scope === 'clinic') {
+        if ($scope === 'active_care') {
             $sql .= " AND (
-                        EXISTS (SELECT 1 FROM medical_record mr2 WHERE mr2.pet_id = p.pet_id AND mr2.business_unit_id = 2)
+                        EXISTS (
+                            SELECT 1 FROM medical_record mr_act
+                            WHERE mr_act.pet_id = p.pet_id
+                              AND mr_act.customer_id = p.customer_id
+                              AND mr_act.business_unit_id = 2
+                              AND mr_act.record_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')
+                        )
                         OR EXISTS (
-                            SELECT 1 FROM appointment_pet ap2
-                            JOIN appointment a2 ON a2.appointment_id = ap2.appointment_id
-                            WHERE ap2.pet_id = p.pet_id AND a2.business_unit_id = 2
+                            SELECT 1 FROM appointment_pet ap_act
+                            JOIN appointment a_act ON a_act.appointment_id = ap_act.appointment_id
+                            JOIN appointment_status st_act ON st_act.appointment_status_id = a_act.appointment_status_id
+                            WHERE ap_act.pet_id = p.pet_id
+                              AND a_act.customer_id = p.customer_id
+                              AND a_act.business_unit_id = 2
+                              AND a_act.appointment_type = 'medical'
+                              AND a_act.preferred_date >= CURDATE()
+                              AND st_act.status_name NOT IN ('Cancelled', 'Rejected', 'Completed', 'No-Show')
                         )
                       )";
         }
@@ -818,56 +964,89 @@ final class VeterinarianClinicalService
         $stmt->execute($params);
         $patients = $stmt->fetchAll();
 
-        // Counts for scope tabs
+        // Counts & species strictly scoped to Veterinary Clinic patients
         $clinicCount = (int)$db->query(
             "SELECT COUNT(*) FROM pet p
              WHERE p.pet_status <> 'inactive'
+               AND {$vetPatientPredicate}"
+        )->fetchColumn();
+        $activeCareCount = (int)$db->query(
+            "SELECT COUNT(*) FROM pet p
+             WHERE p.pet_status <> 'inactive'
+               AND {$vetPatientPredicate}
                AND (
-                 EXISTS (SELECT 1 FROM medical_record mr WHERE mr.pet_id = p.pet_id AND mr.business_unit_id = 2)
-                 OR EXISTS (SELECT 1 FROM appointment_pet ap JOIN appointment a ON a.appointment_id = ap.appointment_id WHERE ap.pet_id = p.pet_id AND a.business_unit_id = 2)
+                 EXISTS (
+                   SELECT 1 FROM medical_record mr_act
+                   WHERE mr_act.pet_id = p.pet_id
+                     AND mr_act.customer_id = p.customer_id
+                     AND mr_act.business_unit_id = 2
+                     AND mr_act.record_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')
+                 )
+                 OR EXISTS (
+                   SELECT 1 FROM appointment_pet ap_act
+                   JOIN appointment a_act ON a_act.appointment_id = ap_act.appointment_id
+                   JOIN appointment_status st_act ON st_act.appointment_status_id = a_act.appointment_status_id
+                   WHERE ap_act.pet_id = p.pet_id
+                     AND a_act.customer_id = p.customer_id
+                     AND a_act.business_unit_id = 2
+                     AND a_act.appointment_type = 'medical'
+                     AND a_act.preferred_date >= CURDATE()
+                     AND st_act.status_name NOT IN ('Cancelled', 'Rejected', 'Completed', 'No-Show')
+                 )
                )"
         )->fetchColumn();
-        $allCount = (int)$db->query("SELECT COUNT(*) FROM pet WHERE pet_status <> 'inactive'")->fetchColumn();
-        $speciesList = $db->query("SELECT DISTINCT species FROM pet WHERE pet_status <> 'inactive' AND species <> '' ORDER BY species ASC")->fetchAll(PDO::FETCH_COLUMN);
+        $speciesList = $db->query(
+            "SELECT DISTINCT p.species
+             FROM pet p
+             WHERE p.pet_status <> 'inactive'
+               AND p.species <> ''
+               AND {$vetPatientPredicate}
+             ORDER BY p.species ASC"
+        )->fetchAll(PDO::FETCH_COLUMN);
 
         return [
             'patients' => $patients,
             'clinic_count' => $clinicCount,
-            'all_count' => $allCount,
+            'active_care_count' => $activeCareCount,
             'species_list' => $speciesList,
         ];
     }
 
     public static function getPatientProfile(PDO $db, int $petId): ?array
     {
+        if (!self::isVeterinaryClinicPatient($db, $petId)) {
+            return null;
+        }
+
         $stmt = $db->prepare(
             "SELECT p.*, c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS owner_name,
                     c.phone AS owner_phone, ua.email AS owner_email
              FROM pet p
              JOIN customer c ON c.customer_id = p.customer_id
              LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
-             WHERE p.pet_id = ? LIMIT 1"
+             WHERE p.pet_id = ? AND p.pet_status <> 'inactive' LIMIT 1"
         );
         $stmt->execute([$petId]);
         $pet = $stmt->fetch();
         if (!$pet) {
             return null;
         }
+        $ownerCustomerId = (int)$pet['customer_id'];
 
-        // Medical records (strictly Unit 2)
+        // Medical records (strictly Unit 2 & matching owner)
         $mrStmt = $db->prepare(
             "SELECT mr.*, CONCAT(e.first_name, ' ', e.last_name) AS attending_name, e.position AS attending_position,
-                    (SELECT COUNT(*) FROM medical_diagnostic_test t WHERE t.medical_record_id = mr.medical_record_id) AS diagnostic_count,
-                    (SELECT COUNT(*) FROM medical_prescription rx WHERE rx.medical_record_id = mr.medical_record_id) AS prescription_count
+                    (SELECT COUNT(*) FROM medical_diagnostic_test t WHERE t.medical_record_id = mr.medical_record_id AND t.business_unit_id = mr.business_unit_id) AS diagnostic_count,
+                    (SELECT COUNT(*) FROM medical_prescription rx WHERE rx.medical_record_id = mr.medical_record_id AND rx.business_unit_id = mr.business_unit_id) AS prescription_count
              FROM medical_record mr
              LEFT JOIN employee e ON e.employee_id = mr.attending_employee_id
-             WHERE mr.pet_id = ? AND mr.business_unit_id = ?
+             WHERE mr.pet_id = ? AND mr.customer_id = ? AND mr.business_unit_id = ?
              ORDER BY mr.consultation_date DESC, mr.medical_record_id DESC"
         );
-        $mrStmt->execute([$petId, self::UNIT_ID]);
+        $mrStmt->execute([$petId, $ownerCustomerId, self::UNIT_ID]);
         $records = $mrStmt->fetchAll();
 
-        // Previous Veterinary Clinic consultations (strictly Unit 2 — never Grooming!)
+        // Previous Veterinary Clinic consultations (strictly Unit 2 medical appointments & matching owner)
         $apptStmt = $db->prepare(
             "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.notes, st.status_name,
                     (SELECT GROUP_CONCAT(DISTINCT s.service_name SEPARATOR ', ')
@@ -879,37 +1058,46 @@ final class VeterinarianClinicalService
              FROM appointment_pet ap
              JOIN appointment a ON a.appointment_id = ap.appointment_id
              JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-             WHERE ap.pet_id = ? AND a.business_unit_id = ?
+             WHERE ap.pet_id = ?
+               AND a.customer_id = ?
+               AND a.business_unit_id = ?
+               AND a.appointment_type = 'medical'
              ORDER BY a.preferred_date DESC, a.appointment_id DESC
              LIMIT 30"
         );
-        $apptStmt->execute([$petId, self::UNIT_ID]);
+        $apptStmt->execute([$petId, $ownerCustomerId, self::UNIT_ID]);
         $appointments = $apptStmt->fetchAll();
 
-        // Diagnostics for this pet (Unit 2)
+        // Diagnostics for this pet (Unit 2 & matching parent record owner)
         $diagStmt = $db->prepare(
             "SELECT mdt.*, mr.record_number
              FROM medical_diagnostic_test mdt
-             JOIN medical_record mr ON mr.medical_record_id = mdt.medical_record_id
-             WHERE mdt.pet_id = ? AND mdt.business_unit_id = ?
+             JOIN medical_record mr
+               ON mr.medical_record_id = mdt.medical_record_id
+              AND mr.business_unit_id = mdt.business_unit_id
+              AND mr.pet_id = mdt.pet_id
+             WHERE mdt.pet_id = ? AND mr.customer_id = ? AND mdt.business_unit_id = ?
              ORDER BY mdt.ordered_at DESC
              LIMIT 30"
         );
-        $diagStmt->execute([$petId, self::UNIT_ID]);
+        $diagStmt->execute([$petId, $ownerCustomerId, self::UNIT_ID]);
         $diagnostics = $diagStmt->fetchAll();
 
-        // Prescriptions for this pet (Unit 2)
+        // Prescriptions for this pet (Unit 2 & matching owner)
         $rxStmt = $db->prepare(
             "SELECT mp.*, mr.record_number,
                     CONCAT(e.first_name, ' ', e.last_name) AS prescriber_name
              FROM medical_prescription mp
-             JOIN medical_record mr ON mr.medical_record_id = mp.medical_record_id
+             JOIN medical_record mr
+               ON mr.medical_record_id = mp.medical_record_id
+              AND mr.business_unit_id = mp.business_unit_id
+              AND mr.pet_id = mp.pet_id
              LEFT JOIN employee e ON e.employee_id = mp.prescribed_by_employee_id
-             WHERE mp.pet_id = ? AND mp.business_unit_id = ?
+             WHERE mp.pet_id = ? AND mp.customer_id = ? AND mp.business_unit_id = ?
              ORDER BY mp.issued_at DESC
              LIMIT 30"
         );
-        $rxStmt->execute([$petId, self::UNIT_ID]);
+        $rxStmt->execute([$petId, $ownerCustomerId, self::UNIT_ID]);
         $prescriptions = $rxStmt->fetchAll();
 
         // Latest vitals snapshot from most recent chart with measurements
@@ -935,11 +1123,13 @@ final class VeterinarianClinicalService
     public static function searchPatients(PDO $db, string $q = '', int $limit = 25): array
     {
         $q = trim($q);
+        $vetPatientPredicate = self::vetClinicPatientExistsSql('p');
         $sql = "SELECT p.pet_id, p.pet_name, p.species, p.breed, p.weight_kg,
                        c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS owner_name, c.phone AS owner_phone
                 FROM pet p
                 JOIN customer c ON c.customer_id = p.customer_id
-                WHERE p.pet_status = 'active'";
+                WHERE p.pet_status = 'active'
+                  AND {$vetPatientPredicate}";
         $params = [];
         if ($q !== '') {
             $like = '%' . $q . '%';
@@ -1227,6 +1417,16 @@ final class VeterinarianClinicalService
 
     public static function createMedicalRecord(PDO $db, array $input, int $actorUserId, ?int $vetEmpId): array
     {
+        $auth = self::assertAuthorizedVeterinarianActor($db, $actorUserId, $vetEmpId);
+        if (!$auth['ok']) {
+            return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
+        }
+
+        // Reject explicit cross-unit creation attempts even on direct service calls
+        if (isset($input['business_unit_id']) && (int)$input['business_unit_id'] !== self::UNIT_ID) {
+            return ['ok' => false, 'code' => 422, 'errors' => ['business_unit_id' => 'Medical records can only be created for the Veterinary Clinic.']];
+        }
+
         $petId = (int)($input['pet_id'] ?? 0);
         $appointmentId = (int)($input['appointment_id'] ?? 0);
         $consultationDate = trim((string)($input['consultation_date'] ?? date('Y-m-d')));
@@ -1235,32 +1435,63 @@ final class VeterinarianClinicalService
         }
 
         if ($petId <= 0) {
-            return ['ok' => false, 'errors' => ['pet_id' => 'Please select a patient.']];
+            return ['ok' => false, 'code' => 422, 'errors' => ['pet_id' => 'Please select a Veterinary Clinic patient.']];
         }
 
         $petStmt = $db->prepare("SELECT pet_id, customer_id, pet_name, weight_kg FROM pet WHERE pet_id = ? AND pet_status <> 'inactive' LIMIT 1");
         $petStmt->execute([$petId]);
         $pet = $petStmt->fetch();
         if (!$pet) {
-            return ['ok' => false, 'errors' => ['pet_id' => 'Selected patient was not found or is inactive.']];
+            return ['ok' => false, 'code' => 422, 'errors' => ['pet_id' => 'Selected patient was not found or is inactive.']];
         }
+        $petCustomerId = (int)$pet['customer_id'];
 
         $appointmentPetId = null;
         $validAppointmentId = null;
         if ($appointmentId > 0) {
-            $aStmt = $db->prepare("SELECT appointment_id, preferred_date FROM appointment WHERE appointment_id = ? AND business_unit_id = ? AND appointment_type = 'medical' LIMIT 1");
+            $aStmt = $db->prepare(
+                "SELECT appointment_id, customer_id, preferred_date
+                 FROM appointment
+                 WHERE appointment_id = ? AND business_unit_id = ? AND appointment_type = 'medical'
+                 LIMIT 1"
+            );
             $aStmt->execute([$appointmentId, self::UNIT_ID]);
             $appt = $aStmt->fetch();
             if (!$appt) {
-                return ['ok' => false, 'errors' => ['appointment_id' => 'Linked Veterinary Clinic appointment not found.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['appointment_id' => 'Linked Veterinary Clinic medical appointment was not found.']];
             }
+            if ((int)$appt['customer_id'] !== $petCustomerId) {
+                return ['ok' => false, 'code' => 422, 'errors' => ['appointment_id' => 'Selected pet does not belong to the linked appointment customer.']];
+            }
+
             $validAppointmentId = (int)$appt['appointment_id'];
             $apStmt = $db->prepare('SELECT appointment_pet_id FROM appointment_pet WHERE appointment_id = ? AND pet_id = ? LIMIT 1');
             $apStmt->execute([$validAppointmentId, $petId]);
             $apId = (int)$apStmt->fetchColumn();
-            if ($apId > 0) {
-                $appointmentPetId = $apId;
+            if ($apId <= 0) {
+                return ['ok' => false, 'code' => 422, 'errors' => ['appointment_id' => 'Selected pet is not registered on the linked Veterinary Clinic appointment.']];
             }
+            $appointmentPetId = $apId;
+
+            // Enforce veterinarian assignment when clinicians are assigned to this appointment
+            $assignedCheck = $db->prepare(
+                "SELECT COUNT(*) AS total_assigned,
+                        SUM(CASE WHEN ps.performer_employee_id = ? THEN 1 ELSE 0 END) AS mine_assigned
+                 FROM appointment_pet ap
+                 JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
+                 WHERE ap.appointment_id = ? AND ps.performer_employee_id IS NOT NULL"
+            );
+            $assignedCheck->execute([$vetEmpId, $validAppointmentId]);
+            $ac = $assignedCheck->fetch();
+            if ((int)($ac['total_assigned'] ?? 0) > 0 && (int)($ac['mine_assigned'] ?? 0) === 0) {
+                return ['ok' => false, 'code' => 403, 'errors' => ['appointment_id' => 'You are not assigned to this Veterinary Clinic appointment.']];
+            }
+        } elseif (!self::isVeterinaryClinicPatient($db, $petId)) {
+            return [
+                'ok' => false,
+                'code' => 403,
+                'errors' => ['pet_id' => 'Selected pet is not an established Veterinary Clinic patient. Start from a Veterinary Clinic medical appointment or existing clinic patient.'],
+            ];
         }
 
         $parsed = self::parseClinicalInput($input);
@@ -1328,6 +1559,11 @@ final class VeterinarianClinicalService
      */
     public static function saveDraft(PDO $db, int $recordId, array $input, int $actorUserId, ?int $vetEmpId): array
     {
+        $auth = self::assertAuthorizedVeterinarianActor($db, $actorUserId, $vetEmpId);
+        if (!$auth['ok']) {
+            return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
+        }
+
         $parsed = self::parseClinicalInput($input);
         if (!$parsed['ok']) {
             return ['ok' => false, 'code' => 422, 'errors' => $parsed['errors']];
@@ -1400,6 +1636,11 @@ final class VeterinarianClinicalService
      */
     public static function finalizeRecord(PDO $db, int $recordId, array $input, int $actorUserId, ?int $vetEmpId): array
     {
+        $auth = self::assertAuthorizedVeterinarianActor($db, $actorUserId, $vetEmpId);
+        if (!$auth['ok']) {
+            return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
+        }
+
         $parsed = self::parseClinicalInput($input);
         if (!$parsed['ok']) {
             return ['ok' => false, 'code' => 422, 'errors' => $parsed['errors']];
@@ -1462,11 +1703,12 @@ final class VeterinarianClinicalService
             $snapshot = self::buildClinicalSnapshot($db, $recordId);
             $db->prepare(
                 "INSERT INTO medical_record_revision (
-                    medical_record_id, revision_number, event_type, revision_reason,
+                    medical_record_id, business_unit_id, revision_number, event_type, revision_reason,
                     snapshot_json, changed_fields_json, actor_employee_id, actor_user_id
-                ) VALUES (?, 0, 'FINALIZED', ?, ?, NULL, ?, ?)"
+                ) VALUES (?, ?, 0, 'FINALIZED', ?, ?, NULL, ?, ?)"
             )->execute([
                 $recordId,
+                self::UNIT_ID,
                 'Original clinical record finalized and signed by attending veterinarian.',
                 json_encode($snapshot, JSON_UNESCAPED_UNICODE),
                 $vetEmpId,
@@ -1508,6 +1750,11 @@ final class VeterinarianClinicalService
         int $actorUserId,
         ?int $vetEmpId
     ): array {
+        $auth = self::assertAuthorizedVeterinarianActor($db, $actorUserId, $vetEmpId);
+        if (!$auth['ok']) {
+            return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
+        }
+
         $revisionReason = trim($revisionReason);
         $parsed = self::parseClinicalInput($input);
         $errors = $parsed['errors'];
@@ -1581,11 +1828,12 @@ final class VeterinarianClinicalService
                 $origSnap = self::buildClinicalSnapshot($db, $recordId);
                 $db->prepare(
                     "INSERT INTO medical_record_revision (
-                        medical_record_id, revision_number, event_type, revision_reason,
+                        medical_record_id, business_unit_id, revision_number, event_type, revision_reason,
                         snapshot_json, changed_fields_json, actor_employee_id, actor_user_id
-                    ) VALUES (?, 0, 'FINALIZED', ?, ?, NULL, ?, ?)"
+                    ) VALUES (?, ?, 0, 'FINALIZED', ?, ?, NULL, ?, ?)"
                 )->execute([
                     $recordId,
+                    self::UNIT_ID,
                     'Preserved original finalized snapshot.',
                     json_encode($origSnap, JSON_UNESCAPED_UNICODE),
                     $row['finalized_by_employee_id'] ? (int)$row['finalized_by_employee_id'] : $vetEmpId,
@@ -1621,11 +1869,12 @@ final class VeterinarianClinicalService
             $revisedSnap = self::buildClinicalSnapshot($db, $recordId);
             $db->prepare(
                 "INSERT INTO medical_record_revision (
-                    medical_record_id, revision_number, event_type, revision_reason,
+                    medical_record_id, business_unit_id, revision_number, event_type, revision_reason,
                     snapshot_json, changed_fields_json, actor_employee_id, actor_user_id
-                ) VALUES (?, ?, 'REVISED', ?, ?, ?, ?, ?)"
+                ) VALUES (?, ?, ?, 'REVISED', ?, ?, ?, ?, ?)"
             )->execute([
                 $recordId,
+                self::UNIT_ID,
                 $nextRevNum,
                 mb_substr($revisionReason, 0, 500),
                 json_encode($revisedSnap, JSON_UNESCAPED_UNICODE),
@@ -1785,6 +2034,11 @@ final class VeterinarianClinicalService
 
     public static function orderDiagnosticTest(PDO $db, int $recordId, array $input, int $actorUserId, ?int $vetEmpId): array
     {
+        $auth = self::assertAuthorizedVeterinarianActor($db, $actorUserId, $vetEmpId);
+        if (!$auth['ok']) {
+            return $auth;
+        }
+
         $testName = trim((string)($input['test_name'] ?? ''));
         $category = trim((string)($input['test_category'] ?? 'BLOOD_WORK'));
         $markAwaiting = !empty($input['mark_awaiting']);
@@ -1849,6 +2103,11 @@ final class VeterinarianClinicalService
 
     public static function recordDiagnosticResult(PDO $db, int $testId, array $input, int $actorUserId, ?int $vetEmpId): array
     {
+        $auth = self::assertAuthorizedVeterinarianActor($db, $actorUserId, $vetEmpId);
+        if (!$auth['ok']) {
+            return $auth;
+        }
+
         $status = trim((string)($input['status'] ?? 'COMPLETED'));
         if (!in_array($status, self::DIAGNOSTIC_STATUSES, true)) {
             return ['ok' => false, 'code' => 422, 'error' => 'Invalid diagnostic status.'];
@@ -1924,6 +2183,11 @@ final class VeterinarianClinicalService
 
     public static function addTreatment(PDO $db, int $recordId, array $input, int $actorUserId, ?int $vetEmpId): array
     {
+        $auth = self::assertAuthorizedVeterinarianActor($db, $actorUserId, $vetEmpId);
+        if (!$auth['ok']) {
+            return $auth;
+        }
+
         $name = trim((string)($input['treatment_name'] ?? ''));
         $type = trim((string)($input['treatment_type'] ?? 'PROCEDURE'));
         $status = trim((string)($input['status'] ?? 'ADMINISTERED'));
@@ -2050,6 +2314,11 @@ final class VeterinarianClinicalService
 
     public static function issuePrescription(PDO $db, int $recordId, array $input, int $actorUserId, ?int $vetEmpId): array
     {
+        $auth = self::assertAuthorizedVeterinarianActor($db, $actorUserId, $vetEmpId);
+        if (!$auth['ok']) {
+            return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
+        }
+
         $medication = trim((string)($input['medication_name'] ?? ''));
         $strength = self::nullableTrim($input['strength'] ?? '', 80);
         $dosage = trim((string)($input['dosage'] ?? ''));
@@ -2148,6 +2417,11 @@ final class VeterinarianClinicalService
         int $actorUserId,
         ?int $vetEmpId
     ): array {
+        $auth = self::assertAuthorizedVeterinarianActor($db, $actorUserId, $vetEmpId);
+        if (!$auth['ok']) {
+            return $auth;
+        }
+
         if (!in_array($targetStatus, ['COMPLETED', 'DISCONTINUED'], true)) {
             return ['ok' => false, 'code' => 422, 'error' => 'Prescriptions can only be marked Completed or Discontinued.'];
         }

@@ -84,10 +84,9 @@ final class VeterinarianController extends Controller
         $emp = $empStmt->fetch();
         $empId = $emp ? (int)$emp['employee_id'] : null;
 
-        if (!$isSuper) {
-            if (!$emp) {
-                $this->forbidden('Active Veterinary Clinic veterinarian assignment is required.');
-            }
+        // Check actual Veterinary Clinic veterinarian clinical authority (independent of is_super_admin)
+        $hasVetClinicalAuth = false;
+        if ($emp) {
             // Enforce BOTH veterinarian role AND clinical.records.manage permission strictly in Unit 2.
             // Lead Vet and Associate Vet titles are treated 100% identically — never branching on position.
             // Vet Nurse (clinical.records.view only), Vet Assistant (appointment.view only), and Receptionist are denied.
@@ -104,13 +103,18 @@ final class VeterinarianController extends Controller
                  LIMIT 1"
             );
             $authStmt->execute([$uid, self::UNIT_ID]);
-            if (!$authStmt->fetchColumn()) {
-                $this->forbidden('Veterinarian clinical authorization is required to access this workspace.');
-            }
+            $hasVetClinicalAuth = (bool)$authStmt->fetchColumn();
         }
 
-        $isOversight = $isSuper && !$emp;
-        if ($emp) {
+        if (!$hasVetClinicalAuth && !$isSuper) {
+            $this->forbidden('Veterinarian clinical authorization in the Veterinary Clinic is required to access this workspace.');
+        }
+
+        // Oversight mode applies whenever a Super Administrator accesses the workspace
+        // WITHOUT holding an active Unit 2 veterinarian employee + clinical.records.manage assignment.
+        // Oversight is explicitly READ-ONLY and never silently escalates into ordinary veterinarian write authority.
+        $isOversight = !$hasVetClinicalAuth && $isSuper;
+        if ($hasVetClinicalAuth && $emp) {
             $vetName = trim((string)$emp['first_name'] . ' ' . (string)$emp['last_name']);
             $vetTitle = trim((string)$emp['position']);
         } else {
@@ -127,7 +131,8 @@ final class VeterinarianController extends Controller
             );
             $adminNameStmt->execute([$uid]);
             $vetName = trim((string)($adminNameStmt->fetchColumn() ?: 'Administrator'));
-            $vetTitle = 'Administrator Oversight';
+            $vetTitle = 'Administrator Oversight (Read-Only)';
+            $empId = null;
         }
 
         return [
@@ -136,9 +141,24 @@ final class VeterinarianController extends Controller
             'unit_id' => self::UNIT_ID,
             'is_super' => $isSuper,
             'is_oversight' => $isOversight,
+            'can_write_clinical' => $hasVetClinicalAuth,
             'vet_name' => $vetName,
             'vet_title' => $vetTitle,
         ];
+    }
+
+    /**
+     * Strict server-side guard for all clinical state-changing actions.
+     * Rejects read-only Super Administrator oversight sessions (403) so oversight
+     * can never accidentally perform veterinarian charting, signing, or prescribing.
+     */
+    private function requireVeterinarianClinicalWriter(): array
+    {
+        $ctx = $this->requireVeterinarian();
+        if (empty($ctx['can_write_clinical']) || !empty($ctx['is_oversight'])) {
+            $this->forbidden('Administrator oversight mode is read-only. Active Veterinary Clinic veterinarian authorization is required for clinical actions.');
+        }
+        return $ctx;
     }
 
     // =========================================================================
@@ -148,7 +168,7 @@ final class VeterinarianController extends Controller
     public function overview(): void
     {
         $ctx = $this->requireVeterinarian();
-        $data = VeterinarianClinicalService::getOverviewData($this->db, $ctx['employee_id'], $ctx['is_super']);
+        $data = VeterinarianClinicalService::getOverviewData($this->db, $ctx['employee_id'], !empty($ctx['is_oversight']));
 
         $this->render('vetclinic_vet/overview', [
             'title' => 'Overview · Veterinarian Workspace',
@@ -172,7 +192,7 @@ final class VeterinarianController extends Controller
             'start' => $this->get('start'),
         ];
 
-        $data = VeterinarianClinicalService::listAppointments($this->db, $ctx['employee_id'], $ctx['is_super'], $filters);
+        $data = VeterinarianClinicalService::listAppointments($this->db, $ctx['employee_id'], !empty($ctx['is_oversight']), $filters);
 
         $this->render('vetclinic_vet/appointments', [
             'title' => 'Appointments · Veterinarian Workspace',
@@ -185,7 +205,7 @@ final class VeterinarianController extends Controller
     public function appointmentDetail(int $id): void
     {
         $ctx = $this->requireVeterinarian();
-        $res = VeterinarianClinicalService::getAppointmentDetail($this->db, $id, $ctx['employee_id'], $ctx['is_super']);
+        $res = VeterinarianClinicalService::getAppointmentDetail($this->db, $id, $ctx['employee_id'], !empty($ctx['is_oversight']));
         if (!$res['ok']) {
             if ($res['code'] === 403) {
                 $this->forbidden((string)$res['error']);
@@ -202,7 +222,7 @@ final class VeterinarianController extends Controller
 
     public function updateAppointmentStatus(int $id): void
     {
-        $ctx = $this->requireVeterinarian();
+        $ctx = $this->requireVeterinarianClinicalWriter();
         CSRF::check();
 
         $targetStatus = $this->post('status');
@@ -212,7 +232,7 @@ final class VeterinarianController extends Controller
             $targetStatus,
             $ctx['uid'],
             $ctx['employee_id'],
-            $ctx['is_super']
+            false
         );
 
         if (!$res['ok']) {
@@ -238,7 +258,7 @@ final class VeterinarianController extends Controller
     public function patients(): void
     {
         $ctx = $this->requireVeterinarian();
-        $scope = $this->get('scope', 'clinic');
+        $scope = $this->get('scope', 'clinic') === 'active_care' ? 'active_care' : 'clinic';
         $q = $this->get('q');
         $species = $this->get('species');
 
@@ -247,7 +267,7 @@ final class VeterinarianController extends Controller
         $this->render('vetclinic_vet/patients', [
             'title' => 'Patients · Veterinarian Workspace',
             'vet' => $ctx,
-            'scope' => $scope === 'all' ? 'all' : 'clinic',
+            'scope' => $scope,
             'q' => $q,
             'speciesFilter' => $species,
             'directory' => $data,
@@ -305,25 +325,32 @@ final class VeterinarianController extends Controller
 
     public function newMedicalRecord(): void
     {
-        $ctx = $this->requireVeterinarian();
+        $ctx = $this->requireVeterinarianClinicalWriter();
         $petId = (int)$this->get('pet_id', '0');
         $appointmentId = (int)$this->get('appointment_id', '0');
 
         $selectedPet = null;
         if ($petId > 0) {
             $profile = VeterinarianClinicalService::getPatientProfile($this->db, $petId);
-            $selectedPet = $profile ? $profile['pet'] : null;
+            if (!$profile) {
+                $this->notFound();
+            }
+            $selectedPet = $profile['pet'];
         }
 
         $linkedAppt = null;
         if ($appointmentId > 0) {
-            $aRes = VeterinarianClinicalService::getAppointmentDetail($this->db, $appointmentId, $ctx['employee_id'], $ctx['is_super']);
-            if ($aRes['ok']) {
-                $linkedAppt = $aRes['appointment'];
-                if (!$selectedPet && !empty($linkedAppt['pets'][0]['pet_id'])) {
-                    $pProf = VeterinarianClinicalService::getPatientProfile($this->db, (int)$linkedAppt['pets'][0]['pet_id']);
-                    $selectedPet = $pProf ? $pProf['pet'] : null;
+            $aRes = VeterinarianClinicalService::getAppointmentDetail($this->db, $appointmentId, $ctx['employee_id'], false);
+            if (!$aRes['ok']) {
+                if ($aRes['code'] === 403) {
+                    $this->forbidden((string)$aRes['error']);
                 }
+                $this->notFound();
+            }
+            $linkedAppt = $aRes['appointment'];
+            if (!$selectedPet && !empty($linkedAppt['pets'][0]['pet_id'])) {
+                $pProf = VeterinarianClinicalService::getPatientProfile($this->db, (int)$linkedAppt['pets'][0]['pet_id']);
+                $selectedPet = $pProf ? $pProf['pet'] : null;
             }
         }
 
@@ -342,11 +369,15 @@ final class VeterinarianController extends Controller
 
     public function createMedicalRecord(): void
     {
-        $ctx = $this->requireVeterinarian();
+        $ctx = $this->requireVeterinarianClinicalWriter();
         CSRF::check();
 
         $res = VeterinarianClinicalService::createMedicalRecord($this->db, $_POST, $ctx['uid'], $ctx['employee_id']);
         if (!$res['ok']) {
+            if (($res['code'] ?? 422) === 403) {
+                $firstErr = is_array($res['errors'] ?? null) ? (string)reset($res['errors']) : 'You are not authorized to create this medical record.';
+                $this->forbidden($firstErr);
+            }
             http_response_code(422);
             $petId = (int)($_POST['pet_id'] ?? 0);
             $selectedPet = null;
@@ -357,7 +388,7 @@ final class VeterinarianController extends Controller
             $linkedAppt = null;
             $apptId = (int)($_POST['appointment_id'] ?? 0);
             if ($apptId > 0) {
-                $aRes = VeterinarianClinicalService::getAppointmentDetail($this->db, $apptId, $ctx['employee_id'], $ctx['is_super']);
+                $aRes = VeterinarianClinicalService::getAppointmentDetail($this->db, $apptId, $ctx['employee_id'], false);
                 if ($aRes['ok']) {
                     $linkedAppt = $aRes['appointment'];
                 }
@@ -407,11 +438,14 @@ final class VeterinarianController extends Controller
 
     public function saveMedicalRecord(int $id): void
     {
-        $ctx = $this->requireVeterinarian();
+        $ctx = $this->requireVeterinarianClinicalWriter();
         CSRF::check();
 
         $res = VeterinarianClinicalService::saveDraft($this->db, $id, $_POST, $ctx['uid'], $ctx['employee_id']);
         if (!$res['ok']) {
+            if (($res['code'] ?? 422) === 403) {
+                $this->forbidden((string)(reset($res['errors']) ?: 'Unauthorized clinical action.'));
+            }
             Session::set('_vet_form_errors', $res['errors'] ?? []);
             Session::set('_vet_form_old', $_POST);
             $firstErr = is_array($res['errors'] ?? null) ? (string)reset($res['errors']) : 'Unable to save medical record.';
@@ -426,11 +460,14 @@ final class VeterinarianController extends Controller
 
     public function finalizeMedicalRecord(int $id): void
     {
-        $ctx = $this->requireVeterinarian();
+        $ctx = $this->requireVeterinarianClinicalWriter();
         CSRF::check();
 
         $res = VeterinarianClinicalService::finalizeRecord($this->db, $id, $_POST, $ctx['uid'], $ctx['employee_id']);
         if (!$res['ok']) {
+            if (($res['code'] ?? 422) === 403) {
+                $this->forbidden((string)(reset($res['errors']) ?: 'Unauthorized clinical action.'));
+            }
             Session::set('_vet_form_errors', $res['errors'] ?? []);
             Session::set('_vet_form_old', $_POST);
             $firstErr = is_array($res['errors'] ?? null) ? (string)reset($res['errors']) : 'Unable to finalize medical record.';
@@ -444,12 +481,15 @@ final class VeterinarianController extends Controller
 
     public function reviseMedicalRecord(int $id): void
     {
-        $ctx = $this->requireVeterinarian();
+        $ctx = $this->requireVeterinarianClinicalWriter();
         CSRF::check();
 
         $reason = $this->post('revision_reason');
         $res = VeterinarianClinicalService::reviseFinalizedRecord($this->db, $id, $_POST, $reason, $ctx['uid'], $ctx['employee_id']);
         if (!$res['ok']) {
+            if (($res['code'] ?? 422) === 403) {
+                $this->forbidden((string)(reset($res['errors']) ?: 'Unauthorized clinical action.'));
+            }
             Session::set('_vet_form_errors', $res['errors'] ?? []);
             Session::set('_vet_form_old', $_POST);
             Session::set('_vet_open_revision', true);
@@ -491,12 +531,15 @@ final class VeterinarianController extends Controller
 
     public function orderDiagnostic(int $id): void
     {
-        $ctx = $this->requireVeterinarian();
+        $ctx = $this->requireVeterinarianClinicalWriter();
         CSRF::check();
 
         $targetRecordId = $id > 0 ? $id : (int)$this->post('medical_record_id');
         $res = VeterinarianClinicalService::orderDiagnosticTest($this->db, $targetRecordId, $_POST, $ctx['uid'], $ctx['employee_id']);
         if (!$res['ok']) {
+            if (($res['code'] ?? 422) === 403) {
+                $this->forbidden((string)($res['error'] ?? 'Unauthorized clinical action.'));
+            }
             Session::flash('error', (string)($res['error'] ?? 'Could not order diagnostic test.'));
         } else {
             Session::flash('success', 'Diagnostic test ordered and linked to the medical record.');
@@ -511,11 +554,14 @@ final class VeterinarianController extends Controller
 
     public function saveDiagnosticResult(int $id): void
     {
-        $ctx = $this->requireVeterinarian();
+        $ctx = $this->requireVeterinarianClinicalWriter();
         CSRF::check();
 
         $res = VeterinarianClinicalService::recordDiagnosticResult($this->db, $id, $_POST, $ctx['uid'], $ctx['employee_id']);
         if (!$res['ok']) {
+            if (($res['code'] ?? 422) === 403) {
+                $this->forbidden((string)($res['error'] ?? 'Unauthorized clinical action.'));
+            }
             Session::flash('error', (string)($res['error'] ?? 'Could not save diagnostic result.'));
         } else {
             Session::flash('success', 'Diagnostic result saved and reviewed.');
@@ -533,11 +579,14 @@ final class VeterinarianController extends Controller
 
     public function addTreatment(int $id): void
     {
-        $ctx = $this->requireVeterinarian();
+        $ctx = $this->requireVeterinarianClinicalWriter();
         CSRF::check();
 
         $res = VeterinarianClinicalService::addTreatment($this->db, $id, $_POST, $ctx['uid'], $ctx['employee_id']);
         if (!$res['ok']) {
+            if (($res['code'] ?? 422) === 403) {
+                $this->forbidden((string)($res['error'] ?? 'Unauthorized clinical action.'));
+            }
             Session::flash('error', (string)($res['error'] ?? 'Could not record treatment.'));
         } else {
             Session::flash('success', 'Clinical treatment recorded on the chart.');
@@ -573,12 +622,15 @@ final class VeterinarianController extends Controller
 
     public function issuePrescription(int $id): void
     {
-        $ctx = $this->requireVeterinarian();
+        $ctx = $this->requireVeterinarianClinicalWriter();
         CSRF::check();
 
         $targetRecordId = $id > 0 ? $id : (int)$this->post('medical_record_id');
         $res = VeterinarianClinicalService::issuePrescription($this->db, $targetRecordId, $_POST, $ctx['uid'], $ctx['employee_id']);
         if (!$res['ok']) {
+            if (($res['code'] ?? 422) === 403) {
+                $this->forbidden((string)(reset($res['errors']) ?: 'Unauthorized clinical action.'));
+            }
             $firstErr = is_array($res['errors'] ?? null) ? (string)reset($res['errors']) : 'Could not issue prescription.';
             Session::flash('error', $firstErr);
         } else {
@@ -594,12 +646,15 @@ final class VeterinarianController extends Controller
 
     public function updatePrescriptionStatus(int $id): void
     {
-        $ctx = $this->requireVeterinarian();
+        $ctx = $this->requireVeterinarianClinicalWriter();
         CSRF::check();
 
         $status = $this->post('rx_status');
         $reason = $this->post('status_reason');
         $res = VeterinarianClinicalService::updatePrescriptionStatus($this->db, $id, $status, $reason, $ctx['uid'], $ctx['employee_id']);
+        if (!$res['ok'] && ($res['code'] ?? 422) === 403) {
+            $this->forbidden((string)($res['error'] ?? 'Unauthorized clinical action.'));
+        }
         if (!$res['ok']) {
             Session::flash('error', (string)($res['error'] ?? 'Could not update prescription status.'));
         } else {

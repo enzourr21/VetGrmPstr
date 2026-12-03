@@ -8,32 +8,35 @@ use App\Services\VeterinarianClinicalService;
 
 $patients = $directory['patients'];
 $speciesList = $directory['species_list'];
+$canWrite = empty($vet['is_oversight']);
 ?>
 <section class="vet-shell" data-vet-workspace>
   <header class="vet-page-head" data-vet-stagger>
     <div class="vet-page-head-main">
       <p class="vet-eyebrow">Veterinary Clinic · Patient Registry</p>
       <h1>Patients</h1>
-      <p class="vet-subtitle">Search patient charts, review consultation history, and open medical records.</p>
+      <p class="vet-subtitle">Search Veterinary Clinic patients, review consultation history, and open medical records.</p>
     </div>
-    <div class="vet-page-actions">
-      <a href="/vetclinic/vet/medical-records/new" class="vet-btn vet-btn-primary">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-        <span>New Medical Record</span>
-      </a>
-    </div>
+    <?php if ($canWrite): ?>
+      <div class="vet-page-actions">
+        <a href="/vetclinic/vet/medical-records/new" class="vet-btn vet-btn-primary">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+          <span>New Medical Record</span>
+        </a>
+      </div>
+    <?php endif; ?>
   </header>
 
   <section class="vet-panel" data-vet-stagger>
     <div class="vet-tabs-bar">
-      <div class="vet-segmented" role="tablist" aria-label="Patient directory scope">
+      <div class="vet-segmented" role="tablist" aria-label="Veterinary Clinic patient filter">
         <a href="/vetclinic/vet/patients?scope=clinic&amp;q=<?= urlencode($q) ?>&amp;species=<?= urlencode($speciesFilter) ?>"
            class="vet-seg-item <?= $scope === 'clinic' ? 'is-active' : '' ?>" role="tab" aria-selected="<?= $scope === 'clinic' ? 'true' : 'false' ?>">
-          Clinic Patients <span class="vet-count-pill tabular"><?= (int)$directory['clinic_count'] ?></span>
+          All Clinic Patients <span class="vet-count-pill tabular"><?= (int)$directory['clinic_count'] ?></span>
         </a>
-        <a href="/vetclinic/vet/patients?scope=all&amp;q=<?= urlencode($q) ?>&amp;species=<?= urlencode($speciesFilter) ?>"
-           class="vet-seg-item <?= $scope === 'all' ? 'is-active' : '' ?>" role="tab" aria-selected="<?= $scope === 'all' ? 'true' : 'false' ?>">
-          All Registered Pets <span class="vet-count-pill tabular"><?= (int)$directory['all_count'] ?></span>
+        <a href="/vetclinic/vet/patients?scope=active_care&amp;q=<?= urlencode($q) ?>&amp;species=<?= urlencode($speciesFilter) ?>"
+           class="vet-seg-item <?= $scope === 'active_care' ? 'is-active' : '' ?>" role="tab" aria-selected="<?= $scope === 'active_care' ? 'true' : 'false' ?>">
+          Active Care <span class="vet-count-pill tabular"><?= (int)($directory['active_care_count'] ?? 0) ?></span>
         </a>
       </div>
     </div>
@@ -59,18 +62,18 @@ $speciesList = $directory['species_list'];
     <?php if ($patients === []): ?>
       <div class="vet-empty">
         <p class="vet-empty-title">
-          <?= $scope === 'clinic' ? 'No Veterinary Clinic patients found yet' : 'No registered pets match your search' ?>
+          <?= $scope === 'active_care' ? 'No patients currently in active care' : 'No Veterinary Clinic patients match these filters' ?>
         </p>
         <p class="vet-empty-body">
-          <?php if ($scope === 'clinic'): ?>
-            Switch to <strong>All Registered Pets</strong> to open an initial Veterinary Clinic medical record for any registered patient.
+          <?php if ($scope === 'active_care'): ?>
+            Switch to <strong>All Clinic Patients</strong> to view patients with previous Veterinary Clinic history.
           <?php else: ?>
-            Try clearing your search query or species filter.
+            Patients appear here once they have a Veterinary Clinic medical appointment or clinical medical record.
           <?php endif; ?>
         </p>
-        <?php if ($scope === 'clinic'): ?>
+        <?php if ($scope === 'active_care'): ?>
           <div class="vet-empty-actions">
-            <a href="/vetclinic/vet/patients?scope=all" class="vet-btn vet-btn-primary vet-btn-sm">Browse All Registered Pets</a>
+            <a href="/vetclinic/vet/patients?scope=clinic" class="vet-btn vet-btn-primary vet-btn-sm">View All Clinic Patients</a>
           </div>
         <?php endif; ?>
       </div>
@@ -134,7 +137,9 @@ $speciesList = $directory['species_list'];
                 </td>
                 <td class="vet-td-actions">
                   <a href="/vetclinic/vet/patients/<?= $pid ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Profile</a>
-                  <a href="/vetclinic/vet/medical-records/new?pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary vet-btn-sm">New Chart</a>
+                  <?php if ($canWrite): ?>
+                    <a href="/vetclinic/vet/medical-records/new?pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary vet-btn-sm">New Chart</a>
+                  <?php endif; ?>
                 </td>
               </tr>
             <?php endforeach; ?>

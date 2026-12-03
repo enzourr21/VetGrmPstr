@@ -17,16 +17,18 @@ $q = (string)($filters['q'] ?? '');
       <h1>Prescriptions</h1>
       <p class="vet-subtitle">Issue and review veterinarian-authorized prescriptions while preserving full prescription history.</p>
     </div>
-    <div class="vet-page-actions">
-      <?php if ($activeRecords !== []): ?>
-        <button type="button" class="vet-btn vet-btn-primary" data-open-modal="modal-quick-issue-rx">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-          <span>Issue Prescription</span>
-        </button>
-      <?php else: ?>
-        <a href="/vetclinic/vet/medical-records/new" class="vet-btn vet-btn-primary">Start Chart to Prescribe</a>
-      <?php endif; ?>
-    </div>
+    <?php if (empty($vet['is_oversight'])): ?>
+      <div class="vet-page-actions">
+        <?php if ($activeRecords !== []): ?>
+          <button type="button" class="vet-btn vet-btn-primary" data-open-modal="modal-quick-issue-rx">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            <span>Issue Prescription</span>
+          </button>
+        <?php else: ?>
+          <a href="/vetclinic/vet/medical-records/new" class="vet-btn vet-btn-primary">Start Chart to Prescribe</a>
+        <?php endif; ?>
+      </div>
+    <?php endif; ?>
   </header>
 
   <div class="vet-status-strip" role="tablist" aria-label="Filter prescriptions by status" data-vet-stagger>
@@ -126,7 +128,7 @@ $q = (string)($filters['q'] ?? '');
                   </span>
                 </td>
                 <td class="vet-td-actions">
-                  <?php if ($rxSt === 'ACTIVE'): ?>
+                  <?php if ($rxSt === 'ACTIVE' && empty($vet['is_oversight'])): ?>
                     <button
                       type="button"
                       class="vet-btn vet-btn-secondary vet-btn-sm"

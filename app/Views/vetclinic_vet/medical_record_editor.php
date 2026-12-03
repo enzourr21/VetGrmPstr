@@ -14,8 +14,10 @@ $prescriptions = $detail['prescriptions'];
 $revisions = $detail['revisions'];
 $rid = (int)$r['medical_record_id'];
 $status = (string)$r['record_status'];
+$isOversight = !empty($vet['is_oversight']);
 $isFinalized = in_array($status, ['FINALIZED', 'REVISED'], true);
-$isEditable = !$isFinalized;
+$isEditable = !$isFinalized && !$isOversight;
+$inputsLocked = $isOversight || ($isFinalized && !$openRevision);
 
 $fval = static function (string $key) use ($r, $old): string {
     if (array_key_exists($key, $old) && is_string($old[$key])) {
@@ -70,7 +72,7 @@ foreach ($diagnostics as $dg) {
       <?php if (!empty($r['appointment_id'])): ?>
         <a href="/vetclinic/vet/appointments/<?= (int)$r['appointment_id'] ?>" class="vet-btn vet-btn-ghost vet-btn-sm">Appt #<?= (int)$r['appointment_id'] ?></a>
       <?php endif; ?>
-      <?php if ($isFinalized): ?>
+      <?php if ($isFinalized && !$isOversight): ?>
         <button type="button" class="vet-btn vet-btn-brown" data-toggle-revision-mode aria-expanded="<?= $openRevision ? 'true' : 'false' ?>">
           Revise Finalized Record
         </button>
@@ -136,22 +138,22 @@ foreach ($diagnostics as $dg) {
       <div class="vet-form-grid vet-form-grid-4">
         <div class="vet-field <?= !empty($errors['weight_kg']) ? 'has-error' : '' ?>">
           <label for="weight_kg">Weight (kg)</label>
-          <input type="number" id="weight_kg" name="weight_kg" step="0.01" min="0.05" max="250" class="vet-input tabular" value="<?= e($fval('weight_kg')) ?>" <?= ($isFinalized && !$openRevision) ? 'disabled' : '' ?> data-clinical-input>
+          <input type="number" id="weight_kg" name="weight_kg" step="0.01" min="0.05" max="250" class="vet-input tabular" value="<?= e($fval('weight_kg')) ?>" <?= $inputsLocked ? 'disabled' : '' ?> data-clinical-input>
           <?php if (!empty($errors['weight_kg'])): ?><p class="vet-field-error"><?= e($errors['weight_kg']) ?></p><?php endif; ?>
         </div>
         <div class="vet-field <?= !empty($errors['temperature_c']) ? 'has-error' : '' ?>">
           <label for="temperature_c">Temperature (°C)</label>
-          <input type="number" id="temperature_c" name="temperature_c" step="0.1" min="32" max="44" class="vet-input tabular" value="<?= e($fval('temperature_c')) ?>" <?= ($isFinalized && !$openRevision) ? 'disabled' : '' ?> data-clinical-input>
+          <input type="number" id="temperature_c" name="temperature_c" step="0.1" min="32" max="44" class="vet-input tabular" value="<?= e($fval('temperature_c')) ?>" <?= $inputsLocked ? 'disabled' : '' ?> data-clinical-input>
           <?php if (!empty($errors['temperature_c'])): ?><p class="vet-field-error"><?= e($errors['temperature_c']) ?></p><?php endif; ?>
         </div>
         <div class="vet-field <?= !empty($errors['heart_rate_bpm']) ? 'has-error' : '' ?>">
           <label for="heart_rate_bpm">Heart Rate / Pulse (bpm)</label>
-          <input type="number" id="heart_rate_bpm" name="heart_rate_bpm" min="20" max="350" class="vet-input tabular" value="<?= e($fval('heart_rate_bpm')) ?>" <?= ($isFinalized && !$openRevision) ? 'disabled' : '' ?> data-clinical-input>
+          <input type="number" id="heart_rate_bpm" name="heart_rate_bpm" min="20" max="350" class="vet-input tabular" value="<?= e($fval('heart_rate_bpm')) ?>" <?= $inputsLocked ? 'disabled' : '' ?> data-clinical-input>
           <?php if (!empty($errors['heart_rate_bpm'])): ?><p class="vet-field-error"><?= e($errors['heart_rate_bpm']) ?></p><?php endif; ?>
         </div>
         <div class="vet-field <?= !empty($errors['respiratory_rate_rpm']) ? 'has-error' : '' ?>">
           <label for="respiratory_rate_rpm">Respiratory Rate (rpm)</label>
-          <input type="number" id="respiratory_rate_rpm" name="respiratory_rate_rpm" min="4" max="180" class="vet-input tabular" value="<?= e($fval('respiratory_rate_rpm')) ?>" <?= ($isFinalized && !$openRevision) ? 'disabled' : '' ?> data-clinical-input>
+          <input type="number" id="respiratory_rate_rpm" name="respiratory_rate_rpm" min="4" max="180" class="vet-input tabular" value="<?= e($fval('respiratory_rate_rpm')) ?>" <?= $inputsLocked ? 'disabled' : '' ?> data-clinical-input>
           <?php if (!empty($errors['respiratory_rate_rpm'])): ?><p class="vet-field-error"><?= e($errors['respiratory_rate_rpm']) ?></p><?php endif; ?>
         </div>
       </div>
@@ -159,7 +161,7 @@ foreach ($diagnostics as $dg) {
       <div class="vet-form-grid vet-form-grid-4">
         <div class="vet-field">
           <label for="hydration_status">Hydration</label>
-          <select id="hydration_status" name="hydration_status" class="vet-select" <?= ($isFinalized && !$openRevision) ? 'disabled' : '' ?> data-clinical-input>
+          <select id="hydration_status" name="hydration_status" class="vet-select" <?= $inputsLocked ? 'disabled' : '' ?> data-clinical-input>
             <option value="">Not recorded</option>
             <?php foreach (VeterinarianClinicalService::HYDRATION_OPTIONS as $opt): ?>
               <option value="<?= e($opt) ?>" <?= $fval('hydration_status') === $opt ? 'selected' : '' ?>><?= e($opt) ?></option>
@@ -168,7 +170,7 @@ foreach ($diagnostics as $dg) {
         </div>
         <div class="vet-field">
           <label for="crt_seconds">CRT</label>
-          <select id="crt_seconds" name="crt_seconds" class="vet-select" <?= ($isFinalized && !$openRevision) ? 'disabled' : '' ?> data-clinical-input>
+          <select id="crt_seconds" name="crt_seconds" class="vet-select" <?= $inputsLocked ? 'disabled' : '' ?> data-clinical-input>
             <option value="">Not recorded</option>
             <?php foreach (VeterinarianClinicalService::CRT_OPTIONS as $opt): ?>
               <option value="<?= e($opt) ?>" <?= $fval('crt_seconds') === $opt ? 'selected' : '' ?>><?= e($opt) ?></option>
@@ -177,7 +179,7 @@ foreach ($diagnostics as $dg) {
         </div>
         <div class="vet-field">
           <label for="mucous_membranes">Mucous Membranes</label>
-          <select id="mucous_membranes" name="mucous_membranes" class="vet-select" <?= ($isFinalized && !$openRevision) ? 'disabled' : '' ?> data-clinical-input>
+          <select id="mucous_membranes" name="mucous_membranes" class="vet-select" <?= $inputsLocked ? 'disabled' : '' ?> data-clinical-input>
             <option value="">Not recorded</option>
             <?php foreach (VeterinarianClinicalService::MUCOUS_MEMBRANE_OPTIONS as $opt): ?>
               <option value="<?= e($opt) ?>" <?= $fval('mucous_membranes') === $opt ? 'selected' : '' ?>><?= e($opt) ?></option>
@@ -186,7 +188,7 @@ foreach ($diagnostics as $dg) {
         </div>
         <div class="vet-field <?= !empty($errors['body_condition_score']) ? 'has-error' : '' ?>">
           <label for="body_condition_score">BCS (1–9)</label>
-          <input type="number" id="body_condition_score" name="body_condition_score" min="1" max="9" class="vet-input tabular" value="<?= e($fval('body_condition_score')) ?>" placeholder="5" <?= ($isFinalized && !$openRevision) ? 'disabled' : '' ?> data-clinical-input>
+          <input type="number" id="body_condition_score" name="body_condition_score" min="1" max="9" class="vet-input tabular" value="<?= e($fval('body_condition_score')) ?>" placeholder="5" <?= $inputsLocked ? 'disabled' : '' ?> data-clinical-input>
           <?php if (!empty($errors['body_condition_score'])): ?><p class="vet-field-error"><?= e($errors['body_condition_score']) ?></p><?php endif; ?>
         </div>
       </div>
@@ -194,7 +196,7 @@ foreach ($diagnostics as $dg) {
       <details class="vet-disclosure vet-disclosure-subtle" <?= $fval('physical_notes') !== '' ? 'open' : '' ?>>
         <summary class="vet-disclosure-summary">Additional Physical Exam Notes</summary>
         <div class="vet-disclosure-body">
-          <textarea id="physical_notes" name="physical_notes" rows="2" class="vet-textarea" placeholder="Lymph nodes, skin turgor, dental grade, posture, gait..." <?= ($isFinalized && !$openRevision) ? 'disabled' : '' ?> data-clinical-input><?= e($fval('physical_notes')) ?></textarea>
+          <textarea id="physical_notes" name="physical_notes" rows="2" class="vet-textarea" placeholder="Lymph nodes, skin turgor, dental grade, posture, gait..." <?= $inputsLocked ? 'disabled' : '' ?> data-clinical-input><?= e($fval('physical_notes')) ?></textarea>
         </div>
       </details>
     </section>
@@ -210,27 +212,27 @@ foreach ($diagnostics as $dg) {
 
       <div class="vet-field">
         <label for="chief_complaint">Chief Complaint</label>
-        <input type="text" id="chief_complaint" name="chief_complaint" class="vet-input" maxlength="255" value="<?= e($fval('chief_complaint')) ?>" <?= ($isFinalized && !$openRevision) ? 'disabled' : '' ?> data-clinical-input>
+        <input type="text" id="chief_complaint" name="chief_complaint" class="vet-input" maxlength="255" value="<?= e($fval('chief_complaint')) ?>" <?= $inputsLocked ? 'disabled' : '' ?> data-clinical-input>
       </div>
 
       <div class="vet-soap-grid">
         <div class="vet-field <?= !empty($errors['soap_subjective']) ? 'has-error' : '' ?>">
           <label for="soap_subjective"><span class="vet-soap-letter">S</span> Subjective</label>
-          <textarea id="soap_subjective" name="soap_subjective" rows="4" class="vet-textarea" <?= ($isFinalized && !$openRevision) ? 'disabled' : '' ?> data-clinical-input><?= e($fval('soap_subjective')) ?></textarea>
+          <textarea id="soap_subjective" name="soap_subjective" rows="4" class="vet-textarea" <?= $inputsLocked ? 'disabled' : '' ?> data-clinical-input><?= e($fval('soap_subjective')) ?></textarea>
           <?php if (!empty($errors['soap_subjective'])): ?><p class="vet-field-error" role="alert"><?= e($errors['soap_subjective']) ?></p><?php endif; ?>
         </div>
         <div class="vet-field">
           <label for="soap_objective"><span class="vet-soap-letter">O</span> Objective</label>
-          <textarea id="soap_objective" name="soap_objective" rows="4" class="vet-textarea" <?= ($isFinalized && !$openRevision) ? 'disabled' : '' ?> data-clinical-input><?= e($fval('soap_objective')) ?></textarea>
+          <textarea id="soap_objective" name="soap_objective" rows="4" class="vet-textarea" <?= $inputsLocked ? 'disabled' : '' ?> data-clinical-input><?= e($fval('soap_objective')) ?></textarea>
         </div>
         <div class="vet-field <?= !empty($errors['soap_assessment']) ? 'has-error' : '' ?>">
           <label for="soap_assessment"><span class="vet-soap-letter">A</span> Assessment</label>
-          <textarea id="soap_assessment" name="soap_assessment" rows="4" class="vet-textarea" <?= ($isFinalized && !$openRevision) ? 'disabled' : '' ?> data-clinical-input><?= e($fval('soap_assessment')) ?></textarea>
+          <textarea id="soap_assessment" name="soap_assessment" rows="4" class="vet-textarea" <?= $inputsLocked ? 'disabled' : '' ?> data-clinical-input><?= e($fval('soap_assessment')) ?></textarea>
           <?php if (!empty($errors['soap_assessment'])): ?><p class="vet-field-error" role="alert"><?= e($errors['soap_assessment']) ?></p><?php endif; ?>
         </div>
         <div class="vet-field <?= !empty($errors['soap_plan']) ? 'has-error' : '' ?>">
           <label for="soap_plan"><span class="vet-soap-letter">P</span> Plan</label>
-          <textarea id="soap_plan" name="soap_plan" rows="4" class="vet-textarea" <?= ($isFinalized && !$openRevision) ? 'disabled' : '' ?> data-clinical-input><?= e($fval('soap_plan')) ?></textarea>
+          <textarea id="soap_plan" name="soap_plan" rows="4" class="vet-textarea" <?= $inputsLocked ? 'disabled' : '' ?> data-clinical-input><?= e($fval('soap_plan')) ?></textarea>
           <?php if (!empty($errors['soap_plan'])): ?><p class="vet-field-error" role="alert"><?= e($errors['soap_plan']) ?></p><?php endif; ?>
         </div>
       </div>
@@ -311,20 +313,22 @@ foreach ($diagnostics as $dg) {
                   <?php endif; ?>
                 </p>
               </div>
-              <button
-                type="button"
-                class="vet-btn vet-btn-secondary vet-btn-sm"
-                data-open-diag-modal
-                data-diag-id="<?= (int)$dg['diagnostic_test_id'] ?>"
-                data-diag-name="<?= e($dg['test_name']) ?>"
-                data-diag-status="<?= e($dStatus) ?>"
-                data-diag-summary="<?= e((string)($dg['result_summary'] ?? '')) ?>"
-                data-diag-ref="<?= e((string)($dg['reference_range'] ?? '')) ?>"
-                data-diag-interp="<?= e((string)($dg['clinical_interpretation'] ?? '')) ?>"
-                data-diag-abnormal="<?= !empty($dg['is_abnormal']) ? '1' : '0' ?>"
-              >
-                <?= $dStatus === 'COMPLETED' ? 'Review / Update' : 'Enter Result' ?>
-              </button>
+              <?php if (!$isOversight): ?>
+                <button
+                  type="button"
+                  class="vet-btn vet-btn-secondary vet-btn-sm"
+                  data-open-diag-modal
+                  data-diag-id="<?= (int)$dg['diagnostic_test_id'] ?>"
+                  data-diag-name="<?= e($dg['test_name']) ?>"
+                  data-diag-status="<?= e($dStatus) ?>"
+                  data-diag-summary="<?= e((string)($dg['result_summary'] ?? '')) ?>"
+                  data-diag-ref="<?= e((string)($dg['reference_range'] ?? '')) ?>"
+                  data-diag-interp="<?= e((string)($dg['clinical_interpretation'] ?? '')) ?>"
+                  data-diag-abnormal="<?= !empty($dg['is_abnormal']) ? '1' : '0' ?>"
+                >
+                  <?= $dStatus === 'COMPLETED' ? 'Review / Update' : 'Enter Result' ?>
+                </button>
+              <?php endif; ?>
             </div>
             <?php if (!empty($dg['result_summary']) || !empty($dg['clinical_interpretation'])): ?>
               <div class="vet-subcard-body">
@@ -445,7 +449,7 @@ foreach ($diagnostics as $dg) {
                   · Refills: <?= (int)$rx['refills_allowed'] ?>
                 </p>
               </div>
-              <?php if ($rxSt === 'ACTIVE'): ?>
+              <?php if ($rxSt === 'ACTIVE' && !$isOversight): ?>
                 <button
                   type="button"
                   class="vet-btn vet-btn-ghost vet-btn-sm"

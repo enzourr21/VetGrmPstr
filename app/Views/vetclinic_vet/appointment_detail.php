@@ -27,21 +27,23 @@ $recordsByPet = $a['records_by_pet'] ?? [];
         · Owner: <?= e($a['customer_name']) ?>
       </p>
     </div>
-    <div class="vet-page-actions">
-      <?php if ($st === 'Confirmed'): ?>
-        <form method="post" action="/vetclinic/vet/appointments/<?= (int)$a['appointment_id'] ?>/status">
-          <?= CSRF::field() ?>
-          <input type="hidden" name="status" value="In Progress">
-          <button type="submit" class="vet-btn vet-btn-primary" data-vet-submit>Start Consultation</button>
-        </form>
-      <?php elseif ($st === 'In Progress'): ?>
-        <form method="post" action="/vetclinic/vet/appointments/<?= (int)$a['appointment_id'] ?>/status">
-          <?= CSRF::field() ?>
-          <input type="hidden" name="status" value="Completed">
-          <button type="submit" class="vet-btn vet-btn-primary" data-vet-submit>Mark Consultation Completed</button>
-        </form>
-      <?php endif; ?>
-    </div>
+    <?php if (empty($vet['is_oversight'])): ?>
+      <div class="vet-page-actions">
+        <?php if ($st === 'Confirmed'): ?>
+          <form method="post" action="/vetclinic/vet/appointments/<?= (int)$a['appointment_id'] ?>/status">
+            <?= CSRF::field() ?>
+            <input type="hidden" name="status" value="In Progress">
+            <button type="submit" class="vet-btn vet-btn-primary" data-vet-submit>Start Consultation</button>
+          </form>
+        <?php elseif ($st === 'In Progress'): ?>
+          <form method="post" action="/vetclinic/vet/appointments/<?= (int)$a['appointment_id'] ?>/status">
+            <?= CSRF::field() ?>
+            <input type="hidden" name="status" value="Completed">
+            <button type="submit" class="vet-btn vet-btn-primary" data-vet-submit>Mark Consultation Completed</button>
+          </form>
+        <?php endif; ?>
+      </div>
+    <?php endif; ?>
   </header>
 
   <div class="vet-detail-grid">

@@ -18,12 +18,14 @@ $mineOnly = !empty($filters['mine']);
       <h1>Medical Records</h1>
       <p class="vet-subtitle">Create, update, finalize, and audit clinical charts across the Veterinary Clinic.</p>
     </div>
-    <div class="vet-page-actions">
-      <a href="/vetclinic/vet/medical-records/new" class="vet-btn vet-btn-primary">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-        <span>New Medical Record</span>
-      </a>
-    </div>
+    <?php if (empty($vet['is_oversight'])): ?>
+      <div class="vet-page-actions">
+        <a href="/vetclinic/vet/medical-records/new" class="vet-btn vet-btn-primary">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+          <span>New Medical Record</span>
+        </a>
+      </div>
+    <?php endif; ?>
   </header>
 
   <!-- Status Filter Strip -->

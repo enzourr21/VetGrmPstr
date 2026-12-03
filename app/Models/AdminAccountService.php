@@ -54,7 +54,9 @@ final class AdminAccountService
         'Veterinary Technician' => 'VETERINARY_TECHNICIAN_WORKSPACE',
         'Veterinary Receptionist' => 'RECEPTIONIST',
         'Lead Veterinarian' => 'VETERINARIAN_WORKSPACE',
+        'Lead Vet' => 'VETERINARIAN_WORKSPACE',
         'Associate Veterinarian' => 'VETERINARIAN_WORKSPACE',
+        'Associate Vet' => 'VETERINARIAN_WORKSPACE',
         'Business Manager — Veterinary Clinic' => 'BUSINESS_MANAGER',
         // Grooming Services
         'Business Manager — Grooming Services' => 'BUSINESS_MANAGER',
