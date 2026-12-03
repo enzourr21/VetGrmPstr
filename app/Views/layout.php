@@ -141,12 +141,12 @@ $isCalendarView = str_starts_with($curPath, '/grooming/receptionist/appointments
     || str_starts_with($curPath, '/manager/appointments');
 $unitQuery = ($isSuperAdmin && isset($_GET['unit_id']) && ctype_digit((string)$_GET['unit_id'])) ? '?unit_id=' . (int)$_GET['unit_id'] : '';
 
-// Customer navigation general cart entry point (explicitly saved items across stores)
-$showNavCart = !$inStaffWorkspace && !$isIsolatedChrome && !$isAuthSignInOrOut;
+// Customer navigation general cart entry point (signed-in customers only; hidden from guests and staff workspaces)
+$showNavCart = $isSignedIn && !$inStaffWorkspace && !$isIsolatedChrome && !$isAuthSignInOrOut;
 $navCartTotal = 0;
 if ($showNavCart) {
     try {
-        $navCustId = $isSignedIn ? (int)\App\Core\Session::get('customer_id', 0) : 0;
+        $navCustId = (int)\App\Core\Session::get('customer_id', 0);
         $navCartCounts = \App\Models\Cart::savedGeneralCountsByUnit($navCustId > 0 ? $navCustId : null);
         foreach ($navCartCounts as $cnt) {
             $navCartTotal += max(0, (int)$cnt);
