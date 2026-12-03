@@ -303,7 +303,7 @@ final class GroomingReceptionistController extends Controller
      * - Validates schedule availability.
      * - Sets appointment status to 'Confirmed'.
      * - Computes duration and sets appointment_begin / appointment_end.
-     * - Seeds performed_service records and auto-assigns qualified employee.
+     * - Idempotently seeds missing performed_service records with performer_employee_id = NULL (no employee assignment).
      */
     public function acceptRequest(int $id): void
     {
@@ -557,7 +557,7 @@ final class GroomingReceptionistController extends Controller
      * Handles 3 parts:
      * - Part 1: Customer Info (Guest vs Registered)
      * - Part 2: Pets & Services (Multi-pet, separate services per pet, package logic)
-     * - Part 3: Appointment Date (Operating hours, cutoff, overlap, employee qualifications)
+     * - Part 3: Appointment Date (Operating hours, cutoff, overlap)
      */
     public function createWalkIn(): void
     {

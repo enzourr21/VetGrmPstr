@@ -42,6 +42,8 @@ function check(string $label, bool $ok, string $detail = ''): void
 
 final class Checkpoint2FakePdo extends PDO
 {
+    public array $pets = [];
+    public array $services = [];
     public array $appointmentPets = [];
     public array $requestedServices = [];
     public array $performedServices = [];
@@ -194,21 +196,48 @@ final class Checkpoint2FakePdo extends PDO
                     return true;
                 }
 
-                // 6. Read-only worker participation check
-                if (stripos($this->sql, 'FROM appointment_grooming_participant') !== false) {
+                // 6. Read-only eligible performed_service loader for Salon Worker detail view
+                if (stripos($this->sql, 'SELECT ps.performed_service_id, ps.service_id, ps.performed_status') !== false) {
                     $apptId = (int)$params[0];
-                    $unitId = (int)$params[1];
-                    $empId = (int)$params[2];
-                    foreach ($this->pdo->participants as $p) {
-                        if (
-                            (int)$p['appointment_id'] === $apptId
-                            && (int)$p['business_unit_id'] === $unitId
-                            && (int)$p['employee_id'] === $empId
-                        ) {
-                            $this->rows[] = ['1' => 1];
-                            break;
+                    $apToPet = [];
+                    foreach ($this->pdo->appointmentPets as $ap) {
+                        if ((int)$ap['appointment_id'] === $apptId) {
+                            $apToPet[(int)$ap['appointment_pet_id']] = (int)($ap['pet_id'] ?? 1);
                         }
                     }
+                    foreach ($this->pdo->performedServices as $ps) {
+                        $apId = (int)$ps['appointment_pet_id'];
+                        if (!isset($apToPet[$apId])) {
+                            continue;
+                        }
+                        if (($ps['performed_status'] ?? 'pending') === 'cancelled') {
+                            continue;
+                        }
+                        $svcId = (int)$ps['service_id'];
+                        $svc = $this->pdo->services[$svcId] ?? null;
+                        if (!$svc || ($svc['service_category'] ?? '') !== 'grooming') {
+                            continue;
+                        }
+                        $petId = $apToPet[$apId];
+                        $pet = $this->pdo->pets[$petId] ?? ['pet_id' => $petId, 'pet_name' => 'Pet #' . $petId, 'species' => 'Dog', 'breed' => 'Mixed', 'sex' => 'male', 'weight_kg' => 10, 'notes' => null];
+                        $this->rows[] = [
+                            'performed_service_id' => (int)$ps['performed_service_id'],
+                            'service_id' => $svcId,
+                            'performed_status' => (string)$ps['performed_status'],
+                            'pet_id' => $petId,
+                            'pet_name' => $pet['pet_name'],
+                            'species' => $pet['species'],
+                            'breed' => $pet['breed'],
+                            'sex' => $pet['sex'],
+                            'weight_kg' => $pet['weight_kg'],
+                            'notes' => $pet['notes'],
+                            'service_name' => $svc['service_name'],
+                            'grooming_category' => $svc['grooming_category'],
+                            'estimated_duration_minutes' => (int)($svc['estimated_duration_minutes'] ?? 30),
+                            'requested_price' => (float)$ps['performed_price'],
+                        ];
+                    }
+                    usort($this->rows, fn($a, $b) => [$a['pet_name'], $a['service_name'], $a['performed_service_id']] <=> [$b['pet_name'], $b['service_name'], $b['performed_service_id']]);
                     return true;
                 }
 
@@ -363,44 +392,213 @@ check(
         && str_contains($completeBody, 'UPDATE appointment')
 );
 
-echo "\n=== 4. Participant-Based Salon Worker Visibility (Read-Only) ===\n";
+echo "\n=== 4. Eligibility-Based Salon Worker Discovery, Detail Access, Service Hiding & Retired Endpoints ===\n";
 
-[$allSql, $allArgs] = StaffController::buildAppointmentsListQuery(3, true, 6, '');
-[$workerSql, $workerArgs] = StaffController::buildAppointmentsListQuery(3, false, 6, 'Confirmed');
+// 4a. Approved position-to-service eligibility matrix & stable Full Grooming ID (NO substring matching)
+check(
+    'Bather is eligible for Bathing & Brushing (1) and Wellness (4), and denied Styling (12), Full Grooming (2), Specialized (3, 5), and NULL category (99)',
+    StaffController::isPositionEligibleForGroomingService('Bather', 1, 'Bathing & Brushing') === true
+        && StaffController::isPositionEligibleForGroomingService('Bather', 4, 'Wellness') === true
+        && StaffController::isPositionEligibleForGroomingService('Bather', 12, 'Styling') === false
+        && StaffController::isPositionEligibleForGroomingService('Bather', 2, 'Styling') === false
+        && StaffController::isPositionEligibleForGroomingService('Bather', 3, 'Specialized') === false
+        && StaffController::isPositionEligibleForGroomingService('Bather', 5, 'Specialized') === false
+        && StaffController::isPositionEligibleForGroomingService('Bather', 99, null) === false
+);
+check(
+    'Stylist is eligible for custom Styling (12) and Wellness (4), and denied Full Grooming (service_id=2), Bathing & Brushing (1), Specialized (3, 5), and NULL category (99)',
+    StaffController::isPositionEligibleForGroomingService('Stylist', 12, 'Styling') === true
+        && StaffController::isPositionEligibleForGroomingService('Stylist', 4, 'Wellness') === true
+        && StaffController::isPositionEligibleForGroomingService('Stylist', 2, 'Styling') === false
+        && StaffController::isPositionEligibleForGroomingService('Stylist', 1, 'Bathing & Brushing') === false
+        && StaffController::isPositionEligibleForGroomingService('Stylist', 3, 'Specialized') === false
+        && StaffController::isPositionEligibleForGroomingService('Stylist', 5, 'Specialized') === false
+        && StaffController::isPositionEligibleForGroomingService('Stylist', 99, null) === false
+);
+check(
+    'Master Stylist is eligible for Full Grooming (2) and all 4 categories, and denied NULL category (99)',
+    StaffController::isPositionEligibleForGroomingService('Master Stylist', 2, 'Styling') === true
+        && StaffController::isPositionEligibleForGroomingService('Master Stylist', 1, 'Bathing & Brushing') === true
+        && StaffController::isPositionEligibleForGroomingService('Master Stylist', 12, 'Styling') === true
+        && StaffController::isPositionEligibleForGroomingService('Master Stylist', 4, 'Wellness') === true
+        && StaffController::isPositionEligibleForGroomingService('Master Stylist', 3, 'Specialized') === true
+        && StaffController::isPositionEligibleForGroomingService('Master Stylist', 5, 'Specialized') === true
+        && StaffController::isPositionEligibleForGroomingService('Master Stylist', 99, null) === false
+);
+check(
+    'Unknown / non-worker positions are denied by default',
+    StaffController::isPositionEligibleForGroomingService('Receptionist', 1, 'Bathing & Brushing') === false
+        && StaffController::isPositionEligibleForGroomingService('', 4, 'Wellness') === false
+);
+
+// 4b. Discovery query (no appointment_grooming_participant gate, no performer_employee_id, no LIKE substring matching)
+[$allSql, $allArgs] = StaffController::buildAppointmentsListQuery(3, true, '', '');
+[$batherSql, $batherArgs] = StaffController::buildAppointmentsListQuery(3, false, 'Bather', '');
+[$stylistSql, $stylistArgs] = StaffController::buildAppointmentsListQuery(3, false, 'Stylist', 'In Progress');
+[$masterSql, $masterArgs] = StaffController::buildAppointmentsListQuery(3, false, 'Master Stylist', '');
 
 check(
     'All-access list query (Receptionist/BM/Super Admin) retains unfiltered Grooming visibility',
     !str_contains($allSql, 'appointment_grooming_participant')
         && !str_contains($allSql, 'performer_employee_id')
+        && !str_contains($allSql, "IN ('Confirmed', 'In Progress')")
         && $allArgs === [3]
 );
 check(
-    'SALON_WORKER list query filters strictly via appointment_grooming_participant and never performer_employee_id',
-    str_contains($workerSql, 'FROM appointment_grooming_participant agp')
-        && str_contains($workerSql, 'agp.business_unit_id = a.business_unit_id')
-        && str_contains($workerSql, 'agp.employee_id = ?')
-        && !str_contains($workerSql, 'performer_employee_id')
-        && $workerArgs === [3, 6, 'Confirmed']
+    'Bather discovery query uses Confirmed/In Progress + position eligibility without prior participation, performer_employee_id, or substring matching',
+    str_contains($batherSql, "st.status_name IN ('Confirmed', 'In Progress')")
+        && str_contains($batherSql, "sv.service_id <> ? AND sv.grooming_category IN ('Bathing & Brushing', 'Wellness')")
+        && !str_contains($batherSql, 'appointment_grooming_participant')
+        && !str_contains($batherSql, 'performer_employee_id')
+        && !str_contains($batherSql, 'LIKE')
+        && $batherArgs === [3, 2]
+);
+check(
+    'Stylist discovery query excludes Full Grooming (ID 2) stably and accepts Confirmed/In Progress Styling & Wellness',
+    str_contains($stylistSql, "st.status_name IN ('Confirmed', 'In Progress')")
+        && str_contains($stylistSql, "sv.service_id <> ? AND sv.grooming_category IN ('Styling', 'Wellness')")
+        && !str_contains($stylistSql, 'appointment_grooming_participant')
+        && $stylistArgs === [3, 2, 'In Progress']
+);
+check(
+    'Master Stylist discovery query includes Full Grooming (ID 2) and all 4 valid categories while denying NULL category',
+    str_contains($masterSql, "sv.service_id = ? OR sv.grooming_category IN ('Bathing & Brushing', 'Styling', 'Wellness', 'Specialized')")
+        && !str_contains($masterSql, 'appointment_grooming_participant')
+        && $masterArgs === [3, 2]
 );
 
-$pdo->participants = [
-    ['appointment_id' => 42, 'business_unit_id' => 3, 'employee_id' => 8],
+// 4c. Direct detail authorization, ineligible service hiding, and strictly read-only viewing (zero participation created)
+$viewPdo = new Checkpoint2FakePdo();
+$viewPdo->pets = [
+    1 => ['pet_id' => 1, 'pet_name' => 'Milo', 'species' => 'Dog', 'breed' => 'Poodle', 'sex' => 'male', 'weight_kg' => 6.5, 'notes' => null],
+    2 => ['pet_id' => 2, 'pet_name' => 'Luna', 'species' => 'Cat', 'breed' => 'Persian', 'sex' => 'female', 'weight_kg' => 4.2, 'notes' => null],
 ];
-$partCountBefore = count($pdo->participants);
-$sqlCountBefore = count($pdo->executedSql);
+$viewPdo->services = [
+    1 => ['service_id' => 1, 'service_name' => 'Basic Bath & Dry', 'service_category' => 'grooming', 'grooming_category' => 'Bathing & Brushing', 'estimated_duration_minutes' => 45],
+    2 => ['service_id' => 2, 'service_name' => 'Deluxe Spa Package', 'service_category' => 'grooming', 'grooming_category' => 'Styling', 'estimated_duration_minutes' => 90], // Renamed to prove ID-based (not name-substring) Full Grooming check
+    3 => ['service_id' => 3, 'service_name' => 'Nail Trim', 'service_category' => 'grooming', 'grooming_category' => 'Specialized', 'estimated_duration_minutes' => 15],
+    4 => ['service_id' => 4, 'service_name' => 'Teeth Brushing', 'service_category' => 'grooming', 'grooming_category' => 'Wellness', 'estimated_duration_minutes' => 15],
+    12 => ['service_id' => 12, 'service_name' => 'Full Grooming Custom Scissor Trim', 'service_category' => 'grooming', 'grooming_category' => 'Styling', 'estimated_duration_minutes' => 60], // Contains 'Full Grooming' text to prove NO substring matching
+    99 => ['service_id' => 99, 'service_name' => 'Uncategorized Add-on', 'service_category' => 'grooming', 'grooming_category' => null, 'estimated_duration_minutes' => 20],
+];
+$viewPdo->appointmentPets = [
+    // Appt 700: Mixed services (Bath, Full Grooming ID 2, Nail Trim, Teeth Brushing, Custom Styling ID 12, Uncategorized ID 99, Cancelled Bath)
+    ['appointment_pet_id' => 70, 'appointment_id' => 700, 'pet_id' => 1],
+    ['appointment_pet_id' => 71, 'appointment_id' => 700, 'pet_id' => 2],
+    // Appt 701: Only Full Grooming (ID 2) + Specialized (ID 3) -> Master Stylist only
+    ['appointment_pet_id' => 72, 'appointment_id' => 701, 'pet_id' => 1],
+];
+$viewPdo->performedServices = [
+    7001 => ['performed_service_id' => 7001, 'appointment_pet_id' => 70, 'service_id' => 1, 'performed_price' => 25.00, 'performed_status' => 'pending', 'performer_employee_id' => null],
+    7002 => ['performed_service_id' => 7002, 'appointment_pet_id' => 70, 'service_id' => 2, 'performed_price' => 55.00, 'performed_status' => 'pending', 'performer_employee_id' => null],
+    7003 => ['performed_service_id' => 7003, 'appointment_pet_id' => 70, 'service_id' => 3, 'performed_price' => 8.00, 'performed_status' => 'in_progress', 'performer_employee_id' => null],
+    7004 => ['performed_service_id' => 7004, 'appointment_pet_id' => 71, 'service_id' => 4, 'performed_price' => 10.00, 'performed_status' => 'pending', 'performer_employee_id' => null],
+    7005 => ['performed_service_id' => 7005, 'appointment_pet_id' => 71, 'service_id' => 12, 'performed_price' => 45.00, 'performed_status' => 'pending', 'performer_employee_id' => null],
+    7006 => ['performed_service_id' => 7006, 'appointment_pet_id' => 71, 'service_id' => 99, 'performed_price' => 15.00, 'performed_status' => 'pending', 'performer_employee_id' => null],
+    7007 => ['performed_service_id' => 7007, 'appointment_pet_id' => 71, 'service_id' => 1, 'performed_price' => 25.00, 'performed_status' => 'cancelled', 'performer_employee_id' => null],
+    // Appt 701 services
+    7011 => ['performed_service_id' => 7011, 'appointment_pet_id' => 72, 'service_id' => 2, 'performed_price' => 55.00, 'performed_status' => 'pending', 'performer_employee_id' => null],
+    7012 => ['performed_service_id' => 7012, 'appointment_pet_id' => 72, 'service_id' => 3, 'performed_price' => 8.00, 'performed_status' => 'pending', 'performer_employee_id' => null],
+];
+// Zero prior participation rows!
+$viewPdo->participants = [];
+$sqlStart = count($viewPdo->executedSql);
 
-check('Worker who participated in appointment #42 passes workerHasParticipation()', StaffController::workerHasParticipation($pdo, 42, 3, 8) === true);
-check('Worker with historical performer_employee_id=6 but NO participation row is denied by workerHasParticipation()', StaffController::workerHasParticipation($pdo, 42, 3, 6) === false);
-check('Cross-unit participation check returns false', StaffController::workerHasParticipation($pdo, 42, 2, 8) === false);
+$batherDetail = StaffController::resolveWorkerAppointmentDetailView($viewPdo, 700, 'Confirmed', 'Bather');
+$batherPsIds = array_column($batherDetail['lines'], 'performed_service_id');
+sort($batherPsIds);
+check(
+    'Bather with ZERO prior participation accesses Confirmed appt #700 and sees ONLY eligible non-cancelled services (Bath 7001 + Wellness 7004)',
+    $batherDetail['allowed'] === true && $batherPsIds === [7001, 7004],
+    'Actual IDs: ' . implode(',', $batherPsIds)
+);
 
-$newSqls = array_slice($pdo->executedSql, $sqlCountBefore);
-$anyWriteOnView = false;
-foreach ($newSqls as $q) {
+$stylistDetail = StaffController::resolveWorkerAppointmentDetailView($viewPdo, 700, 'In Progress', 'Stylist');
+$stylistPsIds = array_column($stylistDetail['lines'], 'performed_service_id');
+sort($stylistPsIds);
+check(
+    'Stylist with ZERO prior participation accesses In Progress appt #700, sees custom Styling (7005) + Wellness (7004), and hides Full Grooming (ID 2), Bath, Specialized, and NULL-category services',
+    $stylistDetail['allowed'] === true && $stylistPsIds === [7004, 7005],
+    'Actual IDs: ' . implode(',', $stylistPsIds)
+);
+
+$masterDetail = StaffController::resolveWorkerAppointmentDetailView($viewPdo, 700, 'Confirmed', 'Master Stylist');
+$masterPsIds = array_column($masterDetail['lines'], 'performed_service_id');
+sort($masterPsIds);
+check(
+    'Master Stylist accesses appt #700, sees all 5 valid non-cancelled services including Full Grooming (ID 2), and hides cancelled (7007) and NULL-category (7006) services',
+    $masterDetail['allowed'] === true && $masterPsIds === [7001, 7002, 7003, 7004, 7005],
+    'Actual IDs: ' . implode(',', $masterPsIds)
+);
+
+// Appointment 701: Master Stylist only (Full Grooming ID 2 + Specialized ID 3)
+$batherDenied701 = StaffController::resolveWorkerAppointmentDetailView($viewPdo, 701, 'Confirmed', 'Bather');
+$stylistDenied701 = StaffController::resolveWorkerAppointmentDetailView($viewPdo, 701, 'In Progress', 'Stylist');
+$masterAllowed701 = StaffController::resolveWorkerAppointmentDetailView($viewPdo, 701, 'Confirmed', 'Master Stylist');
+check(
+    'Direct detail access DENIES Bather and Stylist on appt #701 (no eligible services) while allowing Master Stylist',
+    $batherDenied701['allowed'] === false
+        && $batherDenied701['lines'] === []
+        && $stylistDenied701['allowed'] === false
+        && $stylistDenied701['lines'] === []
+        && $masterAllowed701['allowed'] === true
+        && count($masterAllowed701['lines']) === 2
+);
+
+// Non-Confirmed/In-Progress statuses denied for all Salon Workers
+foreach (['Pending', 'Awaiting Customer Response', 'Completed', 'Cancelled', 'Rejected', 'No-Show'] as $blockedSt) {
+    $resSt = StaffController::resolveWorkerAppointmentDetailView($viewPdo, 700, $blockedSt, 'Master Stylist');
+    check(
+        "Direct detail access DENIES Salon Worker for '{$blockedSt}' appointment status",
+        $resSt['allowed'] === false && $resSt['lines'] === []
+    );
+}
+
+$viewQueries = array_slice($viewPdo->executedSql, $sqlStart);
+$anyWriteDuringView = false;
+foreach ($viewQueries as $q) {
     if (preg_match('/^\s*(INSERT|UPDATE|DELETE)\b/i', ltrim($q))) {
-        $anyWriteOnView = true;
+        $anyWriteDuringView = true;
     }
 }
-check('Viewing/checking worker participation is strictly read-only and creates zero participation rows', !$anyWriteOnView && count($pdo->participants) === $partCountBefore);
+check('Viewing/evaluating Salon Worker detail access is strictly read-only and creates ZERO participation rows', !$anyWriteDuringView && count($viewPdo->participants) === 0);
+
+// 4d. Retired legacy progress endpoints & stale comment cleanup
+$updateProgressBody = $extractMethod($staffSrc, 'updateProgress');
+$completeServiceBody = $extractMethod($staffSrc, 'completeService');
+$staffApptBody = $extractMethod($staffSrc, 'appointment');
+
+check(
+    'StaffController::appointment() delegates non-all-access workers to resolveWorkerAppointmentDetailView() without participation gate',
+    str_contains($staffApptBody, 'self::resolveWorkerAppointmentDetailView(')
+        && !str_contains($staffApptBody, 'workerHasParticipation')
+        && !str_contains($staffApptBody, 'performer_employee_id')
+);
+check(
+    'StaffController::updateProgress() is explicitly blocked with 403 and performs zero database mutations or legacy role/performer checks',
+    $updateProgressBody !== ''
+        && str_contains($updateProgressBody, '$this->forbidden(')
+        && !str_contains($updateProgressBody, 'UPDATE performed_service')
+        && !str_contains($updateProgressBody, 'performer_employee_id')
+        && !str_contains($updateProgressBody, 'STYLIST_WORKSPACE')
+        && !str_contains($updateProgressBody, 'BATHER_WORKSPACE')
+);
+check(
+    'StaffController::completeService() is explicitly blocked with 403 and performs zero database mutations or legacy role/performer checks',
+    $completeServiceBody !== ''
+        && str_contains($completeServiceBody, '$this->forbidden(')
+        && !str_contains($completeServiceBody, 'UPDATE performed_service')
+        && !str_contains($completeServiceBody, "performed_status = 'completed'")
+        && !str_contains($completeServiceBody, 'performer_employee_id')
+        && !str_contains($completeServiceBody, 'STYLIST_WORKSPACE')
+        && !str_contains($completeServiceBody, 'BATHER_WORKSPACE')
+);
+check(
+    'Stale Grooming auto-assignment comments have been cleaned from GroomingReceptionistController and ManagerController',
+    !str_contains($groomRecSrc, 'auto-assigns qualified employee')
+        && !str_contains($groomRecSrc, 'employee qualifications')
+        && !str_contains($mgrSrc, 'Hydrate pet, service, assigned employee, and time coverage details for a Grooming appointment.')
+);
 
 echo "\n=== 5. Grooming Cancellation Consistency & Progress-Log Attribution ===\n";
 

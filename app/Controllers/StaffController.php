@@ -20,6 +20,12 @@ final class StaffController extends Controller
         'Confirmed' => ['Cancelled', 'No-Show'],
     ];
 
+    /** Stable catalog identifier for Full Grooming (Bath + Haircut): Master Stylist only. */
+    public const FULL_GROOMING_SERVICE_ID = 2;
+
+    /** Appointment statuses discoverable and viewable by Salon Workers. */
+    public const WORKER_VISIBLE_APPOINTMENT_STATUSES = ['Confirmed', 'In Progress'];
+
     public function loginForm(): void
     {
         $this->render('staff/login', ['title' => 'Staff sign in']);
@@ -476,13 +482,70 @@ final class StaffController extends Controller
     }
 
     /**
-     * Build the read-only Grooming appointments list query.
-     * Receptionist, Business Manager, and Super Admin see all Grooming appointments;
-     * SALON_WORKER visibility is strictly read-only via appointment_grooming_participant.
+     * Authoritative position-to-service eligibility check for Grooming Salon Workers.
+     * Uses stable catalog service_id (2) for Full Grooming (Bath + Haircut) and exact
+     * grooming_category matching — never service-name substring matching.
+     * Denies NULL/unrecognized categories and non-worker positions by default.
+     */
+    public static function isPositionEligibleForGroomingService(
+        string $position,
+        int $serviceId,
+        ?string $groomingCategory
+    ): bool {
+        $pos = trim($position);
+        if (!in_array($pos, ['Bather', 'Stylist', 'Master Stylist'], true)) {
+            return false;
+        }
+        if ($serviceId === self::FULL_GROOMING_SERVICE_ID) {
+            return $pos === 'Master Stylist';
+        }
+        if ($groomingCategory === null || $groomingCategory === '') {
+            return false;
+        }
+        return match ($pos) {
+            'Bather' => in_array($groomingCategory, ['Bathing & Brushing', 'Wellness'], true),
+            'Stylist' => in_array($groomingCategory, ['Styling', 'Wellness'], true),
+            'Master Stylist' => in_array($groomingCategory, ['Bathing & Brushing', 'Styling', 'Wellness', 'Specialized'], true),
+            default => false,
+        };
+    }
+
+    /**
+     * Build a parameterized SQL predicate matching isPositionEligibleForGroomingService().
      *
      * @return array{0: string, 1: array<int, mixed>}
      */
-    public static function buildAppointmentsListQuery(int $unit, bool $isAllAccess, int $eid, string $filter): array
+    public static function buildWorkerServiceEligibilitySql(string $position, string $serviceAlias = 'sv'): array
+    {
+        $pos = trim($position);
+        $a = $serviceAlias;
+        return match ($pos) {
+            'Bather' => [
+                "({$a}.service_id <> ? AND {$a}.grooming_category IN ('Bathing & Brushing', 'Wellness'))",
+                [self::FULL_GROOMING_SERVICE_ID],
+            ],
+            'Stylist' => [
+                "({$a}.service_id <> ? AND {$a}.grooming_category IN ('Styling', 'Wellness'))",
+                [self::FULL_GROOMING_SERVICE_ID],
+            ],
+            'Master Stylist' => [
+                "({$a}.service_id = ? OR {$a}.grooming_category IN ('Bathing & Brushing', 'Styling', 'Wellness', 'Specialized'))",
+                [self::FULL_GROOMING_SERVICE_ID],
+            ],
+            default => ['1 = 0', []],
+        };
+    }
+
+    /**
+     * Build the read-only Grooming appointments list query.
+     * Receptionist, Business Manager, and Super Admin see all Grooming appointments;
+     * SALON_WORKER discovers Confirmed and In Progress appointments containing at least one
+     * non-cancelled Grooming service eligible for the worker's position (never gated by prior
+     * participation or performer_employee_id).
+     *
+     * @return array{0: string, 1: array<int, mixed>}
+     */
+    public static function buildAppointmentsListQuery(int $unit, bool $isAllAccess, string $workerPosition, string $filter): array
     {
         $sql = 'SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.created_at, st.status_name,
                     CONCAT(c.first_name, " ", c.last_name) AS customer_name,
@@ -494,15 +557,21 @@ final class StaffController extends Controller
         $args = [$unit];
 
         if (!$isAllAccess) {
-            // Salon Workers view Grooming appointments they have participated in (read-only; viewing never creates participation)
-            $sql .= ' AND EXISTS (
-                SELECT 1
-                FROM appointment_grooming_participant agp
-                WHERE agp.appointment_id = a.appointment_id
-                  AND agp.business_unit_id = a.business_unit_id
-                  AND agp.employee_id = ?
-            )';
-            $args[] = $eid;
+            [$eligSql, $eligParams] = self::buildWorkerServiceEligibilitySql($workerPosition, 'sv');
+            $sql .= " AND st.status_name IN ('Confirmed', 'In Progress')"
+                . ' AND EXISTS (
+                    SELECT 1
+                    FROM appointment_pet ap
+                    JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
+                    JOIN service sv ON sv.service_id = ps.service_id
+                    WHERE ap.appointment_id = a.appointment_id
+                      AND sv.service_category = \'grooming\'
+                      AND ps.performed_status <> \'cancelled\'
+                      AND ' . $eligSql . '
+                )';
+            foreach ($eligParams as $p) {
+                $args[] = $p;
+            }
         }
 
         if ($filter !== '') {
@@ -515,21 +584,104 @@ final class StaffController extends Controller
     }
 
     /**
-     * Read-only check whether an employee has recorded Grooming participation on an appointment.
-     * Never inserts or updates participation rows.
+     * Read-only lookup of a Grooming employee's job position.
      */
-    public static function workerHasParticipation(\PDO $db, int $appointmentId, int $unitId, int $employeeId): bool
+    public static function getEmployeePosition(\PDO $db, int $employeeId, int $unitId): string
     {
-        $chk = $db->prepare(
-            'SELECT 1
-             FROM appointment_grooming_participant agp
-             WHERE agp.appointment_id = ?
-               AND agp.business_unit_id = ?
-               AND agp.employee_id = ?
-             LIMIT 1'
+        $stmt = $db->prepare(
+            'SELECT position FROM employee WHERE employee_id = ? AND business_unit_id = ? LIMIT 1'
         );
-        $chk->execute([$appointmentId, $unitId, $employeeId]);
-        return (bool)$chk->fetchColumn();
+        $stmt->execute([$employeeId, $unitId]);
+        return trim((string)($stmt->fetchColumn() ?: ''));
+    }
+
+    /**
+     * Read-only loader returning only the non-cancelled Grooming performed services
+     * on an appointment that the given Salon Worker position is eligible to perform.
+     * Ineligible services are excluded server-side. Never writes participation records.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function loadEligiblePerformedServiceLines(\PDO $db, int $appointmentId, string $workerPosition): array
+    {
+        $stmt = $db->prepare(
+            "SELECT ps.performed_service_id, ps.service_id, ps.performed_status,
+                    p.pet_id, p.pet_name, p.species, p.breed, p.sex, p.weight_kg, p.notes,
+                    sv.service_name, sv.grooming_category, sv.estimated_duration_minutes,
+                    ps.performed_price AS requested_price
+             FROM appointment_pet ap
+             JOIN pet p ON p.pet_id = ap.pet_id
+             JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
+             JOIN service sv ON sv.service_id = ps.service_id
+             WHERE ap.appointment_id = ?
+               AND sv.service_category = 'grooming'
+               AND ps.performed_status <> 'cancelled'
+             ORDER BY p.pet_name, sv.service_name, ps.performed_service_id"
+        );
+        $stmt->execute([$appointmentId]);
+        $rows = $stmt->fetchAll();
+
+        return array_values(array_filter(
+            $rows,
+            static fn(array $row): bool => self::isPositionEligibleForGroomingService(
+                $workerPosition,
+                (int)$row['service_id'],
+                isset($row['grooming_category']) && $row['grooming_category'] !== '' ? (string)$row['grooming_category'] : null
+            )
+        ));
+    }
+
+    /**
+     * Evaluate direct appointment-detail authorization and visible service lines for a Salon Worker.
+     * Strictly read-only; never creates or modifies participation records.
+     *
+     * @return array{allowed: bool, reason?: string, lines: array<int, array<string, mixed>>, pets: array<int, array<string, mixed>>}
+     */
+    public static function resolveWorkerAppointmentDetailView(
+        \PDO $db,
+        int $appointmentId,
+        string $appointmentStatus,
+        string $workerPosition
+    ): array {
+        if (!in_array($appointmentStatus, self::WORKER_VISIBLE_APPOINTMENT_STATUSES, true)) {
+            return [
+                'allowed' => false,
+                'reason' => 'Access denied: only Confirmed and In Progress appointments are accessible to Salon Workers.',
+                'lines' => [],
+                'pets' => [],
+            ];
+        }
+
+        $eligibleLines = self::loadEligiblePerformedServiceLines($db, $appointmentId, $workerPosition);
+        if ($eligibleLines === []) {
+            return [
+                'allowed' => false,
+                'reason' => 'Access denied: this appointment contains no services eligible for your position.',
+                'lines' => [],
+                'pets' => [],
+            ];
+        }
+
+        $petsById = [];
+        foreach ($eligibleLines as $row) {
+            $pid = (int)($row['pet_id'] ?? 0);
+            if (!isset($petsById[$pid])) {
+                $petsById[$pid] = [
+                    'pet_name' => $row['pet_name'] ?? '',
+                    'species' => $row['species'] ?? '',
+                    'breed' => $row['breed'] ?? '',
+                    'sex' => $row['sex'] ?? '',
+                    'weight_kg' => $row['weight_kg'] ?? null,
+                    'notes' => $row['notes'] ?? null,
+                ];
+            }
+        }
+
+        return [
+            'allowed' => true,
+            'lines' => $eligibleLines,
+            'pets' => array_values($petsById),
+        ];
     }
 
     public function appointments(): void
@@ -548,11 +700,14 @@ final class StaffController extends Controller
             || in_array('RECEPTIONIST', $roles, true)
             || in_array('BUSINESS_MANAGER', $roles, true);
 
+        $workerPosition = $isAllAccess ? '' : self::getEmployeePosition($this->db, $eid, $unit);
         $filter = $this->get('status');
-        [$sql, $args] = self::buildAppointmentsListQuery($unit, $isAllAccess, $eid, $filter);
+        [$sql, $args] = self::buildAppointmentsListQuery($unit, $isAllAccess, $workerPosition, $filter);
         $q = $this->db->prepare($sql);
         $q->execute($args);
-        $statuses = $this->db->query('SELECT status_name FROM appointment_status ORDER BY sort_order')->fetchAll(\PDO::FETCH_COLUMN);
+        $statuses = $isAllAccess
+            ? $this->db->query('SELECT status_name FROM appointment_status ORDER BY sort_order')->fetchAll(\PDO::FETCH_COLUMN)
+            : self::WORKER_VISIBLE_APPOINTMENT_STATUSES;
         $this->render('staff/appointments', ['title' => 'Grooming appointment requests', 'rows' => $q->fetchAll(), 'statuses' => $statuses, 'filter' => $filter]);
     }
 
@@ -578,17 +733,24 @@ final class StaffController extends Controller
         $s->execute([$id, $unit]);
         $a = $s->fetch() ?: $this->notFound();
 
-        if (!$isAllAccess) {
-            if (!self::workerHasParticipation($this->db, $id, $unit, $eid)) {
-                $this->forbidden('Access denied: you have not participated in this appointment.');
+        if ($isAllAccess) {
+            $petsStmt = $this->db->prepare('SELECT p.pet_name, p.species, p.breed, p.sex, p.weight_kg, p.notes FROM appointment_pet ap JOIN pet p ON p.pet_id=ap.pet_id WHERE ap.appointment_id=?');
+            $petsStmt->execute([$id]);
+            $pets = $petsStmt->fetchAll();
+            $lines = AppointmentController::lines($this->db, $id);
+        } else {
+            $workerPosition = self::getEmployeePosition($this->db, $eid, $unit);
+            $detail = self::resolveWorkerAppointmentDetailView($this->db, $id, (string)$a['status_name'], $workerPosition);
+            if (!$detail['allowed']) {
+                $this->forbidden((string)($detail['reason'] ?? 'Access denied.'));
             }
+            $pets = $detail['pets'];
+            $lines = $detail['lines'];
         }
 
-        $pets = $this->db->prepare('SELECT p.pet_name, p.species, p.breed, p.sex, p.weight_kg, p.notes FROM appointment_pet ap JOIN pet p ON p.pet_id=ap.pet_id WHERE ap.appointment_id=?');
-        $pets->execute([$id]);
         $this->render('staff/appointment', [
-            'title' => 'Request #' . $id, 'a' => $a, 'pets' => $pets->fetchAll(),
-            'lines' => AppointmentController::lines($this->db, $id),
+            'title' => 'Request #' . $id, 'a' => $a, 'pets' => $pets,
+            'lines' => $lines,
             'next' => $isAllAccess ? (self::TRANSITIONS[$a['status_name']] ?? []) : [],
             'canManage' => $isAllAccess,
         ]);
@@ -785,80 +947,19 @@ final class StaffController extends Controller
     public function updateProgress(int $id): void
     {
         $unit = Units::groomingId();
-        $eid = $this->requireStaff('appointment.view', $unit);
+        $this->requireStaff('appointment.view', $unit);
         CSRF::check();
-        $uid = (int)Session::get('user_id');
-        $roles = $this->getStaffRoles($uid, $unit);
 
-        // Receptionist and Business Manager cannot update grooming progress as though they personally performed the service
-        // Stylist, Bather, Master Stylist can update progress for assigned services only
-        $canUpdate = in_array('STYLIST_WORKSPACE', $roles, true) || in_array('BATHER_WORKSPACE', $roles, true);
-        if (!$canUpdate) {
-            $this->forbidden('Only assigned Stylists and Bathers can update grooming progress.');
-        }
-
-        // Verify assignment
-        $chkAssigned = $this->db->prepare(
-            'SELECT 1 FROM appointment_pet ap
-             JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-             WHERE ap.appointment_id = ? AND ps.performer_employee_id = ? LIMIT 1'
-        );
-        $chkAssigned->execute([$id, $eid]);
-        if (!$chkAssigned->fetchColumn()) {
-            $this->forbidden('Access denied: you can only update progress on services assigned to you.');
-        }
-
-        $progressNotes = trim((string)$this->post('notes'));
-        $this->db->prepare(
-            "UPDATE performed_service ps
-             JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-             SET ps.notes = ?, ps.updated_at = NOW()
-             WHERE ap.appointment_id = ? AND ps.performer_employee_id = ?"
-        )->execute([$progressNotes, $id, $eid]);
-
-        Session::flash('success', 'Grooming progress updated.');
-        $this->redirect("/staff/appointments/$id");
+        $this->forbidden('This legacy Grooming progress endpoint has been retired.');
     }
 
     public function completeService(int $id): void
     {
         $unit = Units::groomingId();
-        $eid = $this->requireStaff('appointment.view', $unit);
+        $this->requireStaff('appointment.view', $unit);
         CSRF::check();
-        $uid = (int)Session::get('user_id');
-        $roles = $this->getStaffRoles($uid, $unit);
 
-        $isManagerOrReception = $this->isSuperAdmin()
-            || in_array('RECEPTIONIST', $roles, true)
-            || in_array('BUSINESS_MANAGER', $roles, true);
-        $isWorker = in_array('STYLIST_WORKSPACE', $roles, true) || in_array('BATHER_WORKSPACE', $roles, true);
-
-        if (!$isManagerOrReception && !$isWorker) {
-            $this->forbidden('Access denied.');
-        }
-
-        if (!$isManagerOrReception) {
-            // Worker can only mark assigned services completed
-            $chkAssigned = $this->db->prepare(
-                'SELECT 1 FROM appointment_pet ap
-                 JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-                 WHERE ap.appointment_id = ? AND ps.performer_employee_id = ? LIMIT 1'
-            );
-            $chkAssigned->execute([$id, $eid]);
-            if (!$chkAssigned->fetchColumn()) {
-                $this->forbidden('Access denied: you can only mark completed for services assigned to you.');
-            }
-        }
-
-        $this->db->prepare(
-            "UPDATE performed_service ps
-             JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-             SET ps.performed_status = 'completed', ps.updated_at = NOW()
-             WHERE ap.appointment_id = ?" . (!$isManagerOrReception ? " AND ps.performer_employee_id = ?" : "")
-        )->execute(!$isManagerOrReception ? [$id, $eid] : [$id]);
-
-        Session::flash('success', 'Service marked as completed.');
-        $this->redirect("/staff/appointments/$id");
+        $this->forbidden('This legacy Grooming service completion endpoint has been retired.');
     }
 
     private function get(string $k): string

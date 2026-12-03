@@ -1086,7 +1086,7 @@ final class ManagerController extends Controller
     }
 
     /**
-     * Hydrate pet, service, assigned employee, and time coverage details for a Grooming appointment.
+     * Hydrate pet, service, participating staff, and time coverage details for a Grooming appointment.
      */
     private function hydrateGroomingAppointmentDetails(array $appt): array
     {
@@ -2220,7 +2220,7 @@ final class ManagerController extends Controller
     }
 
     /**
-     * Business Manager Reassign Appointment Employee (Confirmed/In Progress only, with conflict check).
+     * Business Manager Reassign Appointment Employee (Veterinary Clinic only; Grooming reassignment is disabled).
      */
     public function reassignAppointment(int $id): void
     {
