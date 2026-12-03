@@ -20,10 +20,28 @@
 --   2. Reconcile any performed_service rows with performed_status = 'in_progress' back to
 --      'pending', 'completed', or 'cancelled' (if Migration 036 added 'in_progress').
 --   3. Empty the archived Stage 1 child tables and remove unbacked post-036 SALON_WORKER grants.
---   4. Execute this rollback script and remove 036 from schema_migrations.
+--   4. If a previous rollback attempt aborted on a Step 0 guard, verify and drop the migration-created
+--      _p_mig_036_down_guard procedure before retrying.
+--   5. Execute this rollback script and remove 036 from schema_migrations.
 
 -- 0. Preflight fail-closed checks BEFORE any writes or DDL
-DROP PROCEDURE IF EXISTS _p_mig_036_down_guard;
+-- 0.0 Detect pre-existing _p_mig_036_down_guard and abort BEFORE any DDL/DML without dropping or modifying it
+SET @pre_down_proc_036 = (
+    SELECT COUNT(*)
+    FROM information_schema.ROUTINES
+    WHERE ROUTINE_SCHEMA = DATABASE()
+      AND ROUTINE_NAME = '_p_mig_036_down_guard'
+      AND ROUTINE_TYPE = 'PROCEDURE'
+);
+SET @sql_guard_proc_036 = IF(
+    @pre_down_proc_036 > 0,
+    'SELECT 1 FROM err_mig_036_down_preexisting_p_mig_036_down_guard_detected',
+    'DO 0'
+);
+PREPARE s_guard_proc_036 FROM @sql_guard_proc_036;
+EXECUTE s_guard_proc_036;
+DEALLOCATE PREPARE s_guard_proc_036;
+
 CREATE PROCEDURE _p_mig_036_down_guard(IN p_msg VARCHAR(128))
 SIGNAL SQLSTATE '45000'
     SET MESSAGE_TEXT = p_msg;
@@ -249,6 +267,9 @@ PREPARE s_guard_eir_036 FROM @sql_guard_eir_036;
 EXECUTE s_guard_eir_036;
 DEALLOCATE PREPARE s_guard_eir_036;
 
+-- All rollback guards passed: drop the helper procedure created by this execution
+DROP PROCEDURE _p_mig_036_down_guard;
+
 -- 1. Restore exact original account_role and pending employee_invitation_role grants from 036-owned backups
 SET @sql_restore_ar_036 = IF(
     @ar_bkp_exists_036 > 0 AND @own_ar_bkp_036 = 1,
@@ -463,10 +484,8 @@ PREPARE s_ps_enum_down_036 FROM @sql_ps_enum_down_036;
 EXECUTE s_ps_enum_down_036;
 DEALLOCATE PREPARE s_ps_enum_down_036;
 
--- 6. Drop ownership manifest ONLY if owned by Migration 036, then drop guard procedure
+-- 6. Drop ownership manifest ONLY if owned by Migration 036
 SET @sql_drop_manifest_036 = IF(@own_manifest_036 = 1, 'DROP TABLE IF EXISTS mig_036_ownership_manifest', 'DO 0');
 PREPARE s_drop_manifest_036 FROM @sql_drop_manifest_036;
 EXECUTE s_drop_manifest_036;
 DEALLOCATE PREPARE s_drop_manifest_036;
-
-DROP PROCEDURE IF EXISTS _p_mig_036_down_guard;

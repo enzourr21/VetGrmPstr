@@ -46,7 +46,23 @@
 --        time_zone = '+00:00'; application writes should pass UTC_TIMESTAMP() / gmdate).
 
 -- 0. Preflight checks BEFORE any DDL or DML changes
-DROP PROCEDURE IF EXISTS _p_mig_036_preflight;
+-- 0.0 Detect pre-existing _p_mig_036_preflight and abort BEFORE any DDL/DML without dropping or modifying it
+SET @pre_proc_036 = (
+    SELECT COUNT(*)
+    FROM information_schema.ROUTINES
+    WHERE ROUTINE_SCHEMA = DATABASE()
+      AND ROUTINE_NAME = '_p_mig_036_preflight'
+      AND ROUTINE_TYPE = 'PROCEDURE'
+);
+SET @sql_pf_proc_036 = IF(
+    @pre_proc_036 > 0,
+    'SELECT 1 FROM err_mig_036_preexisting_p_mig_036_preflight_detected',
+    'DO 0'
+);
+PREPARE s_pf_proc_036 FROM @sql_pf_proc_036;
+EXECUTE s_pf_proc_036;
+DEALLOCATE PREPARE s_pf_proc_036;
+
 CREATE PROCEDURE _p_mig_036_preflight(IN p_msg VARCHAR(128))
 SIGNAL SQLSTATE '45000'
     SET MESSAGE_TEXT = p_msg;
@@ -186,6 +202,9 @@ SET @sql_pf_conflict_036 = IF(
 PREPARE s_pf_conflict_036 FROM @sql_pf_conflict_036;
 EXECUTE s_pf_conflict_036;
 DEALLOCATE PREPARE s_pf_conflict_036;
+
+-- All preflight checks passed: drop the helper procedure created by this execution
+DROP PROCEDURE _p_mig_036_preflight;
 
 -- 1. Create ownership manifest (strict CREATE TABLE) and record ownership of all Migration 036 objects
 CREATE TABLE mig_036_ownership_manifest (
@@ -630,5 +649,3 @@ CREATE TABLE performed_service_progress_log (
         REFERENCES employee (employee_id, business_unit_id) ON DELETE RESTRICT ON UPDATE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
   COMMENT='Append-only at application layer; corrections insert new rows rather than editing prior transitions.';
-
-DROP PROCEDURE IF EXISTS _p_mig_036_preflight;
