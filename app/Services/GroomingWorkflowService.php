@@ -6,6 +6,7 @@ namespace App\Services;
 use App\Models\Audit;
 use App\Models\Units;
 use PDO;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -54,6 +55,91 @@ final class GroomingWorkflowService
         'pending' => 'in_progress',
         'in_progress' => 'completed',
     ];
+
+    /** Monotonic process-local counter for unique nested savepoint identifiers. */
+    private static int $savepointSeq = 0;
+
+    /**
+     * Establish an atomic boundary: owns a new transaction when none is active,
+     * or creates a uniquely named savepoint inside the caller's existing transaction.
+     *
+     * @return array{owned: bool, savepoint: ?string}
+     */
+    private static function beginAtomicBoundary(PDO $db): array
+    {
+        if (!$db->inTransaction()) {
+            if ($db->beginTransaction() === false) {
+                throw new RuntimeException('Failed to start database transaction.');
+            }
+            return ['owned' => true, 'savepoint' => null];
+        }
+
+        self::$savepointSeq++;
+        $savepoint = 'sp_gws_' . self::$savepointSeq . '_' . bin2hex(random_bytes(4));
+        if ($db->exec("SAVEPOINT {$savepoint}") === false) {
+            throw new RuntimeException("Failed to create savepoint {$savepoint}.");
+        }
+        return ['owned' => false, 'savepoint' => $savepoint];
+    }
+
+    /**
+     * Finalize the service's atomic boundary without committing a caller-owned transaction.
+     *
+     * @param array{owned: bool, savepoint: ?string} $boundary
+     */
+    private static function commitAtomicBoundary(PDO $db, array $boundary): void
+    {
+        if ($boundary['owned']) {
+            if ($db->commit() === false) {
+                throw new RuntimeException('Failed to commit database transaction.');
+            }
+            return;
+        }
+
+        $sp = (string)$boundary['savepoint'];
+        if ($db->exec("RELEASE SAVEPOINT {$sp}") === false) {
+            throw new RuntimeException("Failed to release savepoint {$sp}.");
+        }
+    }
+
+    /**
+     * Roll back only the service's atomic boundary (owned transaction or savepoint),
+     * never rolling back a caller-owned outer transaction.
+     *
+     * Returns true only when rollback and cleanup completed cleanly.
+     *
+     * @param array{owned: bool, savepoint: ?string} $boundary
+     */
+    private static function rollbackAtomicBoundary(PDO $db, array $boundary): bool
+    {
+        if ($boundary['owned']) {
+            if (!$db->inTransaction()) {
+                return false;
+            }
+            try {
+                return $db->rollBack() !== false;
+            } catch (Throwable) {
+                return false;
+            }
+        }
+
+        if (!$db->inTransaction()) {
+            return false;
+        }
+
+        $sp = (string)$boundary['savepoint'];
+        try {
+            if ($db->exec("ROLLBACK TO SAVEPOINT {$sp}") === false) {
+                return false;
+            }
+            if ($db->exec("RELEASE SAVEPOINT {$sp}") === false) {
+                return false;
+            }
+            return true;
+        } catch (Throwable) {
+            return false;
+        }
+    }
 
     /**
      * Authoritative position-to-service eligibility check for Grooming Salon Workers.
@@ -292,10 +378,31 @@ final class GroomingWorkflowService
             $cleanNotes = mb_substr($cleanNotes, 0, 2000);
         }
 
-        $startedTx = !$db->inTransaction();
-        if ($startedTx) {
-            $db->beginTransaction();
+        try {
+            $boundary = self::beginAtomicBoundary($db);
+        } catch (Throwable) {
+            return [
+                'ok' => false,
+                'code' => 500,
+                'error' => 'Unable to establish a transaction boundary for service progress. No changes were attempted.',
+            ];
         }
+
+        $abortWith = static function (int $code, string $message) use ($db, $boundary): array {
+            $cleaned = self::rollbackAtomicBoundary($db, $boundary);
+            if (!$cleaned) {
+                return [
+                    'ok' => false,
+                    'code' => 500,
+                    'error' => 'Service progress request was rejected and transaction cleanup failed; caller must verify or roll back the active transaction.',
+                ];
+            }
+            return [
+                'ok' => false,
+                'code' => $code,
+                'error' => $message,
+            ];
+        };
 
         try {
             // 1. Lock appointment row in Grooming Services (unit 3)
@@ -311,26 +418,15 @@ final class GroomingWorkflowService
             $appt = $apptStmt->fetch(PDO::FETCH_ASSOC);
 
             if (!$appt) {
-                if ($startedTx && $db->inTransaction()) {
-                    $db->rollBack();
-                }
-                return [
-                    'ok' => false,
-                    'code' => 404,
-                    'error' => 'Grooming appointment not found.',
-                ];
+                return $abortWith(404, 'Grooming appointment not found.');
             }
 
             $apptStatus = (string)$appt['status_name'];
             if (!in_array($apptStatus, self::WORKER_VISIBLE_APPOINTMENT_STATUSES, true)) {
-                if ($startedTx && $db->inTransaction()) {
-                    $db->rollBack();
-                }
-                return [
-                    'ok' => false,
-                    'code' => 422,
-                    'error' => "Service progress can only be updated on Confirmed or In Progress appointments (current status: {$apptStatus}).",
-                ];
+                return $abortWith(
+                    422,
+                    "Service progress can only be updated on Confirmed or In Progress appointments (current status: {$apptStatus})."
+                );
             }
 
             // 2. Lock performed_service row strictly scoped to this appointment
@@ -350,25 +446,11 @@ final class GroomingWorkflowService
             $ps = $psStmt->fetch(PDO::FETCH_ASSOC);
 
             if (!$ps) {
-                if ($startedTx && $db->inTransaction()) {
-                    $db->rollBack();
-                }
-                return [
-                    'ok' => false,
-                    'code' => 404,
-                    'error' => 'The requested service does not belong to this Grooming appointment.',
-                ];
+                return $abortWith(404, 'The requested service does not belong to this Grooming appointment.');
             }
 
             if ((string)($ps['service_category'] ?? '') !== 'grooming') {
-                if ($startedTx && $db->inTransaction()) {
-                    $db->rollBack();
-                }
-                return [
-                    'ok' => false,
-                    'code' => 403,
-                    'error' => 'Only Grooming Services items may be updated through the Salon Worker workflow.',
-                ];
+                return $abortWith(403, 'Only Grooming Services items may be updated through the Salon Worker workflow.');
             }
 
             $serviceId = (int)$ps['service_id'];
@@ -378,49 +460,33 @@ final class GroomingWorkflowService
 
             // 3. Enforce authoritative position-to-service eligibility matrix
             if (!self::isPositionEligibleForService($positionSnapshot, $serviceId, $groomingCat)) {
-                if ($startedTx && $db->inTransaction()) {
-                    $db->rollBack();
-                }
-                return [
-                    'ok' => false,
-                    'code' => 403,
-                    'error' => "Your position ({$positionSnapshot}) is not eligible to perform or update this Grooming service.",
-                ];
+                return $abortWith(
+                    403,
+                    "Your position ({$positionSnapshot}) is not eligible to perform or update this Grooming service."
+                );
             }
 
             // 4. Enforce strictly forward worker transitions (pending -> in_progress -> completed)
             $prevStatus = (string)$ps['performed_status'];
             if ($prevStatus === 'completed' || $prevStatus === 'cancelled') {
-                if ($startedTx && $db->inTransaction()) {
-                    $db->rollBack();
-                }
-                return [
-                    'ok' => false,
-                    'code' => 422,
-                    'error' => "Salon Workers cannot reopen or modify services in '{$prevStatus}' status.",
-                ];
+                return $abortWith(
+                    422,
+                    "Salon Workers cannot reopen or modify services in '{$prevStatus}' status."
+                );
             }
 
             if ($prevStatus === 'pending' && $normalizedTarget === 'completed') {
-                if ($startedTx && $db->inTransaction()) {
-                    $db->rollBack();
-                }
-                return [
-                    'ok' => false,
-                    'code' => 422,
-                    'error' => 'Pending services must be started (in_progress) before they can be marked completed.',
-                ];
+                return $abortWith(
+                    422,
+                    'Pending services must be started (in_progress) before they can be marked completed.'
+                );
             }
 
             if (!self::isValidWorkerTransition($prevStatus, $normalizedTarget)) {
-                if ($startedTx && $db->inTransaction()) {
-                    $db->rollBack();
-                }
-                return [
-                    'ok' => false,
-                    'code' => 422,
-                    'error' => "Invalid worker transition from '{$prevStatus}' to '{$normalizedTarget}'.",
-                ];
+                return $abortWith(
+                    422,
+                    "Invalid worker transition from '{$prevStatus}' to '{$normalizedTarget}'."
+                );
             }
 
             // 5. Update performed_service.performed_status (never modifies performer_employee_id)
@@ -435,14 +501,10 @@ final class GroomingWorkflowService
             $updStmt->execute([$normalizedTarget, $cleanNotes, $performedServiceId, $prevStatus]);
 
             if ($updStmt->rowCount() !== 1) {
-                if ($startedTx && $db->inTransaction()) {
-                    $db->rollBack();
-                }
-                return [
-                    'ok' => false,
-                    'code' => 409,
-                    'error' => 'Service progress was already changed by a concurrent update. Please refresh and try again.',
-                ];
+                return $abortWith(
+                    409,
+                    'Service progress was already changed by a concurrent update. Please refresh and try again.'
+                );
             }
 
             // 6. Record or refresh appointment-level worker participation (deduplicated per appointment + employee)
@@ -494,9 +556,7 @@ final class GroomingWorkflowService
                 $performedServiceId
             );
 
-            if ($startedTx) {
-                $db->commit();
-            }
+            self::commitAtomicBoundary($db, $boundary);
 
             return [
                 'ok' => true,
@@ -508,14 +568,14 @@ final class GroomingWorkflowService
                 'actor_employee_id' => $empId,
                 'actor_position_snapshot' => $positionSnapshot,
             ];
-        } catch (Throwable $e) {
-            if ($startedTx && $db->inTransaction()) {
-                $db->rollBack();
-            }
+        } catch (Throwable) {
+            $cleaned = self::rollbackAtomicBoundary($db, $boundary);
             return [
                 'ok' => false,
                 'code' => 500,
-                'error' => 'Unable to save service progress due to a system error. No changes were applied.',
+                'error' => $cleaned
+                    ? 'Unable to save service progress due to a system error. Changes were rolled back.'
+                    : 'Unable to save service progress and automatic rollback cleanup failed; caller must verify or roll back the active transaction.',
             ];
         }
     }

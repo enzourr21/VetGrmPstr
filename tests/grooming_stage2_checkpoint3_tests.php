@@ -74,24 +74,27 @@ final class Checkpoint3WorkflowFakePdo extends PDO
     public int $clockTick = 0;
 
     public bool $inTx = false;
+    public int $beginCount = 0;
     public int $commitCount = 0;
     public int $rollbackCount = 0;
     private ?array $txSnapshot = null;
+    /** @var array<string, array<string, mixed>> active savepoints in creation order */
+    public array $savepoints = [];
+    /** @var array<int, string> executed savepoint statements */
+    public array $savepointLog = [];
 
     /** Failure injection hooks */
     public ?string $failOnSqlSubstring = null;
+    /** Secondary failure injection hook for exec() (allows testing cleanup failures after an earlier SQL failure) */
+    public ?string $failExecOnSqlSubstring = null;
     /** Simulate concurrent mutation right before UPDATE performed_service */
     public ?string $simulateConcurrentStatusOnUpdate = null;
 
     public function __construct() {}
 
-    public function beginTransaction(): bool
+    private function captureState(): array
     {
-        if ($this->inTx) {
-            throw new RuntimeException('Transaction already active');
-        }
-        $this->inTx = true;
-        $this->txSnapshot = [
+        return [
             'performedServices' => $this->performedServices,
             'participants' => $this->participants,
             'progressLogs' => $this->progressLogs,
@@ -100,6 +103,28 @@ final class Checkpoint3WorkflowFakePdo extends PDO
             'nextLogId' => $this->nextLogId,
             'nextAuditId' => $this->nextAuditId,
         ];
+    }
+
+    private function restoreState(array $snap): void
+    {
+        $this->performedServices = $snap['performedServices'];
+        $this->participants = $snap['participants'];
+        $this->progressLogs = $snap['progressLogs'];
+        $this->auditLogs = $snap['auditLogs'];
+        $this->nextParticipantId = $snap['nextParticipantId'];
+        $this->nextLogId = $snap['nextLogId'];
+        $this->nextAuditId = $snap['nextAuditId'];
+    }
+
+    public function beginTransaction(): bool
+    {
+        if ($this->inTx) {
+            throw new RuntimeException('Transaction already active');
+        }
+        $this->inTx = true;
+        $this->beginCount++;
+        $this->txSnapshot = $this->captureState();
+        $this->savepoints = [];
         return true;
     }
 
@@ -110,6 +135,7 @@ final class Checkpoint3WorkflowFakePdo extends PDO
         }
         $this->inTx = false;
         $this->txSnapshot = null;
+        $this->savepoints = [];
         $this->commitCount++;
         return true;
     }
@@ -120,16 +146,11 @@ final class Checkpoint3WorkflowFakePdo extends PDO
             throw new RuntimeException('No active transaction to roll back');
         }
         if ($this->txSnapshot !== null) {
-            $this->performedServices = $this->txSnapshot['performedServices'];
-            $this->participants = $this->txSnapshot['participants'];
-            $this->progressLogs = $this->txSnapshot['progressLogs'];
-            $this->auditLogs = $this->txSnapshot['auditLogs'];
-            $this->nextParticipantId = $this->txSnapshot['nextParticipantId'];
-            $this->nextLogId = $this->txSnapshot['nextLogId'];
-            $this->nextAuditId = $this->txSnapshot['nextAuditId'];
+            $this->restoreState($this->txSnapshot);
         }
         $this->inTx = false;
         $this->txSnapshot = null;
+        $this->savepoints = [];
         $this->rollbackCount++;
         return true;
     }
@@ -137,6 +158,67 @@ final class Checkpoint3WorkflowFakePdo extends PDO
     public function inTransaction(): bool
     {
         return $this->inTx;
+    }
+
+    public function exec(string $statement): int|false
+    {
+        $trimmed = trim($statement);
+        $this->executedSql[] = $trimmed;
+
+        if ($this->failOnSqlSubstring !== null && str_contains($trimmed, $this->failOnSqlSubstring)) {
+            throw new RuntimeException("Injected exec failure on: {$this->failOnSqlSubstring}");
+        }
+        if ($this->failExecOnSqlSubstring !== null && str_contains($trimmed, $this->failExecOnSqlSubstring)) {
+            throw new RuntimeException("Injected exec failure on: {$this->failExecOnSqlSubstring}");
+        }
+
+        if (preg_match('/^SAVEPOINT\s+([A-Za-z0-9_]+)$/i', $trimmed, $m)) {
+            if (!$this->inTx) {
+                throw new RuntimeException('SAVEPOINT requires an active transaction');
+            }
+            $name = $m[1];
+            $this->savepoints[$name] = $this->captureState();
+            $this->savepointLog[] = $trimmed;
+            return 0;
+        }
+
+        if (preg_match('/^ROLLBACK\s+TO\s+SAVEPOINT\s+([A-Za-z0-9_]+)$/i', $trimmed, $m)) {
+            $name = $m[1];
+            if (!$this->inTx || !array_key_exists($name, $this->savepoints)) {
+                throw new RuntimeException("SAVEPOINT {$name} does not exist");
+            }
+            $this->restoreState($this->savepoints[$name]);
+            // Drop any savepoints created after $name (MySQL InnoDB semantics)
+            $kept = [];
+            foreach ($this->savepoints as $spName => $spSnap) {
+                $kept[$spName] = $spSnap;
+                if ($spName === $name) {
+                    break;
+                }
+            }
+            $this->savepoints = $kept;
+            $this->savepointLog[] = $trimmed;
+            return 0;
+        }
+
+        if (preg_match('/^RELEASE\s+SAVEPOINT\s+([A-Za-z0-9_]+)$/i', $trimmed, $m)) {
+            $name = $m[1];
+            if (!$this->inTx || !array_key_exists($name, $this->savepoints)) {
+                throw new RuntimeException("SAVEPOINT {$name} does not exist");
+            }
+            $kept = [];
+            foreach ($this->savepoints as $spName => $spSnap) {
+                if ($spName === $name) {
+                    break;
+                }
+                $kept[$spName] = $spSnap;
+            }
+            $this->savepoints = $kept;
+            $this->savepointLog[] = $trimmed;
+            return 0;
+        }
+
+        throw new RuntimeException("Unsupported exec SQL in fake PDO: {$trimmed}");
     }
 
     public function nextUtcTimestamp(): string
@@ -737,6 +819,194 @@ check(
         && count($concPdo->participants) === 0
         && count($concPdo->progressLogs) === 0
         && count($concPdo->auditLogs) === 0
+);
+
+// 4c. Standalone transaction ownership (no outer transaction)
+$soloPdo = buildSeededPdo();
+$soloRes = GroomingWorkflowService::updateWorkerServiceProgress($soloPdo, 500, 1001, 'in_progress', 10, 100, 'Standalone tx');
+check(
+    'Standalone call (no outer tx) starts, owns, and commits its own transaction without savepoints',
+    $soloRes['ok'] === true
+        && $soloRes['code'] === 200
+        && $soloPdo->beginCount === 1
+        && $soloPdo->commitCount === 1
+        && $soloPdo->rollbackCount === 0
+        && !$soloPdo->inTransaction()
+        && count($soloPdo->savepointLog) === 0
+        && $soloPdo->performedServices[1001]['performed_status'] === 'in_progress'
+);
+
+// 4d. Nested successful calls inside caller-owned transaction use unique savepoints and release them without committing caller tx
+$nestOkPdo = buildSeededPdo();
+$nestOkPdo->beginTransaction();
+$nestOkPdo->performedServices[1005]['notes'] = 'Outer caller pre-existing write';
+$n1 = GroomingWorkflowService::updateWorkerServiceProgress($nestOkPdo, 500, 1001, 'in_progress', 10, 100, 'Nested start');
+$n2 = GroomingWorkflowService::updateWorkerServiceProgress($nestOkPdo, 500, 1001, 'completed', 10, 100, 'Nested finish');
+$spCreated = array_values(array_filter($nestOkPdo->savepointLog, static fn(string $s): bool => str_starts_with($s, 'SAVEPOINT ')));
+$spReleased = array_values(array_filter($nestOkPdo->savepointLog, static fn(string $s): bool => str_starts_with($s, 'RELEASE SAVEPOINT ')));
+check(
+    'Nested successful calls create unique savepoints, release each on success, and never commit/roll back caller outer tx',
+    $n1['ok'] === true
+        && $n2['ok'] === true
+        && $nestOkPdo->inTransaction() === true
+        && $nestOkPdo->beginCount === 1
+        && $nestOkPdo->commitCount === 0
+        && $nestOkPdo->rollbackCount === 0
+        && count($nestOkPdo->savepoints) === 0
+        && count($spCreated) === 2
+        && count($spReleased) === 2
+        && $spCreated[0] !== $spCreated[1]
+        && $nestOkPdo->performedServices[1001]['performed_status'] === 'completed'
+        && $nestOkPdo->performedServices[1005]['notes'] === 'Outer caller pre-existing write'
+);
+// Caller rolling back its own outer transaction reverts both outer write and nested service writes
+$nestOkPdo->rollBack();
+check(
+    'Caller rolling back its outer transaction reverts uncommitted nested service writes cleanly',
+    !$nestOkPdo->inTransaction()
+        && $nestOkPdo->rollbackCount === 1
+        && $nestOkPdo->performedServices[1001]['performed_status'] === 'pending'
+        && $nestOkPdo->performedServices[1005]['notes'] === null
+        && count($nestOkPdo->participants) === 0
+        && count($nestOkPdo->progressLogs) === 0
+        && count($nestOkPdo->auditLogs) === 0
+);
+
+// 4e. Failure after performed_service update inside caller's active transaction rolls back ONLY to savepoint
+foreach ([
+    'appointment_grooming_participant' => 'participation insert failure',
+    'performed_service_progress_log' => 'progress-log insert failure',
+    'audit_log' => 'audit_log insert failure',
+] as $failTarget => $desc) {
+    $nestFailPdo = buildSeededPdo();
+    $nestFailPdo->beginTransaction();
+    $nestFailPdo->performedServices[1005]['notes'] = 'Caller outer-tx write preserved';
+    $nestFailPdo->failOnSqlSubstring = $failTarget;
+
+    $nfRes = GroomingWorkflowService::updateWorkerServiceProgress($nestFailPdo, 500, 1001, 'in_progress', 10, 100, 'Will revert to savepoint');
+    $spCreate = $nestFailPdo->savepointLog[0] ?? '';
+    $spRollback = $nestFailPdo->savepointLog[1] ?? '';
+    $spRelease = $nestFailPdo->savepointLog[2] ?? '';
+    $spName = str_starts_with($spCreate, 'SAVEPOINT ') ? substr($spCreate, strlen('SAVEPOINT ')) : '';
+
+    check(
+        "Nested {$desc} rolls back to & releases savepoint, reverts service writes, preserves caller outer write, and keeps outer tx active",
+        $nfRes['ok'] === false
+            && $nfRes['code'] === 500
+            && str_contains((string)$nfRes['error'], 'Changes were rolled back.')
+            && $nestFailPdo->inTransaction() === true
+            && $nestFailPdo->commitCount === 0
+            && $nestFailPdo->rollbackCount === 0
+            && count($nestFailPdo->savepoints) === 0
+            && $spName !== ''
+            && $spRollback === "ROLLBACK TO SAVEPOINT {$spName}"
+            && $spRelease === "RELEASE SAVEPOINT {$spName}"
+            && $nestFailPdo->performedServices[1001]['performed_status'] === 'pending'
+            && $nestFailPdo->performedServices[1001]['notes'] === null
+            && $nestFailPdo->performedServices[1005]['notes'] === 'Caller outer-tx write preserved'
+            && count($nestFailPdo->participants) === 0
+            && count($nestFailPdo->progressLogs) === 0
+            && count($nestFailPdo->auditLogs) === 0
+    );
+}
+
+// 4f. Validation & conflict rejections inside caller's active transaction roll back & release savepoint without touching outer tx
+foreach ([
+    ['label' => '422 invalid transition (pending -> completed)', 'svc' => 1001, 'target' => 'completed', 'uid' => 10, 'eid' => 100, 'conc' => null, 'code' => 422],
+    ['label' => '403 ineligible service (Bather -> Styling)', 'svc' => 1002, 'target' => 'in_progress', 'uid' => 10, 'eid' => 100, 'conc' => null, 'code' => 403],
+    ['label' => '409 concurrent update conflict', 'svc' => 1001, 'target' => 'in_progress', 'uid' => 10, 'eid' => 100, 'conc' => 'in_progress', 'code' => 409],
+] as $case) {
+    $nvPdo = buildSeededPdo();
+    $nvPdo->beginTransaction();
+    $nvPdo->performedServices[1005]['notes'] = 'Outer tx intact';
+    $nvPdo->simulateConcurrentStatusOnUpdate = $case['conc'];
+
+    $nvRes = GroomingWorkflowService::updateWorkerServiceProgress($nvPdo, 500, $case['svc'], $case['target'], $case['uid'], $case['eid']);
+    check(
+        "Nested {$case['label']} rolls back & releases savepoint while keeping outer tx active",
+        $nvRes['ok'] === false
+            && $nvRes['code'] === $case['code']
+            && $nvPdo->inTransaction() === true
+            && $nvPdo->commitCount === 0
+            && $nvPdo->rollbackCount === 0
+            && count($nvPdo->savepoints) === 0
+            && count($nvPdo->savepointLog) === 3
+            && $nvPdo->performedServices[1005]['notes'] === 'Outer tx intact'
+            && count($nvPdo->participants) === 0
+            && count($nvPdo->progressLogs) === 0
+            && count($nvPdo->auditLogs) === 0
+    );
+}
+
+// 4g. Savepoint creation failure handled safely without modifying state or outer tx
+$spCreateFailPdo = buildSeededPdo();
+$spCreateFailPdo->beginTransaction();
+$spCreateFailPdo->performedServices[1005]['notes'] = 'Outer tx untouched on SP create fail';
+$spCreateFailPdo->failExecOnSqlSubstring = 'SAVEPOINT';
+$spCreateRes = GroomingWorkflowService::updateWorkerServiceProgress($spCreateFailPdo, 500, 1001, 'in_progress', 10, 100);
+check(
+    'Savepoint creation failure returns 500 safely without attempting writes or altering caller outer tx',
+    $spCreateRes['ok'] === false
+        && $spCreateRes['code'] === 500
+        && str_contains((string)$spCreateRes['error'], 'No changes were attempted.')
+        && $spCreateFailPdo->inTransaction() === true
+        && $spCreateFailPdo->commitCount === 0
+        && $spCreateFailPdo->rollbackCount === 0
+        && $spCreateFailPdo->performedServices[1001]['performed_status'] === 'pending'
+        && $spCreateFailPdo->performedServices[1005]['notes'] === 'Outer tx untouched on SP create fail'
+);
+
+// 4h. Savepoint cleanup failure during exception rollback reports cleanup failure honestly and never rolls back caller outer tx
+$spRbFailPdo = buildSeededPdo();
+$spRbFailPdo->beginTransaction();
+$spRbFailPdo->failOnSqlSubstring = 'performed_service_progress_log';
+$spRbFailPdo->failExecOnSqlSubstring = 'ROLLBACK TO SAVEPOINT';
+$spRbFailRes = GroomingWorkflowService::updateWorkerServiceProgress($spRbFailPdo, 500, 1001, 'in_progress', 10, 100);
+check(
+    'Savepoint ROLLBACK cleanup failure returns 500 reporting cleanup failure without touching caller outer tx',
+    $spRbFailRes['ok'] === false
+        && $spRbFailRes['code'] === 500
+        && str_contains((string)$spRbFailRes['error'], 'cleanup failed')
+        && !str_contains((string)$spRbFailRes['error'], 'Changes were rolled back.')
+        && $spRbFailPdo->inTransaction() === true
+        && $spRbFailPdo->commitCount === 0
+        && $spRbFailPdo->rollbackCount === 0
+);
+
+// 4i. Savepoint RELEASE cleanup failure during validation abort reports 500 cleanup failure without touching caller outer tx
+$spRelAbortPdo = buildSeededPdo();
+$spRelAbortPdo->beginTransaction();
+$spRelAbortPdo->failExecOnSqlSubstring = 'RELEASE SAVEPOINT';
+$spRelAbortRes = GroomingWorkflowService::updateWorkerServiceProgress($spRelAbortPdo, 500, 1001, 'completed', 10, 100);
+check(
+    'Savepoint RELEASE failure during validation abort surfaces 500 cleanup failure without touching caller outer tx',
+    $spRelAbortRes['ok'] === false
+        && $spRelAbortRes['code'] === 500
+        && str_contains((string)$spRelAbortRes['error'], 'cleanup failed')
+        && $spRelAbortPdo->inTransaction() === true
+        && $spRelAbortPdo->commitCount === 0
+        && $spRelAbortPdo->rollbackCount === 0
+);
+
+// 4j. Savepoint RELEASE failure during commit rolls back service writes via catch handler and reports cleanup failure honestly
+$spRelCommitPdo = buildSeededPdo();
+$spRelCommitPdo->beginTransaction();
+$spRelCommitPdo->performedServices[1005]['notes'] = 'Outer tx preserved on release fail';
+$spRelCommitPdo->failExecOnSqlSubstring = 'RELEASE SAVEPOINT';
+$spRelCommitRes = GroomingWorkflowService::updateWorkerServiceProgress($spRelCommitPdo, 500, 1001, 'in_progress', 10, 100);
+check(
+    'Savepoint RELEASE failure on commit rolls back service writes to savepoint, reports 500 cleanup failure, and leaves outer tx active',
+    $spRelCommitRes['ok'] === false
+        && $spRelCommitRes['code'] === 500
+        && str_contains((string)$spRelCommitRes['error'], 'cleanup failed')
+        && $spRelCommitPdo->inTransaction() === true
+        && $spRelCommitPdo->commitCount === 0
+        && $spRelCommitPdo->rollbackCount === 0
+        && $spRelCommitPdo->performedServices[1001]['performed_status'] === 'pending'
+        && $spRelCommitPdo->performedServices[1005]['notes'] === 'Outer tx preserved on release fail'
+        && count($spRelCommitPdo->participants) === 0
+        && count($spRelCommitPdo->progressLogs) === 0
+        && count($spRelCommitPdo->auditLogs) === 0
 );
 
 echo "\n=== 5. Route, Controller & Legacy Completion Endpoint Integration ===\n";
