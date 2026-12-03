@@ -274,7 +274,30 @@ final class Checkpoint4WorkflowFakePdo extends PDO
                     throw new RuntimeException("Injected SQL failure on: {$this->pdo->failOnSqlSubstring}");
                 }
 
-                // 1. Authorized actor lookup (SALON_WORKER or RECEPTIONIST)
+                // 1a. Super Administrator exclusion check inside assertAuthorizedGroomingReceptionist()
+                if (
+                    str_contains($this->sql, 'FROM user_account ua')
+                    && str_contains($this->sql, "ua.is_super_admin = 1 OR r.role_name = 'SUPER_ADMINISTRATOR'")
+                ) {
+                    $userId = (int)$params[0];
+                    $ua = $this->pdo->users[$userId] ?? null;
+                    if ($ua) {
+                        $isFlaggedSuper = !empty($ua['is_super_admin']);
+                        $hasSuperRole = false;
+                        foreach (($this->pdo->accountRoles[$userId] ?? []) as $ar) {
+                            if (($ar['role_name'] ?? '') === 'SUPER_ADMINISTRATOR') {
+                                $hasSuperRole = true;
+                                break;
+                            }
+                        }
+                        if ($isFlaggedSuper || $hasSuperRole) {
+                            $this->rows[] = ['user_account_id' => $userId];
+                        }
+                    }
+                    return true;
+                }
+
+                // 1b. Authorized actor lookup (SALON_WORKER or RECEPTIONIST)
                 if (
                     str_contains($this->sql, 'FROM user_account ua')
                     && str_contains($this->sql, 'JOIN account_role ar')
@@ -614,12 +637,14 @@ function buildCheckpoint4Pdo(): Checkpoint4WorkflowFakePdo
         20 => ['user_account_id' => 20, 'account_status' => 'active', 'email' => 'rec.grooming@pawcarino.test'],
         21 => ['user_account_id' => 21, 'account_status' => 'active', 'email' => 'bm.grooming@pawcarino.test'],
         22 => ['user_account_id' => 22, 'account_status' => 'active', 'email' => 'sysadmin@pawcarino.test'],
-        23 => ['user_account_id' => 23, 'account_status' => 'active', 'email' => 'super@pawcarino.test'],
+        23 => ['user_account_id' => 23, 'account_status' => 'active', 'email' => 'super@pawcarino.test', 'is_super_admin' => 1],
         24 => ['user_account_id' => 24, 'account_status' => 'active', 'email' => 'rec.vet@pawcarino.test'],
         25 => ['user_account_id' => 25, 'account_status' => 'active', 'email' => 'rec.petstore@pawcarino.test'],
         26 => ['user_account_id' => 26, 'account_status' => 'active', 'email' => 'invmgr@pawcarino.test'],
         27 => ['user_account_id' => 27, 'account_status' => 'active', 'email' => 'rec.inactive@pawcarino.test'],
         28 => ['user_account_id' => 28, 'account_status' => 'active', 'email' => 'misconfig.stylist@pawcarino.test'],
+        29 => ['user_account_id' => 29, 'account_status' => 'active', 'email' => 'super.with.rec.role@pawcarino.test', 'is_super_admin' => 0],
+        30 => ['user_account_id' => 30, 'account_status' => 'active', 'email' => 'super.flag.with.rec@pawcarino.test', 'is_super_admin' => 1],
     ];
 
     $pdo->employees = [
@@ -635,6 +660,8 @@ function buildCheckpoint4Pdo(): Checkpoint4WorkflowFakePdo
         206 => ['employee_id' => 206, 'user_account_id' => 26, 'business_unit_id' => 3, 'first_name' => 'Ivan', 'last_name' => 'Stock', 'position' => 'Inventory Manager', 'employee_status' => 'active'],
         207 => ['employee_id' => 207, 'user_account_id' => 27, 'business_unit_id' => 3, 'first_name' => 'Former', 'last_name' => 'Rec', 'position' => 'Receptionist', 'employee_status' => 'inactive'],
         208 => ['employee_id' => 208, 'user_account_id' => 28, 'business_unit_id' => 3, 'first_name' => 'Bad', 'last_name' => 'Config', 'position' => 'Stylist', 'employee_status' => 'active'],
+        209 => ['employee_id' => 209, 'user_account_id' => 29, 'business_unit_id' => 3, 'first_name' => 'Dual', 'last_name' => 'SuperRole', 'position' => 'Receptionist', 'employee_status' => 'active'],
+        210 => ['employee_id' => 210, 'user_account_id' => 30, 'business_unit_id' => 3, 'first_name' => 'Dual', 'last_name' => 'SuperFlag', 'position' => 'Receptionist', 'employee_status' => 'active'],
     ];
 
     $pdo->accountRoles = [
@@ -650,6 +677,13 @@ function buildCheckpoint4Pdo(): Checkpoint4WorkflowFakePdo
         26 => [['business_unit_id' => 3, 'role_name' => 'INVENTORY_MANAGER']],
         27 => [['business_unit_id' => 3, 'role_name' => 'RECEPTIONIST']],
         28 => [['business_unit_id' => 3, 'role_name' => 'RECEPTIONIST']],
+        29 => [
+            ['business_unit_id' => 1, 'role_name' => 'SUPER_ADMINISTRATOR'],
+            ['business_unit_id' => 3, 'role_name' => 'RECEPTIONIST'],
+        ],
+        30 => [
+            ['business_unit_id' => 3, 'role_name' => 'RECEPTIONIST'],
+        ],
     ];
 
     $pdo->pets = [
@@ -891,6 +925,8 @@ foreach ([
     'Grooming System Administrator' => [22, 202],
     'Grooming Inventory Manager' => [26, 206],
     'Super Admin without unit-3 RECEPTIONIST role' => [23, 203],
+    'Super Admin (SUPER_ADMINISTRATOR role) WITH unit-3 RECEPTIONIST role & appointment.process' => [29, 209],
+    'Super Admin (is_super_admin=1 flag) WITH unit-3 RECEPTIONIST role & appointment.process' => [30, 210],
     'Veterinary Clinic Receptionist (unit 2)' => [24, 204],
     'Pet Store Receptionist (unit 1)' => [25, 205],
     'Inactive Grooming Receptionist' => [27, 207],
@@ -1022,14 +1058,21 @@ $extractMethod = static function (string $src, string $methodName): string {
 };
 
 $correctBody = $extractMethod($grCtrlSrc, 'correctServiceProgress');
+$grApptsBody = $extractMethod($grCtrlSrc, 'appointments');
 
 check(
     'POST /grooming/receptionist/appointments/{id}/services/correct route maps to GroomingReceptionistController::correctServiceProgress',
     str_contains($indexSrc, "\$r->post('/grooming/receptionist/appointments/{id}/services/correct', 'GroomingReceptionistController', 'correctServiceProgress');")
 );
 check(
-    'GroomingReceptionistController::correctServiceProgress() enforces receptionist auth, CSRF, delegates to GroomingWorkflowService, and renders 403 directly',
+    'GroomingReceptionistController::appointments() hides correction controls from Super Admin while keeping monitoring intact',
+    str_contains($grApptsBody, '[$uid, $empId, $unitId, $isSuper] = $this->checkGroomingReceptionist();')
+        && str_contains($grApptsBody, "'canCorrectServices' => !\$isSuper && GroomingWorkflowService::assertAuthorizedGroomingReceptionist(")
+);
+check(
+    'GroomingReceptionistController::correctServiceProgress() enforces receptionist auth, rejects Super Admin, checks CSRF, delegates to GroomingWorkflowService, and renders 403 directly',
     str_contains($correctBody, '$this->checkGroomingReceptionist()')
+        && str_contains($correctBody, 'if ($isSuper)')
         && str_contains($correctBody, 'CSRF::check()')
         && str_contains($correctBody, 'GroomingWorkflowService::correctCompletedService(')
         && str_contains($correctBody, '$this->forbidden($msg)')
@@ -1156,8 +1199,12 @@ $recHtmlReadOnly = $renderView(APP_ROOT . '/app/Views/grooming_receptionist/appo
     'canCorrectServices' => false,
 ]);
 check(
-    'Receptionist UI hides all correction forms when canCorrectServices is false while keeping progress monitoring visible',
-    str_contains($recHtmlReadOnly, 'Progress History (5)')
+    'Receptionist UI hides all correction forms when canCorrectServices is false (e.g. Super Admin) while preserving full progress, participants, and history visibility',
+    str_contains($recHtmlReadOnly, 'Service Progress')
+        && str_contains($recHtmlReadOnly, 'Progress History (5)')
+        && str_contains($recHtmlReadOnly, 'Mia Santos')
+        && str_contains($recHtmlReadOnly, 'Clara Reyes')
+        && str_contains($recHtmlReadOnly, 'Coat still damp around ears; needs additional drying')
         && !str_contains($recHtmlReadOnly, '/services/correct')
         && !str_contains($recHtmlReadOnly, 'name="correction_reason"')
 );

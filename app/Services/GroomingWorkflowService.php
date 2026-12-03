@@ -301,14 +301,16 @@ final class GroomingWorkflowService
 
     /**
      * Verify that the actor is an active Grooming Services Receptionist holding:
-     * - active user_account
+     * - active user_account (and NOT a Super Administrator)
      * - active employee in business_unit_id = 3 (Grooming Services) with active business_unit
      * - RECEPTIONIST role in unit 3 with appointment.process permission
      * - non-Salon-Worker position (defense-in-depth against role overlap)
      *
-     * Salon Workers, Business Managers, System Administrators, Inventory Managers,
-     * cross-unit Receptionists, and Super Admins without a unit-3 RECEPTIONIST assignment
-     * are strictly rejected (403).
+     * Super Administrators (whether via user_account.is_super_admin = 1 or SUPER_ADMINISTRATOR role)
+     * have strictly read-only access to Grooming service progress and are ALWAYS rejected (403),
+     * even if the account also holds a unit-3 RECEPTIONIST role and appointment.process permission.
+     * Salon Workers, Business Managers, System Administrators, Inventory Managers, and cross-unit
+     * Receptionists are likewise strictly rejected (403).
      *
      * @return array{ok: bool, code: int, error?: string, user_id?: int, employee_id?: int, position?: string}
      */
@@ -319,6 +321,26 @@ final class GroomingWorkflowService
                 'ok' => false,
                 'code' => 403,
                 'error' => 'An authenticated Grooming Services Receptionist session is required.',
+            ];
+        }
+
+        // Super Administrators are strictly read-only for Grooming service progress,
+        // even if the account also carries a unit-3 RECEPTIONIST role or appointment.process permission.
+        $superStmt = $db->prepare(
+            "SELECT ua.user_account_id
+             FROM user_account ua
+             LEFT JOIN account_role ar ON ar.user_account_id = ua.user_account_id
+             LEFT JOIN role r ON r.role_id = ar.role_id
+             WHERE ua.user_account_id = ?
+               AND (ua.is_super_admin = 1 OR r.role_name = 'SUPER_ADMINISTRATOR')
+             LIMIT 1"
+        );
+        $superStmt->execute([$userId]);
+        if ($superStmt->fetch(PDO::FETCH_ASSOC)) {
+            return [
+                'ok' => false,
+                'code' => 403,
+                'error' => 'Super Administrators have read-only access to Grooming service progress and cannot perform Receptionist corrections.',
             ];
         }
 

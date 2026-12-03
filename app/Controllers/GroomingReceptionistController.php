@@ -180,7 +180,7 @@ final class GroomingReceptionistController extends Controller
      */
     public function appointments(): void
     {
-        [$uid, $empId, $unitId] = $this->checkGroomingReceptionist();
+        [$uid, $empId, $unitId, $isSuper] = $this->checkGroomingReceptionist();
 
         $activeTab = $this->get('tab') === 'calendar' ? 'calendar' : 'requests';
 
@@ -296,7 +296,7 @@ final class GroomingReceptionistController extends Controller
             'groomers' => $groomers,
             'weekOffset' => $weekOffset ?? 0,
             'maxOverlapMinutes' => \App\Models\AppointmentScheduleValidator::getMaxOverlapMinutes($this->db, $unitId),
-            'canCorrectServices' => GroomingWorkflowService::assertAuthorizedGroomingReceptionist($this->db, $uid, $empId)['ok'],
+            'canCorrectServices' => !$isSuper && GroomingWorkflowService::assertAuthorizedGroomingReceptionist($this->db, $uid, $empId)['ok'],
         ]);
     }
 
@@ -307,8 +307,12 @@ final class GroomingReceptionistController extends Controller
      */
     public function correctServiceProgress(int $id): void
     {
-        [$uid, $empId] = $this->checkGroomingReceptionist();
+        [$uid, $empId, , $isSuper] = $this->checkGroomingReceptionist();
         CSRF::check();
+
+        if ($isSuper) {
+            $this->forbidden('Super Administrators have read-only access to Grooming service progress and cannot perform Receptionist corrections.');
+        }
 
         $performedServiceId = (int)$this->post('performed_service_id');
         $targetStatus = trim((string)$this->post('target_status'));
