@@ -18,8 +18,8 @@ $gridHeightPx = $gridHeightPx ?? 720;
 $appointmentsByDate = $appointmentsByDate ?? [];
 $allVisibleAppointments = $allVisibleAppointments ?? [];
 $selectedApptId = $selectedApptId ?? null;
-$canCorrectServices = !empty($canCorrectServices);
 $startDateStr = $startDateStr ?? '';
+$cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::CANCELLATION_REASONS;
 ?>
 
 <div class="page-head" style="margin-bottom: 1.5rem;">
@@ -376,135 +376,22 @@ $startDateStr = $startDateStr ?? '';
               <?php endif; ?>
             </dl>
 
-            <!-- Service Progress & Authorized Receptionist Corrections -->
-            <?php
-              $psList = $appt['performed_services'] ?? [];
-              $histList = $appt['progress_history'] ?? [];
-              $apptCorrectable = $canCorrectServices
-                && !in_array($statusName, \App\Services\GroomingWorkflowService::NON_CORRECTABLE_APPOINTMENT_STATUSES, true);
-              $formatPsStatus = static function (?string $st): array {
-                  return match ($st) {
-                      'in_progress' => ['In Progress', 'warn'],
-                      'completed' => ['Completed', 'ok'],
-                      'cancelled' => ['Cancelled', 'err'],
-                      'pending' => ['Pending', ''],
-                      default => [ucfirst((string)$st), ''],
-                  };
-              };
-            ?>
-            <div class="grooming-progress-section" data-progress-monitor="receptionist">
-              <h4 class="grooming-progress-heading">Service Progress</h4>
-              <?php if (empty($psList)): ?>
-                <p class="caption muted" style="margin: 0;">No performed services seeded yet.</p>
-              <?php else: ?>
-                <div class="grooming-progress-list">
-                  <?php foreach ($psList as $ps): ?>
-                    <?php
-                      $psId = (int)$ps['performed_service_id'];
-                      $psStatus = (string)($ps['performed_status'] ?? 'pending');
-                      [$psLabel, $psBadge] = $formatPsStatus($psStatus);
-                      $correctionTargets = $apptCorrectable
-                        ? \App\Services\GroomingWorkflowService::allowedReceptionistCorrectionTargets($psStatus)
-                        : [];
-                    ?>
-                    <div class="grooming-progress-item" data-performed-service-id="<?= $psId ?>" data-performed-status="<?= e($psStatus) ?>">
-                      <div class="grooming-progress-item-row">
-                        <div>
-                          <strong><?= e($ps['service_name']) ?></strong>
-                          <?php if (!empty($ps['pet_name'])): ?>
-                            <span class="caption muted"> &middot; <?= e($ps['pet_name']) ?></span>
-                          <?php endif; ?>
-                        </div>
-                        <span class="status <?= e($psBadge) ?>"><?= e($psLabel) ?></span>
-                      </div>
-
-                      <?php if (!empty($correctionTargets)): ?>
-                        <details class="grooming-correction-details">
-                          <summary>Correct Completed Status</summary>
-                          <form method="post"
-                                action="/grooming/receptionist/appointments/<?= $apptId ?>/services/correct"
-                                class="grooming-correction-form">
-                            <?= \App\Core\CSRF::field() ?>
-                            <input type="hidden" name="performed_service_id" value="<?= $psId ?>">
-                            <input type="hidden" name="return_start" value="<?= e($startDateStr) ?>">
-                            <label class="caption" for="corr-target-<?= $psId ?>">Revert To</label>
-                            <select id="corr-target-<?= $psId ?>" name="target_status" required>
-                              <option value="in_progress">In Progress</option>
-                              <option value="pending">Pending</option>
-                            </select>
-                            <label class="caption" for="corr-reason-<?= $psId ?>">Correction Reason *</label>
-                            <input type="text"
-                                   id="corr-reason-<?= $psId ?>"
-                                   name="correction_reason"
-                                   required
-                                   maxlength="500"
-                                   placeholder="Enter required reason for correction...">
-                            <button type="submit" class="btn secondary btn-sm">Apply Correction</button>
-                          </form>
-                        </details>
-                      <?php endif; ?>
-                    </div>
-                  <?php endforeach; ?>
-                </div>
-              <?php endif; ?>
-            </div>
-
-            <!-- Progress History (Worker Updates & Receptionist Corrections) -->
-            <div class="grooming-progress-section" data-progress-history="receptionist">
-              <h4 class="grooming-progress-heading">Progress History (<?= count($histList) ?>)</h4>
-              <?php if (empty($histList)): ?>
-                <p class="caption muted" style="margin: 0;">No service progress transitions recorded yet.</p>
-              <?php else: ?>
-                <div class="grooming-history-list">
-                  <?php foreach ($histList as $entry): ?>
-                    <?php
-                      [$prevLabel] = $formatPsStatus($entry['previous_status'] ?? null);
-                      [$newLabel, $newBadge] = $formatPsStatus($entry['new_status'] ?? 'pending');
-                    ?>
-                    <div class="grooming-history-item">
-                      <div class="grooming-progress-item-row">
-                        <span>
-                          <strong><?= e($entry['service_name']) ?></strong>
-                          <?php if (!empty($entry['pet_name'])): ?>
-                            <span class="caption muted">(<?= e($entry['pet_name']) ?>)</span>
-                          <?php endif; ?>
-                        </span>
-                        <span style="display: inline-flex; gap: 0.25rem; align-items: center;">
-                          <?php if (!empty($entry['is_correction'])): ?>
-                            <span class="status warn">Correction</span>
-                          <?php endif; ?>
-                          <span class="status <?= e($newBadge) ?>"><?= e($newLabel) ?></span>
-                        </span>
-                      </div>
-                      <div class="grooming-history-meta tabular">
-                        <?= $entry['previous_status'] !== null ? e($prevLabel) . ' &rarr; ' : '' ?><?= e($newLabel) ?>
-                        &middot; <?= e($entry['actor_name']) ?> (<?= e($entry['actor_position_snapshot']) ?>)
-                        <?php if (!empty($entry['created_at'])): ?>
-                          &middot; <?= e($entry['created_at']) ?> UTC
-                        <?php endif; ?>
-                      </div>
-                      <?php if (!empty($entry['correction_reason'])): ?>
-                        <div class="grooming-history-reason">
-                          <strong>Reason:</strong> <?= e($entry['correction_reason']) ?>
-                        </div>
-                      <?php endif; ?>
-                      <?php if (!empty($entry['notes'])): ?>
-                        <div class="grooming-history-reason">
-                          <strong>Note:</strong> <?= e($entry['notes']) ?>
-                        </div>
-                      <?php endif; ?>
-                    </div>
-                  <?php endforeach; ?>
-                </div>
-              <?php endif; ?>
-            </div>
-
             <!-- Role-Appropriate Receptionist Scoped Actions -->
             <div class="grooming-bubble-actions">
-              <?php if (in_array($statusName, ['Confirmed', 'In Progress'], true)): ?>
+              <?php
+                $isScheduledConfirmedOrPending = in_array($statusName, ['Confirmed', 'Pending'], true) && !empty($appt['appointment_begin']);
+              ?>
+              <?php if ($isScheduledConfirmedOrPending): ?>
                 <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
-                  <span class="caption muted">Scheduled salon appointment</span>
-                  <a href="/grooming/receptionist/billing" class="btn primary btn-sm">💳 View in Billing</a>
+                  <span class="caption muted"><?= $statusName === 'Pending' ? 'Scheduled for today (Pending)' : 'Confirmed future appointment' ?></span>
+                  <button type="button"
+                          class="btn ghost btn-sm"
+                          style="color: var(--err); border-color: var(--err);"
+                          onclick="openRecCancelDialog(<?= $apptId ?>, '<?= e($startDateStr) ?>')">Cancel</button>
+                </div>
+              <?php elseif ($statusName === 'In Progress'): ?>
+                <div class="grooming-bubble-notice">
+                  This appointment is currently <strong>In Progress</strong> and cannot be cancelled.
                 </div>
               <?php elseif (in_array($statusName, ['Pending', 'Awaiting Customer Response'], true)): ?>
                 <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
@@ -514,7 +401,7 @@ $startDateStr = $startDateStr ?? '';
               <?php elseif ($statusName === 'Completed'): ?>
                 <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
                   <span class="caption" style="color: var(--ok, #047857);">Session completed</span>
-                  <a href="/grooming/receptionist/records" class="btn ghost btn-sm">View in Records</a>
+                  <a href="/grooming/receptionist/billing" class="btn primary btn-sm">View in Billing</a>
                 </div>
               <?php else: ?>
                 <div class="grooming-bubble-notice">
@@ -528,6 +415,57 @@ $startDateStr = $startDateStr ?? '';
     </div>
   </div>
 <?php endif; ?>
+
+<!-- ========================================================================= -->
+<!-- MODAL: CANCEL APPOINTMENT (MANDATORY 3-REASON DIALOG)                     -->
+<!-- ========================================================================= -->
+<dialog class="modal" id="rec-cancel-dialog" aria-labelledby="rec-cancel-dialog-title">
+  <div class="modal-head">
+    <h3 id="rec-cancel-dialog-title" style="margin: 0;">Cancel Grooming Appointment</h3>
+    <button type="button" class="btn ghost btn-sm" onclick="closeRecCancelDialog()" aria-label="Close">&times;</button>
+  </div>
+  <form method="post" id="rec-cancel-form" action="" style="padding: 1.25rem;">
+    <?= \App\Core\CSRF::field() ?>
+    <input type="hidden" name="return_start" id="rec-cancel-return-start" value="">
+    <p class="muted" style="margin-top: 0;">Select a cancellation reason and confirm cancelling <strong id="rec-cancel-appt-label">this appointment</strong>.</p>
+    <div class="field" style="margin-bottom: 1rem;">
+      <label for="rec-cancel-reason" style="display: block; font-weight: 600; margin-bottom: 0.35rem;">Cancellation Reason *</label>
+      <select id="rec-cancel-reason" name="cancellation_reason" required style="width: 100%;">
+        <option value="">-- Select a reason --</option>
+        <?php foreach ($cancelReasons as $cr): ?>
+          <option value="<?= e($cr) ?>"><?= e($cr) ?></option>
+        <?php endforeach; ?>
+      </select>
+    </div>
+    <div class="row" style="justify-content: flex-end; gap: 0.5rem;">
+      <button type="button" class="btn ghost btn-sm" onclick="closeRecCancelDialog()">Keep Appointment</button>
+      <button type="submit" class="btn danger btn-sm">Confirm Cancellation</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+function openRecCancelDialog(apptId, returnStart) {
+  var dlg = document.getElementById('rec-cancel-dialog');
+  var form = document.getElementById('rec-cancel-form');
+  var label = document.getElementById('rec-cancel-appt-label');
+  var rs = document.getElementById('rec-cancel-return-start');
+  var sel = document.getElementById('rec-cancel-reason');
+  if (!dlg || !form) return;
+  form.action = '/grooming/receptionist/appointments/' + apptId + '/cancel';
+  if (label) label.textContent = 'Appointment #' + apptId;
+  if (rs) rs.value = returnStart || '';
+  if (sel) sel.value = '';
+  if (typeof dlg.showModal === 'function') dlg.showModal();
+  else dlg.setAttribute('open', '');
+}
+function closeRecCancelDialog() {
+  var dlg = document.getElementById('rec-cancel-dialog');
+  if (!dlg) return;
+  if (typeof dlg.close === 'function') dlg.close();
+  else dlg.removeAttribute('open');
+}
+</script>
 
 <!-- ========================================================================= -->
 <!-- MODAL: + WALK-IN APPOINTMENT (3-PART WIZARD)                              -->

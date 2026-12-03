@@ -158,10 +158,14 @@ if ($showNavCart) {
 
 $renderProfileMenu = static function (string $adminInitials, array $authorizedInterfaces, bool $isTempInv, bool $inCustomerInterface = false, string $curPath = '/'): void { ?>
       <div class="profile-menu">
-        <button type="button" class="profile-avatar-btn" id="admin-profile-toggle" aria-expanded="false" aria-haspopup="true" aria-label="Administrator profile menu">
+        <button type="button" class="profile-avatar-btn" id="admin-profile-toggle" aria-expanded="false" aria-haspopup="true" aria-label="Employee profile menu">
           <span class="profile-avatar"><?= e($adminInitials) ?></span>
         </button>
         <div class="profile-dropdown" id="admin-profile-dropdown" role="menu" hidden>
+          <a href="/profile" class="profile-dropdown-item <?= str_starts_with($curPath, '/profile') ? 'is-current' : '' ?>" role="menuitem">
+            <svg class="dropdown-item-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+            <span>My Profile</span>
+          </a>
           <div class="profile-switcher-wrap">
             <button type="button" class="profile-dropdown-item profile-switcher-btn" id="profile-switch-btn" aria-expanded="false" aria-haspopup="true">
               <span>Switch Interface</span>
@@ -215,10 +219,6 @@ $renderProfileMenu = static function (string $adminInitials, array $authorizedIn
             </form>
           <?php endif; ?>
           <?php if ($inCustomerInterface): ?>
-            <a href="/profile" class="profile-dropdown-item <?= str_starts_with($curPath, '/profile') ? 'is-current' : '' ?>" role="menuitem">
-              <svg class="dropdown-item-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
-              <span>Profile</span>
-            </a>
             <a href="/pets" class="profile-dropdown-item <?= str_starts_with($curPath, '/pets') ? 'is-current' : '' ?>" role="menuitem">
               <svg class="dropdown-item-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="4" r="2"></circle><circle cx="18" cy="8" r="2"></circle><circle cx="20" cy="16" r="2"></circle><path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z"></path></svg>
               <span>My Pets</span>
@@ -233,7 +233,7 @@ $renderProfileMenu = static function (string $adminInitials, array $authorizedIn
             <?= \App\Core\CSRF::field() ?>
             <button type="submit" class="profile-dropdown-item profile-dropdown-logout" role="menuitem">
               <svg class="dropdown-item-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
-              <span>Log Out</span>
+              <span>Sign Out</span>
             </button>
           </form>
         </div>
@@ -479,35 +479,29 @@ if ($isVetWorkspace) {
 
   <?php elseif (str_starts_with($curPath, '/staff') || $curPath === '/workspace'): ?>
       <?php
-        $showGroomingAppointmentsNav = false;
+        $isSalonWorkerNav = false;
         if ($currentUnitId === \App\Services\InterfaceSwitcherService::UNIT_GROOMING && is_array($switcherCtx)) {
-            if ($isSuperAdmin) {
-                $showGroomingAppointmentsNav = true;
+            if ($isSuperAdmin && ($activeWorkspaceInterface === 'grooming-salon-worker' || str_starts_with($curPath, '/staff/overview') || str_starts_with($curPath, '/staff/appointments'))) {
+                $isSalonWorkerNav = true;
             } elseif (\App\Services\InterfaceSwitcherService::hasAnyRoleInUnit(
                 $switcherCtx,
                 \App\Services\InterfaceSwitcherService::UNIT_GROOMING,
-                ['SALON_WORKER', 'RECEPTIONIST', 'BUSINESS_MANAGER']
+                ['SALON_WORKER']
             )) {
-                $groomApptPermStmt = $db->prepare(
-                    "SELECT 1
-                     FROM account_role ar
-                     JOIN role_permission rp ON rp.role_id = ar.role_id
-                     JOIN permission p ON p.permission_id = rp.permission_id
-                     WHERE ar.user_account_id = ?
-                       AND ar.business_unit_id = ?
-                       AND p.permission_code = 'appointment.view'
-                     LIMIT 1"
-                );
-                $groomApptPermStmt->execute([(int)$switcherCtx['uid'], \App\Services\InterfaceSwitcherService::UNIT_GROOMING]);
-                $showGroomingAppointmentsNav = (bool)$groomApptPermStmt->fetchColumn();
+                $isSalonWorkerNav = true;
             }
         }
       ?>
+      <?php if ($isSalonWorkerNav): ?>
+      <a href="/staff/overview" class="<?= ($curPath === '/staff/overview' || $curPath === '/staff/workspace' || $curPath === '/workspace') ? 'is-current' : '' ?>">Overview</a>
+      <a href="/staff/appointments" class="<?= str_starts_with($curPath, '/staff/appointments') ? 'is-current' : '' ?>">Appointments</a>
+      <?php else: ?>
       <a href="/staff/workspace" class="<?= ($curPath === '/staff/workspace' || $curPath === '/workspace') ? 'is-current' : '' ?>">Workspace</a>
-      <?php if ($showGroomingAppointmentsNav): ?>
+      <?php if ($currentUnitId === \App\Services\InterfaceSwitcherService::UNIT_GROOMING && is_array($switcherCtx) && ($isSuperAdmin || \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_GROOMING, ['RECEPTIONIST', 'BUSINESS_MANAGER']))): ?>
       <a href="/staff/appointments" class="<?= str_starts_with($curPath, '/staff/appointments') ? 'is-current' : '' ?>">Appointments</a>
       <?php endif; ?>
       <a href="/customer-interface">Customer Interface</a>
+      <?php endif; ?>
   <?php endif; ?>
 
 <?php else: /* Customer / Public navigation */ ?>

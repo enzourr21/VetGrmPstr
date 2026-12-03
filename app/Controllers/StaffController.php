@@ -14,18 +14,18 @@ use App\Services\GroomingWorkflowService;
 
 final class StaffController extends Controller
 {
-    /** Provisional receptionist transitions (BUSINESS_RULES 8.1: final transitions are still UNRESOLVED). */
+    /** Receptionist appointment transitions (No-Show retired; use Cancel with 'Customer did not show up'). */
     public const TRANSITIONS = [
         'Pending' => ['Awaiting Customer Response', 'Confirmed', 'Rejected'],
         'Awaiting Customer Response' => ['Confirmed', 'Rejected', 'Cancelled'],
-        'Confirmed' => ['Cancelled', 'No-Show'],
+        'Confirmed' => ['Cancelled'],
     ];
 
     /** Stable catalog identifier for Full Grooming (Bath + Haircut): Master Stylist only. */
     public const FULL_GROOMING_SERVICE_ID = GroomingWorkflowService::FULL_GROOMING_SERVICE_ID;
 
-    /** Appointment statuses discoverable and viewable by Salon Workers. */
-    public const WORKER_VISIBLE_APPOINTMENT_STATUSES = GroomingWorkflowService::WORKER_VISIBLE_APPOINTMENT_STATUSES;
+    /** Appointment statuses discoverable and viewable by Salon Workers (Pending and In Progress only). */
+    public const WORKER_VISIBLE_APPOINTMENT_STATUSES = GroomingWorkflowService::WORKER_ACTIVE_APPOINTMENT_STATUSES;
 
     public function loginForm(): void
     {
@@ -169,6 +169,33 @@ final class StaffController extends Controller
 
         $empUnitId = (int)($emp['business_unit_id'] ?? 0);
         $roleNames = array_column($roles, 'role_name');
+
+        // Salon Worker Overview (Grooming unit SALON_WORKER or Super Admin viewing grooming-salon-worker)
+        $isGroomingSalonWorker = false;
+        foreach ($roles as $rRow) {
+            if ((int)$rRow['business_unit_id'] === Units::groomingId() && (string)$rRow['role_name'] === 'SALON_WORKER') {
+                $isGroomingSalonWorker = true;
+                break;
+            }
+        }
+        $requestedUnitId = isset($_GET['unit_id']) && ctype_digit((string)$_GET['unit_id']) ? (int)$_GET['unit_id'] : null;
+        $activeIface = (string)Session::get('active_workspace_interface', '');
+        $isSalonWorkerSurface = (!$isSuper && $isGroomingSalonWorker && $empUnitId === Units::groomingId())
+            || ($isSuper && ($activeIface === 'grooming-salon-worker' || $requestedUnitId === Units::groomingId()));
+
+        if ($isSalonWorkerSurface) {
+            $workerPosition = $isSuper ? 'Master Stylist' : trim((string)($emp['position'] ?? ''));
+            $overview = GroomingWorkflowService::loadSalonWorkerOverview($this->db, $workerPosition);
+            $this->render('staff/salon_overview', [
+                'title' => 'Overview · Salon Worker',
+                'emp' => $emp,
+                'isSuper' => $isSuper,
+                'overview' => $overview,
+                'cancellationReasons' => GroomingWorkflowService::CANCELLATION_REASONS,
+            ]);
+            return;
+        }
+
         $hasPermanentInventoryAccess = $isSuper
             || in_array('BUSINESS_MANAGER', $roleNames, true)
             || in_array('INVENTORY_MANAGER', $roleNames, true);
@@ -507,15 +534,15 @@ final class StaffController extends Controller
     /**
      * Build the read-only Grooming appointments list query.
      * Receptionist, Business Manager, and Super Admin see all Grooming appointments;
-     * SALON_WORKER discovers Confirmed and In Progress appointments containing at least one
-     * non-cancelled Grooming service eligible for the worker's position (never gated by prior
-     * participation or performer_employee_id).
+     * SALON_WORKER discovers ONLY scheduled Pending and In Progress appointments where EVERY
+     * non-cancelled Grooming service is eligible for the worker's position (never future Confirmed,
+     * never unaccepted booking requests, never Completed, never Cancelled).
      *
      * @return array{0: string, 1: array<int, mixed>}
      */
     public static function buildAppointmentsListQuery(int $unit, bool $isAllAccess, string $workerPosition, string $filter): array
     {
-        $sql = 'SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.created_at, st.status_name,
+        $sql = 'SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.created_at, st.status_name,
                     CONCAT(c.first_name, " ", c.last_name) AS customer_name,
                     (SELECT GROUP_CONCAT(DISTINCT p.pet_name SEPARATOR ", ") FROM appointment_pet ap JOIN pet p ON p.pet_id=ap.pet_id WHERE ap.appointment_id=a.appointment_id) AS pets
                 FROM appointment a
@@ -525,18 +552,10 @@ final class StaffController extends Controller
         $args = [$unit];
 
         if (!$isAllAccess) {
-            [$eligSql, $eligParams] = self::buildWorkerServiceEligibilitySql($workerPosition, 'sv');
-            $sql .= " AND st.status_name IN ('Confirmed', 'In Progress')"
-                . ' AND EXISTS (
-                    SELECT 1
-                    FROM appointment_pet ap
-                    JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-                    JOIN service sv ON sv.service_id = ps.service_id
-                    WHERE ap.appointment_id = a.appointment_id
-                      AND sv.service_category = \'grooming\'
-                      AND ps.performed_status <> \'cancelled\'
-                      AND ' . $eligSql . '
-                )';
+            [$eligSql, $eligParams] = GroomingWorkflowService::buildWorkerAppointmentEligibilitySql($workerPosition, 'a');
+            $sql .= " AND st.status_name IN ('Pending', 'In Progress')"
+                . " AND (st.status_name = 'In Progress' OR a.appointment_begin IS NOT NULL)"
+                . ' AND ' . $eligSql;
             foreach ($eligParams as $p) {
                 $args[] = $p;
             }
@@ -546,7 +565,7 @@ final class StaffController extends Controller
             $sql .= ' AND st.status_name=?';
             $args[] = $filter;
         }
-        $sql .= ' ORDER BY (st.status_name="Pending") DESC, a.created_at DESC';
+        $sql .= ' ORDER BY (st.status_name="In Progress") DESC, (st.status_name="Pending") DESC, a.preferred_date ASC, a.created_at DESC';
 
         return [$sql, $args];
     }
@@ -601,6 +620,7 @@ final class StaffController extends Controller
 
     /**
      * Evaluate direct appointment-detail authorization and visible service lines for a Salon Worker.
+     * Enforces active status (Pending/In Progress only) and strict whole-appointment eligibility.
      * Strictly read-only; never creates or modifies participation records.
      *
      * @return array{allowed: bool, reason?: string, lines: array<int, array<string, mixed>>, pets: array<int, array<string, mixed>>}
@@ -609,29 +629,39 @@ final class StaffController extends Controller
         \PDO $db,
         int $appointmentId,
         string $appointmentStatus,
-        string $workerPosition
+        string $workerPosition,
+        bool $isScheduled = true
     ): array {
         if (!in_array($appointmentStatus, self::WORKER_VISIBLE_APPOINTMENT_STATUSES, true)) {
             return [
                 'allowed' => false,
-                'reason' => 'Access denied: only Confirmed and In Progress appointments are accessible to Salon Workers.',
+                'reason' => 'Access denied: only active Pending and In Progress appointments are accessible to Salon Workers.',
                 'lines' => [],
                 'pets' => [],
             ];
         }
 
-        $eligibleLines = self::loadEligiblePerformedServiceLines($db, $appointmentId, $workerPosition);
-        if ($eligibleLines === []) {
+        if ($appointmentStatus === 'Pending' && !$isScheduled) {
             return [
                 'allowed' => false,
-                'reason' => 'Access denied: this appointment contains no services eligible for your position.',
+                'reason' => 'Access denied: unconfirmed customer booking requests are not accessible to Salon Workers.',
+                'lines' => [],
+                'pets' => [],
+            ];
+        }
+
+        $services = GroomingWorkflowService::loadAppointmentServicesForEligibility($db, $appointmentId);
+        if (!GroomingWorkflowService::isPositionEligibleForAppointmentServices($workerPosition, $services)) {
+            return [
+                'allowed' => false,
+                'reason' => 'Access denied: this appointment contains services outside your position eligibility.',
                 'lines' => [],
                 'pets' => [],
             ];
         }
 
         $petsById = [];
-        foreach ($eligibleLines as $row) {
+        foreach ($services as $row) {
             $pid = (int)($row['pet_id'] ?? 0);
             if (!isset($petsById[$pid])) {
                 $petsById[$pid] = [
@@ -647,7 +677,7 @@ final class StaffController extends Controller
 
         return [
             'allowed' => true,
-            'lines' => $eligibleLines,
+            'lines' => $services,
             'pets' => array_values($petsById),
         ];
     }
@@ -664,19 +694,47 @@ final class StaffController extends Controller
             $this->forbidden('Operational appointment access is not granted to this role.');
         }
 
+        GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
+
         $isAllAccess = $this->isSuperAdmin()
             || in_array('RECEPTIONIST', $roles, true)
             || in_array('BUSINESS_MANAGER', $roles, true);
 
-        $workerPosition = $isAllAccess ? '' : self::getEmployeePosition($this->db, $eid, $unit);
+        $isSalonWorker = !$isAllAccess && in_array('SALON_WORKER', $roles, true);
+
+        if ($isSalonWorker) {
+            $workerPosition = self::getEmployeePosition($this->db, $eid, $unit);
+            $rows = GroomingWorkflowService::loadSalonWorkerActiveAppointments($this->db, $workerPosition);
+            $filter = $this->get('status');
+            if ($filter !== '' && in_array($filter, GroomingWorkflowService::WORKER_ACTIVE_APPOINTMENT_STATUSES, true)) {
+                $rows = array_values(array_filter($rows, static fn(array $r): bool => (string)$r['status_name'] === $filter));
+            } else {
+                $filter = '';
+            }
+            $this->render('staff/appointments', [
+                'title' => 'Appointments · Salon Worker',
+                'rows' => $rows,
+                'statuses' => GroomingWorkflowService::WORKER_ACTIVE_APPOINTMENT_STATUSES,
+                'filter' => $filter,
+                'isSalonWorker' => true,
+                'cancellationReasons' => GroomingWorkflowService::CANCELLATION_REASONS,
+            ]);
+            return;
+        }
+
         $filter = $this->get('status');
-        [$sql, $args] = self::buildAppointmentsListQuery($unit, $isAllAccess, $workerPosition, $filter);
+        [$sql, $args] = self::buildAppointmentsListQuery($unit, true, '', $filter);
         $q = $this->db->prepare($sql);
         $q->execute($args);
-        $statuses = $isAllAccess
-            ? $this->db->query('SELECT status_name FROM appointment_status ORDER BY sort_order')->fetchAll(\PDO::FETCH_COLUMN)
-            : self::WORKER_VISIBLE_APPOINTMENT_STATUSES;
-        $this->render('staff/appointments', ['title' => 'Grooming appointment requests', 'rows' => $q->fetchAll(), 'statuses' => $statuses, 'filter' => $filter]);
+        $statuses = $this->db->query('SELECT status_name FROM appointment_status ORDER BY sort_order')->fetchAll(\PDO::FETCH_COLUMN);
+        $this->render('staff/appointments', [
+            'title' => 'Grooming appointment requests',
+            'rows' => $q->fetchAll(),
+            'statuses' => $statuses,
+            'filter' => $filter,
+            'isSalonWorker' => false,
+            'cancellationReasons' => GroomingWorkflowService::CANCELLATION_REASONS,
+        ]);
     }
 
     public function appointment(int $id): void
@@ -690,6 +748,8 @@ final class StaffController extends Controller
             $this->forbidden('Operational appointment access is not granted to this role.');
         }
 
+        GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
+
         $isAllAccess = $this->isSuperAdmin()
             || in_array('RECEPTIONIST', $roles, true)
             || in_array('BUSINESS_MANAGER', $roles, true);
@@ -701,20 +761,16 @@ final class StaffController extends Controller
         $s->execute([$id, $unit]);
         $a = $s->fetch() ?: $this->notFound();
 
-        $progressMonitoring = null;
-        $canCorrectServices = false;
+        $isSalonWorker = !$isAllAccess && in_array('SALON_WORKER', $roles, true);
         if ($isAllAccess) {
             $petsStmt = $this->db->prepare('SELECT p.pet_name, p.species, p.breed, p.sex, p.weight_kg, p.notes FROM appointment_pet ap JOIN pet p ON p.pet_id=ap.pet_id WHERE ap.appointment_id=?');
             $petsStmt->execute([$id]);
             $pets = $petsStmt->fetchAll();
             $lines = AppointmentController::lines($this->db, $id);
-            $progressMonitoring = GroomingWorkflowService::loadAppointmentProgressMonitoring($this->db, $id, $unit);
-            $canCorrectServices = !$this->isSuperAdmin()
-                && in_array('RECEPTIONIST', $roles, true)
-                && GroomingWorkflowService::assertAuthorizedGroomingReceptionist($this->db, $uid, $eid)['ok'];
         } else {
             $workerPosition = self::getEmployeePosition($this->db, $eid, $unit);
-            $detail = self::resolveWorkerAppointmentDetailView($this->db, $id, (string)$a['status_name'], $workerPosition);
+            $isScheduled = !empty($a['appointment_begin']) || !empty($a['confirmed_at']);
+            $detail = self::resolveWorkerAppointmentDetailView($this->db, $id, (string)$a['status_name'], $workerPosition, $isScheduled);
             if (!$detail['allowed']) {
                 $this->forbidden((string)($detail['reason'] ?? 'Access denied.'));
             }
@@ -722,15 +778,89 @@ final class StaffController extends Controller
             $lines = $detail['lines'];
         }
 
+        $statusName = (string)$a['status_name'];
+        $allowedNextStatus = $isSalonWorker
+            ? GroomingWorkflowService::allowedNextAppointmentStatus($statusName)
+            : null;
+        $canCancel = GroomingWorkflowService::isCancellableStatus($statusName)
+            && ($isAllAccess || ($isSalonWorker && (!empty($a['appointment_begin']) || !empty($a['confirmed_at']))));
+
         $this->render('staff/appointment', [
-            'title' => 'Request #' . $id, 'a' => $a, 'pets' => $pets,
+            'title' => 'Appointment #' . $id,
+            'a' => $a,
+            'pets' => $pets,
             'lines' => $lines,
-            'next' => $isAllAccess ? (self::TRANSITIONS[$a['status_name']] ?? []) : [],
+            'next' => $isAllAccess ? (self::TRANSITIONS[$statusName] ?? []) : [],
             'canManage' => $isAllAccess,
-            'isSalonWorker' => !$isAllAccess && in_array('SALON_WORKER', $roles, true),
-            'progressMonitoring' => $progressMonitoring,
-            'canCorrectServices' => $canCorrectServices,
+            'isSalonWorker' => $isSalonWorker,
+            'allowedNextStatus' => $allowedNextStatus,
+            'canCancel' => $canCancel,
+            'cancellationReasons' => GroomingWorkflowService::CANCELLATION_REASONS,
         ]);
+    }
+
+    public function startAppointment(int $id): void
+    {
+        $unit = Units::groomingId();
+        $eid = $this->requireStaff('appointment.view', $unit);
+        CSRF::check();
+        $uid = (int)Session::get('user_id');
+
+        $result = GroomingWorkflowService::transitionAppointmentStatus(
+            $this->db,
+            $id,
+            'In Progress',
+            $uid,
+            $eid
+        );
+
+        if (!$result['ok']) {
+            $code = (int)($result['code'] ?? 422);
+            $msg = (string)($result['error'] ?? 'Unable to start appointment.');
+            if ($code === 403) {
+                $this->forbidden($msg);
+            }
+            if ($code === 404) {
+                $this->notFound();
+            }
+            Session::flash('error', $msg);
+            $this->redirect("/staff/appointments/$id");
+        }
+
+        Session::flash('success', "Appointment #{$id} is now In Progress.");
+        $this->redirect("/staff/appointments/$id");
+    }
+
+    public function completeAppointment(int $id): void
+    {
+        $unit = Units::groomingId();
+        $eid = $this->requireStaff('appointment.view', $unit);
+        CSRF::check();
+        $uid = (int)Session::get('user_id');
+
+        $result = GroomingWorkflowService::transitionAppointmentStatus(
+            $this->db,
+            $id,
+            'Completed',
+            $uid,
+            $eid
+        );
+
+        if (!$result['ok']) {
+            $code = (int)($result['code'] ?? 422);
+            $msg = (string)($result['error'] ?? 'Unable to complete appointment.');
+            if ($code === 403) {
+                $this->forbidden($msg);
+            }
+            if ($code === 404) {
+                $this->notFound();
+            }
+            Session::flash('error', $msg);
+            $this->redirect("/staff/appointments/$id");
+        }
+
+        Session::flash('success', "Appointment #{$id} marked as Completed.");
+        $this->redirect('/staff/appointments');
     }
 
     public function setStatus(int $id): void
@@ -741,7 +871,7 @@ final class StaffController extends Controller
         $uid = (int)Session::get('user_id');
         $roles = $this->getStaffRoles($uid, $unit);
 
-        // Only Receptionist and Business Manager can change status
+        // Only Receptionist and Business Manager can change request status here
         $canProcess = $this->isSuperAdmin()
             || in_array('RECEPTIONIST', $roles, true)
             || in_array('BUSINESS_MANAGER', $roles, true);
@@ -750,7 +880,31 @@ final class StaffController extends Controller
         }
 
         $target = $this->post('status');
-        $s = $this->db->prepare('SELECT a.appointment_status_id, st.status_name FROM appointment a JOIN appointment_status st ON st.appointment_status_id=a.appointment_status_id WHERE a.appointment_id=? AND a.business_unit_id=?');
+        if ($target === 'No-Show') {
+            Session::flash('error', 'No-Show is not a separate Grooming appointment status. Cancel the appointment with reason "Customer did not show up".');
+            $this->redirect("/staff/appointments/$id");
+        }
+
+        if ($target === 'Cancelled') {
+            $reason = trim((string)($this->post('cancellation_reason') ?: $this->post('reason')));
+            $res = GroomingWorkflowService::cancelGroomingAppointment($this->db, $id, $reason, $uid, $eid, true);
+            if (!$res['ok']) {
+                $code = (int)($res['code'] ?? 422);
+                $msg = (string)($res['error'] ?? 'Unable to cancel appointment.');
+                if ($code === 403) {
+                    $this->forbidden($msg);
+                }
+                if ($code === 404) {
+                    $this->notFound();
+                }
+                Session::flash('error', $msg);
+                $this->redirect("/staff/appointments/$id");
+            }
+            Session::flash('success', "Appointment #{$id} has been cancelled.");
+            $this->redirect("/staff/appointments/$id");
+        }
+
+        $s = $this->db->prepare('SELECT a.appointment_status_id, a.preferred_date, a.preferred_time, st.status_name FROM appointment a JOIN appointment_status st ON st.appointment_status_id=a.appointment_status_id WHERE a.appointment_id=? AND a.business_unit_id=?');
         $s->execute([$id, $unit]);
         $cur = $s->fetch() ?: $this->notFound();
         if (!in_array($target, self::TRANSITIONS[$cur['status_name']] ?? [], true)) {
@@ -758,66 +912,48 @@ final class StaffController extends Controller
             $this->redirect("/staff/appointments/$id");
         }
 
-        // Cancellation requires non-empty cancellation reason
-        $reason = trim((string)($this->post('cancellation_reason') ?: $this->post('reason')));
-        if ($target === 'Cancelled' && $reason === '') {
-            http_response_code(422);
-            Session::flash('error', 'A non-empty cancellation reason is required to cancel an appointment.');
-            $this->redirect("/staff/appointments/$id");
-        }
-
         $t = $this->db->prepare('SELECT appointment_status_id FROM appointment_status WHERE status_name=?');
         $t->execute([$target]);
         $tid = (int)$t->fetchColumn();
+        $hasCols = GroomingWorkflowService::hasAppointmentWorkflowColumns($this->db);
 
         $this->db->beginTransaction();
         try {
             $lockStmt = $this->db->prepare('SELECT appointment_id FROM appointment WHERE appointment_id=? AND business_unit_id=? FOR UPDATE');
             $lockStmt->execute([$id, $unit]);
 
-            $u = $this->db->prepare('UPDATE appointment SET appointment_status_id=? WHERE appointment_id=? AND business_unit_id=? AND appointment_status_id=?');
-            $u->execute([$tid, $id, $unit, $cur['appointment_status_id']]);
+            if ($target === 'Confirmed') {
+                $dateStr = (string)$cur['preferred_date'];
+                $timeStr = (string)($cur['preferred_time'] ?: '09:00:00');
+                $beginDt = date('Y-m-d H:i:s', strtotime("$dateStr $timeStr"));
+                if ($hasCols) {
+                    $u = $this->db->prepare('UPDATE appointment SET appointment_status_id=?, appointment_begin=COALESCE(appointment_begin, ?), confirmed_at=COALESCE(confirmed_at, UTC_TIMESTAMP()) WHERE appointment_id=? AND business_unit_id=? AND appointment_status_id=?');
+                } else {
+                    $u = $this->db->prepare('UPDATE appointment SET appointment_status_id=?, appointment_begin=COALESCE(appointment_begin, ?) WHERE appointment_id=? AND business_unit_id=? AND appointment_status_id=?');
+                }
+                $u->execute([$tid, $beginDt, $id, $unit, $cur['appointment_status_id']]);
+            } else {
+                $u = $this->db->prepare('UPDATE appointment SET appointment_status_id=? WHERE appointment_id=? AND business_unit_id=? AND appointment_status_id=?');
+                $u->execute([$tid, $id, $unit, $cur['appointment_status_id']]);
+            }
 
             if ($u->rowCount()) {
                 if ($target === 'Confirmed') {
                     self::seedMissingGroomingPerformedServices($this->db, $id);
-                } elseif ($target === 'Cancelled') {
-                    self::cancelGroomingPerformedServices(
-                        $this->db,
-                        $id,
-                        $uid,
-                        $reason,
-                        $this->isSuperAdmin() ? 'Super Administrator' : null
-                    );
                 }
 
-                if ($target === 'Cancelled') {
-                    Audit::record(
-                        $this->db,
-                        'appointment.cancelled',
-                        "Grooming appointment #$id cancelled: $reason",
-                        $unit,
-                        $uid,
-                        null,
-                        $cur['status_name'],
-                        'Cancelled',
-                        'appointment',
-                        $id
-                    );
-                } else {
-                    Audit::record(
-                        $this->db,
-                        'appointment.status_changed',
-                        "Grooming appointment #$id status changed from {$cur['status_name']} to $target.",
-                        $unit,
-                        $uid,
-                        null,
-                        $cur['status_name'],
-                        $target,
-                        'appointment',
-                        $id
-                    );
-                }
+                Audit::record(
+                    $this->db,
+                    'appointment.status_changed',
+                    "Grooming appointment #$id status changed from {$cur['status_name']} to $target.",
+                    $unit,
+                    $uid,
+                    null,
+                    $cur['status_name'],
+                    $target,
+                    'appointment',
+                    $id
+                );
             }
             $this->db->commit();
         } catch (\Throwable $e) {
@@ -825,6 +961,10 @@ final class StaffController extends Controller
                 $this->db->rollBack();
             }
             throw $e;
+        }
+
+        if ($target === 'Confirmed') {
+            GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
         }
 
         Session::flash($u->rowCount() ? 'success' : 'error', $u->rowCount() ? "Status changed to $target." : 'The request was changed by someone else. Please review it again.');
@@ -834,71 +974,45 @@ final class StaffController extends Controller
     public function cancelAppointment(int $id): void
     {
         $unit = Units::groomingId();
-        $eid = $this->requireStaff('appointment.process', $unit);
+        $eid = $this->requireStaff('appointment.view', $unit);
         CSRF::check();
         $uid = (int)Session::get('user_id');
         $roles = $this->getStaffRoles($uid, $unit);
 
-        $canProcess = $this->isSuperAdmin()
-            || in_array('RECEPTIONIST', $roles, true)
-            || in_array('BUSINESS_MANAGER', $roles, true);
-        if (!$canProcess) {
-            $this->forbidden('Only Receptionist and Business Manager can cancel appointments.');
+        if (!self::hasGroomingOperationalAccess($roles, $this->isSuperAdmin())) {
+            $this->forbidden('Only authorized Grooming staff can cancel Grooming appointments.');
         }
 
         $reason = trim((string)($this->post('cancellation_reason') ?: $this->post('reason')));
-        if ($reason === '') {
-            http_response_code(422);
-            Session::flash('error', 'A non-empty cancellation reason is required to cancel an appointment.');
-            $this->redirect("/staff/appointments/$id");
-        }
+        $result = GroomingWorkflowService::cancelGroomingAppointment(
+            $this->db,
+            $id,
+            $reason,
+            $uid,
+            $eid,
+            true
+        );
 
-        $s = $this->db->prepare('SELECT a.appointment_status_id, st.status_name FROM appointment a JOIN appointment_status st ON st.appointment_status_id=a.appointment_status_id WHERE a.appointment_id=? AND a.business_unit_id=?');
-        $s->execute([$id, $unit]);
-        $cur = $s->fetch() ?: $this->notFound();
+        $isSalonWorker = !$this->isSuperAdmin()
+            && !in_array('RECEPTIONIST', $roles, true)
+            && !in_array('BUSINESS_MANAGER', $roles, true)
+            && in_array('SALON_WORKER', $roles, true);
 
-        $t = $this->db->prepare('SELECT appointment_status_id FROM appointment_status WHERE status_name="Cancelled"');
-        $t->execute();
-        $cancelledId = (int)$t->fetchColumn();
-
-        $this->db->beginTransaction();
-        try {
-            $lockStmt = $this->db->prepare('SELECT appointment_id FROM appointment WHERE appointment_id=? AND business_unit_id=? FOR UPDATE');
-            $lockStmt->execute([$id, $unit]);
-
-            $u = $this->db->prepare('UPDATE appointment SET appointment_status_id=? WHERE appointment_id=? AND business_unit_id=?');
-            $u->execute([$cancelledId, $id, $unit]);
-
-            self::cancelGroomingPerformedServices(
-                $this->db,
-                $id,
-                $uid,
-                $reason,
-                $this->isSuperAdmin() ? 'Super Administrator' : null
-            );
-
-            Audit::record(
-                $this->db,
-                'appointment.cancelled',
-                "Grooming appointment #$id cancelled: $reason",
-                $unit,
-                $uid,
-                null,
-                $cur['status_name'],
-                'Cancelled',
-                'appointment',
-                $id
-            );
-            $this->db->commit();
-        } catch (\Throwable $e) {
-            if ($this->db->inTransaction()) {
-                $this->db->rollBack();
+        if (!$result['ok']) {
+            $code = (int)($result['code'] ?? 422);
+            $msg = (string)($result['error'] ?? 'Unable to cancel appointment.');
+            if ($code === 403) {
+                $this->forbidden($msg);
             }
-            throw $e;
+            if ($code === 404) {
+                $this->notFound();
+            }
+            Session::flash('error', $msg);
+            $this->redirect($isSalonWorker ? '/staff/appointments' : "/staff/appointments/$id");
         }
 
-        Session::flash('success', "Appointment #$id has been cancelled.");
-        $this->redirect("/staff/appointments/$id");
+        Session::flash('success', "Appointment #{$id} has been cancelled.");
+        $this->redirect($isSalonWorker ? '/staff/appointments' : "/staff/appointments/$id");
     }
 
     public function reassignAppointment(int $id): void
@@ -919,54 +1033,6 @@ final class StaffController extends Controller
         http_response_code(422);
         Session::flash('error', 'Grooming appointments no longer use per-employee assignment or reassignment.');
         $this->redirect("/staff/appointments/$id");
-    }
-
-    public function updateProgress(int $id): void
-    {
-        $unit = Units::groomingId();
-        $eid = $this->requireStaff('grooming.progress.update', $unit);
-        CSRF::check();
-        $uid = (int)Session::get('user_id');
-
-        $performedServiceId = (int)$this->post('performed_service_id');
-        $targetStatus = $this->post('target_status');
-        $notes = $this->post('notes');
-
-        $result = GroomingWorkflowService::updateWorkerServiceProgress(
-            $this->db,
-            $id,
-            $performedServiceId,
-            $targetStatus,
-            $uid,
-            $eid,
-            $notes !== '' ? $notes : null
-        );
-
-        if (!$result['ok']) {
-            $code = (int)($result['code'] ?? 422);
-            $msg = (string)($result['error'] ?? 'Unable to update service progress.');
-            if ($code === 403) {
-                $this->forbidden($msg);
-            }
-            if ($code === 404) {
-                $this->notFound();
-            }
-            Session::flash('error', $msg);
-            $this->redirect("/staff/appointments/$id");
-        }
-
-        $label = ($result['new_status'] ?? '') === 'in_progress' ? 'In Progress' : 'Completed';
-        Session::flash('success', "Service progress updated to {$label}.");
-        $this->redirect("/staff/appointments/$id");
-    }
-
-    public function completeService(int $id): void
-    {
-        $unit = Units::groomingId();
-        $this->requireStaff('appointment.view', $unit);
-        CSRF::check();
-
-        $this->forbidden('This legacy Grooming service completion endpoint has been retired.');
     }
 
     private function get(string $k): string

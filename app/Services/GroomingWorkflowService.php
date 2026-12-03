@@ -4,22 +4,23 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Models\Audit;
+use DateTimeImmutable;
+use DateTimeZone;
 use PDO;
 use RuntimeException;
 use Throwable;
 
 /**
- * Core Grooming Services Salon Worker workflow service (Unit 3).
+ * Core Grooming Services appointment-level workflow service (Unit 3).
  *
- * Centralizes:
- * - Authoritative server-side position-to-service eligibility (stable Full Grooming ID = 2,
- *   exact grooming_category matching, deny-by-default for NULL/unknown categories and positions).
- * - Strict Salon Worker actor authorization (active Grooming employee + SALON_WORKER role +
- *   grooming.progress.update permission + recognized worker position).
- * - Transactional forward-only worker progress transitions (pending -> in_progress -> completed)
- *   with row-level FOR UPDATE locking and optimistic status guards.
- * - Appointment-level participation deduplication (inserted only on first valid worker update).
- * - Append-only performed_service_progress_log and transactional Audit::record() attribution.
+ * Uses overall appointment status as the single source of operational progress:
+ *   Confirmed -> Pending (automatic when scheduled date becomes today in Grooming unit timezone)
+ *   Pending   -> In Progress -> Completed (Salon Worker forward-only transitions)
+ *   Confirmed | Pending -> Cancelled (mandatory reason from fixed set; never In Progress or Completed)
+ *
+ * Separate per-service Grooming progress tracking and Receptionist per-service corrections
+ * have been removed; historical performed_service_progress_log and appointment_grooming_participant
+ * records remain preserved in the database.
  */
 final class GroomingWorkflowService
 {
@@ -28,14 +29,17 @@ final class GroomingWorkflowService
     /** Stable catalog identifier for Full Grooming (Bath + Haircut): Master Stylist only. */
     public const FULL_GROOMING_SERVICE_ID = 2;
 
-    /** Recognized Salon Worker job positions eligible for Grooming service progress. */
+    /** Default IANA timezone when business_settings.timezone is unset or unavailable. */
+    public const DEFAULT_TIMEZONE = 'Asia/Manila';
+
+    /** Authoritative Salon Worker positions under the shared SALON_WORKER role. */
     public const WORKER_POSITIONS = [
         'Bather',
         'Stylist',
         'Master Stylist',
     ];
 
-    /** Recognized catalog grooming_category values. NULL or anything else is denied by default. */
+    /** Approved Grooming service categories; NULL and unknown categories are denied by default. */
     public const RECOGNIZED_CATEGORIES = [
         'Bathing & Brushing',
         'Styling',
@@ -43,32 +47,42 @@ final class GroomingWorkflowService
         'Specialized',
     ];
 
-    /** Appointment operational statuses accessible to Salon Workers. */
-    public const WORKER_VISIBLE_APPOINTMENT_STATUSES = [
+    /** Grooming operational appointment lifecycle statuses. */
+    public const LIFECYCLE_STATUSES = [
         'Confirmed',
+        'Pending',
+        'In Progress',
+        'Completed',
+        'Cancelled',
+    ];
+
+    /** Active appointment statuses visible to Salon Workers (future Confirmed and Completed excluded). */
+    public const WORKER_ACTIVE_APPOINTMENT_STATUSES = [
+        'Pending',
         'In Progress',
     ];
 
-    /** Strictly forward allowed worker transitions (pending -> in_progress -> completed). */
-    public const WORKER_TRANSITIONS = [
-        'pending' => 'in_progress',
-        'in_progress' => 'completed',
+    /** Alias retained for compatibility with callers referencing visible worker statuses. */
+    public const WORKER_VISIBLE_APPOINTMENT_STATUSES = self::WORKER_ACTIVE_APPOINTMENT_STATUSES;
+
+    /** Strictly forward appointment transitions allowed for Salon Workers. */
+    public const WORKER_APPOINTMENT_TRANSITIONS = [
+        'Pending' => 'In Progress',
+        'In Progress' => 'Completed',
     ];
 
-    /** Allowed Receptionist correction target statuses from 'completed'. */
-    public const RECEPTIONIST_CORRECTION_TARGETS = [
-        'in_progress',
-        'pending',
+    /** Appointment statuses eligible for cancellation (In Progress and Completed cannot be cancelled). */
+    public const CANCELLABLE_APPOINTMENT_STATUSES = [
+        'Confirmed',
+        'Pending',
     ];
 
-    /** Appointment statuses on which Receptionist corrections cannot be applied. */
-    public const NON_CORRECTABLE_APPOINTMENT_STATUSES = [
-        'Cancelled',
-        'Rejected',
+    /** Authoritative required cancellation reasons (no separate No-Show status or replacement booking). */
+    public const CANCELLATION_REASONS = [
+        'Customer cancelled appointment',
+        'Customer did not show up',
+        'Rescheduled',
     ];
-
-    /** Maximum length matching performed_service_progress_log.correction_reason VARCHAR(500). */
-    public const MAX_CORRECTION_REASON_LENGTH = 500;
 
     /** Monotonic process-local counter for unique nested savepoint identifiers. */
     private static int $savepointSeq = 0;
@@ -120,8 +134,6 @@ final class GroomingWorkflowService
      * Roll back only the service's atomic boundary (owned transaction or savepoint),
      * never rolling back a caller-owned outer transaction.
      *
-     * Returns true only when rollback and cleanup completed cleanly.
-     *
      * @param array{owned: bool, savepoint: ?string} $boundary
      */
     private static function rollbackAtomicBoundary(PDO $db, array $boundary): bool
@@ -153,6 +165,119 @@ final class GroomingWorkflowService
         } catch (Throwable) {
             return false;
         }
+    }
+
+    /**
+     * Resolve the configured IANA timezone for the Grooming Services business unit.
+     * Falls back safely to DEFAULT_TIMEZONE (Asia/Manila) if unset, invalid, or pre-migration.
+     */
+    public static function resolveUnitTimezone(PDO $db, int $unitId = self::UNIT_ID): DateTimeZone
+    {
+        try {
+            $stmt = $db->prepare(
+                'SELECT timezone FROM business_settings WHERE business_unit_id = ? LIMIT 1'
+            );
+            $stmt->execute([$unitId]);
+            $tzName = trim((string)($stmt->fetchColumn() ?: ''));
+            if ($tzName !== '') {
+                return new DateTimeZone($tzName);
+            }
+        } catch (Throwable) {
+            // Column may not exist prior to Migration 037 or test double may omit business_settings.
+        }
+
+        return new DateTimeZone(self::DEFAULT_TIMEZONE);
+    }
+
+    /**
+     * Return today's calendar date (Y-m-d) in the given business timezone.
+     */
+    public static function todayInTimezone(DateTimeZone $tz, ?DateTimeImmutable $now = null): string
+    {
+        $instant = $now ?? new DateTimeImmutable('now', new DateTimeZone('UTC'));
+        return $instant->setTimezone($tz)->format('Y-m-d');
+    }
+
+    /**
+     * Compute half-open UTC datetime bounds [start_utc, end_utc) for a local calendar date
+     * in the given business timezone, handling midnight boundaries accurately.
+     *
+     * @return array{start_utc: string, end_utc: string}
+     */
+    public static function utcBoundsForLocalDate(string $localDateYmd, DateTimeZone $tz): array
+    {
+        $utc = new DateTimeZone('UTC');
+        $startLocal = new DateTimeImmutable($localDateYmd . ' 00:00:00', $tz);
+        $endLocal = $startLocal->modify('+1 day');
+
+        return [
+            'start_utc' => $startLocal->setTimezone($utc)->format('Y-m-d H:i:s'),
+            'end_utc' => $endLocal->setTimezone($utc)->format('Y-m-d H:i:s'),
+        ];
+    }
+
+    /**
+     * Detect whether Migration 037 workflow columns exist on the appointment table.
+     */
+    public static function hasAppointmentWorkflowColumns(PDO $db): bool
+    {
+        try {
+            $stmt = $db->prepare(
+                "SELECT COUNT(*)
+                 FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = DATABASE()
+                   AND TABLE_NAME = 'appointment'
+                   AND COLUMN_NAME IN ('confirmed_at', 'completed_at', 'cancellation_reason', 'cancelled_at')"
+            );
+            $stmt->execute();
+            return (int)$stmt->fetchColumn() === 4;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * Automatically transition due Grooming Confirmed appointments to Pending when their
+     * scheduled date (preferred_date) is today or earlier in the Grooming unit's configured timezone.
+     * Future Confirmed appointments (preferred_date > today) remain Confirmed.
+     *
+     * Idempotent and strictly scoped to Grooming Services (business_unit_id = 3).
+     * Never affects Veterinary Clinic or Pet Store appointments.
+     */
+    public static function syncDueConfirmedAppointmentsToPending(PDO $db, ?DateTimeImmutable $now = null): int
+    {
+        $tz = self::resolveUnitTimezone($db, self::UNIT_ID);
+        $todayLocal = self::todayInTimezone($tz, $now);
+        $hasCols = self::hasAppointmentWorkflowColumns($db);
+
+        if ($hasCols) {
+            $stmt = $db->prepare(
+                "UPDATE appointment a
+                 JOIN appointment_status st_cur ON st_cur.appointment_status_id = a.appointment_status_id
+                 JOIN appointment_status st_pend ON st_pend.status_name = 'Pending'
+                 SET a.appointment_status_id = st_pend.appointment_status_id,
+                     a.confirmed_at = COALESCE(a.confirmed_at, a.appointment_begin, a.updated_at, a.created_at),
+                     a.updated_at = UTC_TIMESTAMP()
+                 WHERE a.business_unit_id = ?
+                   AND st_cur.status_name = 'Confirmed'
+                   AND a.preferred_date <= ?"
+            );
+        } else {
+            $stmt = $db->prepare(
+                "UPDATE appointment a
+                 JOIN appointment_status st_cur ON st_cur.appointment_status_id = a.appointment_status_id
+                 JOIN appointment_status st_pend ON st_pend.status_name = 'Pending'
+                 SET a.appointment_status_id = st_pend.appointment_status_id,
+                     a.appointment_begin = COALESCE(a.appointment_begin, CONCAT(a.preferred_date, ' ', COALESCE(a.preferred_time, '09:00:00'))),
+                     a.updated_at = UTC_TIMESTAMP()
+                 WHERE a.business_unit_id = ?
+                   AND st_cur.status_name = 'Confirmed'
+                   AND a.preferred_date <= ?"
+            );
+        }
+
+        $stmt->execute([self::UNIT_ID, $todayLocal]);
+        return $stmt->rowCount();
     }
 
     /**
@@ -194,6 +319,36 @@ final class GroomingWorkflowService
     }
 
     /**
+     * Whole-appointment fail-closed eligibility check:
+     * With per-service progress removed, a Salon Worker may only work on and complete an
+     * appointment if it has at least one non-cancelled Grooming service AND EVERY non-cancelled
+     * service on that appointment is eligible for the worker's position.
+     *
+     * Prevents workers from silently completing appointments containing services outside their
+     * position's eligibility (e.g., mixed Bathing + Styling requires Master Stylist).
+     *
+     * @param array<int, array<string, mixed>> $services
+     */
+    public static function isPositionEligibleForAppointmentServices(string $position, array $services): bool
+    {
+        if ($services === []) {
+            return false;
+        }
+        foreach ($services as $svc) {
+            if ((string)($svc['service_category'] ?? '') !== 'grooming') {
+                return false;
+            }
+            $serviceId = (int)($svc['service_id'] ?? 0);
+            $catRaw = $svc['grooming_category'] ?? null;
+            $cat = ($catRaw !== null && trim((string)$catRaw) !== '') ? trim((string)$catRaw) : null;
+            if (!self::isPositionEligibleForService($position, $serviceId, $cat)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Build a parameterized SQL predicate matching isPositionEligibleForService() identically.
      *
      * @return array{0: string, 1: array<int, mixed>}
@@ -221,197 +376,113 @@ final class GroomingWorkflowService
     }
 
     /**
-     * Return the sole allowed next worker status for a current performed_status, or null if none.
+     * Build a parameterized SQL predicate enforcing strict whole-appointment eligibility:
+     * - Appointment has at least one non-cancelled Grooming service (performed_service or non-declined requested_pet_service).
+     * - Appointment has ZERO non-cancelled services outside the worker's position eligibility.
+     *
+     * @return array{0: string, 1: array<int, mixed>}
      */
-    public static function allowedNextWorkerStatus(string $currentStatus): ?string
+    public static function buildWorkerAppointmentEligibilitySql(string $position, string $apptAlias = 'a'): array
     {
-        return self::WORKER_TRANSITIONS[$currentStatus] ?? null;
+        $pos = trim($position);
+        if (!in_array($pos, self::WORKER_POSITIONS, true)) {
+            return ['1 = 0', []];
+        }
+
+        [$eligPsSql, $eligPsParams] = self::buildWorkerServiceEligibilitySql($pos, 'sv_ps');
+        [$eligRpsSql, $eligRpsParams] = self::buildWorkerServiceEligibilitySql($pos, 'sv_rps');
+
+        $sql = "(
+            (
+                EXISTS (
+                    SELECT 1
+                    FROM appointment_pet ap_has_ps
+                    JOIN performed_service ps_has ON ps_has.appointment_pet_id = ap_has_ps.appointment_pet_id
+                    WHERE ap_has_ps.appointment_id = {$apptAlias}.appointment_id
+                      AND ps_has.performed_status <> 'cancelled'
+                )
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM appointment_pet ap_chk_ps
+                    JOIN performed_service ps_chk ON ps_chk.appointment_pet_id = ap_chk_ps.appointment_pet_id
+                    JOIN service sv_ps ON sv_ps.service_id = ps_chk.service_id
+                    WHERE ap_chk_ps.appointment_id = {$apptAlias}.appointment_id
+                      AND ps_chk.performed_status <> 'cancelled'
+                      AND (sv_ps.service_category <> 'grooming' OR NOT {$eligPsSql})
+                )
+            )
+            OR (
+                NOT EXISTS (
+                    SELECT 1
+                    FROM appointment_pet ap_no_ps
+                    JOIN performed_service ps_any ON ps_any.appointment_pet_id = ap_no_ps.appointment_pet_id
+                    WHERE ap_no_ps.appointment_id = {$apptAlias}.appointment_id
+                      AND ps_any.performed_status <> 'cancelled'
+                )
+                AND EXISTS (
+                    SELECT 1
+                    FROM appointment_pet ap_has_rps
+                    JOIN requested_pet_service rps_has ON rps_has.appointment_pet_id = ap_has_rps.appointment_pet_id
+                    WHERE ap_has_rps.appointment_id = {$apptAlias}.appointment_id
+                      AND rps_has.request_status <> 'declined'
+                )
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM appointment_pet ap_chk_rps
+                    JOIN requested_pet_service rps_chk ON rps_chk.appointment_pet_id = ap_chk_rps.appointment_pet_id
+                    JOIN service sv_rps ON sv_rps.service_id = rps_chk.service_id
+                    WHERE ap_chk_rps.appointment_id = {$apptAlias}.appointment_id
+                      AND rps_chk.request_status <> 'declined'
+                      AND (sv_rps.service_category <> 'grooming' OR NOT {$eligRpsSql})
+                )
+            )
+        )";
+
+        return [$sql, array_merge($eligPsParams, $eligRpsParams)];
     }
 
     /**
-     * Check whether a worker transition is strictly allowed (pending -> in_progress -> completed).
+     * Return the sole allowed next appointment status for a Salon Worker, or null if none.
      */
-    public static function isValidWorkerTransition(string $currentStatus, string $targetStatus): bool
+    public static function allowedNextAppointmentStatus(string $currentStatus): ?string
     {
-        $next = self::allowedNextWorkerStatus($currentStatus);
+        return self::WORKER_APPOINTMENT_TRANSITIONS[$currentStatus] ?? null;
+    }
+
+    /**
+     * Check whether a Salon Worker appointment transition is strictly valid (Pending -> In Progress -> Completed).
+     */
+    public static function isValidWorkerAppointmentTransition(string $currentStatus, string $targetStatus): bool
+    {
+        $next = self::allowedNextAppointmentStatus($currentStatus);
         return $next !== null && $next === $targetStatus;
     }
 
     /**
-     * Return allowed Receptionist correction target statuses for a service's current status.
-     * Only 'completed' services may be corrected (to 'in_progress' or 'pending').
-     *
-     * @return array<int, string>
+     * Check whether a cancellation reason matches one of the three exact approved options.
      */
-    public static function allowedReceptionistCorrectionTargets(string $currentStatus): array
-    {
-        return $currentStatus === 'completed' ? self::RECEPTIONIST_CORRECTION_TARGETS : [];
-    }
-
-    /**
-     * Check whether a Receptionist correction transition is valid ('completed' -> 'in_progress' | 'pending').
-     */
-    public static function isValidReceptionistCorrection(string $currentStatus, string $targetStatus): bool
-    {
-        return $currentStatus === 'completed'
-            && in_array($targetStatus, self::RECEPTIONIST_CORRECTION_TARGETS, true);
-    }
-
-    /**
-     * Validate a mandatory Receptionist correction reason server-side.
-     *
-     * @return array{ok: bool, reason?: string, error?: string}
-     */
-    public static function validateCorrectionReason(?string $reason): array
+    public static function isValidCancellationReason(?string $reason): bool
     {
         if ($reason === null) {
-            return [
-                'ok' => false,
-                'error' => 'A correction reason is required.',
-            ];
+            return false;
         }
-
-        if (preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $reason) === 1) {
-            return [
-                'ok' => false,
-                'error' => 'Correction reason contains invalid control characters.',
-            ];
-        }
-
-        $trimmed = trim($reason);
-        if ($trimmed === '') {
-            return [
-                'ok' => false,
-                'error' => 'Correction reason cannot be blank.',
-            ];
-        }
-
-        if (mb_strlen($trimmed) > self::MAX_CORRECTION_REASON_LENGTH) {
-            return [
-                'ok' => false,
-                'error' => 'Correction reason must not exceed ' . self::MAX_CORRECTION_REASON_LENGTH . ' characters.',
-            ];
-        }
-
-        return [
-            'ok' => true,
-            'reason' => $trimmed,
-        ];
+        return in_array(trim($reason), self::CANCELLATION_REASONS, true);
     }
 
     /**
-     * Verify that the actor is an active Grooming Services Receptionist holding:
-     * - active user_account (and NOT a Super Administrator)
-     * - active employee in business_unit_id = 3 (Grooming Services) with active business_unit
-     * - RECEPTIONIST role in unit 3 with appointment.process permission
-     * - non-Salon-Worker position (defense-in-depth against role overlap)
-     *
-     * Super Administrators (whether via user_account.is_super_admin = 1 or SUPER_ADMINISTRATOR role)
-     * have strictly read-only access to Grooming service progress and are ALWAYS rejected (403),
-     * even if the account also holds a unit-3 RECEPTIONIST role and appointment.process permission.
-     * Salon Workers, Business Managers, System Administrators, Inventory Managers, and cross-unit
-     * Receptionists are likewise strictly rejected (403).
-     *
-     * @return array{ok: bool, code: int, error?: string, user_id?: int, employee_id?: int, position?: string}
+     * Check whether an appointment status can be cancelled (Confirmed and Pending only).
      */
-    public static function assertAuthorizedGroomingReceptionist(PDO $db, int $userId, ?int $employeeId = null): array
+    public static function isCancellableStatus(string $statusName): bool
     {
-        if ($userId <= 0) {
-            return [
-                'ok' => false,
-                'code' => 403,
-                'error' => 'An authenticated Grooming Services Receptionist session is required.',
-            ];
-        }
-
-        // Super Administrators are strictly read-only for Grooming service progress,
-        // even if the account also carries a unit-3 RECEPTIONIST role or appointment.process permission.
-        $superStmt = $db->prepare(
-            "SELECT ua.user_account_id
-             FROM user_account ua
-             LEFT JOIN account_role ar ON ar.user_account_id = ua.user_account_id
-             LEFT JOIN role r ON r.role_id = ar.role_id
-             WHERE ua.user_account_id = ?
-               AND (ua.is_super_admin = 1 OR r.role_name = 'SUPER_ADMINISTRATOR')
-             LIMIT 1"
-        );
-        $superStmt->execute([$userId]);
-        if ($superStmt->fetch(PDO::FETCH_ASSOC)) {
-            return [
-                'ok' => false,
-                'code' => 403,
-                'error' => 'Super Administrators have read-only access to Grooming service progress and cannot perform Receptionist corrections.',
-            ];
-        }
-
-        $unitId = self::UNIT_ID;
-        $stmt = $db->prepare(
-            "SELECT ua.user_account_id,
-                    e.employee_id, e.business_unit_id, e.position
-             FROM user_account ua
-             JOIN employee e ON e.user_account_id = ua.user_account_id
-             JOIN business_unit bu ON bu.business_unit_id = e.business_unit_id
-             JOIN account_role ar ON ar.user_account_id = ua.user_account_id
-                                  AND ar.business_unit_id = ?
-             JOIN role r ON r.role_id = ar.role_id
-                         AND r.role_name = 'RECEPTIONIST'
-             JOIN role_permission rp ON rp.role_id = r.role_id
-             JOIN permission p ON p.permission_id = rp.permission_id
-                               AND p.permission_code = 'appointment.process'
-             WHERE ua.user_account_id = ?
-               AND ua.account_status = 'active'
-               AND e.business_unit_id = ?
-               AND e.employee_status = 'active'
-               AND bu.business_unit_status = 'active'
-             LIMIT 1"
-        );
-        $stmt->execute([$unitId, $userId, $unitId]);
-        $row = $stmt->fetch(PDO::FETCH_ASSOC);
-
-        if (!$row) {
-            return [
-                'ok' => false,
-                'code' => 403,
-                'error' => 'Only active Grooming Services Receptionists can correct completed Grooming services.',
-            ];
-        }
-
-        $resolvedEmpId = (int)$row['employee_id'];
-        if ($employeeId !== null && $employeeId > 0 && $resolvedEmpId !== $employeeId) {
-            return [
-                'ok' => false,
-                'code' => 403,
-                'error' => 'Employee identity mismatch for Grooming Receptionist service correction.',
-            ];
-        }
-
-        $position = trim((string)($row['position'] ?? ''));
-        if (in_array($position, self::WORKER_POSITIONS, true)) {
-            return [
-                'ok' => false,
-                'code' => 403,
-                'error' => 'Salon Workers are not permitted to perform Receptionist service corrections.',
-            ];
-        }
-
-        return [
-            'ok' => true,
-            'code' => 200,
-            'user_id' => $userId,
-            'employee_id' => $resolvedEmpId,
-            'position' => $position !== '' ? $position : 'Receptionist',
-        ];
+        return in_array($statusName, self::CANCELLABLE_APPOINTMENT_STATUSES, true);
     }
 
     /**
      * Verify that the actor is an active Grooming Services Salon Worker holding:
      * - active user_account
      * - active employee in business_unit_id = 3 (Grooming Services) with active business_unit
-     * - SALON_WORKER role in unit 3 with grooming.progress.update permission
+     * - SALON_WORKER role in unit 3
      * - recognized Salon Worker position (Bather, Stylist, or Master Stylist)
-     *
-     * Receptionists, Business Managers, Super Admins without a Grooming Salon Worker assignment,
-     * retired legacy workspace roles, and cross-unit employees are strictly rejected (403).
      *
      * @return array{ok: bool, code: int, error?: string, user_id?: int, employee_id?: int, position?: string}
      */
@@ -438,7 +509,7 @@ final class GroomingWorkflowService
                          AND r.role_name = 'SALON_WORKER'
              JOIN role_permission rp ON rp.role_id = r.role_id
              JOIN permission p ON p.permission_id = rp.permission_id
-                               AND p.permission_code = 'grooming.progress.update'
+                               AND p.permission_code IN ('grooming.progress.update', 'appointment.view')
              WHERE ua.user_account_id = ?
                AND ua.account_status = 'active'
                AND e.business_unit_id = ?
@@ -453,7 +524,7 @@ final class GroomingWorkflowService
             return [
                 'ok' => false,
                 'code' => 403,
-                'error' => 'Only active Grooming Services Salon Workers can update service progress.',
+                'error' => 'Only active Grooming Services Salon Workers can perform this appointment action.',
             ];
         }
 
@@ -462,7 +533,7 @@ final class GroomingWorkflowService
             return [
                 'ok' => false,
                 'code' => 403,
-                'error' => 'Employee identity mismatch for Grooming Salon Worker progress update.',
+                'error' => 'Employee identity mismatch for Grooming Salon Worker action.',
             ];
         }
 
@@ -471,7 +542,7 @@ final class GroomingWorkflowService
             return [
                 'ok' => false,
                 'code' => 403,
-                'error' => 'Your employee position is not authorized to perform Grooming service progress updates.',
+                'error' => 'Your employee position is not authorized to perform Grooming appointment actions.',
             ];
         }
 
@@ -485,26 +556,162 @@ final class GroomingWorkflowService
     }
 
     /**
-     * Execute a single validated Salon Worker service-progress transition atomically:
-     *  1. Validates target status and input IDs.
-     *  2. Verifies Salon Worker authorization (unit 3, SALON_WORKER, grooming.progress.update, position).
-     *  3. Locks appointment (unit 3) and target performed_service row with FOR UPDATE.
-     *  4. Enforces Confirmed/In Progress appointment state, appointment ownership, Grooming category,
-     *     position eligibility matrix, and strictly forward transition (pending -> in_progress -> completed).
-     *  5. Updates performed_service.performed_status with optimistic current-status guard (never modifies
-     *     performer_employee_id, appointment status, or billing records).
-     *  6. Upserts appointment_grooming_participant (deduplicated by appointment_id + employee_id).
-     *  7. Appends performed_service_progress_log (is_correction = 0, correction_reason = NULL).
-     *  8. Writes transactional Audit::record().
+     * Authorize an actor for Grooming appointment cancellation (strictly within unit 3).
      *
-     * Any failure rolls back the entire transaction so no partial mutation, participation,
-     * or progress-log row persists.
+     * @return array{ok: bool, code: int, error?: string, user_id?: int, employee_id?: ?int, position?: string, role_scope?: string}
+     */
+    private static function assertAuthorizedGroomingCanceller(
+        PDO $db,
+        int $userId,
+        ?int $employeeId,
+        bool $allowReceptionistOrManager
+    ): array {
+        if ($userId <= 0) {
+            return [
+                'ok' => false,
+                'code' => 403,
+                'error' => 'An authenticated Grooming Services employee session is required.',
+            ];
+        }
+
+        $workerAuth = self::assertAuthorizedSalonWorker($db, $userId, $employeeId);
+        if ($workerAuth['ok']) {
+            return [
+                'ok' => true,
+                'code' => 200,
+                'user_id' => $userId,
+                'employee_id' => (int)$workerAuth['employee_id'],
+                'position' => (string)$workerAuth['position'],
+                'role_scope' => 'SALON_WORKER',
+            ];
+        }
+
+        if (!$allowReceptionistOrManager) {
+            return $workerAuth;
+        }
+
+        $stmt = $db->prepare(
+            "SELECT ua.user_account_id, ua.is_super_admin,
+                    e.employee_id, e.position, r.role_name
+             FROM user_account ua
+             LEFT JOIN employee e ON e.user_account_id = ua.user_account_id
+                                  AND e.business_unit_id = ?
+                                  AND e.employee_status = 'active'
+             LEFT JOIN account_role ar ON ar.user_account_id = ua.user_account_id
+                                       AND (ar.business_unit_id = ? OR ar.role_id IN (SELECT role_id FROM role WHERE role_name = 'SUPER_ADMINISTRATOR'))
+             LEFT JOIN role r ON r.role_id = ar.role_id
+             WHERE ua.user_account_id = ?
+               AND ua.account_status = 'active'
+               AND (
+                   ua.is_super_admin = 1
+                   OR r.role_name = 'SUPER_ADMINISTRATOR'
+                   OR (e.employee_id IS NOT NULL AND r.role_name IN ('RECEPTIONIST', 'BUSINESS_MANAGER'))
+               )
+             LIMIT 1"
+        );
+        $stmt->execute([self::UNIT_ID, self::UNIT_ID, $userId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$row) {
+            return [
+                'ok' => false,
+                'code' => 403,
+                'error' => 'You are not authorized to cancel Grooming Services appointments.',
+            ];
+        }
+
+        $resolvedEmpId = !empty($row['employee_id']) ? (int)$row['employee_id'] : null;
+        if ($employeeId !== null && $employeeId > 0 && $resolvedEmpId !== null && $resolvedEmpId !== $employeeId) {
+            return [
+                'ok' => false,
+                'code' => 403,
+                'error' => 'Employee identity mismatch for Grooming appointment cancellation.',
+            ];
+        }
+
+        $isSuper = !empty($row['is_super_admin']) || ((string)($row['role_name'] ?? '') === 'SUPER_ADMINISTRATOR');
+        $pos = trim((string)($row['position'] ?? ''));
+        if ($pos === '') {
+            $pos = $isSuper ? 'Super Administrator' : ((string)($row['role_name'] ?? '') === 'BUSINESS_MANAGER' ? 'Business Manager' : 'Receptionist');
+        }
+
+        return [
+            'ok' => true,
+            'code' => 200,
+            'user_id' => $userId,
+            'employee_id' => $resolvedEmpId,
+            'position' => $pos,
+            'role_scope' => 'MANAGEMENT',
+        ];
+    }
+
+    /**
+     * Load all non-cancelled services attached to an appointment (performed_service primary,
+     * non-declined requested_pet_service fallback) for whole-appointment eligibility verification.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function loadAppointmentServicesForEligibility(PDO $db, int $appointmentId): array
+    {
+        $psStmt = $db->prepare(
+            "SELECT ps.service_id, sv.service_name, sv.service_category, sv.grooming_category,
+                    sv.estimated_duration_minutes, ps.performed_price AS price,
+                    p.pet_id, p.pet_name, p.species, p.breed, p.sex, p.weight_kg, p.notes
+             FROM appointment_pet ap
+             JOIN pet p ON p.pet_id = ap.pet_id
+             JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
+             JOIN service sv ON sv.service_id = ps.service_id
+             WHERE ap.appointment_id = ?
+               AND ps.performed_status <> 'cancelled'
+             ORDER BY p.pet_name, sv.service_name, ps.performed_service_id"
+        );
+        $psStmt->execute([$appointmentId]);
+        $rows = $psStmt->fetchAll(PDO::FETCH_ASSOC);
+        if ($rows !== []) {
+            return $rows;
+        }
+
+        $rpsStmt = $db->prepare(
+            "SELECT rps.service_id, sv.service_name, sv.service_category, sv.grooming_category,
+                    sv.estimated_duration_minutes, rps.requested_price AS price,
+                    p.pet_id, p.pet_name, p.species, p.breed, p.sex, p.weight_kg, p.notes
+             FROM appointment_pet ap
+             JOIN pet p ON p.pet_id = ap.pet_id
+             JOIN requested_pet_service rps ON rps.appointment_pet_id = ap.appointment_pet_id
+             JOIN service sv ON sv.service_id = rps.service_id
+             WHERE ap.appointment_id = ?
+               AND rps.request_status <> 'declined'
+             ORDER BY p.pet_name, sv.service_name, rps.requested_pet_service_id"
+        );
+        $rpsStmt->execute([$appointmentId]);
+        return $rpsStmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * Check whether an appointment row represents an accepted/scheduled operational appointment
+     * (distinguishing due-today Pending from an unaccepted customer booking request).
+     */
+    private static function isScheduledOperationalAppointment(array $appt): bool
+    {
+        return !empty($appt['appointment_begin']) || !empty($appt['confirmed_at']);
+    }
+
+    /**
+     * Transition a Grooming appointment's overall status atomically for an authorized Salon Worker:
+     *   Pending -> In Progress
+     *   In Progress -> Completed
+     *
+     * Enforces:
+     * - Unit 3 isolation and Salon Worker RBAC + whole-appointment position eligibility.
+     * - Automatic Confirmed -> Pending promotion if scheduled date is today or earlier in unit timezone.
+     * - Rejects future Confirmed appointments and unaccepted customer requests.
+     * - Row-level FOR UPDATE lock + optimistic status guard (409 on concurrent start/complete).
+     * - Atomic transaction / nested savepoint boundary + Audit::record().
      *
      * @return array{
      *   ok: bool,
      *   code: int,
      *   error?: string,
-     *   performed_service_id?: int,
      *   appointment_id?: int,
      *   previous_status?: string,
      *   new_status?: string,
@@ -512,29 +719,28 @@ final class GroomingWorkflowService
      *   actor_position_snapshot?: string
      * }
      */
-    public static function updateWorkerServiceProgress(
+    public static function transitionAppointmentStatus(
         PDO $db,
         int $appointmentId,
-        int $performedServiceId,
         string $targetStatus,
         int $actorUserId,
         ?int $actorEmployeeId = null,
-        ?string $notes = null
+        ?DateTimeImmutable $now = null
     ): array {
-        if ($appointmentId <= 0 || $performedServiceId <= 0) {
+        if ($appointmentId <= 0) {
             return [
                 'ok' => false,
                 'code' => 422,
-                'error' => 'A valid Grooming appointment and performed service are required.',
+                'error' => 'A valid Grooming appointment is required.',
             ];
         }
 
         $normalizedTarget = trim($targetStatus);
-        if (!in_array($normalizedTarget, ['in_progress', 'completed'], true)) {
+        if (!in_array($normalizedTarget, ['In Progress', 'Completed'], true)) {
             return [
                 'ok' => false,
                 'code' => 422,
-                'error' => "Invalid target service status '{$normalizedTarget}'. Workers may transition services only to 'in_progress' or 'completed'.",
+                'error' => "Invalid target appointment status '{$normalizedTarget}'. Salon Workers may transition appointments only to 'In Progress' or 'Completed'.",
             ];
         }
 
@@ -549,14 +755,9 @@ final class GroomingWorkflowService
 
         $empId = (int)$auth['employee_id'];
         $positionSnapshot = (string)$auth['position'];
-        $unitId = self::UNIT_ID;
-
-        $cleanNotes = $notes !== null ? trim($notes) : null;
-        if ($cleanNotes === '') {
-            $cleanNotes = null;
-        } elseif ($cleanNotes !== null && mb_strlen($cleanNotes) > 2000) {
-            $cleanNotes = mb_substr($cleanNotes, 0, 2000);
-        }
+        $tz = self::resolveUnitTimezone($db, self::UNIT_ID);
+        $todayLocal = self::todayInTimezone($tz, $now);
+        $hasCols = self::hasAppointmentWorkflowColumns($db);
 
         try {
             $boundary = self::beginAtomicBoundary($db);
@@ -564,7 +765,7 @@ final class GroomingWorkflowService
             return [
                 'ok' => false,
                 'code' => 500,
-                'error' => 'Unable to establish a transaction boundary for service progress. No changes were attempted.',
+                'error' => 'Unable to establish a transaction boundary for appointment status update. No changes were attempted.',
             ];
         }
 
@@ -574,7 +775,7 @@ final class GroomingWorkflowService
                 return [
                     'ok' => false,
                     'code' => 500,
-                    'error' => 'Service progress request was rejected and transaction cleanup failed; caller must verify or roll back the active transaction.',
+                    'error' => 'Appointment update was rejected and transaction cleanup failed; caller must verify or roll back the active transaction.',
                 ];
             }
             return [
@@ -585,155 +786,158 @@ final class GroomingWorkflowService
         };
 
         try {
-            // 1. Lock appointment row in Grooming Services (unit 3)
+            $selectCols = $hasCols
+                ? 'a.appointment_id, a.business_unit_id, a.appointment_status_id, a.preferred_date, a.appointment_begin, a.confirmed_at, st.status_name'
+                : 'a.appointment_id, a.business_unit_id, a.appointment_status_id, a.preferred_date, a.appointment_begin, NULL AS confirmed_at, st.status_name';
+
             $apptStmt = $db->prepare(
-                "SELECT a.appointment_id, a.business_unit_id, st.status_name
+                "SELECT {$selectCols}
                  FROM appointment a
                  JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
                  WHERE a.appointment_id = ?
                    AND a.business_unit_id = ?
                  FOR UPDATE"
             );
-            $apptStmt->execute([$appointmentId, $unitId]);
+            $apptStmt->execute([$appointmentId, self::UNIT_ID]);
             $appt = $apptStmt->fetch(PDO::FETCH_ASSOC);
 
             if (!$appt) {
                 return $abortWith(404, 'Grooming appointment not found.');
             }
 
-            $apptStatus = (string)$appt['status_name'];
-            if (!in_array($apptStatus, self::WORKER_VISIBLE_APPOINTMENT_STATUSES, true)) {
+            $currentStatusId = (int)$appt['appointment_status_id'];
+            $currentStatus = (string)$appt['status_name'];
+            $scheduledDate = (string)($appt['preferred_date'] ?? '');
+
+            // Evaluate automatic Confirmed -> Pending boundary on scheduled date
+            $effectiveStatus = $currentStatus;
+            if ($currentStatus === 'Confirmed') {
+                if ($scheduledDate !== '' && $scheduledDate <= $todayLocal) {
+                    $effectiveStatus = 'Pending';
+                } else {
+                    return $abortWith(
+                        422,
+                        'Future Confirmed appointments cannot be started before their scheduled date.'
+                    );
+                }
+            }
+
+            if ($effectiveStatus === 'Pending' && !self::isScheduledOperationalAppointment($appt)) {
                 return $abortWith(
                     422,
-                    "Service progress can only be updated on Confirmed or In Progress appointments (current status: {$apptStatus})."
+                    'Unconfirmed customer booking requests cannot be started by Salon Workers.'
                 );
             }
 
-            // 2. Lock performed_service row strictly scoped to this appointment
-            $psStmt = $db->prepare(
-                "SELECT ps.performed_service_id, ps.appointment_pet_id, ps.service_id,
-                        ps.performed_status,
-                        ap.appointment_id,
-                        sv.service_name, sv.service_category, sv.grooming_category
-                 FROM performed_service ps
-                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                 JOIN service sv ON sv.service_id = ps.service_id
-                 WHERE ps.performed_service_id = ?
-                   AND ap.appointment_id = ?
-                 FOR UPDATE"
-            );
-            $psStmt->execute([$performedServiceId, $appointmentId]);
-            $ps = $psStmt->fetch(PDO::FETCH_ASSOC);
-
-            if (!$ps) {
-                return $abortWith(404, 'The requested service does not belong to this Grooming appointment.');
-            }
-
-            if ((string)($ps['service_category'] ?? '') !== 'grooming') {
-                return $abortWith(403, 'Only Grooming Services items may be updated through the Salon Worker workflow.');
-            }
-
-            $serviceId = (int)$ps['service_id'];
-            $groomingCat = isset($ps['grooming_category']) && $ps['grooming_category'] !== ''
-                ? (string)$ps['grooming_category']
-                : null;
-
-            // 3. Enforce authoritative position-to-service eligibility matrix
-            if (!self::isPositionEligibleForService($positionSnapshot, $serviceId, $groomingCat)) {
+            // Enforce whole-appointment position eligibility (all services must be eligible)
+            $services = self::loadAppointmentServicesForEligibility($db, $appointmentId);
+            if (!self::isPositionEligibleForAppointmentServices($positionSnapshot, $services)) {
                 return $abortWith(
                     403,
-                    "Your position ({$positionSnapshot}) is not eligible to perform or update this Grooming service."
+                    "Your position ({$positionSnapshot}) is not eligible to complete all services on this Grooming appointment."
                 );
             }
 
-            // 4. Enforce strictly forward worker transitions (pending -> in_progress -> completed)
-            $prevStatus = (string)$ps['performed_status'];
-            if ($prevStatus === 'completed' || $prevStatus === 'cancelled') {
+            if (!self::isValidWorkerAppointmentTransition($effectiveStatus, $normalizedTarget)) {
                 return $abortWith(
                     422,
-                    "Salon Workers cannot reopen or modify services in '{$prevStatus}' status."
+                    "Invalid appointment transition from '{$effectiveStatus}' to '{$normalizedTarget}'."
                 );
             }
 
-            if ($prevStatus === 'pending' && $normalizedTarget === 'completed') {
-                return $abortWith(
-                    422,
-                    'Pending services must be started (in_progress) before they can be marked completed.'
-                );
+            $targetIdStmt = $db->prepare('SELECT appointment_status_id FROM appointment_status WHERE status_name = ? LIMIT 1');
+            $targetIdStmt->execute([$normalizedTarget]);
+            $targetStatusId = (int)($targetIdStmt->fetchColumn() ?: 0);
+            if ($targetStatusId <= 0) {
+                return $abortWith(500, "Appointment status '{$normalizedTarget}' is not configured.");
             }
 
-            if (!self::isValidWorkerTransition($prevStatus, $normalizedTarget)) {
-                return $abortWith(
-                    422,
-                    "Invalid worker transition from '{$prevStatus}' to '{$normalizedTarget}'."
-                );
+            if ($normalizedTarget === 'In Progress') {
+                if ($hasCols) {
+                    $updStmt = $db->prepare(
+                        'UPDATE appointment
+                         SET appointment_status_id = ?,
+                             confirmed_at = COALESCE(confirmed_at, appointment_begin, updated_at, created_at),
+                             started_at = COALESCE(started_at, UTC_TIMESTAMP()),
+                             started_by_employee_id = COALESCE(started_by_employee_id, ?),
+                             updated_at = UTC_TIMESTAMP()
+                         WHERE appointment_id = ?
+                           AND business_unit_id = ?
+                           AND appointment_status_id = ?'
+                    );
+                    $updStmt->execute([$targetStatusId, $empId, $appointmentId, self::UNIT_ID, $currentStatusId]);
+                } else {
+                    $updStmt = $db->prepare(
+                        'UPDATE appointment
+                         SET appointment_status_id = ?,
+                             updated_at = UTC_TIMESTAMP()
+                         WHERE appointment_id = ?
+                           AND business_unit_id = ?
+                           AND appointment_status_id = ?'
+                    );
+                    $updStmt->execute([$targetStatusId, $appointmentId, self::UNIT_ID, $currentStatusId]);
+                }
+            } else {
+                if ($hasCols) {
+                    $updStmt = $db->prepare(
+                        'UPDATE appointment
+                         SET appointment_status_id = ?,
+                             completed_at = COALESCE(completed_at, UTC_TIMESTAMP()),
+                             completed_by_employee_id = COALESCE(completed_by_employee_id, ?),
+                             appointment_end = COALESCE(appointment_end, UTC_TIMESTAMP()),
+                             updated_at = UTC_TIMESTAMP()
+                         WHERE appointment_id = ?
+                           AND business_unit_id = ?
+                           AND appointment_status_id = ?'
+                    );
+                    $updStmt->execute([$targetStatusId, $empId, $appointmentId, self::UNIT_ID, $currentStatusId]);
+                } else {
+                    $updStmt = $db->prepare(
+                        'UPDATE appointment
+                         SET appointment_status_id = ?,
+                             appointment_end = COALESCE(appointment_end, UTC_TIMESTAMP()),
+                             updated_at = UTC_TIMESTAMP()
+                         WHERE appointment_id = ?
+                           AND business_unit_id = ?
+                           AND appointment_status_id = ?'
+                    );
+                    $updStmt->execute([$targetStatusId, $appointmentId, self::UNIT_ID, $currentStatusId]);
+                }
             }
-
-            // 5. Update performed_service.performed_status (never modifies performer_employee_id)
-            $updStmt = $db->prepare(
-                "UPDATE performed_service
-                 SET performed_status = ?,
-                     notes = COALESCE(?, notes),
-                     updated_at = NOW()
-                 WHERE performed_service_id = ?
-                   AND performed_status = ?"
-            );
-            $updStmt->execute([$normalizedTarget, $cleanNotes, $performedServiceId, $prevStatus]);
 
             if ($updStmt->rowCount() !== 1) {
                 return $abortWith(
                     409,
-                    'Service progress was already changed by a concurrent update. Please refresh and try again.'
+                    'This appointment was already updated by a concurrent request. Please refresh and try again.'
                 );
             }
 
-            // 6. Record or refresh appointment-level worker participation (deduplicated per appointment + employee)
+            // Record appointment-level Salon Worker participation (deduplicated per appointment + employee)
             $partStmt = $db->prepare(
-                "INSERT INTO appointment_grooming_participant (
+                'INSERT INTO appointment_grooming_participant (
                      appointment_id, business_unit_id, employee_id,
                      position_snapshot, first_participated_at, last_participated_at
                  ) VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())
                  ON DUPLICATE KEY UPDATE
                      last_participated_at = GREATEST(last_participated_at, VALUES(last_participated_at)),
-                     updated_at = CURRENT_TIMESTAMP"
+                     updated_at = CURRENT_TIMESTAMP'
             );
-            $partStmt->execute([$appointmentId, $unitId, $empId, $positionSnapshot]);
+            $partStmt->execute([$appointmentId, self::UNIT_ID, $empId, $positionSnapshot]);
 
-            // 7. Append progress-history record (worker updates always set is_correction = 0, correction_reason = NULL)
-            $logStmt = $db->prepare(
-                "INSERT INTO performed_service_progress_log (
-                     performed_service_id, appointment_pet_id, appointment_id, business_unit_id,
-                     previous_status, new_status,
-                     actor_user_id, actor_employee_id, actor_position_snapshot,
-                     is_correction, correction_reason, notes, created_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, UTC_TIMESTAMP())"
-            );
-            $logStmt->execute([
-                $performedServiceId,
-                (int)$ps['appointment_pet_id'],
-                $appointmentId,
-                $unitId,
-                $prevStatus,
-                $normalizedTarget,
-                $actorUserId,
-                $empId,
-                $positionSnapshot,
-                $cleanNotes,
-            ]);
-
-            // 8. Transactional audit trail
-            $svcName = trim((string)($ps['service_name'] ?? ('Service #' . $serviceId)));
+            $actionCode = $normalizedTarget === 'In Progress'
+                ? 'grooming.appointment.start'
+                : 'grooming.appointment.complete';
             Audit::record(
                 $db,
-                'grooming.service.progress',
-                "Grooming service #{$performedServiceId} ({$svcName}) on appointment #{$appointmentId} updated from {$prevStatus} to {$normalizedTarget} by {$positionSnapshot} (employee #{$empId}).",
-                $unitId,
+                $actionCode,
+                "Grooming appointment #{$appointmentId} status changed from {$effectiveStatus} to {$normalizedTarget} by {$positionSnapshot} (employee #{$empId}).",
+                self::UNIT_ID,
                 $actorUserId,
                 $empId,
-                $prevStatus,
+                $effectiveStatus,
                 $normalizedTarget,
-                'performed_service',
-                $performedServiceId
+                'appointment',
+                $appointmentId
             );
 
             self::commitAtomicBoundary($db, $boundary);
@@ -741,9 +945,8 @@ final class GroomingWorkflowService
             return [
                 'ok' => true,
                 'code' => 200,
-                'performed_service_id' => $performedServiceId,
                 'appointment_id' => $appointmentId,
-                'previous_status' => $prevStatus,
+                'previous_status' => $effectiveStatus,
                 'new_status' => $normalizedTarget,
                 'actor_employee_id' => $empId,
                 'actor_position_snapshot' => $positionSnapshot,
@@ -754,77 +957,65 @@ final class GroomingWorkflowService
                 'ok' => false,
                 'code' => 500,
                 'error' => $cleaned
-                    ? 'Unable to save service progress due to a system error. Changes were rolled back.'
-                    : 'Unable to save service progress and automatic rollback cleanup failed; caller must verify or roll back the active transaction.',
+                    ? 'Unable to update appointment status due to a system error. Changes were rolled back.'
+                    : 'Unable to update appointment status and automatic rollback cleanup failed; caller must verify or roll back the active transaction.',
             ];
         }
     }
 
     /**
-     * Execute an authorized Grooming Receptionist correction of a completed performed_service
-     * back to 'in_progress' or 'pending' atomically:
-     *  1. Validates IDs, target status ('in_progress' | 'pending'), and mandatory correction reason.
-     *  2. Verifies active Grooming Services Receptionist authorization (unit 3, RECEPTIONIST, appointment.process).
-     *  3. Establishes owned transaction or nested savepoint boundary.
-     *  4. Locks Grooming appointment (unit 3) and target performed_service row with FOR UPDATE.
-     *  5. Enforces Grooming category, non-cancelled appointment, strictly 'completed' current status
-     *     (cancelled, pending, and in_progress services are rejected).
-     *  6. Performs guarded UPDATE on performed_service (never touches performer_employee_id,
-     *     appointment status, billing records, or appointment_grooming_participant).
-     *  7. Appends performed_service_progress_log with is_correction = 1 and correction_reason.
-     *  8. Records transactional Audit::record().
+     * Cancel a Grooming appointment atomically with one of the three mandatory reasons:
+     *   - Customer cancelled appointment
+     *   - Customer did not show up
+     *   - Rescheduled
+     *
+     * Rules enforced server-side:
+     * - Only Confirmed and Pending appointments may be cancelled.
+     * - In Progress and Completed appointments cannot be cancelled (422).
+     * - Repeated cancellation attempts return 409 without creating duplicate records or overwriting
+     *   the original reason, actor, or timestamp.
+     * - Rescheduled does NOT create a replacement appointment.
+     * - No separate No-Show status is used.
      *
      * @return array{
      *   ok: bool,
      *   code: int,
      *   error?: string,
-     *   performed_service_id?: int,
      *   appointment_id?: int,
      *   previous_status?: string,
      *   new_status?: string,
-     *   is_correction?: bool,
-     *   correction_reason?: string,
-     *   actor_employee_id?: int,
+     *   cancellation_reason?: string,
+     *   actor_employee_id?: ?int,
      *   actor_position_snapshot?: string
      * }
      */
-    public static function correctCompletedService(
+    public static function cancelGroomingAppointment(
         PDO $db,
         int $appointmentId,
-        int $performedServiceId,
-        string $targetStatus,
-        ?string $correctionReason,
+        ?string $reason,
         int $actorUserId,
-        ?int $actorEmployeeId = null
+        ?int $actorEmployeeId = null,
+        bool $allowReceptionistOrManager = false,
+        ?DateTimeImmutable $now = null
     ): array {
-        if ($appointmentId <= 0 || $performedServiceId <= 0) {
+        if ($appointmentId <= 0) {
             return [
                 'ok' => false,
                 'code' => 422,
-                'error' => 'A valid Grooming appointment and performed service are required.',
+                'error' => 'A valid Grooming appointment is required.',
             ];
         }
 
-        $normalizedTarget = trim($targetStatus);
-        if (!in_array($normalizedTarget, self::RECEPTIONIST_CORRECTION_TARGETS, true)) {
+        $cleanReason = trim((string)($reason ?? ''));
+        if (!self::isValidCancellationReason($cleanReason)) {
             return [
                 'ok' => false,
                 'code' => 422,
-                'error' => "Invalid correction target status '{$normalizedTarget}'. Receptionist corrections may only move a completed service to 'in_progress' or 'pending'.",
+                'error' => 'Select a valid cancellation reason: Customer cancelled appointment, Customer did not show up, or Rescheduled.',
             ];
         }
 
-        $reasonCheck = self::validateCorrectionReason($correctionReason);
-        if (!$reasonCheck['ok']) {
-            return [
-                'ok' => false,
-                'code' => 422,
-                'error' => (string)$reasonCheck['error'],
-            ];
-        }
-        $cleanReason = (string)$reasonCheck['reason'];
-
-        $auth = self::assertAuthorizedGroomingReceptionist($db, $actorUserId, $actorEmployeeId);
+        $auth = self::assertAuthorizedGroomingCanceller($db, $actorUserId, $actorEmployeeId, $allowReceptionistOrManager);
         if (!$auth['ok']) {
             return [
                 'ok' => false,
@@ -833,9 +1024,10 @@ final class GroomingWorkflowService
             ];
         }
 
-        $empId = (int)$auth['employee_id'];
+        $empId = $auth['employee_id'] !== null ? (int)$auth['employee_id'] : null;
         $positionSnapshot = (string)$auth['position'];
-        $unitId = self::UNIT_ID;
+        $roleScope = (string)$auth['role_scope'];
+        $hasCols = self::hasAppointmentWorkflowColumns($db);
 
         try {
             $boundary = self::beginAtomicBoundary($db);
@@ -843,7 +1035,7 @@ final class GroomingWorkflowService
             return [
                 'ok' => false,
                 'code' => 500,
-                'error' => 'Unable to establish a transaction boundary for service correction. No changes were attempted.',
+                'error' => 'Unable to establish a transaction boundary for appointment cancellation. No changes were attempted.',
             ];
         }
 
@@ -853,7 +1045,7 @@ final class GroomingWorkflowService
                 return [
                     'ok' => false,
                     'code' => 500,
-                    'error' => 'Service correction request was rejected and transaction cleanup failed; caller must verify or roll back the active transaction.',
+                    'error' => 'Cancellation was rejected and transaction cleanup failed; caller must verify or roll back the active transaction.',
                 ];
             }
             return [
@@ -864,119 +1056,129 @@ final class GroomingWorkflowService
         };
 
         try {
-            // 1. Lock appointment row strictly in Grooming Services (unit 3)
+            $selectCols = $hasCols
+                ? 'a.appointment_id, a.business_unit_id, a.appointment_status_id, a.preferred_date, a.appointment_begin, a.confirmed_at, a.notes, a.cancellation_reason, st.status_name'
+                : 'a.appointment_id, a.business_unit_id, a.appointment_status_id, a.preferred_date, a.appointment_begin, NULL AS confirmed_at, a.notes, NULL AS cancellation_reason, st.status_name';
+
             $apptStmt = $db->prepare(
-                "SELECT a.appointment_id, a.business_unit_id, st.status_name
+                "SELECT {$selectCols}
                  FROM appointment a
                  JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
                  WHERE a.appointment_id = ?
                    AND a.business_unit_id = ?
                  FOR UPDATE"
             );
-            $apptStmt->execute([$appointmentId, $unitId]);
+            $apptStmt->execute([$appointmentId, self::UNIT_ID]);
             $appt = $apptStmt->fetch(PDO::FETCH_ASSOC);
 
             if (!$appt) {
                 return $abortWith(404, 'Grooming appointment not found.');
             }
 
-            $apptStatus = (string)$appt['status_name'];
-            if (in_array($apptStatus, self::NON_CORRECTABLE_APPOINTMENT_STATUSES, true)) {
+            $currentStatusId = (int)$appt['appointment_status_id'];
+            $currentStatus = (string)$appt['status_name'];
+
+            if ($currentStatus === 'Cancelled') {
+                return $abortWith(409, 'This appointment has already been cancelled.');
+            }
+
+            if (!self::isCancellableStatus($currentStatus)) {
                 return $abortWith(
                     422,
-                    "Services on a {$apptStatus} appointment cannot be reopened or corrected."
+                    "Appointments in '{$currentStatus}' status cannot be cancelled. Only Confirmed and Pending appointments can be cancelled."
                 );
             }
 
-            // 2. Lock performed_service row strictly scoped to this appointment
-            $psStmt = $db->prepare(
-                "SELECT ps.performed_service_id, ps.appointment_pet_id, ps.service_id,
-                        ps.performed_status,
-                        ap.appointment_id,
-                        sv.service_name, sv.service_category, sv.grooming_category
-                 FROM performed_service ps
-                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                 JOIN service sv ON sv.service_id = ps.service_id
-                 WHERE ps.performed_service_id = ?
-                   AND ap.appointment_id = ?
-                 FOR UPDATE"
-            );
-            $psStmt->execute([$performedServiceId, $appointmentId]);
-            $ps = $psStmt->fetch(PDO::FETCH_ASSOC);
-
-            if (!$ps) {
-                return $abortWith(404, 'The requested service does not belong to this Grooming appointment.');
+            if ($roleScope === 'SALON_WORKER') {
+                if (!self::isScheduledOperationalAppointment($appt)) {
+                    return $abortWith(
+                        422,
+                        'Unconfirmed customer booking requests cannot be cancelled by Salon Workers.'
+                    );
+                }
+                $services = self::loadAppointmentServicesForEligibility($db, $appointmentId);
+                if (!self::isPositionEligibleForAppointmentServices($positionSnapshot, $services)) {
+                    return $abortWith(
+                        403,
+                        "Your position ({$positionSnapshot}) is not eligible to manage or cancel this Grooming appointment."
+                    );
+                }
             }
 
-            if ((string)($ps['service_category'] ?? '') !== 'grooming') {
-                return $abortWith(403, 'Only Grooming Services items may be corrected through the Grooming Receptionist workflow.');
+            $cancelledIdStmt = $db->prepare("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Cancelled' LIMIT 1");
+            $cancelledIdStmt->execute();
+            $cancelledStatusId = (int)($cancelledIdStmt->fetchColumn() ?: 0);
+            if ($cancelledStatusId <= 0) {
+                return $abortWith(500, "Appointment status 'Cancelled' is not configured.");
             }
 
-            $prevStatus = (string)$ps['performed_status'];
-            if ($prevStatus === 'cancelled') {
-                return $abortWith(422, 'Cancelled services cannot be reopened or corrected.');
-            }
+            $cancelTsUtc = ($now ?? new DateTimeImmutable('now', new DateTimeZone('UTC')))->format('Y-m-d H:i:s');
+            $existingNotes = trim((string)($appt['notes'] ?? ''));
+            $cancelTag = "[Cancelled by {$positionSnapshot} at {$cancelTsUtc} UTC — Reason: {$cleanReason}]";
+            $updatedNotes = $existingNotes !== '' ? ($existingNotes . "\n" . $cancelTag) : $cancelTag;
 
-            if (!self::isValidReceptionistCorrection($prevStatus, $normalizedTarget)) {
-                return $abortWith(
-                    422,
-                    "Only completed services can be corrected by a Receptionist (current status: {$prevStatus})."
+            if ($hasCols) {
+                $updStmt = $db->prepare(
+                    'UPDATE appointment
+                     SET appointment_status_id = ?,
+                         cancellation_reason = ?,
+                         cancelled_by_user_id = ?,
+                         cancelled_by_employee_id = ?,
+                         cancelled_at = ?,
+                         notes = ?,
+                         updated_at = UTC_TIMESTAMP()
+                     WHERE appointment_id = ?
+                       AND business_unit_id = ?
+                       AND appointment_status_id = ?'
                 );
+                $updStmt->execute([
+                    $cancelledStatusId,
+                    $cleanReason,
+                    $actorUserId,
+                    $empId,
+                    $cancelTsUtc,
+                    $updatedNotes,
+                    $appointmentId,
+                    self::UNIT_ID,
+                    $currentStatusId,
+                ]);
+            } else {
+                $updStmt = $db->prepare(
+                    'UPDATE appointment
+                     SET appointment_status_id = ?,
+                         notes = ?,
+                         updated_at = UTC_TIMESTAMP()
+                     WHERE appointment_id = ?
+                       AND business_unit_id = ?
+                       AND appointment_status_id = ?'
+                );
+                $updStmt->execute([
+                    $cancelledStatusId,
+                    $updatedNotes,
+                    $appointmentId,
+                    self::UNIT_ID,
+                    $currentStatusId,
+                ]);
             }
-
-            // 3. Guarded UPDATE on performed_service (never alters performer_employee_id, appointment status, or billing)
-            $updStmt = $db->prepare(
-                "UPDATE performed_service
-                 SET performed_status = ?,
-                     updated_at = NOW()
-                 WHERE performed_service_id = ?
-                   AND performed_status = ?"
-            );
-            $updStmt->execute([$normalizedTarget, $performedServiceId, $prevStatus]);
 
             if ($updStmt->rowCount() !== 1) {
                 return $abortWith(
                     409,
-                    'Service progress was already changed by a concurrent update. Please refresh and try again.'
+                    'This appointment was already modified by a concurrent request. Please refresh and try again.'
                 );
             }
 
-            // 4. Append progress-history record (is_correction = 1, mandatory correction_reason; does NOT create participation)
-            $logStmt = $db->prepare(
-                "INSERT INTO performed_service_progress_log (
-                     performed_service_id, appointment_pet_id, appointment_id, business_unit_id,
-                     previous_status, new_status,
-                     actor_user_id, actor_employee_id, actor_position_snapshot,
-                     is_correction, correction_reason, notes, created_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, UTC_TIMESTAMP())"
-            );
-            $logStmt->execute([
-                $performedServiceId,
-                (int)$ps['appointment_pet_id'],
-                $appointmentId,
-                $unitId,
-                $prevStatus,
-                $normalizedTarget,
-                $actorUserId,
-                $empId,
-                $positionSnapshot,
-                $cleanReason,
-            ]);
-
-            // 5. Transactional audit trail
-            $serviceId = (int)$ps['service_id'];
-            $svcName = trim((string)($ps['service_name'] ?? ('Service #' . $serviceId)));
             Audit::record(
                 $db,
-                'grooming.service.progress_correction',
-                "Receptionist correction on Grooming service #{$performedServiceId} ({$svcName}) for appointment #{$appointmentId}: {$prevStatus} -> {$normalizedTarget} by {$positionSnapshot} (employee #{$empId}). Reason: {$cleanReason}",
-                $unitId,
+                'grooming.appointment.cancelled',
+                "Grooming appointment #{$appointmentId} cancelled from {$currentStatus} by {$positionSnapshot}" . ($empId !== null ? " (employee #{$empId})" : '') . ". Reason: {$cleanReason}",
+                self::UNIT_ID,
                 $actorUserId,
                 $empId,
-                $prevStatus,
-                $normalizedTarget,
-                'performed_service',
-                $performedServiceId
+                $currentStatus,
+                'Cancelled',
+                'appointment',
+                $appointmentId
             );
 
             self::commitAtomicBoundary($db, $boundary);
@@ -984,12 +1186,11 @@ final class GroomingWorkflowService
             return [
                 'ok' => true,
                 'code' => 200,
-                'performed_service_id' => $performedServiceId,
                 'appointment_id' => $appointmentId,
-                'previous_status' => $prevStatus,
-                'new_status' => $normalizedTarget,
-                'is_correction' => true,
-                'correction_reason' => $cleanReason,
+                'previous_status' => $currentStatus,
+                'new_status' => 'Cancelled',
+                'cancellation_reason' => $cleanReason,
+                'cancelled_at' => $cancelTsUtc,
                 'actor_employee_id' => $empId,
                 'actor_position_snapshot' => $positionSnapshot,
             ];
@@ -999,174 +1200,146 @@ final class GroomingWorkflowService
                 'ok' => false,
                 'code' => 500,
                 'error' => $cleaned
-                    ? 'Unable to save service correction due to a system error. Changes were rolled back.'
-                    : 'Unable to save service correction and automatic rollback cleanup failed; caller must verify or roll back the active transaction.',
+                    ? 'Unable to cancel appointment due to a system error. Changes were rolled back.'
+                    : 'Unable to cancel appointment and automatic rollback cleanup failed; caller must verify or roll back the active transaction.',
             ];
         }
     }
 
     /**
-     * Read-only monitoring payload for Grooming Receptionist and Grooming Business Manager views.
-     * Strictly scoped to Grooming Services (business_unit_id = 3); returns empty structure for any other unit.
-     * Never mutates data, never reads performer_employee_id, and never creates participation records.
+     * Load active (Pending and In Progress only) Grooming appointments eligible for a Salon Worker.
+     * Automatically transitions due Confirmed appointments to Pending first.
+     * Excludes future Confirmed, unaccepted online requests, Completed, and Cancelled appointments.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function loadSalonWorkerActiveAppointments(
+        PDO $db,
+        string $workerPosition,
+        ?DateTimeImmutable $now = null
+    ): array {
+        self::syncDueConfirmedAppointmentsToPending($db, $now);
+
+        [$eligSql, $eligParams] = self::buildWorkerAppointmentEligibilitySql($workerPosition, 'a');
+        $hasCols = self::hasAppointmentWorkflowColumns($db);
+        $scheduledCond = $hasCols
+            ? '(a.confirmed_at IS NOT NULL OR a.appointment_begin IS NOT NULL)'
+            : 'a.appointment_begin IS NOT NULL';
+
+        $sql = "SELECT a.appointment_id, a.business_unit_id, a.preferred_date, a.preferred_time,
+                       a.appointment_begin, a.appointment_end, a.created_at, a.notes,
+                       st.status_name,
+                       CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
+                       (SELECT GROUP_CONCAT(DISTINCT p.pet_name ORDER BY p.pet_name SEPARATOR ', ')
+                        FROM appointment_pet ap
+                        JOIN pet p ON p.pet_id = ap.pet_id
+                        WHERE ap.appointment_id = a.appointment_id) AS pets,
+                       (SELECT GROUP_CONCAT(DISTINCT sv.service_name ORDER BY sv.service_name SEPARATOR ', ')
+                        FROM appointment_pet ap2
+                        LEFT JOIN performed_service ps2 ON ps2.appointment_pet_id = ap2.appointment_pet_id AND ps2.performed_status <> 'cancelled'
+                        LEFT JOIN requested_pet_service rps2 ON rps2.appointment_pet_id = ap2.appointment_pet_id AND rps2.request_status <> 'declined'
+                        JOIN service sv ON sv.service_id = COALESCE(ps2.service_id, rps2.service_id)
+                        WHERE ap2.appointment_id = a.appointment_id) AS services_summary
+                FROM appointment a
+                JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+                JOIN customer c ON c.customer_id = a.customer_id
+                WHERE a.business_unit_id = ?
+                  AND st.status_name IN ('Pending', 'In Progress')
+                  AND (st.status_name = 'In Progress' OR {$scheduledCond})
+                  AND {$eligSql}
+                ORDER BY (st.status_name = 'In Progress') DESC, a.preferred_date ASC, COALESCE(a.preferred_time, '09:00:00') ASC, a.appointment_id ASC";
+
+        $stmt = $db->prepare($sql);
+        $stmt->execute(array_merge([self::UNIT_ID], $eligParams));
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * Load the Salon Worker Overview data:
+     * - Exactly 3 appointment-level trackers (distinct appointment counts, never performed services):
+     *   1. completed_all_time
+     *   2. pending_today
+     *   3. completed_today
+     * - Active appointments (Pending and In Progress only) eligible for the worker's position.
      *
      * @return array{
-     *   services: array<int, array<string, mixed>>,
-     *   progress_history: array<int, array<string, mixed>>,
-     *   participants: array<int, array<string, mixed>>,
-     *   summary: array{total: int, pending: int, in_progress: int, completed: int, cancelled: int}
+     *   completed_all_time: int,
+     *   pending_today: int,
+     *   completed_today: int,
+     *   active_appointments: array<int, array<string, mixed>>,
+     *   timezone: string,
+     *   today_local: string
      * }
      */
-    public static function loadAppointmentProgressMonitoring(
+    public static function loadSalonWorkerOverview(
         PDO $db,
-        int $appointmentId,
-        int $businessUnitId = self::UNIT_ID
+        string $workerPosition,
+        ?DateTimeImmutable $now = null
     ): array {
-        $empty = [
-            'services' => [],
-            'progress_history' => [],
-            'participants' => [],
-            'summary' => [
-                'total' => 0,
-                'pending' => 0,
-                'in_progress' => 0,
-                'completed' => 0,
-                'cancelled' => 0,
-            ],
-        ];
+        self::syncDueConfirmedAppointmentsToPending($db, $now);
 
-        $groomingUnitId = self::UNIT_ID;
-        if ($appointmentId <= 0 || $businessUnitId !== $groomingUnitId) {
-            return $empty;
-        }
+        $tz = self::resolveUnitTimezone($db, self::UNIT_ID);
+        $todayLocal = self::todayInTimezone($tz, $now);
+        $bounds = self::utcBoundsForLocalDate($todayLocal, $tz);
+        $hasCols = self::hasAppointmentWorkflowColumns($db);
 
-        // 1. Performed services strictly scoped to Grooming Services appointment
-        $psStmt = $db->prepare(
-            "SELECT ps.performed_service_id, ps.appointment_pet_id, ps.service_id,
-                    ps.performed_status, ps.notes, ps.updated_at,
-                    p.pet_id, p.pet_name, p.species, p.breed,
-                    sv.service_name, sv.grooming_category, sv.estimated_duration_minutes
-             FROM performed_service ps
-             JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-             JOIN appointment a ON a.appointment_id = ap.appointment_id
-             JOIN pet p ON p.pet_id = ap.pet_id
-             JOIN service sv ON sv.service_id = ps.service_id
-             WHERE ap.appointment_id = ?
-               AND a.business_unit_id = ?
-               AND sv.service_category = 'grooming'
-             ORDER BY ap.appointment_pet_id ASC, ps.performed_service_id ASC"
+        [$eligSql, $eligParams] = self::buildWorkerAppointmentEligibilitySql($workerPosition, 'a');
+        $scheduledCond = $hasCols
+            ? '(a.confirmed_at IS NOT NULL OR a.appointment_begin IS NOT NULL)'
+            : 'a.appointment_begin IS NOT NULL';
+        $completedExpr = $hasCols
+            ? 'COALESCE(a.completed_at, a.appointment_end, a.updated_at)'
+            : 'COALESCE(a.appointment_end, a.updated_at)';
+
+        // 1. Completed Appointments — All Time (distinct appointments)
+        $allTimeStmt = $db->prepare(
+            "SELECT COUNT(DISTINCT a.appointment_id)
+             FROM appointment a
+             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+             WHERE a.business_unit_id = ?
+               AND st.status_name = 'Completed'
+               AND {$eligSql}"
         );
-        $psStmt->execute([$appointmentId, $groomingUnitId]);
-        $serviceRows = $psStmt->fetchAll(PDO::FETCH_ASSOC);
+        $allTimeStmt->execute(array_merge([self::UNIT_ID], $eligParams));
+        $completedAllTime = (int)$allTimeStmt->fetchColumn();
 
-        // 2. Append-only progress history (worker updates + Receptionist corrections + cancellations)
-        $histStmt = $db->prepare(
-            "SELECT pspl.progress_log_id, pspl.performed_service_id, pspl.appointment_pet_id,
-                    pspl.appointment_id, pspl.business_unit_id,
-                    pspl.previous_status, pspl.new_status,
-                    pspl.actor_user_id, pspl.actor_employee_id, pspl.actor_position_snapshot,
-                    pspl.is_correction, pspl.correction_reason, pspl.notes, pspl.created_at,
-                    sv.service_name, p.pet_name,
-                    TRIM(CONCAT(COALESCE(e.first_name, ''), ' ', COALESCE(e.last_name, ''))) AS employee_name,
-                    ua.email AS actor_email
-             FROM performed_service_progress_log pspl
-             JOIN performed_service ps ON ps.performed_service_id = pspl.performed_service_id
-             JOIN service sv ON sv.service_id = ps.service_id
-             JOIN appointment_pet ap ON ap.appointment_pet_id = pspl.appointment_pet_id
-             JOIN pet p ON p.pet_id = ap.pet_id
-             JOIN user_account ua ON ua.user_account_id = pspl.actor_user_id
-             LEFT JOIN employee e ON e.employee_id = pspl.actor_employee_id
-             WHERE pspl.appointment_id = ?
-               AND pspl.business_unit_id = ?
-             ORDER BY pspl.created_at ASC, pspl.progress_log_id ASC"
+        // 2. Pending Appointments — Today (distinct scheduled Pending appointments for today in unit timezone)
+        $pendTodayStmt = $db->prepare(
+            "SELECT COUNT(DISTINCT a.appointment_id)
+             FROM appointment a
+             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+             WHERE a.business_unit_id = ?
+               AND st.status_name = 'Pending'
+               AND {$scheduledCond}
+               AND a.preferred_date = ?
+               AND {$eligSql}"
         );
-        $histStmt->execute([$appointmentId, $groomingUnitId]);
-        $rawHistory = $histStmt->fetchAll(PDO::FETCH_ASSOC);
+        $pendTodayStmt->execute(array_merge([self::UNIT_ID, $todayLocal], $eligParams));
+        $pendingToday = (int)$pendTodayStmt->fetchColumn();
 
-        $historyByService = [];
-        $progressHistory = [];
-        foreach ($rawHistory as $h) {
-            $empName = trim((string)($h['employee_name'] ?? ''));
-            $actorEmail = trim((string)($h['actor_email'] ?? ''));
-            $actorName = $empName !== '' ? $empName : ($actorEmail !== '' ? $actorEmail : 'Staff');
-
-            $entry = [
-                'progress_log_id' => (int)$h['progress_log_id'],
-                'performed_service_id' => (int)$h['performed_service_id'],
-                'appointment_id' => (int)$h['appointment_id'],
-                'service_name' => (string)($h['service_name'] ?? ''),
-                'pet_name' => (string)($h['pet_name'] ?? ''),
-                'previous_status' => $h['previous_status'] !== null ? (string)$h['previous_status'] : null,
-                'new_status' => (string)$h['new_status'],
-                'actor_user_id' => (int)$h['actor_user_id'],
-                'actor_employee_id' => $h['actor_employee_id'] !== null ? (int)$h['actor_employee_id'] : null,
-                'actor_name' => $actorName,
-                'actor_position_snapshot' => trim((string)($h['actor_position_snapshot'] ?? '')) ?: 'Staff',
-                'is_correction' => ((int)($h['is_correction'] ?? 0)) === 1,
-                'correction_reason' => $h['correction_reason'] !== null ? (string)$h['correction_reason'] : null,
-                'notes' => $h['notes'] !== null ? (string)$h['notes'] : null,
-                'created_at' => (string)($h['created_at'] ?? ''),
-            ];
-            $progressHistory[] = $entry;
-            $historyByService[$entry['performed_service_id']][] = $entry;
-        }
-
-        // 3. Appointment-level Salon Worker participants (read-only)
-        $partStmt = $db->prepare(
-            "SELECT agp.participant_id, agp.employee_id, agp.position_snapshot,
-                    agp.first_participated_at, agp.last_participated_at,
-                    TRIM(CONCAT(e.first_name, ' ', e.last_name)) AS participant_name
-             FROM appointment_grooming_participant agp
-             JOIN employee e ON e.employee_id = agp.employee_id
-             WHERE agp.appointment_id = ?
-               AND agp.business_unit_id = ?
-             ORDER BY agp.first_participated_at ASC, agp.participant_id ASC"
+        // 3. Completed Appointments — Today (distinct appointments completed within local midnight-to-midnight UTC bounds)
+        $compTodayStmt = $db->prepare(
+            "SELECT COUNT(DISTINCT a.appointment_id)
+             FROM appointment a
+             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+             WHERE a.business_unit_id = ?
+               AND st.status_name = 'Completed'
+               AND {$completedExpr} >= ?
+               AND {$completedExpr} < ?
+               AND {$eligSql}"
         );
-        $partStmt->execute([$appointmentId, $groomingUnitId]);
-        $participants = [];
-        foreach ($partStmt->fetchAll(PDO::FETCH_ASSOC) as $pr) {
-            $participants[] = [
-                'participant_id' => (int)$pr['participant_id'],
-                'employee_id' => (int)$pr['employee_id'],
-                'participant_name' => trim((string)($pr['participant_name'] ?? '')) ?: 'Staff',
-                'position_snapshot' => trim((string)($pr['position_snapshot'] ?? '')) ?: 'Staff',
-                'first_participated_at' => (string)($pr['first_participated_at'] ?? ''),
-                'last_participated_at' => (string)($pr['last_participated_at'] ?? ''),
-            ];
-        }
+        $compTodayStmt->execute(array_merge([self::UNIT_ID, $bounds['start_utc'], $bounds['end_utc']], $eligParams));
+        $completedToday = (int)$compTodayStmt->fetchColumn();
 
-        $summary = $empty['summary'];
-        $services = [];
-        foreach ($serviceRows as $sr) {
-            $psId = (int)$sr['performed_service_id'];
-            $st = (string)($sr['performed_status'] ?? 'pending');
-            $summary['total']++;
-            if (array_key_exists($st, $summary)) {
-                $summary[$st]++;
-            }
-            $services[] = [
-                'performed_service_id' => $psId,
-                'appointment_pet_id' => (int)$sr['appointment_pet_id'],
-                'service_id' => (int)$sr['service_id'],
-                'pet_id' => (int)$sr['pet_id'],
-                'pet_name' => (string)($sr['pet_name'] ?? ''),
-                'species' => (string)($sr['species'] ?? ''),
-                'breed' => (string)($sr['breed'] ?? ''),
-                'service_name' => (string)($sr['service_name'] ?? ''),
-                'grooming_category' => $sr['grooming_category'] !== null ? (string)$sr['grooming_category'] : null,
-                'estimated_duration_minutes' => (int)($sr['estimated_duration_minutes'] ?? 0),
-                'performed_status' => $st,
-                'notes' => $sr['notes'] !== null ? (string)$sr['notes'] : null,
-                'updated_at' => (string)($sr['updated_at'] ?? ''),
-                'history' => $historyByService[$psId] ?? [],
-            ];
-        }
+        $activeAppointments = self::loadSalonWorkerActiveAppointments($db, $workerPosition, $now);
 
         return [
-            'services' => $services,
-            'progress_history' => $progressHistory,
-            'participants' => $participants,
-            'summary' => $summary,
+            'completed_all_time' => $completedAllTime,
+            'pending_today' => $pendingToday,
+            'completed_today' => $completedToday,
+            'active_appointments' => $activeAppointments,
+            'timezone' => $tz->getName(),
+            'today_local' => $todayLocal,
         ];
     }
 }

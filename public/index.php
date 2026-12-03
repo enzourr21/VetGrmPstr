@@ -88,15 +88,16 @@ $r->post('/payments/simulate/{token}/cancel', 'PaymentSimulationController', 'ca
 $r->get('/staff/login', 'StaffController', 'loginForm');
 $r->post('/staff/login', 'StaffController', 'login');
 $r->get('/staff/workspace', 'StaffController', 'workspace');
+$r->get('/staff/overview', 'StaffController', 'workspace');
 $r->post('/staff/inventory-access', 'StaffController', 'redeemInventoryKey');
 $r->post('/staff/inventory-access/exit', 'StaffController', 'exitInventoryAccess');
 $r->get('/staff/appointments', 'StaffController', 'appointments');
 $r->get('/staff/appointments/{id}', 'StaffController', 'appointment');
 $r->post('/staff/appointments/{id}/status', 'StaffController', 'setStatus');
+$r->post('/staff/appointments/{id}/start', 'StaffController', 'startAppointment');
+$r->post('/staff/appointments/{id}/complete', 'StaffController', 'completeAppointment');
 $r->post('/staff/appointments/{id}/cancel', 'StaffController', 'cancelAppointment');
 $r->post('/staff/appointments/{id}/reassign', 'StaffController', 'reassignAppointment');
-$r->post('/staff/appointments/{id}/progress', 'StaffController', 'updateProgress');
-$r->post('/staff/appointments/{id}/complete-service', 'StaffController', 'completeService');
 
 // Business Manager Interface
 $r->get('/manager', 'ManagerController', 'dashboard');
@@ -218,7 +219,7 @@ $r->get('/grooming/receptionist/appointments', 'GroomingReceptionistController',
 $r->post('/grooming/receptionist/appointments/requests/{id}/accept', 'GroomingReceptionistController', 'acceptRequest');
 $r->post('/grooming/receptionist/appointments/requests/{id}/propose', 'GroomingReceptionistController', 'proposeSchedule');
 $r->post('/grooming/receptionist/appointments/requests/{id}/reject', 'GroomingReceptionistController', 'rejectRequest');
-$r->post('/grooming/receptionist/appointments/{id}/services/correct', 'GroomingReceptionistController', 'correctServiceProgress');
+$r->post('/grooming/receptionist/appointments/{id}/cancel', 'GroomingReceptionistController', 'cancelAppointment');
 $r->post('/grooming/receptionist/appointments/walk-in', 'GroomingReceptionistController', 'createWalkIn');
 $r->get('/grooming/receptionist/customers/search', 'GroomingReceptionistController', 'searchCustomers');
 $r->get('/grooming/receptionist/customers/{id}/pets', 'GroomingReceptionistController', 'customerPets');

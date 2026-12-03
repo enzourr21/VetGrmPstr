@@ -195,21 +195,7 @@
             </div>
             <div>
               <dt>Participating Salon Workers</dt>
-              <dd>
-                <?php $bmParticipants = $appt['participants'] ?? []; ?>
-                <?php if (!empty($bmParticipants)): ?>
-                  <div style="display: flex; flex-direction: column; gap: 0.2rem;">
-                    <?php foreach ($bmParticipants as $bp): ?>
-                      <div>
-                        <strong><?= e($bp['participant_name']) ?></strong>
-                        <span class="caption muted">(<?= e($bp['position_snapshot']) ?>)</span>
-                      </div>
-                    <?php endforeach; ?>
-                  </div>
-                <?php else: ?>
-                  <strong><?= e($appt['assigned_employee'] ?: 'No participants yet') ?></strong>
-                <?php endif; ?>
-              </dd>
+              <dd><strong><?= e($appt['assigned_employee'] ?: 'No participants yet') ?></strong></dd>
             </div>
             <?php if (!empty($appt['notes'])): ?>
               <div>
@@ -219,140 +205,42 @@
             <?php endif; ?>
           </dl>
 
-          <!-- Read-Only Service Progress & History Monitoring (Business Manager) -->
-          <?php
-            $bmServices = $appt['performed_services'] ?? [];
-            $bmHistory = $appt['progress_history'] ?? [];
-            $bmFormatPs = static function (?string $st): array {
-                return match ($st) {
-                    'in_progress' => ['In Progress', 'warn'],
-                    'completed' => ['Completed', 'ok'],
-                    'cancelled' => ['Cancelled', 'err'],
-                    'pending' => ['Pending', ''],
-                    default => [ucfirst((string)$st), ''],
-                };
-            };
-          ?>
-          <div class="grooming-progress-section" data-progress-monitor="manager-readonly">
-            <h4 class="grooming-progress-heading">Service Progress (Read-Only)</h4>
-            <?php if (empty($bmServices)): ?>
-              <p class="caption muted" style="margin: 0;">No performed services seeded yet.</p>
-            <?php else: ?>
-              <div class="grooming-progress-list">
-                <?php foreach ($bmServices as $bps): ?>
-                  <?php [$bpsLabel, $bpsBadge] = $bmFormatPs((string)($bps['performed_status'] ?? 'pending')); ?>
-                  <div class="grooming-progress-item">
-                    <div class="grooming-progress-item-row">
-                      <div>
-                        <strong><?= e($bps['service_name']) ?></strong>
-                        <?php if (!empty($bps['pet_name'])): ?>
-                          <span class="caption muted"> &middot; <?= e($bps['pet_name']) ?></span>
-                        <?php endif; ?>
-                      </div>
-                      <span class="status <?= e($bpsBadge) ?>"><?= e($bpsLabel) ?></span>
-                    </div>
-                  </div>
-                <?php endforeach; ?>
-              </div>
-            <?php endif; ?>
-          </div>
-
-          <div class="grooming-progress-section" data-progress-history="manager-readonly">
-            <h4 class="grooming-progress-heading">Progress History (<?= count($bmHistory) ?>)</h4>
-            <?php if (empty($bmHistory)): ?>
-              <p class="caption muted" style="margin: 0;">No service progress transitions recorded yet.</p>
-            <?php else: ?>
-              <div class="grooming-history-list">
-                <?php foreach ($bmHistory as $bh): ?>
-                  <?php
-                    [$bPrevLabel] = $bmFormatPs($bh['previous_status'] ?? null);
-                    [$bNewLabel, $bNewBadge] = $bmFormatPs($bh['new_status'] ?? 'pending');
-                  ?>
-                  <div class="grooming-history-item">
-                    <div class="grooming-progress-item-row">
-                      <span>
-                        <strong><?= e($bh['service_name']) ?></strong>
-                        <?php if (!empty($bh['pet_name'])): ?>
-                          <span class="caption muted">(<?= e($bh['pet_name']) ?>)</span>
-                        <?php endif; ?>
-                      </span>
-                      <span style="display: inline-flex; gap: 0.25rem; align-items: center;">
-                        <?php if (!empty($bh['is_correction'])): ?>
-                          <span class="status warn">Correction</span>
-                        <?php endif; ?>
-                        <span class="status <?= e($bNewBadge) ?>"><?= e($bNewLabel) ?></span>
-                      </span>
-                    </div>
-                    <div class="grooming-history-meta tabular">
-                      <?= $bh['previous_status'] !== null ? e($bPrevLabel) . ' &rarr; ' : '' ?><?= e($bNewLabel) ?>
-                      &middot; <?= e($bh['actor_name']) ?> (<?= e($bh['actor_position_snapshot']) ?>)
-                      <?php if (!empty($bh['created_at'])): ?>
-                        &middot; <?= e($bh['created_at']) ?> UTC
-                      <?php endif; ?>
-                    </div>
-                    <?php if (!empty($bh['correction_reason'])): ?>
-                      <div class="grooming-history-reason">
-                        <strong>Reason:</strong> <?= e($bh['correction_reason']) ?>
-                      </div>
-                    <?php endif; ?>
-                    <?php if (!empty($bh['notes'])): ?>
-                      <div class="grooming-history-reason">
-                        <strong>Note:</strong> <?= e($bh['notes']) ?>
-                      </div>
-                    <?php endif; ?>
-                  </div>
-                <?php endforeach; ?>
-              </div>
-            <?php endif; ?>
-          </div>
-
           <!-- Appointment Management Controls Scoped by Status & Permission Rules -->
           <div class="grooming-bubble-actions">
-            <?php if ($isConfirmedManageable): ?>
-              <!-- 1. Confirmed Appointment Status Progression -->
+            <?php
+              $isScheduledPending = ($statusName === 'Pending' && !empty($appt['appointment_begin']));
+              $isCancellable = ($statusName === 'Confirmed' || $isScheduledPending);
+              $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::CANCELLATION_REASONS;
+            ?>
+            <?php if ($statusName === 'In Progress'): ?>
               <div style="display: flex; flex-wrap: wrap; gap: 0.4rem;">
-                <?php if ($statusName === 'Confirmed'): ?>
-                  <form method="post" action="/manager/appointments/<?= $apptId ?>/status<?= $unitQuery ?>" style="margin: 0;">
-                    <?= \App\Core\CSRF::field() ?>
-                    <input type="hidden" name="return_start" value="<?= e($startDateStr) ?>">
-                    <input type="hidden" name="status" value="In Progress">
-                    <button type="submit" class="btn secondary btn-sm">Start In Progress</button>
-                  </form>
-                  <form method="post" action="/manager/appointments/<?= $apptId ?>/status<?= $unitQuery ?>" style="margin: 0;">
-                    <?= \App\Core\CSRF::field() ?>
-                    <input type="hidden" name="return_start" value="<?= e($startDateStr) ?>">
-                    <input type="hidden" name="status" value="No-Show">
-                    <button type="submit" class="btn ghost btn-sm">Mark No-Show</button>
-                  </form>
-                <?php endif; ?>
-
                 <form method="post" action="/manager/appointments/<?= $apptId ?>/complete<?= $unitQuery ?>" style="margin: 0;">
                   <?= \App\Core\CSRF::field() ?>
                   <input type="hidden" name="return_start" value="<?= e($startDateStr) ?>">
                   <button type="submit" class="btn btn-sm">Mark Completed</button>
                 </form>
               </div>
-
-              <!-- 3. Cancel Appointment (Mandatory Reason) -->
-              <form method="post" action="/manager/appointments/<?= $apptId ?>/cancel<?= $unitQuery ?>" class="grooming-bubble-form" style="margin-top: 0.6rem; padding-top: 0.6rem; border-top: 1px solid var(--line);">
-                <?= \App\Core\CSRF::field() ?>
-                <input type="hidden" name="return_start" value="<?= e($startDateStr) ?>">
-                <label for="cancel-reason-<?= $apptId ?>" class="caption" style="font-weight: 600; display: block; margin-bottom: 0.25rem; color: var(--err);">
-                  Cancel Confirmed Appointment (Reason Required)
-                </label>
-                <div style="display: flex; gap: 0.4rem;">
-                  <input type="text"
-                         id="cancel-reason-<?= $apptId ?>"
-                         name="cancellation_reason"
-                         required
-                         placeholder="Enter mandatory cancellation reason..."
-                         style="flex: 1; font-size: 0.84rem; padding: 0.35rem 0.55rem;">
-                  <button type="submit" class="btn ghost btn-sm" style="color: var(--err); border-color: var(--err);">Cancel</button>
-                </div>
-              </form>
+              <div class="grooming-bubble-notice" style="margin-top: 0.5rem;">
+                In Progress appointments cannot be cancelled.
+              </div>
+            <?php elseif ($isCancellable): ?>
+              <div style="display: flex; flex-wrap: wrap; gap: 0.4rem;">
+                <?php if ($isScheduledPending): ?>
+                  <form method="post" action="/manager/appointments/<?= $apptId ?>/status<?= $unitQuery ?>" style="margin: 0;">
+                    <?= \App\Core\CSRF::field() ?>
+                    <input type="hidden" name="return_start" value="<?= e($startDateStr) ?>">
+                    <input type="hidden" name="status" value="In Progress">
+                    <button type="submit" class="btn secondary btn-sm">Start In Progress</button>
+                  </form>
+                <?php endif; ?>
+                <button type="button"
+                        class="btn ghost btn-sm"
+                        style="color: var(--err); border-color: var(--err);"
+                        onclick="openManagerCancelDialog(<?= $apptId ?>, '<?= e($startDateStr) ?>')">Cancel</button>
+              </div>
             <?php elseif ($isPendingRequest): ?>
               <div class="grooming-bubble-notice">
-                <strong>Pending Customer Request:</strong> Initial intake confirmation and rejection of pending requests are handled by the Grooming Receptionist. Once confirmed, the Business Manager can update appointment status or cancel the booking here.
+                <strong>Pending Customer Request:</strong> Initial intake confirmation and rejection of pending requests are handled by the Grooming Receptionist.
               </div>
             <?php else: ?>
               <div class="grooming-bubble-notice">
@@ -365,4 +253,53 @@
     <?php endforeach; ?>
   </div>
 </div>
+
+<?php $mgrCancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::CANCELLATION_REASONS; ?>
+<dialog class="modal" id="mgr-cancel-dialog" aria-labelledby="mgr-cancel-dialog-title">
+  <div class="modal-head">
+    <h3 id="mgr-cancel-dialog-title" style="margin: 0;">Cancel Grooming Appointment</h3>
+    <button type="button" class="btn ghost btn-sm" onclick="closeManagerCancelDialog()" aria-label="Close">&times;</button>
+  </div>
+  <form method="post" id="mgr-cancel-form" action="" style="padding: 1.25rem;">
+    <?= \App\Core\CSRF::field() ?>
+    <input type="hidden" name="return_start" id="mgr-cancel-return-start" value="">
+    <p class="muted" style="margin-top: 0;">Select a cancellation reason and confirm cancelling <strong id="mgr-cancel-appt-label">this appointment</strong>.</p>
+    <div class="field" style="margin-bottom: 1rem;">
+      <label for="mgr-cancel-reason" style="display: block; font-weight: 600; margin-bottom: 0.35rem;">Cancellation Reason *</label>
+      <select id="mgr-cancel-reason" name="cancellation_reason" required style="width: 100%;">
+        <option value="">-- Select a reason --</option>
+        <?php foreach ($mgrCancelReasons as $cr): ?>
+          <option value="<?= e($cr) ?>"><?= e($cr) ?></option>
+        <?php endforeach; ?>
+      </select>
+    </div>
+    <div class="row" style="justify-content: flex-end; gap: 0.5rem;">
+      <button type="button" class="btn ghost btn-sm" onclick="closeManagerCancelDialog()">Keep Appointment</button>
+      <button type="submit" class="btn danger btn-sm">Confirm Cancellation</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+function openManagerCancelDialog(apptId, returnStart) {
+  var dlg = document.getElementById('mgr-cancel-dialog');
+  var form = document.getElementById('mgr-cancel-form');
+  var label = document.getElementById('mgr-cancel-appt-label');
+  var rs = document.getElementById('mgr-cancel-return-start');
+  var sel = document.getElementById('mgr-cancel-reason');
+  if (!dlg || !form) return;
+  form.action = '/manager/appointments/' + apptId + '/cancel<?= e($unitQuery) ?>';
+  if (label) label.textContent = 'Appointment #' + apptId;
+  if (rs) rs.value = returnStart || '';
+  if (sel) sel.value = '';
+  if (typeof dlg.showModal === 'function') dlg.showModal();
+  else dlg.setAttribute('open', '');
+}
+function closeManagerCancelDialog() {
+  var dlg = document.getElementById('mgr-cancel-dialog');
+  if (!dlg) return;
+  if (typeof dlg.close === 'function') dlg.close();
+  else dlg.removeAttribute('open');
+}
+</script>
 

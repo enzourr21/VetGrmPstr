@@ -106,6 +106,7 @@ final class GroomingReceptionistController extends Controller
     public function overview(): void
     {
         [$uid, $empId, $unitId] = $this->checkGroomingReceptionist();
+        GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
 
         // A. Current / Upcoming Appointment for today
         $currentAppointment = $this->fetchCurrentOrUpcomingAppointment();
@@ -181,10 +182,11 @@ final class GroomingReceptionistController extends Controller
     public function appointments(): void
     {
         [$uid, $empId, $unitId, $isSuper] = $this->checkGroomingReceptionist();
+        GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
 
         $activeTab = $this->get('tab') === 'calendar' ? 'calendar' : 'requests';
 
-        // 1. Appointment Requests: online incoming requests
+        // 1. Appointment Requests: unaccepted online incoming requests only (appointment_begin IS NULL)
         $reqStmt = $this->db->prepare(
             "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.appointment_end,
                     a.notes, a.created_at, st.status_name,
@@ -196,6 +198,7 @@ final class GroomingReceptionistController extends Controller
              LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
              WHERE a.business_unit_id = ?
                AND st.status_name IN ('Pending', 'Awaiting Customer Response')
+               AND a.appointment_begin IS NULL
              ORDER BY a.preferred_date ASC, COALESCE(a.preferred_time, '09:00:00') ASC, a.appointment_id ASC"
         );
         $reqStmt->execute([$unitId]);
@@ -296,55 +299,39 @@ final class GroomingReceptionistController extends Controller
             'groomers' => $groomers,
             'weekOffset' => $weekOffset ?? 0,
             'maxOverlapMinutes' => \App\Models\AppointmentScheduleValidator::getMaxOverlapMinutes($this->db, $unitId),
-            'canCorrectServices' => !$isSuper && GroomingWorkflowService::assertAuthorizedGroomingReceptionist($this->db, $uid, $empId)['ok'],
+            'cancellationReasons' => GroomingWorkflowService::CANCELLATION_REASONS,
         ]);
     }
 
     /**
-     * Correct a completed Grooming performed service back to 'in_progress' or 'pending'.
-     * Delegates authorization, validation, row locking, progress logging, and audit recording
-     * exclusively to GroomingWorkflowService::correctCompletedService().
+     * Cancel a Confirmed or Pending Grooming appointment with one of the three mandatory reasons.
      */
-    public function correctServiceProgress(int $id): void
+    public function cancelAppointment(int $id): void
     {
-        [$uid, $empId, , $isSuper] = $this->checkGroomingReceptionist();
+        [$uid, $empId] = $this->checkGroomingReceptionist();
         CSRF::check();
 
-        if ($isSuper) {
-            $this->forbidden('Super Administrators have read-only access to Grooming service progress and cannot perform Receptionist corrections.');
-        }
-
-        $performedServiceId = (int)$this->post('performed_service_id');
-        $targetStatus = trim((string)$this->post('target_status'));
-        $correctionReason = (string)$this->post('correction_reason');
-
+        $reason = trim((string)($this->post('cancellation_reason') ?: $this->post('reason')));
         $returnStart = trim((string)$this->post('return_start'));
-        $returnTo = trim((string)$this->post('return_to'));
-
-        if ($returnTo === "/staff/appointments/{$id}") {
-            $redirectUrl = $returnTo;
-        } else {
-            $queryParts = ['tab=calendar'];
-            if ($returnStart !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $returnStart)) {
-                $queryParts[] = 'start=' . rawurlencode($returnStart);
-            }
-            $queryParts[] = 'select=' . $id;
-            $redirectUrl = '/grooming/receptionist/appointments?' . implode('&', $queryParts);
+        $queryParts = ['tab=calendar'];
+        if ($returnStart !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $returnStart)) {
+            $queryParts[] = 'start=' . rawurlencode($returnStart);
         }
+        $queryParts[] = 'select=' . $id;
+        $redirectUrl = '/grooming/receptionist/appointments?' . implode('&', $queryParts);
 
-        $result = GroomingWorkflowService::correctCompletedService(
+        $result = GroomingWorkflowService::cancelGroomingAppointment(
             $this->db,
             $id,
-            $performedServiceId,
-            $targetStatus,
-            $correctionReason,
+            $reason,
             $uid,
-            $empId
+            $empId,
+            true
         );
 
         if (!$result['ok']) {
             $code = (int)($result['code'] ?? 422);
-            $msg = (string)($result['error'] ?? 'Unable to correct service progress.');
+            $msg = (string)($result['error'] ?? 'Unable to cancel appointment.');
             if ($code === 403) {
                 $this->forbidden($msg);
             }
@@ -355,8 +342,7 @@ final class GroomingReceptionistController extends Controller
             $this->redirect($redirectUrl);
         }
 
-        $newLabel = ($result['new_status'] ?? '') === 'in_progress' ? 'In Progress' : 'Pending';
-        $this->flash('success', "Service progress corrected from Completed to {$newLabel}.");
+        $this->flash('success', "Appointment #{$id} has been cancelled.");
         $this->redirect($redirectUrl);
     }
 
@@ -381,7 +367,7 @@ final class GroomingReceptionistController extends Controller
         $stmt->execute([$id, $unitId]);
         $appt = $stmt->fetch();
 
-        if (!$appt || !in_array($appt['status_name'], ['Pending', 'Awaiting Customer Response'], true)) {
+        if (!$appt || !in_array($appt['status_name'], ['Pending', 'Awaiting Customer Response'], true) || !empty($appt['appointment_begin'])) {
             $this->flash('error', 'Appointment request is not eligible for acceptance.');
             $this->redirect('/grooming/receptionist/appointments?tab=requests');
         }
@@ -419,11 +405,20 @@ final class GroomingReceptionistController extends Controller
             $lockAppt = $this->db->prepare("SELECT appointment_id FROM appointment WHERE appointment_id = ? AND business_unit_id = ? FOR UPDATE");
             $lockAppt->execute([$id, $unitId]);
 
-            $up = $this->db->prepare(
-                "UPDATE appointment
-                 SET appointment_status_id = ?, appointment_begin = ?, appointment_end = ?, updated_at = NOW()
-                 WHERE appointment_id = ?"
-            );
+            if (GroomingWorkflowService::hasAppointmentWorkflowColumns($this->db)) {
+                $up = $this->db->prepare(
+                    "UPDATE appointment
+                     SET appointment_status_id = ?, appointment_begin = ?, appointment_end = ?,
+                         confirmed_at = COALESCE(confirmed_at, UTC_TIMESTAMP()), updated_at = NOW()
+                     WHERE appointment_id = ?"
+                );
+            } else {
+                $up = $this->db->prepare(
+                    "UPDATE appointment
+                     SET appointment_status_id = ?, appointment_begin = ?, appointment_end = ?, updated_at = NOW()
+                     WHERE appointment_id = ?"
+                );
+            }
             $up->execute([$confirmedId, $beginDt, $endDt, $id]);
 
             // Idempotently seed missing performed_service rows with performer_employee_id = NULL
@@ -431,6 +426,7 @@ final class GroomingReceptionistController extends Controller
 
             Audit::log('grooming.appointment.accept', "Accepted Grooming appointment request #$id for $targetDate $targetTime.", $unitId, 'appointment', $id, $uid);
             $this->db->commit();
+            GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
             $this->flash('success', "Appointment request #$id accepted and confirmed for $targetDate at " . date('g:i A', strtotime($targetTime)) . ".");
         } catch (\Throwable $e) {
             $this->db->rollBack();
@@ -832,6 +828,7 @@ final class GroomingReceptionistController extends Controller
 
             Audit::log('grooming.walkin.create', "Created walk-in Grooming appointment #$newApptId for $customerDisplayName on $apptDate at $timeFormatted.", $unitId, 'appointment', $newApptId, $uid);
             $this->db->commit();
+            GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
             $this->flash('success', "Walk-in appointment #$newApptId booked successfully for $customerDisplayName on " . date('M j, Y', strtotime($apptDate)) . " at " . date('g:i A', strtotime($timeFormatted)) . ".");
         } catch (\Throwable $e) {
             $this->db->rollBack();
@@ -850,6 +847,7 @@ final class GroomingReceptionistController extends Controller
     public function billing(): void
     {
         [$uid, , $unitId] = $this->checkGroomingReceptionist();
+        GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
 
         // 1. Upcoming / Ongoing Appointments for today (eligible for finishing services and billing)
         $ongoingStmt = $this->db->prepare(
@@ -928,7 +926,7 @@ final class GroomingReceptionistController extends Controller
                 JOIN customer c ON c.customer_id = a.customer_id
                 LEFT JOIN service_invoice si ON si.appointment_id = a.appointment_id
                 WHERE a.business_unit_id = ?
-                  AND st.status_name NOT IN ('Cancelled', 'Rejected')
+                  AND st.status_name = 'Completed'
                   AND (si.invoice_status IS NULL OR si.invoice_status != 'paid')";
 
         $params = [self::UNIT_ID];
@@ -1009,6 +1007,10 @@ final class GroomingReceptionistController extends Controller
             $this->json(['ok' => false, 'error' => 'This appointment has already been billed and paid.'], 422);
         }
 
+        if ((string)($row['status_name'] ?? '') !== 'Completed') {
+            $this->json(['ok' => false, 'error' => 'Only Completed appointments can be billed.'], 422);
+        }
+
         $hydrated = $this->hydrateAppointmentDetails($row);
         $breakdown = $this->calculateBillingBreakdown($id);
         $hydrated['billing_breakdown'] = $breakdown;
@@ -1059,6 +1061,11 @@ final class GroomingReceptionistController extends Controller
 
         if (!empty($appt['invoice_status']) && $appt['invoice_status'] === 'paid') {
             $this->flash('error', 'This appointment has already been settled and paid. Duplicate billing is prohibited.');
+            $this->redirect('/grooming/receptionist/billing');
+        }
+
+        if ((string)($appt['status_name'] ?? '') !== 'Completed') {
+            $this->flash('error', "Only Completed appointments can be billed. Current appointment status is {$appt['status_name']}.");
             $this->redirect('/grooming/receptionist/billing');
         }
 
@@ -1121,13 +1128,13 @@ final class GroomingReceptionistController extends Controller
             );
             $insPay->execute([$invoiceId, $totalCost, $paymentMethod]);
 
-            // 5. Update appointment status to Completed
+            // 5. Preserve Completed appointment status (billing never fabricates appointment completion)
             $upAppt = $this->db->prepare(
                 "UPDATE appointment
-                 SET appointment_status_id = ?, appointment_end = COALESCE(appointment_end, NOW()), updated_at = NOW()
-                 WHERE appointment_id = ?"
+                 SET appointment_end = COALESCE(appointment_end, NOW()), updated_at = NOW()
+                 WHERE appointment_id = ? AND appointment_status_id = ?"
             );
-            $upAppt->execute([$completedStatusId, $apptId]);
+            $upAppt->execute([$apptId, $completedStatusId]);
 
             // 6. Record billing metadata into notes
             $rawNotes = (string)($appt['notes'] ?? '');
@@ -1443,11 +1450,18 @@ final class GroomingReceptionistController extends Controller
             }
         }
 
-        // Read recorded Grooming participants (appointment_grooming_participant), performed services,
-        // and append-only progress history via centralized read-only monitoring query.
-        $monitoring = GroomingWorkflowService::loadAppointmentProgressMonitoring($this->db, $apptId, self::UNIT_ID);
+        // Read recorded Grooming participants from appointment_grooming_participant (read-only)
+        $partStmt = $this->db->prepare(
+            "SELECT CONCAT(e.first_name, ' ', e.last_name) AS participant_name,
+                    agp.position_snapshot
+             FROM appointment_grooming_participant agp
+             JOIN employee e ON e.employee_id = agp.employee_id
+             WHERE agp.appointment_id = ? AND agp.business_unit_id = ?
+             ORDER BY agp.first_participated_at ASC, agp.participant_id ASC"
+        );
+        $partStmt->execute([$apptId, self::UNIT_ID]);
         $participatingEmployees = [];
-        foreach ($monitoring['participants'] as $pr) {
+        foreach ($partStmt->fetchAll() as $pr) {
             $pName = trim((string)($pr['participant_name'] ?? ''));
             if ($pName !== '') {
                 $participatingEmployees[$pName] = $pName . ' (' . ($pr['position_snapshot'] ?: 'Staff') . ')';
@@ -1548,10 +1562,6 @@ final class GroomingReceptionistController extends Controller
         $appt['participating_employees'] = $participatingEmployees ? array_values($participatingEmployees) : [];
         $appt['assigned_employee'] = $participatingEmployees ? implode(', ', $participatingEmployees) : 'No participants yet';
         $appt['assigned_employee_display'] = $appt['assigned_employee'];
-        $appt['performed_services'] = $monitoring['services'];
-        $appt['progress_history'] = $monitoring['progress_history'];
-        $appt['participants'] = $monitoring['participants'];
-        $appt['progress_summary'] = $monitoring['summary'];
         $appt['display_status'] = $displayStatus;
         $appt['status_badge_class'] = $statusBadge;
         $appt['color_class'] = $colorClass;

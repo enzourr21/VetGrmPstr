@@ -137,6 +137,14 @@ final class AuthController extends Controller
                 return '/vetclinic/vet/overview';
             }
         }
+        foreach ($roles as $r) {
+            if (
+                $r['role_name'] === 'SALON_WORKER'
+                && ($r['business_unit_name'] === Units::GROOMING || (int)($r['business_unit_id'] ?? 0) === 3)
+            ) {
+                return '/staff/overview';
+            }
+        }
         return '/staff/workspace';
     }
 
@@ -758,7 +766,7 @@ final class AuthController extends Controller
             Session::set('active_context', 'employee');
             Session::forget('inventory_manager_mode');
             Session::set('active_workspace_interface', 'grooming-salon-worker');
-            $this->redirect('/staff/workspace?unit_id=' . $uId);
+            $this->redirect('/staff/overview?unit_id=' . $uId);
             return;
         }
 

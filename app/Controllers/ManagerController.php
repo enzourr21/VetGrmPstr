@@ -899,6 +899,7 @@ final class ManagerController extends Controller
      */
     private function renderGroomingOverview(int $unitId, string $unitName, bool $isSuper): void
     {
+        GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
         // 1. Top Section: Single Relevant Current or Upcoming Grooming Appointment (Wide Card)
         $currentAppointment = $this->fetchSingleCurrentOrUpcomingGroomingAppointment($unitId);
 
@@ -1149,12 +1150,18 @@ final class ManagerController extends Controller
             }
         }
 
-        // Read recorded Grooming participants (appointment_grooming_participant), performed services,
-        // and append-only progress history via centralized read-only monitoring query (unit 3 only).
-        $apptUnitId = isset($appt['business_unit_id']) ? (int)$appt['business_unit_id'] : Units::groomingId();
-        $monitoring = GroomingWorkflowService::loadAppointmentProgressMonitoring($this->db, $apptId, $apptUnitId);
+        // Read recorded Grooming participants from appointment_grooming_participant (read-only)
+        $partStmt = $this->db->prepare(
+            "SELECT CONCAT(e.first_name, ' ', e.last_name) AS participant_name,
+                    agp.position_snapshot
+             FROM appointment_grooming_participant agp
+             JOIN employee e ON e.employee_id = agp.employee_id
+             WHERE agp.appointment_id = ? AND agp.business_unit_id = ?
+             ORDER BY agp.first_participated_at ASC, agp.participant_id ASC"
+        );
+        $partStmt->execute([$apptId, Units::groomingId()]);
         $participatingEmployees = [];
-        foreach ($monitoring['participants'] as $pr) {
+        foreach ($partStmt->fetchAll() as $pr) {
             $pName = trim((string)($pr['participant_name'] ?? ''));
             if ($pName !== '') {
                 $participatingEmployees[$pName] = $pName . ' (' . ($pr['position_snapshot'] ?: 'Staff') . ')';
@@ -1220,10 +1227,6 @@ final class ManagerController extends Controller
         $appt['services_summary'] = $serviceNames ? implode(', ', $serviceNames) : 'Standard Grooming';
         $appt['participating_employees'] = array_values($participatingEmployees);
         $appt['assigned_employee'] = $participatingEmployees ? implode(', ', $participatingEmployees) : '';
-        $appt['performed_services'] = $monitoring['services'];
-        $appt['progress_history'] = $monitoring['progress_history'];
-        $appt['participants'] = $monitoring['participants'];
-        $appt['progress_summary'] = $monitoring['summary'];
         $appt['performer_employee_id'] = null;
         $appt['duration_minutes'] = $totalDurationMinutes;
         $appt['start_minutes'] = $startMinutes;
@@ -1485,6 +1488,7 @@ final class ManagerController extends Controller
             'vetClinicians' => $vetClinicians,
             'selectedApptId' => $selectedApptId,
             'maxOverlapMinutes' => \App\Models\AppointmentScheduleValidator::getMaxOverlapMinutes($this->db, $unitId),
+            'cancellationReasons' => GroomingWorkflowService::CANCELLATION_REASONS,
         ]);
     }
 
@@ -1499,6 +1503,10 @@ final class ManagerController extends Controller
         if ((int)$unitId === Units::vetClinicId()) {
             $this->renderVetClinicAppointments($unitId, $unitName, $isSuper);
             return;
+        }
+
+        if ((int)$unitId === Units::groomingId()) {
+            GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
         }
 
         $calCtx = $this->buildCalendarWeekContext($_GET['start'] ?? null, $_GET['month'] ?? null);
@@ -1560,6 +1568,7 @@ final class ManagerController extends Controller
             'allVisibleAppointments' => $allVisibleAppointments,
             'selectedApptId' => $selectedApptId,
             'maxOverlapMinutes' => \App\Models\AppointmentScheduleValidator::getMaxOverlapMinutes($this->db, $unitId),
+            'cancellationReasons' => GroomingWorkflowService::CANCELLATION_REASONS,
         ]);
     }
 
@@ -2350,25 +2359,31 @@ final class ManagerController extends Controller
         }
 
         $isVet = (int)$unitId === Units::vetClinicId();
-        $allowedCancelStatuses = $isVet
-            ? ['Pending', 'Awaiting Customer Response', 'Confirmed', 'In Progress']
-            : ['Confirmed', 'In Progress'];
+        if (!$isVet) {
+            $res = GroomingWorkflowService::cancelGroomingAppointment(
+                $this->db,
+                $id,
+                $reason,
+                (int)$uid,
+                null,
+                true
+            );
+            if (!$res['ok']) {
+                $this->flash('error', (string)($res['error'] ?? 'Unable to cancel Grooming appointment.'));
+            } else {
+                $this->flash('success', "Appointment #$id has been cancelled.");
+            }
+            $this->redirect($redirectUrl);
+        }
+
+        $allowedCancelStatuses = ['Pending', 'Awaiting Customer Response', 'Confirmed', 'In Progress'];
         if (!in_array($appt['status_name'], $allowedCancelStatuses, true)) {
-            $this->flash('error', $isVet
-                ? 'Only active appointments can be cancelled.'
-                : 'Only confirmed grooming appointments can be cancelled here. Pending requests are managed by the Receptionist.');
+            $this->flash('error', 'Only active appointments can be cancelled.');
             $this->redirect($redirectUrl);
         }
 
         $this->db->beginTransaction();
         try {
-            if (!$isVet) {
-                $lockAppt = $this->db->prepare(
-                    "SELECT appointment_id FROM appointment WHERE appointment_id = ? AND business_unit_id = ? FOR UPDATE"
-                );
-                $lockAppt->execute([$id, $unitId]);
-            }
-
             $updatedNotes = trim((string)($appt['notes'] ?? '') . "\n[Cancelled by Business Manager: $reason]");
             $upd = $this->db->prepare(
                 "UPDATE appointment
@@ -2378,23 +2393,13 @@ final class ManagerController extends Controller
             );
             $upd->execute([$updatedNotes, $id, $unitId]);
 
-            if ($isVet) {
-                $psUpd = $this->db->prepare(
-                    "UPDATE performed_service ps
-                     JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                     SET ps.performed_status = 'cancelled'
-                     WHERE ap.appointment_id = ?"
-                );
-                $psUpd->execute([$id]);
-            } else {
-                StaffController::cancelGroomingPerformedServices(
-                    $this->db,
-                    $id,
-                    (int)$uid,
-                    $reason,
-                    $isSuper ? 'Super Administrator' : null
-                );
-            }
+            $psUpd = $this->db->prepare(
+                "UPDATE performed_service ps
+                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+                 SET ps.performed_status = 'cancelled'
+                 WHERE ap.appointment_id = ?"
+            );
+            $psUpd->execute([$id]);
 
             Audit::log('appointment.cancel', "Appointment #$id cancelled by Business Manager. Reason: $reason", $unitId, 'appointment', $id, $uid);
 
@@ -2431,7 +2436,7 @@ final class ManagerController extends Controller
             ];
         } else {
             $allowedTransitions = [
-                'Confirmed' => ['In Progress', 'Completed', 'No-Show'],
+                'Pending' => ['In Progress'],
                 'In Progress' => ['Completed'],
             ];
         }
@@ -2540,8 +2545,12 @@ final class ManagerController extends Controller
         $returnStart = trim((string)($_POST['return_start'] ?? $appt['preferred_date']));
         $redirectUrl = $this->appointmentsRedirectUrl($unitId, $isSuper, $returnStart, $id);
 
-        if (!in_array($appt['status_name'], ['Confirmed', 'In Progress'], true)) {
-            $this->flash('error', 'Only Confirmed or In Progress appointments can be marked as Completed.');
+        $isVet = (int)$unitId === Units::vetClinicId();
+        $allowedCompleteStatuses = $isVet ? ['Confirmed', 'In Progress'] : ['In Progress'];
+        if (!in_array($appt['status_name'], $allowedCompleteStatuses, true)) {
+            $this->flash('error', $isVet
+                ? 'Only Confirmed or In Progress appointments can be marked as Completed.'
+                : 'Only In Progress Grooming appointments can be marked as Completed.');
             $this->redirect($redirectUrl);
         }
 
