@@ -49,10 +49,30 @@ final class AppointmentController extends Controller
     private function formData(int $cid, array $selected, array $errors, array $old = [], string $type = 'grooming'): array
     {
         $type = $this->normalizeType($type);
+        $unitId = $type === 'medical' ? Units::vetClinicId() : Units::groomingId();
         $p = $this->db->prepare('SELECT pet_id, pet_name, species FROM pet WHERE customer_id=? AND pet_status="active" ORDER BY pet_name');
         $p->execute([$cid]);
         $s = $this->db->prepare('SELECT service_id, service_name, description, base_price, estimated_duration_minutes FROM service WHERE service_category=? AND service_status="active" ORDER BY service_name');
         $s->execute([$type]);
+
+        $operatingHours = [];
+        try {
+            $oh = $this->db->prepare('SELECT day_of_week, is_open, open_time, close_time FROM operating_hours WHERE business_unit_id = ? ORDER BY day_of_week');
+            $oh->execute([$unitId]);
+            foreach ($oh->fetchAll() as $row) {
+                $dow = (int)($row['day_of_week'] ?? 0);
+                if ($dow >= 1 && $dow <= 7) {
+                    $operatingHours[$dow] = [
+                        'is_open' => !empty($row['is_open']),
+                        'open_time' => isset($row['open_time']) ? substr((string)$row['open_time'], 0, 5) : '09:00',
+                        'close_time' => isset($row['close_time']) ? substr((string)$row['close_time'], 0, 5) : '18:00',
+                    ];
+                }
+            }
+        } catch (\Throwable) {
+            $operatingHours = [];
+        }
+
         $title = $type === 'medical' ? 'Request a veterinary appointment' : 'Request a grooming appointment';
         return [
             'title' => $title,
@@ -62,6 +82,8 @@ final class AppointmentController extends Controller
             'selected' => $selected,
             'errors' => $errors,
             'old' => $old,
+            'operatingHours' => $operatingHours,
+            'todayDate' => date('Y-m-d'),
         ];
     }
 
