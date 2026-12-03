@@ -7,16 +7,22 @@
 --   1. Parses cleanly with database/migrate.php statement splitter (statements terminate at ";\n",
 --      single-statement helper procedure has no internal semicolons).
 --   2. One position, one RBAC role for Grooming Services (unit 3):
---      - Bather, Stylist, and Master Stylist map exclusively to SALON_WORKER (correcting Master
---        Stylists who previously also held RECEPTIONIST, such as Owen Bennett).
+--      - All Bather, Stylist, and Master Stylist employees (regardless of active/inactive
+--        employee_status; runtime access remains governed separately by employee_status and
+--        account_status) map exclusively to SALON_WORKER, correcting Master Stylists who
+--        previously also held RECEPTIONIST (such as Owen Bennett).
 --      - Genuine Receptionists (position = 'Receptionist') and other unrelated Grooming/Vet/Pet Store
 --        roles remain untouched.
 --      - The same one-position-one-role rule applies to pending Grooming employee invitations;
 --        historical accepted/revoked/expired invitation-role rows remain untouched.
---   3. Ownership tracking (mig_036_ownership_manifest):
+--   3. Ownership tracking (mig_036_ownership_manifest) & internal table protection:
+--      - Preflight rejects ANY pre-existing mig_036_ownership_manifest, backup table, or Stage 1
+--        table so Migration 036 never adopts, overwrites, or deletes unrelated pre-existing tables.
+--        (Normal re-runs of database/migrate.php skip 036 via schema_migrations; if an environmental
+--        crash interrupts mid-migration, inspect/reconcile or run 036 down before re-applying.)
 --      - Records whether each role, permission, role_permission link, index, ENUM extension,
---        SALON_WORKER grant, and table was created by Migration 036 (1) or pre-existed (0).
---      - Rollback removes ONLY objects owned by Migration 036 and never drops pre-existing objects.
+--        SALON_WORKER grant, manifest, backup table, and Stage 1 table was created by Migration 036
+--        (1) or pre-existed (0). Rollback removes ONLY objects owned by Migration 036.
 --   4. Original role restoration (mig_036_grooming_account_role_backup / invitation backup):
 --      - Preserves (user_account_id, role_id, business_unit_id, original_created_at) and
 --        (invitation_id, role_id) so rollback restores exact pre-036 grants verbatim without guessing
@@ -119,21 +125,61 @@ PREPARE s_pf_ps_036 FROM @sql_pf_ps_036;
 EXECUTE s_pf_ps_036;
 DEALLOCATE PREPARE s_pf_ps_036;
 
--- Reject untracked pre-existing Stage 1 tables (prevents silently adopting or dropping foreign tables)
-SET @has_manifest_036 = (
+-- Reject ANY pre-existing manifest, backup, or Stage 1 tables BEFORE any DDL/DML
+-- (prevents silently adopting, overwriting, or later dropping unrelated pre-existing tables)
+SET @pre_manifest_036 = (
     SELECT COUNT(*)
     FROM information_schema.TABLES
     WHERE TABLE_SCHEMA = DATABASE()
       AND TABLE_NAME = 'mig_036_ownership_manifest'
 );
-SET @untracked_stage1_tables_036 = (
+SET @sql_pf_manifest_036 = IF(
+    @pre_manifest_036 > 0,
+    "CALL _p_mig_036_preflight('Mig 036 preflight failed: pre-existing mig_036_ownership_manifest detected.')",
+    'DO 0'
+);
+PREPARE s_pf_manifest_036 FROM @sql_pf_manifest_036;
+EXECUTE s_pf_manifest_036;
+DEALLOCATE PREPARE s_pf_manifest_036;
+
+SET @pre_ar_bkp_036 = (
+    SELECT COUNT(*)
+    FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'mig_036_grooming_account_role_backup'
+);
+SET @sql_pf_ar_bkp_036 = IF(
+    @pre_ar_bkp_036 > 0,
+    "CALL _p_mig_036_preflight('Mig 036 preflight failed: pre-existing mig_036_grooming_account_role_backup detected.')",
+    'DO 0'
+);
+PREPARE s_pf_ar_bkp_036 FROM @sql_pf_ar_bkp_036;
+EXECUTE s_pf_ar_bkp_036;
+DEALLOCATE PREPARE s_pf_ar_bkp_036;
+
+SET @pre_eir_bkp_036 = (
+    SELECT COUNT(*)
+    FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'mig_036_grooming_invitation_role_backup'
+);
+SET @sql_pf_eir_bkp_036 = IF(
+    @pre_eir_bkp_036 > 0,
+    "CALL _p_mig_036_preflight('Mig 036 preflight failed: pre-existing mig_036_grooming_invitation_role_backup detected.')",
+    'DO 0'
+);
+PREPARE s_pf_eir_bkp_036 FROM @sql_pf_eir_bkp_036;
+EXECUTE s_pf_eir_bkp_036;
+DEALLOCATE PREPARE s_pf_eir_bkp_036;
+
+SET @pre_stage1_tables_036 = (
     SELECT COUNT(*)
     FROM information_schema.TABLES
     WHERE TABLE_SCHEMA = DATABASE()
       AND TABLE_NAME IN ('appointment_grooming_participant', 'performed_service_progress_log')
 );
 SET @sql_pf_conflict_036 = IF(
-    @has_manifest_036 = 0 AND @untracked_stage1_tables_036 > 0,
+    @pre_stage1_tables_036 > 0,
     "CALL _p_mig_036_preflight('Mig 036 preflight failed: conflicting pre-existing Stage 1 table(s) detected.')",
     'DO 0'
 );
@@ -141,14 +187,21 @@ PREPARE s_pf_conflict_036 FROM @sql_pf_conflict_036;
 EXECUTE s_pf_conflict_036;
 DEALLOCATE PREPARE s_pf_conflict_036;
 
--- 1. Create ownership manifest and record pre-existing vs Migration 036-owned objects BEFORE creation
-CREATE TABLE IF NOT EXISTS mig_036_ownership_manifest (
+-- 1. Create ownership manifest (strict CREATE TABLE) and record ownership of all Migration 036 objects
+CREATE TABLE mig_036_ownership_manifest (
     object_type VARCHAR(40) NOT NULL,
     object_key VARCHAR(128) NOT NULL,
     created_by_mig_036 TINYINT(1) NOT NULL,
     recorded_at DATETIME NOT NULL,
     PRIMARY KEY (object_type, object_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+INSERT INTO mig_036_ownership_manifest (object_type, object_key, created_by_mig_036, recorded_at) VALUES
+    ('table', 'mig_036_ownership_manifest', 1, UTC_TIMESTAMP()),
+    ('table', 'mig_036_grooming_account_role_backup', 1, UTC_TIMESTAMP()),
+    ('table', 'mig_036_grooming_invitation_role_backup', 1, UTC_TIMESTAMP()),
+    ('table', 'appointment_grooming_participant', 1, UTC_TIMESTAMP()),
+    ('table', 'performed_service_progress_log', 1, UTC_TIMESTAMP());
 
 INSERT IGNORE INTO mig_036_ownership_manifest (object_type, object_key, created_by_mig_036, recorded_at)
 SELECT 'permission', 'grooming.progress.update',
@@ -225,22 +278,6 @@ SELECT 'index', 'performed_service.uq_ps_id_appt_pet',
        ), 0, 1),
        UTC_TIMESTAMP();
 
-INSERT IGNORE INTO mig_036_ownership_manifest (object_type, object_key, created_by_mig_036, recorded_at)
-SELECT 'table', 'appointment_grooming_participant',
-       IF(EXISTS(
-           SELECT 1 FROM information_schema.TABLES
-           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointment_grooming_participant'
-       ), 0, 1),
-       UTC_TIMESTAMP();
-
-INSERT IGNORE INTO mig_036_ownership_manifest (object_type, object_key, created_by_mig_036, recorded_at)
-SELECT 'table', 'performed_service_progress_log',
-       IF(EXISTS(
-           SELECT 1 FROM information_schema.TABLES
-           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'performed_service_progress_log'
-       ), 0, 1),
-       UTC_TIMESTAMP();
-
 -- Record any pre-existing SALON_WORKER account_role / invitation_role grants as non-036-owned (0)
 INSERT IGNORE INTO mig_036_ownership_manifest (object_type, object_key, created_by_mig_036, recorded_at)
 SELECT 'account_role_sw', CONCAT(ar.user_account_id, ':', ar.business_unit_id), 0, UTC_TIMESTAMP()
@@ -277,7 +314,7 @@ WHERE r.role_name = 'SUPER_ADMINISTRATOR';
 --    Bather, Stylist, and Master Stylist map exclusively to SALON_WORKER (removing legacy workspace
 --    roles and any retained RECEPTIONIST/extra Grooming roles such as on Master Stylist Owen Bennett).
 --    Genuine Grooming Receptionists and all unrelated roles/units remain intact.
-CREATE TABLE IF NOT EXISTS mig_036_grooming_account_role_backup (
+CREATE TABLE mig_036_grooming_account_role_backup (
     backup_id INT UNSIGNED NOT NULL AUTO_INCREMENT,
     user_account_id INT UNSIGNED NOT NULL,
     role_id INT UNSIGNED NOT NULL,
@@ -322,6 +359,8 @@ WHERE r.role_name NOT IN ('SALON_WORKER', 'SUPER_ADMINISTRATOR')
   );
 
 -- Record ownership (1) for SALON_WORKER grants inserted by Migration 036 (INSERT IGNORE preserves pre-existing 0)
+-- Applies to all Grooming Bather, Stylist, and Master Stylist employees regardless of employee_status
+-- (runtime access remains enforced separately by employee_status and account_status).
 INSERT IGNORE INTO mig_036_ownership_manifest (object_type, object_key, created_by_mig_036, recorded_at)
 SELECT DISTINCT
     'account_role_sw',
@@ -336,8 +375,7 @@ FROM (
     SELECT e.user_account_id, e.business_unit_id
     FROM employee e
     JOIN business_unit bu ON bu.business_unit_id = e.business_unit_id AND bu.business_unit_name = 'Grooming Services'
-    WHERE e.employee_status = 'active'
-      AND e.position IN ('Bather', 'Stylist', 'Master Stylist')
+    WHERE e.position IN ('Bather', 'Stylist', 'Master Stylist')
 ) t;
 
 INSERT IGNORE INTO account_role (user_account_id, role_id, business_unit_id)
@@ -353,8 +391,7 @@ FROM (
     SELECT e.user_account_id, e.business_unit_id
     FROM employee e
     JOIN business_unit bu ON bu.business_unit_id = e.business_unit_id AND bu.business_unit_name = 'Grooming Services'
-    WHERE e.employee_status = 'active'
-      AND e.position IN ('Bather', 'Stylist', 'Master Stylist')
+    WHERE e.position IN ('Bather', 'Stylist', 'Master Stylist')
 ) t
 JOIN role sw ON sw.role_name = 'SALON_WORKER';
 
@@ -368,7 +405,7 @@ JOIN mig_036_grooming_account_role_backup b
 
 -- 4. Snapshot and migrate pending Grooming employee_invitation_role assignments (One Position, One RBAC Role)
 --    Historical accepted/revoked/expired invitation-role records remain untouched.
-CREATE TABLE IF NOT EXISTS mig_036_grooming_invitation_role_backup (
+CREATE TABLE mig_036_grooming_invitation_role_backup (
     backup_id INT UNSIGNED NOT NULL AUTO_INCREMENT,
     invitation_id BIGINT UNSIGNED NOT NULL,
     business_unit_id INT UNSIGNED NOT NULL,
@@ -526,7 +563,7 @@ EXECUTE s_ps_uq_036;
 DEALLOCATE PREPARE s_ps_uq_036;
 
 -- 7. Create appointment_grooming_participant (appointment-level participation tracking)
-CREATE TABLE IF NOT EXISTS appointment_grooming_participant (
+CREATE TABLE appointment_grooming_participant (
     participant_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     appointment_id INT UNSIGNED NOT NULL,
     business_unit_id INT UNSIGNED NOT NULL DEFAULT 3,
@@ -555,7 +592,7 @@ CREATE TABLE IF NOT EXISTS appointment_grooming_participant (
 --    so a log row cannot link a performed service to the wrong appointment or unit.
 --    Corrections (is_correction = 1) must INSERT a new row with a non-empty correction_reason
 --    rather than modifying or deleting prior rows.
-CREATE TABLE IF NOT EXISTS performed_service_progress_log (
+CREATE TABLE performed_service_progress_log (
     progress_log_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     performed_service_id INT UNSIGNED NOT NULL,
     appointment_pet_id INT UNSIGNED NOT NULL,

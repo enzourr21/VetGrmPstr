@@ -147,14 +147,14 @@ $vetBranchId = (int)$pdo->query("SELECT branch_id FROM branch WHERE business_uni
 $groomSvcId = (int)$pdo->query("SELECT service_id FROM service WHERE service_category = 'grooming' LIMIT 1")->fetchColumn();
 $vetSvcId = (int)$pdo->query("SELECT service_id FROM service WHERE service_category = 'medical' LIMIT 1")->fetchColumn();
 
-$createEmp = static function (string $email, int $unitId, string $position, array $roles, ?string $createdAt = null) use ($pdo, $pwHash, $roleIds, &$cleanup): array {
+$createEmp = static function (string $email, int $unitId, string $position, array $roles, ?string $createdAt = null, string $empStatus = 'active') use ($pdo, $pwHash, $roleIds, &$cleanup): array {
     $pdo->prepare("INSERT INTO user_account (email, password_hash, account_status, is_super_admin) VALUES (?, ?, 'active', 0)")
         ->execute([$email, $pwHash]);
     $uid = (int)$pdo->lastInsertId();
     $cleanup['users'][] = $uid;
 
-    $pdo->prepare("INSERT INTO employee (user_account_id, business_unit_id, first_name, last_name, position, employee_status) VALUES (?, ?, 'Stage1', 'Tester', ?, 'active')")
-        ->execute([$uid, $unitId, $position]);
+    $pdo->prepare("INSERT INTO employee (user_account_id, business_unit_id, first_name, last_name, position, employee_status) VALUES (?, ?, 'Stage1', 'Tester', ?, ?)")
+        ->execute([$uid, $unitId, $position, $empStatus]);
     $eid = (int)$pdo->lastInsertId();
     $cleanup['employees'][] = $eid;
 
@@ -235,6 +235,9 @@ try {
     [$batherUid, $batherEmpId] = $createEmp("s1_bather_{$sfx}@test.invalid", 3, 'Bather', ['BATHER_WORKSPACE'], $origCreatedAt);
     [$stylistUid, $stylistEmpId] = $createEmp("s1_stylist_{$sfx}@test.invalid", 3, 'Stylist', ['STYLIST_WORKSPACE'], $origCreatedAt);
     [$masterUid, $masterEmpId] = $createEmp("s1_master_{$sfx}@test.invalid", 3, 'Master Stylist', ['BATHER_WORKSPACE', 'STYLIST_WORKSPACE', 'RECEPTIONIST'], $origCreatedAt);
+    [$inactiveWithRolesUid, $inactiveWithRolesEmpId] = $createEmp("s1_inact_stylist_{$sfx}@test.invalid", 3, 'Stylist', ['STYLIST_WORKSPACE', 'RECEPTIONIST'], $origCreatedAt, 'inactive');
+    [$inactiveNoRolesUid, $inactiveNoRolesEmpId] = $createEmp("s1_inact_bather_{$sfx}@test.invalid", 3, 'Bather', [], null, 'inactive');
+    [$inactiveReceptUid, $inactiveReceptEmpId] = $createEmp("s1_inact_recept_{$sfx}@test.invalid", 3, 'Receptionist', ['RECEPTIONIST'], $origCreatedAt, 'inactive');
     [$receptUid, $receptEmpId] = $createEmp("s1_recept_{$sfx}@test.invalid", 3, 'Receptionist', ['RECEPTIONIST'], $origCreatedAt);
     [$vetUid, $vetEmpId] = $createEmp("s1_vet_{$sfx}@test.invalid", 2, 'Veterinarian (DVM)', ['VETERINARIAN_WORKSPACE']);
     [$delivUid, $delivEmpId] = $createEmp("s1_deliv_{$sfx}@test.invalid", 1, 'Delivery Personnel', ['DELIVERY_PERSONNEL']);
@@ -321,11 +324,15 @@ try {
     $owenPreRoles = $owenUid > 0 ? $getUserRoles($pdo, $owenUid, 3) : [];
 
     // ============================================================================
-    // Part C: Execute Migration 036 forward + test idempotency
+    // Part C: Execute Migration 036 forward + verify duplicate raw re-run rejected
     // ============================================================================
     $execSqlFile($pdo, $upFile);
-    $execSqlFile($pdo, $upFile); // Re-run must be idempotent without duplicates or errors
     $pdo->prepare("INSERT IGNORE INTO schema_migrations (filename) VALUES (?)")->execute([$migName]);
+
+    $rawRerunErr = $expectSqlError(static function () use ($pdo, $upFile, $execSqlFile): void {
+        $execSqlFile($pdo, $upFile);
+    });
+    check('Raw re-execution of 036 fails preflight when ownership manifest already exists', $rawRerunErr !== null && str_contains($rawRerunErr, 'mig_036_ownership_manifest'));
 
     // 1. Role & permissions created cleanly
     $swPerms = $pdo->query(
@@ -338,6 +345,14 @@ try {
     check('Bather migrated exclusively to SALON_WORKER', $getUserRoles($pdo, $batherUid, 3) === ['SALON_WORKER']);
     check('Stylist migrated exclusively to SALON_WORKER', $getUserRoles($pdo, $stylistUid, 3) === ['SALON_WORKER']);
     check('Master Stylist holds strictly one SALON_WORKER role (retained RECEPTIONIST removed)', $getUserRoles($pdo, $masterUid, 3) === ['SALON_WORKER']);
+    check(
+        'Inactive Grooming workers (with and without prior roles) map exclusively to SALON_WORKER while staying inactive; inactive Receptionist preserved',
+        $getUserRoles($pdo, $inactiveWithRolesUid, 3) === ['SALON_WORKER']
+        && $getUserRoles($pdo, $inactiveNoRolesUid, 3) === ['SALON_WORKER']
+        && $getUserRoles($pdo, $inactiveReceptUid, 3) === ['RECEPTIONIST']
+        && (string)$pdo->query("SELECT employee_status FROM employee WHERE employee_id = {$inactiveWithRolesEmpId}")->fetchColumn() === 'inactive'
+        && (string)$pdo->query("SELECT employee_status FROM employee WHERE employee_id = {$inactiveNoRolesEmpId}")->fetchColumn() === 'inactive'
+    );
     if ($owenUid > 0) {
         check('Existing seed Master Stylist Owen Bennett holds strictly one SALON_WORKER role', $getUserRoles($pdo, $owenUid, 3) === ['SALON_WORKER']);
     }
@@ -574,6 +589,9 @@ try {
         && $getUserRoles($pdo, $batherUid, 3) === ['BATHER_WORKSPACE']
         && $getUserRoles($pdo, $stylistUid, 3) === ['STYLIST_WORKSPACE']
         && $getUserRoles($pdo, $masterUid, 3) === ['BATHER_WORKSPACE', 'RECEPTIONIST', 'STYLIST_WORKSPACE']
+        && $getUserRoles($pdo, $inactiveWithRolesUid, 3) === ['RECEPTIONIST', 'STYLIST_WORKSPACE']
+        && $getUserRoles($pdo, $inactiveNoRolesUid, 3) === []
+        && $getUserRoles($pdo, $inactiveReceptUid, 3) === ['RECEPTIONIST']
         && ($owenUid === 0 || $getUserRoles($pdo, $owenUid, 3) === $owenPreRoles)
         && $getInvRoles($pdo, $invPendingBatherId) === ['BATHER_WORKSPACE']
         && $getInvRoles($pdo, $invPendingMasterId) === ['BATHER_WORKSPACE', 'RECEPTIONIST', 'STYLIST_WORKSPACE']
@@ -582,7 +600,74 @@ try {
     );
 
     // ============================================================================
-    // Part E: Ownership-safe rollback preserves pre-existing objects
+    // Part E: Pre-existing manifest & backup tables rejected safely and preserved
+    // ============================================================================
+    // E1. Unrelated pre-existing mig_036_ownership_manifest (arbitrary schema + row)
+    $pdo->exec("CREATE TABLE mig_036_ownership_manifest (custom_id INT PRIMARY KEY, note VARCHAR(50) NOT NULL) ENGINE=InnoDB");
+    $pdo->exec("INSERT INTO mig_036_ownership_manifest VALUES (42, 'keep-me')");
+    $upBlockedManifest = $expectSqlError(static function () use ($pdo, $upFile, $execSqlFile): void {
+        $execSqlFile($pdo, $upFile);
+    });
+    $downBlockedManifest = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
+        $execSqlFile($pdo, $downFile);
+    });
+    $manifestKept = (string)$pdo->query("SELECT note FROM mig_036_ownership_manifest WHERE custom_id = 42")->fetchColumn();
+    $pdo->exec("DROP TABLE mig_036_ownership_manifest");
+
+    // E2. Pre-existing mig_036_ownership_manifest with matching columns but non-036 ownership (0)
+    $pdo->exec("CREATE TABLE mig_036_ownership_manifest (object_type VARCHAR(40) NOT NULL, object_key VARCHAR(128) NOT NULL, created_by_mig_036 TINYINT(1) NOT NULL, PRIMARY KEY (object_type, object_key)) ENGINE=InnoDB");
+    $pdo->exec("INSERT INTO mig_036_ownership_manifest VALUES ('table', 'mig_036_ownership_manifest', 0)");
+    $upBlockedManifest0 = $expectSqlError(static function () use ($pdo, $upFile, $execSqlFile): void {
+        $execSqlFile($pdo, $upFile);
+    });
+    $downBlockedManifest0 = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
+        $execSqlFile($pdo, $downFile);
+    });
+    $manifest0Kept = (int)$pdo->query("SELECT COUNT(*) FROM mig_036_ownership_manifest WHERE object_key = 'mig_036_ownership_manifest' AND created_by_mig_036 = 0")->fetchColumn();
+    $pdo->exec("DROP TABLE mig_036_ownership_manifest");
+
+    check(
+        'Pre-existing ownership manifests (unrelated or non-036-owned) are rejected by up/down and preserved intact',
+        $upBlockedManifest !== null && str_contains($upBlockedManifest, 'mig_036_ownership_manifest')
+        && $downBlockedManifest !== null && $manifestKept === 'keep-me'
+        && $upBlockedManifest0 !== null && str_contains($upBlockedManifest0, 'mig_036_ownership_manifest')
+        && $downBlockedManifest0 !== null && $manifest0Kept === 1
+    );
+
+    // E3. Pre-existing mig_036_grooming_account_role_backup rejected and preserved
+    $pdo->exec("CREATE TABLE mig_036_grooming_account_role_backup (sentinel INT PRIMARY KEY) ENGINE=InnoDB");
+    $pdo->exec("INSERT INTO mig_036_grooming_account_role_backup VALUES (7)");
+    $upBlockedArBkp = $expectSqlError(static function () use ($pdo, $upFile, $execSqlFile): void {
+        $execSqlFile($pdo, $upFile);
+    });
+    $downBlockedArBkp = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
+        $execSqlFile($pdo, $downFile);
+    });
+    $arBkpKept = (int)$pdo->query("SELECT sentinel FROM mig_036_grooming_account_role_backup WHERE sentinel = 7")->fetchColumn();
+    $pdo->exec("DROP TABLE mig_036_grooming_account_role_backup");
+
+    // E4. Pre-existing mig_036_grooming_invitation_role_backup rejected and preserved
+    $pdo->exec("CREATE TABLE mig_036_grooming_invitation_role_backup (sentinel INT PRIMARY KEY) ENGINE=InnoDB");
+    $pdo->exec("INSERT INTO mig_036_grooming_invitation_role_backup VALUES (9)");
+    $upBlockedEirBkp = $expectSqlError(static function () use ($pdo, $upFile, $execSqlFile): void {
+        $execSqlFile($pdo, $upFile);
+    });
+    $downBlockedEirBkp = $expectSqlError(static function () use ($pdo, $downFile, $execSqlFile): void {
+        $execSqlFile($pdo, $downFile);
+    });
+    $eirBkpKept = (int)$pdo->query("SELECT sentinel FROM mig_036_grooming_invitation_role_backup WHERE sentinel = 9")->fetchColumn();
+    $pdo->exec("DROP TABLE mig_036_grooming_invitation_role_backup");
+
+    check(
+        'Pre-existing backup tables are rejected by up/down and preserved intact',
+        $upBlockedArBkp !== null && str_contains($upBlockedArBkp, 'mig_036_grooming_account_role_backup')
+        && $downBlockedArBkp !== null && $arBkpKept === 7
+        && $upBlockedEirBkp !== null && str_contains($upBlockedEirBkp, 'mig_036_grooming_invitation_role_backup')
+        && $downBlockedEirBkp !== null && $eirBkpKept === 9
+    );
+
+    // ============================================================================
+    // Part F: Ownership-safe rollback preserves pre-existing role/permission/grant/index/ENUM
     // ============================================================================
     $cleanup['preexisting_cleanup'] = true;
     $pdo->exec("INSERT INTO permission (permission_code, description) VALUES ('grooming.progress.update', 'Pre-existing custom permission')");
@@ -596,6 +681,7 @@ try {
     $pdo->prepare("INSERT INTO account_role (user_account_id, role_id, business_unit_id) VALUES (?, ?, 3)")
         ->execute([$receptUid, $preSwRoleId]);
     $pdo->exec("ALTER TABLE appointment ADD UNIQUE KEY uq_appt_id_unit (appointment_id, business_unit_id)");
+    $pdo->exec("ALTER TABLE performed_service MODIFY COLUMN performed_status ENUM('pending','in_progress','completed','cancelled') NOT NULL DEFAULT 'pending'");
 
     // Run 036 forward over pre-existing objects, then roll back 036
     $execSqlFile($pdo, $upFile);
@@ -616,6 +702,10 @@ try {
         "SELECT COUNT(*) FROM information_schema.STATISTICS
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointment' AND INDEX_NAME = 'uq_appt_id_unit'"
     )->fetchColumn();
+    $preEnumInProgKept = (int)$pdo->query(
+        "SELECT COUNT(*) FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'performed_service' AND COLUMN_NAME = 'performed_status' AND COLUMN_TYPE LIKE '%''in_progress''%'"
+    )->fetchColumn();
     $migIdxRemoved = (int)$pdo->query(
         "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()
          AND ((TABLE_NAME = 'appointment_pet' AND INDEX_NAME = 'uq_appt_pet_id_appt')
@@ -623,13 +713,14 @@ try {
     )->fetchColumn();
 
     check(
-        'Rollback preserves pre-existing role, permission, role_permission, grant, and index while dropping only 036-owned objects',
+        'Rollback preserves pre-existing role, permission, role_permission, grant, index, and ENUM value while dropping only 036-owned objects',
         $preRoleKept === 1
         && $prePermKept === 1
         && $preRpApptViewKept === 1
         && $migRpProgressRemoved === 0
         && $preGrantKept === true
         && $preIdxApptKept > 0
+        && $preEnumInProgKept === 1
         && $migIdxRemoved === 0
     );
 } finally {
@@ -685,6 +776,7 @@ try {
         if ($hasPreIdx > 0) {
             $pdo->exec("ALTER TABLE appointment DROP INDEX uq_appt_id_unit");
         }
+        $pdo->exec("ALTER TABLE performed_service MODIFY COLUMN performed_status ENUM('pending','completed','cancelled') NOT NULL DEFAULT 'pending'");
     }
 }
 

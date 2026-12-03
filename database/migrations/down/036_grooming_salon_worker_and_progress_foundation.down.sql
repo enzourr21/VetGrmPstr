@@ -28,12 +28,31 @@ CREATE PROCEDURE _p_mig_036_down_guard(IN p_msg VARCHAR(128))
 SIGNAL SQLSTATE '45000'
     SET MESSAGE_TEXT = p_msg;
 
--- 0A. Require ownership manifest if any Stage 1 table or SALON_WORKER exists
+-- 0A. Verify ownership manifest exists, has expected schema, and is explicitly owned by Migration 036
 SET @manifest_exists_036 = (
     SELECT COUNT(*)
     FROM information_schema.TABLES
     WHERE TABLE_SCHEMA = DATABASE()
       AND TABLE_NAME = 'mig_036_ownership_manifest'
+);
+SET @manifest_cols_ok_036 = (
+    SELECT COUNT(*)
+    FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'mig_036_ownership_manifest'
+      AND COLUMN_NAME IN ('object_type', 'object_key', 'created_by_mig_036')
+);
+SET @ar_bkp_exists_036 = (
+    SELECT COUNT(*)
+    FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'mig_036_grooming_account_role_backup'
+);
+SET @eir_bkp_exists_036 = (
+    SELECT COUNT(*)
+    FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'mig_036_grooming_invitation_role_backup'
 );
 SET @agp_exists_036 = (
     SELECT COUNT(*)
@@ -47,14 +66,73 @@ SET @pspl_exists_036 = (
     WHERE TABLE_SCHEMA = DATABASE()
       AND TABLE_NAME = 'performed_service_progress_log'
 );
-SET @sql_guard_manifest_036 = IF(
-    @manifest_exists_036 = 0 AND (@agp_exists_036 > 0 OR @pspl_exists_036 > 0),
-    "CALL _p_mig_036_down_guard('Abort 036 down: mig_036_ownership_manifest missing; cannot safely determine object ownership.')",
+
+SET @sql_guard_manifest_missing_036 = IF(
+    @manifest_exists_036 = 0,
+    "CALL _p_mig_036_down_guard('Abort 036 down: mig_036_ownership_manifest missing; cannot safely verify ownership.')",
     'DO 0'
 );
-PREPARE s_guard_manifest_036 FROM @sql_guard_manifest_036;
-EXECUTE s_guard_manifest_036;
-DEALLOCATE PREPARE s_guard_manifest_036;
+PREPARE s_guard_manifest_missing_036 FROM @sql_guard_manifest_missing_036;
+EXECUTE s_guard_manifest_missing_036;
+DEALLOCATE PREPARE s_guard_manifest_missing_036;
+
+SET @sql_guard_manifest_schema_036 = IF(
+    @manifest_cols_ok_036 < 3,
+    "CALL _p_mig_036_down_guard('Abort 036 down: unrelated mig_036_ownership_manifest schema detected; refusing to touch or drop.')",
+    'DO 0'
+);
+PREPARE s_guard_manifest_schema_036 FROM @sql_guard_manifest_schema_036;
+EXECUTE s_guard_manifest_schema_036;
+DEALLOCATE PREPARE s_guard_manifest_schema_036;
+
+SET @own_manifest_036 = 0;
+SET @sql_own_manifest_036 = IF(
+    @manifest_exists_036 > 0 AND @manifest_cols_ok_036 = 3,
+    "SELECT COALESCE(MAX(created_by_mig_036), 0) INTO @own_manifest_036 FROM mig_036_ownership_manifest WHERE object_type = 'table' AND object_key = 'mig_036_ownership_manifest'",
+    'DO 0'
+);
+PREPARE s_own_manifest_036 FROM @sql_own_manifest_036;
+EXECUTE s_own_manifest_036;
+DEALLOCATE PREPARE s_own_manifest_036;
+
+SET @sql_guard_manifest_owner_036 = IF(
+    @own_manifest_036 <> 1,
+    "CALL _p_mig_036_down_guard('Abort 036 down: mig_036_ownership_manifest is not owned by Migration 036.')",
+    'DO 0'
+);
+PREPARE s_guard_manifest_owner_036 FROM @sql_guard_manifest_owner_036;
+EXECUTE s_guard_manifest_owner_036;
+DEALLOCATE PREPARE s_guard_manifest_owner_036;
+
+SET @own_ar_bkp_036 = 0;
+SET @sql_own_ar_bkp_036 = "SELECT COALESCE(MAX(created_by_mig_036), 0) INTO @own_ar_bkp_036 FROM mig_036_ownership_manifest WHERE object_type = 'table' AND object_key = 'mig_036_grooming_account_role_backup'";
+PREPARE s_own_ar_bkp_036 FROM @sql_own_ar_bkp_036;
+EXECUTE s_own_ar_bkp_036;
+DEALLOCATE PREPARE s_own_ar_bkp_036;
+
+SET @sql_guard_ar_bkp_036 = IF(
+    @ar_bkp_exists_036 > 0 AND @own_ar_bkp_036 <> 1,
+    "CALL _p_mig_036_down_guard('Abort 036 down: mig_036_grooming_account_role_backup is not owned by Migration 036.')",
+    'DO 0'
+);
+PREPARE s_guard_ar_bkp_036 FROM @sql_guard_ar_bkp_036;
+EXECUTE s_guard_ar_bkp_036;
+DEALLOCATE PREPARE s_guard_ar_bkp_036;
+
+SET @own_eir_bkp_036 = 0;
+SET @sql_own_eir_bkp_036 = "SELECT COALESCE(MAX(created_by_mig_036), 0) INTO @own_eir_bkp_036 FROM mig_036_ownership_manifest WHERE object_type = 'table' AND object_key = 'mig_036_grooming_invitation_role_backup'";
+PREPARE s_own_eir_bkp_036 FROM @sql_own_eir_bkp_036;
+EXECUTE s_own_eir_bkp_036;
+DEALLOCATE PREPARE s_own_eir_bkp_036;
+
+SET @sql_guard_eir_bkp_036 = IF(
+    @eir_bkp_exists_036 > 0 AND @own_eir_bkp_036 <> 1,
+    "CALL _p_mig_036_down_guard('Abort 036 down: mig_036_grooming_invitation_role_backup is not owned by Migration 036.')",
+    'DO 0'
+);
+PREPARE s_guard_eir_bkp_036 FROM @sql_guard_eir_bkp_036;
+EXECUTE s_guard_eir_bkp_036;
+DEALLOCATE PREPARE s_guard_eir_bkp_036;
 
 -- 0B. Block rollback if appointment_grooming_participant contains any records
 SET @agp_cnt_036 = 0;
@@ -171,15 +249,9 @@ PREPARE s_guard_eir_036 FROM @sql_guard_eir_036;
 EXECUTE s_guard_eir_036;
 DEALLOCATE PREPARE s_guard_eir_036;
 
--- 1. Restore exact original account_role and pending employee_invitation_role grants from backups
-SET @ar_bkp_exists_036 = (
-    SELECT COUNT(*)
-    FROM information_schema.TABLES
-    WHERE TABLE_SCHEMA = DATABASE()
-      AND TABLE_NAME = 'mig_036_grooming_account_role_backup'
-);
+-- 1. Restore exact original account_role and pending employee_invitation_role grants from 036-owned backups
 SET @sql_restore_ar_036 = IF(
-    @ar_bkp_exists_036 > 0,
+    @ar_bkp_exists_036 > 0 AND @own_ar_bkp_036 = 1,
     'INSERT IGNORE INTO account_role (user_account_id, role_id, business_unit_id, created_at) SELECT b.user_account_id, b.role_id, b.business_unit_id, b.original_created_at FROM mig_036_grooming_account_role_backup b',
     'DO 0'
 );
@@ -187,14 +259,8 @@ PREPARE s_restore_ar_036 FROM @sql_restore_ar_036;
 EXECUTE s_restore_ar_036;
 DEALLOCATE PREPARE s_restore_ar_036;
 
-SET @eir_bkp_exists_036 = (
-    SELECT COUNT(*)
-    FROM information_schema.TABLES
-    WHERE TABLE_SCHEMA = DATABASE()
-      AND TABLE_NAME = 'mig_036_grooming_invitation_role_backup'
-);
 SET @sql_restore_eir_036 = IF(
-    @eir_bkp_exists_036 > 0,
+    @eir_bkp_exists_036 > 0 AND @own_eir_bkp_036 = 1,
     'INSERT IGNORE INTO employee_invitation_role (invitation_id, role_id) SELECT b.invitation_id, b.role_id FROM mig_036_grooming_invitation_role_backup b JOIN employee_invitation ei ON ei.invitation_id = b.invitation_id',
     'DO 0'
 );
@@ -299,8 +365,15 @@ PREPARE s_drop_agp_036 FROM @sql_drop_agp_036;
 EXECUTE s_drop_agp_036;
 DEALLOCATE PREPARE s_drop_agp_036;
 
-DROP TABLE IF EXISTS mig_036_grooming_invitation_role_backup;
-DROP TABLE IF EXISTS mig_036_grooming_account_role_backup;
+SET @sql_drop_eir_bkp_036 = IF(@own_eir_bkp_036 = 1, 'DROP TABLE IF EXISTS mig_036_grooming_invitation_role_backup', 'DO 0');
+PREPARE s_drop_eir_bkp_036 FROM @sql_drop_eir_bkp_036;
+EXECUTE s_drop_eir_bkp_036;
+DEALLOCATE PREPARE s_drop_eir_bkp_036;
+
+SET @sql_drop_ar_bkp_036 = IF(@own_ar_bkp_036 = 1, 'DROP TABLE IF EXISTS mig_036_grooming_account_role_backup', 'DO 0');
+PREPARE s_drop_ar_bkp_036 FROM @sql_drop_ar_bkp_036;
+EXECUTE s_drop_ar_bkp_036;
+DEALLOCATE PREPARE s_drop_ar_bkp_036;
 
 -- 4. Drop ONLY composite unique indexes created by Migration 036
 SET @own_idx_ps_036 = 0;
@@ -390,6 +463,10 @@ PREPARE s_ps_enum_down_036 FROM @sql_ps_enum_down_036;
 EXECUTE s_ps_enum_down_036;
 DEALLOCATE PREPARE s_ps_enum_down_036;
 
--- 6. Clean up ownership manifest and guard procedure
-DROP TABLE IF EXISTS mig_036_ownership_manifest;
+-- 6. Drop ownership manifest ONLY if owned by Migration 036, then drop guard procedure
+SET @sql_drop_manifest_036 = IF(@own_manifest_036 = 1, 'DROP TABLE IF EXISTS mig_036_ownership_manifest', 'DO 0');
+PREPARE s_drop_manifest_036 FROM @sql_drop_manifest_036;
+EXECUTE s_drop_manifest_036;
+DEALLOCATE PREPARE s_drop_manifest_036;
+
 DROP PROCEDURE IF EXISTS _p_mig_036_down_guard;
