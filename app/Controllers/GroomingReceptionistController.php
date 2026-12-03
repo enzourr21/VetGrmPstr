@@ -147,17 +147,10 @@ final class GroomingReceptionistController extends Controller
         $completedStmt->execute([$unitId]);
         $completedCount = (int)$completedStmt->fetchColumn();
 
-        // D. Employees Present (Grooming unit employees on duty)
+        // D. Employees Present (Grooming unit employees on duty; preserves manual work_status only)
         $empStmt = $this->db->prepare(
             "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.phone,
-                    COALESCE(ews.work_status, 'Free') AS work_status,
-                    (SELECT COUNT(DISTINCT ap.appointment_id)
-                     FROM performed_service ps
-                     JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                     JOIN appointment a ON a.appointment_id = ap.appointment_id
-                     WHERE ps.performer_employee_id = e.employee_id
-                       AND a.preferred_date = CURDATE()
-                       AND a.appointment_status_id NOT IN (4, 5)) AS active_assignments
+                    COALESCE(ews.work_status, 'Free') AS work_status
              FROM employee e
              LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
              WHERE e.business_unit_id = ? AND e.employee_status = 'active'
@@ -335,9 +328,6 @@ final class GroomingReceptionistController extends Controller
         $targetDate = $appt['preferred_date'];
         $targetTime = $appt['preferred_time'] ?: '09:00:00';
 
-        // Check availability and auto-qualify employee
-        $assignedEmpId = $this->findQualifiedEmployeeForServices($unitId, $hydrated['service_ids'] ?? [], $targetDate, $targetTime, (int)$hydrated['duration_minutes'], $id);
-
         $confirmedId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Confirmed'")->fetchColumn();
 
         $beginDt = date('Y-m-d H:i:s', strtotime("$targetDate $targetTime"));
@@ -364,6 +354,9 @@ final class GroomingReceptionistController extends Controller
                 return;
             }
 
+            $lockAppt = $this->db->prepare("SELECT appointment_id FROM appointment WHERE appointment_id = ? AND business_unit_id = ? FOR UPDATE");
+            $lockAppt->execute([$id, $unitId]);
+
             $up = $this->db->prepare(
                 "UPDATE appointment
                  SET appointment_status_id = ?, appointment_begin = ?, appointment_end = ?, updated_at = NOW()
@@ -371,22 +364,8 @@ final class GroomingReceptionistController extends Controller
             );
             $up->execute([$confirmedId, $beginDt, $endDt, $id]);
 
-            // Seed performed_service rows if not existing
-            $checkPs = $this->db->prepare("SELECT COUNT(*) FROM performed_service ps JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id WHERE ap.appointment_id = ?");
-            $checkPs->execute([$id]);
-            if ((int)$checkPs->fetchColumn() === 0) {
-                $seedPs = $this->db->prepare(
-                    "INSERT INTO performed_service (requested_pet_service_id, appointment_pet_id, service_id, performed_price, quantity, performed_status, performer_employee_id)
-                     SELECT rps.requested_pet_service_id, rps.appointment_pet_id, rps.service_id, rps.requested_price, 1, 'pending', ?
-                     FROM requested_pet_service rps
-                     JOIN appointment_pet ap ON ap.appointment_pet_id = rps.appointment_pet_id
-                     WHERE ap.appointment_id = ?"
-                );
-                $seedPs->execute([$assignedEmpId, $id]);
-            } else if ($assignedEmpId) {
-                $upPs = $this->db->prepare("UPDATE performed_service ps JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id SET ps.performer_employee_id = ? WHERE ap.appointment_id = ?");
-                $upPs->execute([$assignedEmpId, $id]);
-            }
+            // Idempotently seed missing performed_service rows with performer_employee_id = NULL
+            StaffController::seedMissingGroomingPerformedServices($this->db, $id);
 
             Audit::log('grooming.appointment.accept', "Accepted Grooming appointment request #$id for $targetDate $targetTime.", $unitId, 'appointment', $id, $uid);
             $this->db->commit();
@@ -729,9 +708,6 @@ final class GroomingReceptionistController extends Controller
             }
         }
 
-        // Automatic employee availability check
-        $assignedEmpId = $this->findQualifiedEmployeeForServices($unitId, $allUniqueServiceIds, $apptDate, $timeFormatted, $totalAppointmentDuration);
-
         $confirmedStatusId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Confirmed'")->fetchColumn();
         $beginDt = date('Y-m-d H:i:s', strtotime("$apptDate $timeFormatted"));
         $endDt = date('Y-m-d H:i:s', strtotime("$apptDate $timeFormatted + {$totalAppointmentDuration} minutes"));
@@ -778,7 +754,7 @@ final class GroomingReceptionistController extends Controller
 
             $insAp = $this->db->prepare("INSERT INTO appointment_pet (appointment_id, pet_id) VALUES (?, ?)");
             $insRps = $this->db->prepare("INSERT INTO requested_pet_service (appointment_pet_id, service_id, requested_price, request_status) VALUES (?, ?, ?, 'approved')");
-            $insPs = $this->db->prepare("INSERT INTO performed_service (requested_pet_service_id, appointment_pet_id, service_id, performed_price, quantity, performed_status, performer_employee_id) VALUES (?, ?, ?, ?, 1, 'pending', ?)");
+            $insPs = $this->db->prepare("INSERT INTO performed_service (requested_pet_service_id, appointment_pet_id, service_id, performed_price, quantity, performed_status, performer_employee_id) VALUES (?, ?, ?, ?, 1, 'pending', NULL)");
 
             foreach ($processedPets as $petItem) {
                 $insAp->execute([$newApptId, $petItem['pet_id']]);
@@ -788,7 +764,7 @@ final class GroomingReceptionistController extends Controller
                     $sPrice = (float)$catalogServices[$sId]['base_price'];
                     $insRps->execute([$apId, $sId, $sPrice]);
                     $rpsId = (int)$this->db->lastInsertId();
-                    $insPs->execute([$rpsId, $apId, $sId, $sPrice, $assignedEmpId]);
+                    $insPs->execute([$rpsId, $apId, $sId, $sPrice]);
                 }
             }
 
@@ -1039,16 +1015,7 @@ final class GroomingReceptionistController extends Controller
 
         $this->db->beginTransaction();
         try {
-            // 1. Mark performed_service rows as completed if still pending
-            $upPs = $this->db->prepare(
-                "UPDATE performed_service ps
-                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                 SET ps.performed_status = 'completed', ps.updated_at = NOW()
-                 WHERE ap.appointment_id = ? AND ps.performed_status != 'completed'"
-            );
-            $upPs->execute([$apptId]);
-
-            // 2. Create or update service_invoice
+            // 1. Create or update service_invoice (billing never fabricates performed_service completion)
             $invoiceId = !empty($appt['invoice_id']) ? (int)$appt['invoice_id'] : 0;
             if ($invoiceId > 0) {
                 $upInv = $this->db->prepare(
@@ -1231,14 +1198,7 @@ final class GroomingReceptionistController extends Controller
 
         $sql = "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.phone, e.employee_status,
                        COALESCE(ews.work_status, 'Free') AS work_status,
-                       ua.email,
-                       (SELECT COUNT(DISTINCT ap.appointment_id)
-                        FROM performed_service ps
-                        JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                        JOIN appointment a ON a.appointment_id = ap.appointment_id
-                        WHERE ps.performer_employee_id = e.employee_id
-                          AND a.preferred_date = CURDATE()
-                          AND a.appointment_status_id NOT IN (4, 5)) AS today_assignments
+                       ua.email
                 FROM employee e
                 JOIN user_account ua ON ua.user_account_id = e.user_account_id
                 LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
@@ -1393,16 +1353,14 @@ final class GroomingReceptionistController extends Controller
             }
         }
 
-        // Query Services & Performer Employee
+        // Query Services (without assignment-based performer_employee_id assumptions)
         $svcStmt = $this->db->prepare(
             "SELECT s.service_id, s.service_name, s.grooming_category, s.base_price, s.estimated_duration_minutes,
-                    ps.performed_status, ps.performer_employee_id,
-                    CONCAT(e.first_name, ' ', e.last_name) AS performer_name, e.position AS performer_position
+                    ps.performed_status
              FROM appointment_pet ap
              LEFT JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
              LEFT JOIN requested_pet_service rps ON rps.appointment_pet_id = ap.appointment_pet_id
              JOIN service s ON s.service_id = COALESCE(ps.service_id, rps.service_id)
-             LEFT JOIN employee e ON e.employee_id = ps.performer_employee_id
              WHERE ap.appointment_id = ?
              ORDER BY s.service_id ASC"
         );
@@ -1411,7 +1369,6 @@ final class GroomingReceptionistController extends Controller
 
         $serviceNames = [];
         $serviceIds = [];
-        $assignedEmployees = [];
         $totalDuration = 0;
 
         foreach ($servicesRows as $sr) {
@@ -1422,8 +1379,23 @@ final class GroomingReceptionistController extends Controller
                 $serviceIds[] = $sId;
                 $totalDuration += max(15, (int)($sr['estimated_duration_minutes'] ?? 30));
             }
-            if (!empty($sr['performer_name'])) {
-                $assignedEmployees[$sr['performer_name']] = $sr['performer_name'] . ' (' . ($sr['performer_position'] ?: 'Staff') . ')';
+        }
+
+        // Read recorded Grooming participants from appointment_grooming_participant (read-only)
+        $partStmt = $this->db->prepare(
+            "SELECT CONCAT(e.first_name, ' ', e.last_name) AS participant_name,
+                    agp.position_snapshot
+             FROM appointment_grooming_participant agp
+             JOIN employee e ON e.employee_id = agp.employee_id
+             WHERE agp.appointment_id = ? AND agp.business_unit_id = ?
+             ORDER BY agp.first_participated_at ASC, agp.participant_id ASC"
+        );
+        $partStmt->execute([$apptId, self::UNIT_ID]);
+        $participatingEmployees = [];
+        foreach ($partStmt->fetchAll() as $pr) {
+            $pName = trim((string)($pr['participant_name'] ?? ''));
+            if ($pName !== '') {
+                $participatingEmployees[$pName] = $pName . ' (' . ($pr['position_snapshot'] ?: 'Staff') . ')';
             }
         }
 
@@ -1518,7 +1490,8 @@ final class GroomingReceptionistController extends Controller
         $appt['start_minutes'] = $startMinutes;
         $appt['end_minutes'] = $endMinutes;
         $appt['time_coverage'] = "$startFormatted - $endFormatted";
-        $appt['assigned_employee'] = $assignedEmployees ? implode(', ', $assignedEmployees) : 'Unassigned';
+        $appt['participating_employees'] = $participatingEmployees ? array_values($participatingEmployees) : [];
+        $appt['assigned_employee'] = $participatingEmployees ? implode(', ', $participatingEmployees) : 'No participants yet';
         $appt['assigned_employee_display'] = $appt['assigned_employee'];
         $appt['display_status'] = $displayStatus;
         $appt['status_badge_class'] = $statusBadge;
@@ -1579,110 +1552,6 @@ final class GroomingReceptionistController extends Controller
             'items' => $items,
             'total' => $total,
         ];
-    }
-
-    /**
-     * Automatic Employee Qualification & Availability Check:
-     * - Bather can do 'Bathing & Brushing'.
-     * - Stylist can do 'Styling'.
-     * - Master Stylist can do both.
-     * - Specialized services performed by qualified staff.
-     */
-    private function findQualifiedEmployeeForServices(int $unitId, array $serviceIds, string $date, string $time, int $durationMinutes, int $excludeApptId = 0): ?int
-    {
-        $servicesStmt = $this->db->prepare("SELECT service_id, service_name, grooming_category FROM service WHERE service_id IN (" . implode(',', array_fill(0, count($serviceIds) ?: 1, '?')) . ")");
-        $servicesStmt->execute($serviceIds ?: [0]);
-        $services = $servicesStmt->fetchAll();
-
-        $needsBather = false;
-        $needsStylist = false;
-        foreach ($services as $svc) {
-            $cat = (string)($svc['grooming_category'] ?? '');
-            $name = (string)($svc['service_name'] ?? '');
-            if ($cat === 'Bathing & Brushing' || stripos($name, 'Bath') !== false) {
-                $needsBather = true;
-            }
-            if ($cat === 'Styling' || stripos($name, 'Haircut') !== false || stripos($name, 'Grooming') !== false) {
-                $needsStylist = true;
-            }
-        }
-
-        // Fetch active employees with roles in unit 3
-        $empStmt = $this->db->prepare(
-            "SELECT e.employee_id, e.first_name, e.last_name, e.position,
-                    GROUP_CONCAT(r.role_name) AS roles
-             FROM employee e
-             LEFT JOIN account_role ar ON ar.user_account_id = e.user_account_id AND ar.business_unit_id = e.business_unit_id
-             LEFT JOIN role r ON r.role_id = ar.role_id
-             WHERE e.business_unit_id = ? AND e.employee_status = 'active'
-             GROUP BY e.employee_id
-             ORDER BY e.employee_id ASC"
-        );
-        $empStmt->execute([$unitId]);
-        $candidates = $empStmt->fetchAll();
-
-        $startTs = strtotime("$date $time");
-        $endTs = $startTs + ($durationMinutes * 60);
-
-        foreach ($candidates as $cand) {
-            $empId = (int)$cand['employee_id'];
-            $pos = (string)$cand['position'];
-            $roles = array_filter(explode(',', (string)$cand['roles']));
-
-            $isMaster = stripos($pos, 'Master') !== false || (in_array('STYLIST_WORKSPACE', $roles, true) && in_array('BATHER_WORKSPACE', $roles, true));
-            $isStylist = in_array('STYLIST_WORKSPACE', $roles, true) || stripos($pos, 'Stylist') !== false;
-            $isBather = in_array('BATHER_WORKSPACE', $roles, true) || stripos($pos, 'Bather') !== false;
-
-            // Qualification Check
-            if ($needsBather && $needsStylist) {
-                if (!$isMaster && !($isStylist && $isBather)) {
-                    continue;
-                }
-            } elseif ($needsStylist && !$isStylist && !$isMaster) {
-                continue;
-            } elseif ($needsBather && !$isBather && !$isMaster) {
-                continue;
-            }
-
-            // Conflict check
-            $confStmt = $this->db->prepare(
-                "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.appointment_end
-                 FROM appointment a
-                 JOIN appointment_pet ap ON ap.appointment_id = a.appointment_id
-                 JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-                 JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-                 WHERE a.business_unit_id = ?
-                   AND a.preferred_date = ?
-                   AND a.appointment_id != ?
-                   AND ps.performer_employee_id = ?
-                   AND st.status_name IN ('Confirmed', 'In Progress')"
-            );
-            $confStmt->execute([$unitId, $date, $excludeApptId, $empId]);
-            $conflicts = $confStmt->fetchAll();
-
-            $hasConflict = false;
-            foreach ($conflicts as $cf) {
-                $cfStart = strtotime(!empty($cf['appointment_begin']) ? (string)$cf['appointment_begin'] : "{$cf['preferred_date']} {$cf['preferred_time']}");
-                $cfEnd = !empty($cf['appointment_end']) ? strtotime((string)$cf['appointment_end']) : $cfStart + 3600;
-                if ($startTs < $cfEnd && $cfStart < $endTs) {
-                    $hasConflict = true;
-                    break;
-                }
-            }
-
-            if (!$hasConflict) {
-                return $empId;
-            }
-        }
-
-        // Fallback to first available Master Stylist or groomer if all busy
-        foreach ($candidates as $cand) {
-            if (stripos($cand['position'], 'Master') !== false || stripos($cand['position'], 'Stylist') !== false) {
-                return (int)$cand['employee_id'];
-            }
-        }
-
-        return !empty($candidates) ? (int)$candidates[0]['employee_id'] : null;
     }
 
     /**

@@ -1020,28 +1020,6 @@ final class ManagerController extends Controller
         $empStmt->execute([$unitId]);
         $employees = $empStmt->fetchAll();
 
-        // Check which employees are currently Occupied in Grooming Services appointments
-        $occStmt = $this->db->prepare(
-            "SELECT DISTINCT ps.performer_employee_id
-             FROM performed_service ps
-             JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-             JOIN appointment a ON a.appointment_id = ap.appointment_id
-             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-             WHERE a.business_unit_id = ?
-               AND ps.performer_employee_id IS NOT NULL
-               AND (
-                 st.status_name = 'In Progress'
-                 OR (
-                   st.status_name = 'Confirmed'
-                   AND a.preferred_date = CURDATE()
-                   AND ps.performed_status = 'pending'
-                 )
-               )"
-        );
-        $occStmt->execute([$unitId]);
-        $occupiedIds = array_map('intval', $occStmt->fetchAll(PDO::FETCH_COLUMN));
-        $occupiedSet = array_flip($occupiedIds);
-
         // Corrected Grooming Services role names:
         // Common roles: Business Manager, Inventory Manager, Receptionist, System Administrator
         // Grooming-specific roles: Lead Stylist, Stylist, Bather (no Assistant Stylist)
@@ -1063,24 +1041,16 @@ final class ManagerController extends Controller
             'System Administrator' => 7,
         ];
 
-        // Scheduling precedence: Occupied / Free (present) before Not Present
+        // Preserve manual employee work_status only (On Duty / Free before Not Present; no assignment-based Occupied)
         $statusRank = [
-            'Occupied' => 1,
+            'On Duty' => 1,
             'Free' => 2,
             'Not Present' => 3,
         ];
 
         foreach ($employees as &$emp) {
-            $empId = (int)$emp['employee_id'];
             $ws = (string)$emp['work_status'];
-
-            if ($ws === 'Not Present') {
-                $indStatus = 'Not Present';
-            } elseif (isset($occupiedSet[$empId])) {
-                $indStatus = 'Occupied';
-            } else {
-                $indStatus = 'Free';
-            }
+            $indStatus = in_array($ws, ['On Duty', 'Free', 'Not Present'], true) ? $ws : 'Free';
 
             $rawPos = (string)$emp['position'];
             $dispPos = $roleNameMap[$rawPos] ?? $rawPos;
@@ -1095,7 +1065,7 @@ final class ManagerController extends Controller
         unset($emp);
 
         usort($employees, static function (array $a, array $b): int {
-            // Present employees (Occupied / Free) take precedence over Not Present
+            // Present employees (On Duty / Free) take precedence over Not Present
             $aAbsent = $a['individual_status'] === 'Not Present' ? 1 : 0;
             $bAbsent = $b['individual_status'] === 'Not Present' ? 1 : 0;
             if ($aAbsent !== $bAbsent) {
@@ -1105,7 +1075,7 @@ final class ManagerController extends Controller
             if ($a['_pos_rank'] !== $b['_pos_rank']) {
                 return $a['_pos_rank'] <=> $b['_pos_rank'];
             }
-            // Then scheduling precedence (Occupied before Free)
+            // Then manual presence precedence (On Duty before Free)
             if ($a['_status_rank'] !== $b['_status_rank']) {
                 return $a['_status_rank'] <=> $b['_status_rank'];
             }
@@ -1152,17 +1122,13 @@ final class ManagerController extends Controller
         $appt['pet_items'] = $petItems;
         $appt['pet_summary'] = $petLabels ? implode(', ', $petLabels) : 'No pet recorded';
 
-        // Services & assigned employee (check performed_service first, fallback to requested_pet_service)
+        // Services (check performed_service first, fallback to requested_pet_service; no assignment-based performer lookup)
         $psStmt = $this->db->prepare(
             "SELECT ps.performed_service_id, ps.service_id, ps.performed_price, ps.performed_status,
-                    ps.performer_employee_id,
-                    s.service_name, s.estimated_duration_minutes,
-                    CONCAT(e.first_name, ' ', e.last_name) AS performer_name,
-                    e.position AS performer_position
+                    s.service_name, s.estimated_duration_minutes
              FROM performed_service ps
              JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
              JOIN service s ON s.service_id = ps.service_id
-             LEFT JOIN employee e ON e.employee_id = ps.performer_employee_id
              WHERE ap.appointment_id = ?
              ORDER BY ps.performed_service_id ASC"
         );
@@ -1171,8 +1137,6 @@ final class ManagerController extends Controller
 
         $serviceNames = [];
         $totalDurationMinutes = 0;
-        $assignedEmployees = [];
-        $primaryPerformerId = null;
 
         if (!empty($performedServices)) {
             foreach ($performedServices as $ps) {
@@ -1181,12 +1145,23 @@ final class ManagerController extends Controller
                     $serviceNames[] = $name;
                     $totalDurationMinutes += max(15, (int)($ps['estimated_duration_minutes'] ?? 30));
                 }
-                if (!empty($ps['performer_name'])) {
-                    $assignedEmployees[$ps['performer_name']] = $ps['performer_name'];
-                }
-                if ($primaryPerformerId === null && !empty($ps['performer_employee_id'])) {
-                    $primaryPerformerId = (int)$ps['performer_employee_id'];
-                }
+            }
+        }
+
+        // Read recorded Grooming participants from appointment_grooming_participant (read-only)
+        $partStmt = $this->db->prepare(
+            "SELECT CONCAT(e.first_name, ' ', e.last_name) AS participant_name
+             FROM appointment_grooming_participant agp
+             JOIN employee e ON e.employee_id = agp.employee_id
+             WHERE agp.appointment_id = ? AND agp.business_unit_id = ?
+             ORDER BY agp.first_participated_at ASC, agp.participant_id ASC"
+        );
+        $partStmt->execute([$apptId, Units::groomingId()]);
+        $participatingEmployees = [];
+        foreach ($partStmt->fetchAll() as $pr) {
+            $pName = trim((string)($pr['participant_name'] ?? ''));
+            if ($pName !== '') {
+                $participatingEmployees[$pName] = $pName;
             }
         }
 
@@ -1247,8 +1222,9 @@ final class ManagerController extends Controller
 
         $appt['service_list'] = $serviceNames;
         $appt['services_summary'] = $serviceNames ? implode(', ', $serviceNames) : 'Standard Grooming';
-        $appt['assigned_employee'] = $assignedEmployees ? implode(', ', $assignedEmployees) : '';
-        $appt['performer_employee_id'] = $primaryPerformerId;
+        $appt['participating_employees'] = array_values($participatingEmployees);
+        $appt['assigned_employee'] = $participatingEmployees ? implode(', ', $participatingEmployees) : '';
+        $appt['performer_employee_id'] = null;
         $appt['duration_minutes'] = $totalDurationMinutes;
         $appt['start_minutes'] = $startMinutes;
         $appt['end_minutes'] = $endMinutes;
@@ -1557,21 +1533,6 @@ final class ManagerController extends Controller
             $allVisibleAppointments,
         ] = $this->layoutAppointmentsForWeek($hydratedAppts, $calCtx['weekDays'], $calCtx['dateIndexMap']);
 
-        // Active Grooming Stylists / Bathers eligible for appointment assignment
-        $stylistsStmt = $this->db->prepare(
-            "SELECT e.employee_id, e.first_name, e.last_name, e.position
-             FROM employee e
-             JOIN user_account ua ON ua.user_account_id = e.user_account_id
-             WHERE e.business_unit_id = ?
-               AND e.employee_status = 'active'
-               AND ua.account_status = 'active'
-               AND ua.is_super_admin = 0
-               AND e.position IN ('Master Stylist', 'Stylist', 'Bather')
-             ORDER BY e.last_name ASC, e.first_name ASC"
-        );
-        $stylistsStmt->execute([$unitId]);
-        $groomingStylists = $stylistsStmt->fetchAll();
-
         $selectedApptId = isset($_GET['select']) && ctype_digit((string)$_GET['select'])
             ? (int)$_GET['select']
             : null;
@@ -1597,7 +1558,6 @@ final class ManagerController extends Controller
             'gridHeightPx' => $gridHeightPx,
             'appointmentsByDate' => $appointmentsByDate,
             'allVisibleAppointments' => $allVisibleAppointments,
-            'groomingStylists' => $groomingStylists,
             'selectedApptId' => $selectedApptId,
             'maxOverlapMinutes' => \App\Models\AppointmentScheduleValidator::getMaxOverlapMinutes($this->db, $unitId),
         ]);
@@ -2272,21 +2232,19 @@ final class ManagerController extends Controller
         $redirectUrl = $this->appointmentsRedirectUrl($unitId, $isSuper, $returnStart, $id);
 
         $isVet = (int)$unitId === Units::vetClinicId();
-        if ($isVet) {
-            if (!in_array($appt['status_name'], ['Pending', 'Awaiting Customer Response', 'Confirmed', 'In Progress'], true)) {
-                $this->flash('error', 'Only active veterinary appointments can be assigned to clinicians.');
-                $this->redirect($redirectUrl);
-            }
-        } else {
-            if (!in_array($appt['status_name'], ['Confirmed', 'In Progress'], true)) {
-                $this->flash('error', 'Only confirmed grooming appointments can be reassigned by the Business Manager. Pending customer requests must first be processed by the Receptionist.');
-                $this->redirect($redirectUrl);
-            }
+        if (!$isVet) {
+            $this->flash('error', 'Grooming appointments no longer use per-employee assignment or reassignment.');
+            $this->redirect($redirectUrl);
+        }
+
+        if (!in_array($appt['status_name'], ['Pending', 'Awaiting Customer Response', 'Confirmed', 'In Progress'], true)) {
+            $this->flash('error', 'Only active veterinary appointments can be assigned to clinicians.');
+            $this->redirect($redirectUrl);
         }
 
         $targetEmpId = (int)($_POST['employee_id'] ?? 0);
         if ($targetEmpId <= 0) {
-            $this->flash('error', $isVet ? 'Please select a valid veterinary staff member.' : 'Please select a valid Grooming Services employee.');
+            $this->flash('error', 'Please select a valid veterinary staff member.');
             $this->redirect($redirectUrl);
         }
 
@@ -2300,21 +2258,14 @@ final class ManagerController extends Controller
         $targetEmp = $empStmt->fetch();
 
         if (!$targetEmp || $targetEmp['employee_status'] !== 'active' || $targetEmp['account_status'] !== 'active') {
-            $this->flash('error', $isVet ? 'Selected employee is not an active Veterinary Clinic staff member.' : 'Selected employee is not an active Grooming Services staff member.');
+            $this->flash('error', 'Selected employee is not an active Veterinary Clinic staff member.');
             $this->redirect($redirectUrl);
         }
 
-        if ($isVet) {
-            $allowedPositions = ['Lead Veterinarian', 'Lead Vet', 'Associate Veterinarian', 'Associate Vet', 'Veterinary Nurse', 'Vet Nurse', 'Veterinary Assistant', 'Vet Assistant', 'Receptionist'];
-            if (!in_array($targetEmp['position'], $allowedPositions, true)) {
-                $this->flash('error', 'Appointments can only be assigned to active veterinary clinicians or staff.');
-                $this->redirect($redirectUrl);
-            }
-        } else {
-            if (!in_array($targetEmp['position'], ['Master Stylist', 'Stylist', 'Bather'], true)) {
-                $this->flash('error', 'Appointments can only be assigned to active Grooming stylists or bathers.');
-                $this->redirect($redirectUrl);
-            }
+        $allowedPositions = ['Lead Veterinarian', 'Lead Vet', 'Associate Veterinarian', 'Associate Vet', 'Veterinary Nurse', 'Vet Nurse', 'Veterinary Assistant', 'Vet Assistant', 'Receptionist'];
+        if (!in_array($targetEmp['position'], $allowedPositions, true)) {
+            $this->flash('error', 'Appointments can only be assigned to active veterinary clinicians or staff.');
+            $this->redirect($redirectUrl);
         }
 
         // Check employee scheduling conflict on the same date & overlapping time range
@@ -2332,7 +2283,7 @@ final class ManagerController extends Controller
         );
         $otherStmt->execute([$unitId, $appt['preferred_date'], $id, $targetEmpId]);
         foreach ($otherStmt->fetchAll() as $otherRow) {
-            $otherHydrated = $isVet ? $this->hydrateVetAppointmentDetails($otherRow) : $this->hydrateGroomingAppointmentDetails($otherRow);
+            $otherHydrated = $this->hydrateVetAppointmentDetails($otherRow);
             if ($appt['start_minutes'] < $otherHydrated['end_minutes'] && $otherHydrated['start_minutes'] < $appt['end_minutes']) {
                 $this->flash('error', "Scheduling conflict: {$targetEmp['first_name']} {$targetEmp['last_name']} is already assigned to appointment #{$otherHydrated['appointment_id']} ({$otherHydrated['time_coverage']}) on {$appt['formatted_date']}.");
                 $this->redirect($redirectUrl);
@@ -2411,6 +2362,13 @@ final class ManagerController extends Controller
 
         $this->db->beginTransaction();
         try {
+            if (!$isVet) {
+                $lockAppt = $this->db->prepare(
+                    "SELECT appointment_id FROM appointment WHERE appointment_id = ? AND business_unit_id = ? FOR UPDATE"
+                );
+                $lockAppt->execute([$id, $unitId]);
+            }
+
             $updatedNotes = trim((string)($appt['notes'] ?? '') . "\n[Cancelled by Business Manager: $reason]");
             $upd = $this->db->prepare(
                 "UPDATE appointment
@@ -2420,13 +2378,23 @@ final class ManagerController extends Controller
             );
             $upd->execute([$updatedNotes, $id, $unitId]);
 
-            $psUpd = $this->db->prepare(
-                "UPDATE performed_service ps
-                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                 SET ps.performed_status = 'cancelled'
-                 WHERE ap.appointment_id = ?"
-            );
-            $psUpd->execute([$id]);
+            if ($isVet) {
+                $psUpd = $this->db->prepare(
+                    "UPDATE performed_service ps
+                     JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+                     SET ps.performed_status = 'cancelled'
+                     WHERE ap.appointment_id = ?"
+                );
+                $psUpd->execute([$id]);
+            } else {
+                StaffController::cancelGroomingPerformedServices(
+                    $this->db,
+                    $id,
+                    (int)$uid,
+                    $reason,
+                    $isSuper ? 'Super Administrator' : null
+                );
+            }
 
             Audit::log('appointment.cancel', "Appointment #$id cancelled by Business Manager. Reason: $reason", $unitId, 'appointment', $id, $uid);
 
@@ -2579,13 +2547,16 @@ final class ManagerController extends Controller
 
         $this->db->beginTransaction();
         try {
-            $psUpd = $this->db->prepare(
-                "UPDATE performed_service ps
-                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                 SET ps.performed_status = 'completed'
-                 WHERE ap.appointment_id = ?"
-            );
-            $psUpd->execute([$id]);
+            // Preserve Veterinary completion behavior; Grooming appointment completion must never fabricate service completion
+            if ((int)$unitId === Units::vetClinicId()) {
+                $psUpd = $this->db->prepare(
+                    "UPDATE performed_service ps
+                     JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+                     SET ps.performed_status = 'completed'
+                     WHERE ap.appointment_id = ?"
+                );
+                $psUpd->execute([$id]);
+            }
 
             $apptUpd = $this->db->prepare(
                 "UPDATE appointment
@@ -4827,26 +4798,29 @@ final class ManagerController extends Controller
         $stmt->execute($params);
         $allEmployees = $stmt->fetchAll();
 
-        // Calculate daily appointment assignments count for current date
-        $dailyApptStmt = $this->db->prepare(
-            "SELECT ps.performer_employee_id, COUNT(DISTINCT a.appointment_id) AS appt_cnt
-             FROM performed_service ps
-             JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-             JOIN appointment a ON a.appointment_id = ap.appointment_id
-             WHERE a.business_unit_id = ?
-               AND a.preferred_date = CURDATE()
-               AND ps.performer_employee_id IS NOT NULL
-             GROUP BY ps.performer_employee_id"
-        );
-        $dailyApptStmt->execute([$unitId]);
+        // Calculate daily appointment assignments count for non-Grooming units only (Veterinary / Pet Store)
+        $isGroomingUnit = (int)$unitId === Units::groomingId();
         $dailyCounts = [];
-        foreach ($dailyApptStmt->fetchAll() as $row) {
-            $dailyCounts[(int)$row['performer_employee_id']] = (int)$row['appt_cnt'];
+        if (!$isGroomingUnit) {
+            $dailyApptStmt = $this->db->prepare(
+                "SELECT ps.performer_employee_id, COUNT(DISTINCT a.appointment_id) AS appt_cnt
+                 FROM performed_service ps
+                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+                 JOIN appointment a ON a.appointment_id = ap.appointment_id
+                 WHERE a.business_unit_id = ?
+                   AND a.preferred_date = CURDATE()
+                   AND ps.performer_employee_id IS NOT NULL
+                 GROUP BY ps.performer_employee_id"
+            );
+            $dailyApptStmt->execute([$unitId]);
+            foreach ($dailyApptStmt->fetchAll() as $row) {
+                $dailyCounts[(int)$row['performer_employee_id']] = (int)$row['appt_cnt'];
+            }
         }
 
         foreach ($allEmployees as &$empRow) {
             $empId = (int)$empRow['employee_id'];
-            $empRow['daily_assignment_count'] = $dailyCounts[$empId] ?? 0;
+            $empRow['daily_assignment_count'] = $isGroomingUnit ? null : ($dailyCounts[$empId] ?? 0);
         }
         unset($empRow);
 

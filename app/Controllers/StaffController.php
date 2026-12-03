@@ -353,6 +353,185 @@ final class StaffController extends Controller
             || in_array('SALON_WORKER', $roles, true);
     }
 
+    /**
+     * Idempotently seed missing Grooming performed_service rows for a confirmed appointment
+     * with performer_employee_id = NULL and performed_status = 'pending'.
+     * Never duplicates existing rows and never modifies historical performer_employee_id values.
+     */
+    public static function seedMissingGroomingPerformedServices(\PDO $db, int $appointmentId): int
+    {
+        $stmt = $db->prepare(
+            "INSERT INTO performed_service (
+                 requested_pet_service_id, appointment_pet_id, service_id,
+                 performed_price, quantity, performed_status, performer_employee_id
+             )
+             SELECT rps.requested_pet_service_id, rps.appointment_pet_id, rps.service_id,
+                    rps.requested_price, 1, 'pending', NULL
+             FROM requested_pet_service rps
+             JOIN appointment_pet ap ON ap.appointment_pet_id = rps.appointment_pet_id
+             WHERE ap.appointment_id = ?
+               AND rps.request_status <> 'declined'
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM performed_service existing_ps
+                   WHERE existing_ps.appointment_pet_id = rps.appointment_pet_id
+                     AND (
+                         existing_ps.requested_pet_service_id = rps.requested_pet_service_id
+                         OR (existing_ps.requested_pet_service_id IS NULL AND existing_ps.service_id = rps.service_id)
+                     )
+               )"
+        );
+        $stmt->execute([$appointmentId]);
+        return $stmt->rowCount();
+    }
+
+    /**
+     * Cancel only pending and in_progress Grooming performed_service rows for a cancelled appointment,
+     * leaving completed (and already cancelled) services untouched, and append one progress-log row
+     * per service whose status actually changes. Never writes to appointment_grooming_participant.
+     *
+     * Must be invoked inside an active transaction while the appointment is locked.
+     */
+    public static function cancelGroomingPerformedServices(
+        \PDO $db,
+        int $appointmentId,
+        int $actorUserId,
+        string $reason,
+        ?string $fallbackPosition = null
+    ): int {
+        $unitId = Units::groomingId();
+
+        $empStmt = $db->prepare(
+            "SELECT employee_id, position
+             FROM employee
+             WHERE user_account_id = ? AND business_unit_id = ?
+             LIMIT 1"
+        );
+        $empStmt->execute([$actorUserId, $unitId]);
+        $empRow = $empStmt->fetch();
+
+        $actorEmployeeId = $empRow && !empty($empRow['employee_id']) ? (int)$empRow['employee_id'] : null;
+        $actorPosition = $empRow && trim((string)($empRow['position'] ?? '')) !== ''
+            ? trim((string)$empRow['position'])
+            : $fallbackPosition;
+
+        $lockStmt = $db->prepare(
+            "SELECT ps.performed_service_id, ps.appointment_pet_id, ps.performed_status
+             FROM performed_service ps
+             JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+             WHERE ap.appointment_id = ?
+               AND ps.performed_status IN ('pending', 'in_progress')
+             ORDER BY ps.performed_service_id ASC
+             FOR UPDATE"
+        );
+        $lockStmt->execute([$appointmentId]);
+        $eligibleRows = $lockStmt->fetchAll();
+
+        if (!$eligibleRows) {
+            return 0;
+        }
+
+        $updStmt = $db->prepare(
+            "UPDATE performed_service
+             SET performed_status = 'cancelled', updated_at = NOW()
+             WHERE performed_service_id = ?
+               AND performed_status IN ('pending', 'in_progress')"
+        );
+        $logStmt = $db->prepare(
+            "INSERT INTO performed_service_progress_log (
+                 performed_service_id, appointment_pet_id, appointment_id, business_unit_id,
+                 previous_status, new_status,
+                 actor_user_id, actor_employee_id, actor_position_snapshot,
+                 is_correction, correction_reason, notes
+             ) VALUES (?, ?, ?, ?, ?, 'cancelled', ?, ?, ?, 0, NULL, ?)"
+        );
+
+        $trimmedReason = trim($reason);
+        $noteText = $trimmedReason !== '' ? "Appointment cancelled: {$trimmedReason}" : 'Appointment cancelled';
+        $changed = 0;
+
+        foreach ($eligibleRows as $row) {
+            $psId = (int)$row['performed_service_id'];
+            $apId = (int)$row['appointment_pet_id'];
+            $prevStatus = (string)$row['performed_status'];
+
+            $updStmt->execute([$psId]);
+            if ($updStmt->rowCount() > 0) {
+                $logStmt->execute([
+                    $psId,
+                    $apId,
+                    $appointmentId,
+                    $unitId,
+                    $prevStatus,
+                    $actorUserId,
+                    $actorEmployeeId,
+                    $actorPosition,
+                    $noteText,
+                ]);
+                $changed++;
+            }
+        }
+
+        return $changed;
+    }
+
+    /**
+     * Build the read-only Grooming appointments list query.
+     * Receptionist, Business Manager, and Super Admin see all Grooming appointments;
+     * SALON_WORKER visibility is strictly read-only via appointment_grooming_participant.
+     *
+     * @return array{0: string, 1: array<int, mixed>}
+     */
+    public static function buildAppointmentsListQuery(int $unit, bool $isAllAccess, int $eid, string $filter): array
+    {
+        $sql = 'SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.created_at, st.status_name,
+                    CONCAT(c.first_name, " ", c.last_name) AS customer_name,
+                    (SELECT GROUP_CONCAT(DISTINCT p.pet_name SEPARATOR ", ") FROM appointment_pet ap JOIN pet p ON p.pet_id=ap.pet_id WHERE ap.appointment_id=a.appointment_id) AS pets
+                FROM appointment a
+                JOIN appointment_status st ON st.appointment_status_id=a.appointment_status_id
+                JOIN customer c ON c.customer_id=a.customer_id
+                WHERE a.business_unit_id=?';
+        $args = [$unit];
+
+        if (!$isAllAccess) {
+            // Salon Workers view Grooming appointments they have participated in (read-only; viewing never creates participation)
+            $sql .= ' AND EXISTS (
+                SELECT 1
+                FROM appointment_grooming_participant agp
+                WHERE agp.appointment_id = a.appointment_id
+                  AND agp.business_unit_id = a.business_unit_id
+                  AND agp.employee_id = ?
+            )';
+            $args[] = $eid;
+        }
+
+        if ($filter !== '') {
+            $sql .= ' AND st.status_name=?';
+            $args[] = $filter;
+        }
+        $sql .= ' ORDER BY (st.status_name="Pending") DESC, a.created_at DESC';
+
+        return [$sql, $args];
+    }
+
+    /**
+     * Read-only check whether an employee has recorded Grooming participation on an appointment.
+     * Never inserts or updates participation rows.
+     */
+    public static function workerHasParticipation(\PDO $db, int $appointmentId, int $unitId, int $employeeId): bool
+    {
+        $chk = $db->prepare(
+            'SELECT 1
+             FROM appointment_grooming_participant agp
+             WHERE agp.appointment_id = ?
+               AND agp.business_unit_id = ?
+               AND agp.employee_id = ?
+             LIMIT 1'
+        );
+        $chk->execute([$appointmentId, $unitId, $employeeId]);
+        return (bool)$chk->fetchColumn();
+    }
+
     public function appointments(): void
     {
         $unit = Units::groomingId();
@@ -370,30 +549,7 @@ final class StaffController extends Controller
             || in_array('BUSINESS_MANAGER', $roles, true);
 
         $filter = $this->get('status');
-        $sql = 'SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.created_at, st.status_name,
-                    CONCAT(c.first_name, " ", c.last_name) AS customer_name,
-                    (SELECT GROUP_CONCAT(DISTINCT p.pet_name SEPARATOR ", ") FROM appointment_pet ap JOIN pet p ON p.pet_id=ap.pet_id WHERE ap.appointment_id=a.appointment_id) AS pets
-                FROM appointment a
-                JOIN appointment_status st ON st.appointment_status_id=a.appointment_status_id
-                JOIN customer c ON c.customer_id=a.customer_id
-                WHERE a.business_unit_id=?';
-        $args = [$unit];
-
-        if (!$isAllAccess) {
-            // Stylist, Bather, Master Stylist view assigned appointments only
-            $sql .= ' AND EXISTS (
-                SELECT 1 FROM appointment_pet ap
-                JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-                WHERE ap.appointment_id = a.appointment_id AND ps.performer_employee_id = ?
-            )';
-            $args[] = $eid;
-        }
-
-        if ($filter !== '') {
-            $sql .= ' AND st.status_name=?';
-            $args[] = $filter;
-        }
-        $sql .= ' ORDER BY (st.status_name="Pending") DESC, a.created_at DESC';
+        [$sql, $args] = self::buildAppointmentsListQuery($unit, $isAllAccess, $eid, $filter);
         $q = $this->db->prepare($sql);
         $q->execute($args);
         $statuses = $this->db->query('SELECT status_name FROM appointment_status ORDER BY sort_order')->fetchAll(\PDO::FETCH_COLUMN);
@@ -423,14 +579,8 @@ final class StaffController extends Controller
         $a = $s->fetch() ?: $this->notFound();
 
         if (!$isAllAccess) {
-            $chkAssigned = $this->db->prepare(
-                'SELECT 1 FROM appointment_pet ap
-                 JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-                 WHERE ap.appointment_id = ? AND ps.performer_employee_id = ? LIMIT 1'
-            );
-            $chkAssigned->execute([$id, $eid]);
-            if (!$chkAssigned->fetchColumn()) {
-                $this->forbidden('Access denied: you are not assigned to this appointment.');
+            if (!self::workerHasParticipation($this->db, $id, $unit, $eid)) {
+                $this->forbidden('Access denied: you have not participated in this appointment.');
             }
         }
 
@@ -483,10 +633,25 @@ final class StaffController extends Controller
 
         $this->db->beginTransaction();
         try {
+            $lockStmt = $this->db->prepare('SELECT appointment_id FROM appointment WHERE appointment_id=? AND business_unit_id=? FOR UPDATE');
+            $lockStmt->execute([$id, $unit]);
+
             $u = $this->db->prepare('UPDATE appointment SET appointment_status_id=? WHERE appointment_id=? AND business_unit_id=? AND appointment_status_id=?');
             $u->execute([$tid, $id, $unit, $cur['appointment_status_id']]);
 
             if ($u->rowCount()) {
+                if ($target === 'Confirmed') {
+                    self::seedMissingGroomingPerformedServices($this->db, $id);
+                } elseif ($target === 'Cancelled') {
+                    self::cancelGroomingPerformedServices(
+                        $this->db,
+                        $id,
+                        $uid,
+                        $reason,
+                        $this->isSuperAdmin() ? 'Super Administrator' : null
+                    );
+                }
+
                 if ($target === 'Cancelled') {
                     Audit::record(
                         $this->db,
@@ -559,8 +724,19 @@ final class StaffController extends Controller
 
         $this->db->beginTransaction();
         try {
+            $lockStmt = $this->db->prepare('SELECT appointment_id FROM appointment WHERE appointment_id=? AND business_unit_id=? FOR UPDATE');
+            $lockStmt->execute([$id, $unit]);
+
             $u = $this->db->prepare('UPDATE appointment SET appointment_status_id=? WHERE appointment_id=? AND business_unit_id=?');
             $u->execute([$cancelledId, $id, $unit]);
+
+            self::cancelGroomingPerformedServices(
+                $this->db,
+                $id,
+                $uid,
+                $reason,
+                $this->isSuperAdmin() ? 'Super Administrator' : null
+            );
 
             Audit::record(
                 $this->db,
@@ -589,7 +765,7 @@ final class StaffController extends Controller
     public function reassignAppointment(int $id): void
     {
         $unit = Units::groomingId();
-        $eid = $this->requireStaff('appointment.process', $unit);
+        $this->requireStaff('appointment.process', $unit);
         CSRF::check();
         $uid = (int)Session::get('user_id');
         $roles = $this->getStaffRoles($uid, $unit);
@@ -598,98 +774,11 @@ final class StaffController extends Controller
             || in_array('RECEPTIONIST', $roles, true)
             || in_array('BUSINESS_MANAGER', $roles, true);
         if (!$canProcess) {
-            $this->forbidden('Only Receptionist and Business Manager can reassign appointments.');
+            $this->forbidden('Only Receptionist and Business Manager can manage Grooming appointments.');
         }
 
-        $targetEmployeeId = (int)$this->post('employee_id');
-        $targetEmpStmt = $this->db->prepare(
-            "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.employee_status,
-                    (SELECT GROUP_CONCAT(r.role_name) FROM account_role ar JOIN role r ON r.role_id = ar.role_id WHERE ar.user_account_id = e.user_account_id AND ar.business_unit_id = ?) AS roles
-             FROM employee e
-             WHERE e.employee_id = ? AND e.business_unit_id = ? AND e.employee_status = 'active'"
-        );
-        $targetEmpStmt->execute([$unit, $targetEmployeeId, $unit]);
-        $targetEmp = $targetEmpStmt->fetch();
-        if (!$targetEmp) {
-            http_response_code(422);
-            Session::flash('error', 'Selected employee is not an active staff member in Grooming Services.');
-            $this->redirect("/staff/appointments/$id");
-        }
-
-        $s = $this->db->prepare('SELECT appointment_id, preferred_date, preferred_time FROM appointment WHERE appointment_id = ? AND business_unit_id = ?');
-        $s->execute([$id, $unit]);
-        $appt = $s->fetch() ?: $this->notFound();
-
-        $targetRoles = array_filter(explode(',', (string)$targetEmp['roles']));
-        $targetPosition = (string)$targetEmp['position'];
-
-        // Availability check: Ensure the employee is not assigned to an overlapping appointment at the same preferred date/time
-        if (!empty($appt['preferred_date']) && !empty($appt['preferred_time'])) {
-            $conflictStmt = $this->db->prepare(
-                "SELECT a.appointment_id FROM appointment a
-                 JOIN appointment_pet ap ON ap.appointment_id = a.appointment_id
-                 JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-                 JOIN appointment_status ast ON ast.appointment_status_id = a.appointment_status_id
-                 WHERE ps.performer_employee_id = ?
-                   AND a.preferred_date = ?
-                   AND a.preferred_time = ?
-                   AND a.appointment_id <> ?
-                   AND ast.status_name NOT IN ('Cancelled', 'Rejected')
-                 LIMIT 1"
-            );
-            $conflictStmt->execute([$targetEmployeeId, $appt['preferred_date'], $appt['preferred_time'], $id]);
-            if ($conflictStmt->fetchColumn()) {
-                http_response_code(422);
-                Session::flash('error', "Employee {$targetEmp['first_name']} {$targetEmp['last_name']} has a scheduling conflict at this date and time.");
-                $this->redirect("/staff/appointments/$id");
-            }
-        }
-
-        // Get current performer if any
-        $prevPerformer = $this->db->prepare(
-            "SELECT ps.performer_employee_id, e.first_name, e.last_name
-             FROM appointment_pet ap
-             JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-             JOIN employee e ON e.employee_id = ps.performer_employee_id
-             WHERE ap.appointment_id = ? LIMIT 1"
-        );
-        $prevPerformer->execute([$id]);
-        $prev = $prevPerformer->fetch();
-        $prevName = $prev ? "{$prev['first_name']} {$prev['last_name']} (ID #{$prev['performer_employee_id']})" : "None";
-        $newName = "{$targetEmp['first_name']} {$targetEmp['last_name']} (ID #{$targetEmployeeId})";
-
-        $this->db->beginTransaction();
-        try {
-            // Update performer_employee_id on performed_service rows for this appointment
-            $updatePs = $this->db->prepare(
-                "UPDATE performed_service ps
-                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                 SET ps.performer_employee_id = ?
-                 WHERE ap.appointment_id = ?"
-            );
-            $updatePs->execute([$targetEmployeeId, $id]);
-
-            Audit::record(
-                $this->db,
-                'appointment.reassigned',
-                "Reassigned Grooming appointment #$id: previous employee was $prevName, new employee is $newName.",
-                $unit,
-                $uid,
-                $targetEmployeeId,
-                $prevName,
-                $newName,
-                'appointment',
-                $id
-            );
-            $this->db->commit();
-        } catch (\Throwable $e) {
-            if ($this->db->inTransaction()) {
-                $this->db->rollBack();
-            }
-            throw $e;
-        }
-
-        Session::flash('success', "Appointment #$id reassigned to {$targetEmp['first_name']} {$targetEmp['last_name']}.");
+        http_response_code(422);
+        Session::flash('error', 'Grooming appointments no longer use per-employee assignment or reassignment.');
         $this->redirect("/staff/appointments/$id");
     }
 

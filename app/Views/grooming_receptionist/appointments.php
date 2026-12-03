@@ -363,8 +363,8 @@ $selectedApptId = $selectedApptId ?? null;
                 <dd><?= e($appt['services_summary']) ?></dd>
               </div>
               <div>
-                <dt>Assigned Employee</dt>
-                <dd><strong><?= e($appt['assigned_employee'] ?: 'Unassigned') ?></strong></dd>
+                <dt>Participating Staff</dt>
+                <dd><strong><?= e($appt['assigned_employee'] ?: 'No participants yet') ?></strong></dd>
               </div>
               <?php if (!empty($appt['notes'])): ?>
                 <div>

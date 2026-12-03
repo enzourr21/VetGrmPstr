@@ -99,9 +99,9 @@ $totalSvcPages = $totalServicePages ?? 1;
       <!-- Column 4: Performer & Action -->
       <div style="display: flex; flex-direction: column; justify-content: space-between;">
         <div>
-          <span class="caption muted" style="font-weight: 600; text-transform: uppercase;">Assigned Performer</span>
+          <span class="caption muted" style="font-weight: 600; text-transform: uppercase;">Participating Staff</span>
           <div style="font-size: 0.95rem; font-weight: 600; color: var(--color-text, #111827); margin-top: 0.25rem;">
-            <?= e($curAppt['assigned_employee_display'] ?? 'Unassigned') ?>
+            <?= e($curAppt['assigned_employee_display'] ?? 'No participants yet') ?>
           </div>
         </div>
         <div style="margin-top: 1rem;">
@@ -242,7 +242,6 @@ $totalSvcPages = $totalServicePages ?? 1;
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase;">Staff Name</th>
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase;">Position</th>
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; text-align: center;">Work Presence</th>
-            <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; text-align: center;">Today's Assignments</th>
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase;">Contact Number</th>
           </tr>
         </thead>
@@ -273,9 +272,6 @@ $totalSvcPages = $totalServicePages ?? 1;
                 <span class="status <?= $wsBadge ?>">
                   <?= e($ws) ?>
                 </span>
-              </td>
-              <td style="padding: 0.75rem 1rem; text-align: center; font-weight: 600; color: var(--color-text, #1f2937);">
-                <?= (int)($emp['active_assignments'] ?? 0) ?>
               </td>
               <td style="padding: 0.75rem 1rem; color: var(--color-text, #4b5563);">
                 <?= e($emp['phone'] ?: '—') ?>

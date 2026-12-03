@@ -194,8 +194,8 @@
               <dd><?= e($appt['services_summary']) ?></dd>
             </div>
             <div>
-              <dt>Assigned Employee</dt>
-              <dd><strong><?= e($appt['assigned_employee'] ?: 'Unassigned') ?></strong></dd>
+              <dt>Participating Staff</dt>
+              <dd><strong><?= e($appt['assigned_employee'] ?: 'No participants yet') ?></strong></dd>
             </div>
             <?php if (!empty($appt['notes'])): ?>
               <div>
@@ -208,28 +208,8 @@
           <!-- Appointment Management Controls Scoped by Status & Permission Rules -->
           <div class="grooming-bubble-actions">
             <?php if ($isConfirmedManageable): ?>
-              <!-- 1. Reassign Grooming Employee (with scheduling conflict validation) -->
-              <form method="post" action="/manager/appointments/<?= $apptId ?>/reassign<?= $unitQuery ?>" class="grooming-bubble-form">
-                <?= \App\Core\CSRF::field() ?>
-                <input type="hidden" name="return_start" value="<?= e($startDateStr) ?>">
-                <label for="reassign-emp-<?= $apptId ?>" class="caption" style="font-weight: 600; display: block; margin-bottom: 0.25rem;">
-                  Assigned Groomer / Stylist
-                </label>
-                <div style="display: flex; gap: 0.4rem;">
-                  <select id="reassign-emp-<?= $apptId ?>" name="employee_id" required style="flex: 1; font-size: 0.84rem; padding: 0.35rem 0.5rem;">
-                    <option value="">Select Groomer...</option>
-                    <?php foreach ($groomingStylists as $st): ?>
-                      <option value="<?= (int)$st['employee_id'] ?>" <?= (int)$appt['performer_employee_id'] === (int)$st['employee_id'] ? 'selected' : '' ?>>
-                        <?= e($st['first_name'] . ' ' . $st['last_name'] . ' (' . $st['position'] . ')') ?>
-                      </option>
-                    <?php endforeach; ?>
-                  </select>
-                  <button type="submit" class="btn secondary btn-sm">Reassign</button>
-                </div>
-              </form>
-
-              <!-- 2. Confirmed Appointment Status Progression -->
-              <div style="display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.6rem; padding-top: 0.6rem; border-top: 1px solid var(--line);">
+              <!-- 1. Confirmed Appointment Status Progression -->
+              <div style="display: flex; flex-wrap: wrap; gap: 0.4rem;">
                 <?php if ($statusName === 'Confirmed'): ?>
                   <form method="post" action="/manager/appointments/<?= $apptId ?>/status<?= $unitQuery ?>" style="margin: 0;">
                     <?= \App\Core\CSRF::field() ?>
@@ -271,7 +251,7 @@
               </form>
             <?php elseif ($isPendingRequest): ?>
               <div class="grooming-bubble-notice">
-                <strong>Pending Customer Request:</strong> Initial intake confirmation and rejection of pending requests are handled by the Grooming Receptionist. Once confirmed, the Business Manager can reassign staff, update progress, or cancel the booking here.
+                <strong>Pending Customer Request:</strong> Initial intake confirmation and rejection of pending requests are handled by the Grooming Receptionist. Once confirmed, the Business Manager can update appointment status or cancel the booking here.
               </div>
             <?php else: ?>
               <div class="grooming-bubble-notice">

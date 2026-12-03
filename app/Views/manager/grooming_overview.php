@@ -83,11 +83,11 @@
         <?php endif; ?>
       </div>
 
-      <!-- 4. Assigned Staff & Coverage -->
+      <!-- 4. Participating Staff & Coverage -->
       <div class="grooming-wide-appt-col">
-        <span class="caption" style="display: block; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700; color: var(--ink-secondary); margin-bottom: 0.35rem;">Assigned Staff</span>
+        <span class="caption" style="display: block; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700; color: var(--ink-secondary); margin-bottom: 0.35rem;">Participating Staff</span>
         <strong style="font-size: 0.95rem; color: var(--ink); display: block;">
-          <?= e($currentAppointment['assigned_employee'] ?: 'Unassigned') ?>
+          <?= e($currentAppointment['assigned_employee'] ?: 'No participants yet') ?>
         </strong>
         <span class="caption" style="display: block; margin-top: 0.2rem;">Duration: ~<?= (int)$currentAppointment['duration_minutes'] ?> mins</span>
       </div>
@@ -213,9 +213,9 @@
       <?php foreach ($employeesPresent as $emp): ?>
         <?php
           $indStatus = (string)$emp['individual_status'];
-          $indBadgeClass = $indStatus === 'Free'
+          $indBadgeClass = $indStatus === 'On Duty'
             ? 'ok'
-            : ($indStatus === 'Occupied' ? 'warn' : 'err');
+            : ($indStatus === 'Free' ? 'info' : 'err');
           $initials = strtoupper(substr((string)$emp['first_name'], 0, 1) . substr((string)$emp['last_name'], 0, 1));
         ?>
         <div class="grooming-employee-present-row" style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.85rem 1rem; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-subtle);">

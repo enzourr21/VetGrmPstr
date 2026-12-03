@@ -67,7 +67,6 @@ $totalEmployees = count($allEmployees);
             <th style="padding: 0.75rem 1rem; font-size: 0.8rem; font-weight: 600; text-transform: uppercase;">Position</th>
             <th style="padding: 0.75rem 1rem; font-size: 0.8rem; font-weight: 600; text-transform: uppercase;">Contact Details</th>
             <th style="padding: 0.75rem 1rem; font-size: 0.8rem; font-weight: 600; text-transform: uppercase; text-align: center;">Work Presence</th>
-            <th style="padding: 0.75rem 1rem; font-size: 0.8rem; font-weight: 600; text-transform: uppercase; text-align: center;">Today's Assignments</th>
             <th style="padding: 0.75rem 1rem; font-size: 0.8rem; font-weight: 600; text-transform: uppercase; text-align: center;">Account Status</th>
           </tr>
         </thead>
@@ -108,9 +107,6 @@ $totalEmployees = count($allEmployees);
                 <span class="status <?= $wsBadge ?>">
                   <?= e($ws) ?>
                 </span>
-              </td>
-              <td style="padding: 0.875rem 1rem; text-align: center; font-weight: 600; color: var(--color-text, #111827);">
-                <?= (int)($emp['today_assignments'] ?? 0) ?>
               </td>
               <td style="padding: 0.875rem 1rem; text-align: center;">
                 <span class="status <?= ($emp['employee_status'] ?? 'active') === 'active' ? 'ok' : 'err' ?>">

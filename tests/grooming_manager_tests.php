@@ -320,7 +320,7 @@ assertCheck('Overlapping appointments on the same day are laid out side-by-side 
 );
 
 // Test Appointment Management Permissions:
-// 1) Pending appointment cannot be reassigned or cancelled by Business Manager
+// 1) Grooming appointment reassignment is disabled (no per-employee assignment)
 $csrfCal = $gm->csrf($calOverlap['body']);
 $tryReassignPending = $gm->post("/manager/appointments/$overlapApptId/reassign", [
     'csrf_token' => $csrfCal,
@@ -328,8 +328,8 @@ $tryReassignPending = $gm->post("/manager/appointments/$overlapApptId/reassign",
     'return_start' => '2026-11-02',
 ]);
 $afterPendingCheck = $gm->get($tryReassignPending['location'] ?? '/manager/appointments?start=2026-11-02');
-assertCheck('Business Manager cannot reassign Pending customer request (blocked with Receptionist workflow notice)',
-    str_contains($afterPendingCheck['body'], 'Pending customer requests must first be processed by the Receptionist')
+assertCheck('Grooming Business Manager appointment reassignment is rejected (no per-employee assignment)',
+    str_contains($afterPendingCheck['body'], 'Grooming appointments no longer use per-employee assignment or reassignment')
 );
 
 // 2) Confirmed appointment cancellation requires non-empty reason
@@ -341,48 +341,36 @@ $tryCancelEmpty = $gm->post('/manager/appointments/3/cancel', [
 $stAfterEmptyCancel = (string)$pdo->query("SELECT st.status_name FROM appointment a JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id WHERE a.appointment_id = 3")->fetchColumn();
 assertCheck('Confirmed appointment cancellation without reason is rejected (status remains Confirmed)', $stAfterEmptyCancel === 'Confirmed');
 
-// 3) Employee scheduling conflict check on reassignment
-$pdo->exec("UPDATE appointment SET appointment_status_id = 3, preferred_time = '14:00:00' WHERE appointment_id = $overlapApptId");
-$pdo->exec("INSERT INTO performed_service (requested_pet_service_id, appointment_pet_id, service_id, performed_price, quantity, performed_status, performer_employee_id)
-            VALUES (NULL, $overlapApPetId, 1, 25.00, 1, 'pending', 6)");
-
+// 3) Confirmed appointment reassignment remains rejected and does not populate performer_employee_id
 $pdo->exec("INSERT INTO appointment (business_unit_id, branch_id, customer_id, appointment_status_id, appointment_type, preferred_date, preferred_time, notes)
-            VALUES (3, 3, $jcCid, 3, 'grooming', '2026-11-05', '14:15:00', 'Conflict test confirmed appointment')");
+            VALUES (3, 3, $jcCid, 3, 'grooming', '2026-11-05', '16:00:00', 'Grooming no-assignment & cancel test appointment')");
 $conflictApptId = (int)$pdo->lastInsertId();
 $pdo->exec("INSERT INTO appointment_pet (appointment_id, pet_id) VALUES ($conflictApptId, $miloId)");
 $conflictApPetId = (int)$pdo->lastInsertId();
 $pdo->exec("INSERT INTO requested_pet_service (appointment_pet_id, service_id, requested_price, request_status) VALUES ($conflictApPetId, 1, 25.00, 'approved')");
+$pdo->exec("INSERT INTO performed_service (requested_pet_service_id, appointment_pet_id, service_id, performed_price, quantity, performed_status, performer_employee_id)
+            VALUES (NULL, $conflictApPetId, 1, 25.00, 1, 'pending', NULL)");
 
-$tryConflictReassign = $gm->post("/manager/appointments/$conflictApptId/reassign", [
+$tryReassignConfirmed = $gm->post("/manager/appointments/$conflictApptId/reassign", [
     'csrf_token' => $csrfCal,
     'employee_id' => 6,
     'return_start' => '2026-11-02',
 ]);
-$conflictFollow = $gm->get($tryConflictReassign['location'] ?? '/manager/appointments?start=2026-11-02');
-assertCheck('Employee scheduling conflict is detected and blocked when reassigning Owen Bennett to overlapping time',
-    str_contains($conflictFollow['body'], 'Scheduling conflict: Owen Bennett is already assigned')
-);
+$assignedEmpVal = $pdo->query("SELECT ps.performer_employee_id FROM performed_service ps JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id WHERE ap.appointment_id = $conflictApptId LIMIT 1")->fetchColumn();
+assertCheck('Confirmed Grooming appointment reassignment is blocked and leaves performer_employee_id NULL', $assignedEmpVal === null || $assignedEmpVal === false);
 
-// Move $conflictApptId to non-overlapping time 16:00 and reassign to Owen Bennett (employee 6) -> succeeds!
-$pdo->exec("UPDATE appointment SET preferred_time = '16:00:00' WHERE appointment_id = $conflictApptId");
-$validReassign = $gm->post("/manager/appointments/$conflictApptId/reassign", [
-    'csrf_token' => $csrfCal,
-    'employee_id' => 6,
-    'return_start' => '2026-11-02',
-]);
-$assignedEmpId = (int)$pdo->query("SELECT ps.performer_employee_id FROM performed_service ps JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id WHERE ap.appointment_id = $conflictApptId LIMIT 1")->fetchColumn();
-assertCheck('Confirmed appointment reassignment to available Grooming stylist succeeds', $assignedEmpId === 6);
-
-// Cancel $conflictApptId with a valid non-empty reason -> succeeds!
+// Cancel $conflictApptId with a valid non-empty reason -> succeeds and cancels pending service!
 $validCancel = $gm->post("/manager/appointments/$conflictApptId/cancel", [
     'csrf_token' => $csrfCal,
     'cancellation_reason' => 'Customer requested reschedule due to travel',
     'return_start' => '2026-11-02',
 ]);
 $cancelledStatus = (string)$pdo->query("SELECT st.status_name FROM appointment a JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id WHERE a.appointment_id = $conflictApptId")->fetchColumn();
-assertCheck('Confirmed appointment cancellation with valid reason updates status to Cancelled', $cancelledStatus === 'Cancelled');
+$cancelledPsStatus = (string)$pdo->query("SELECT ps.performed_status FROM performed_service ps JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id WHERE ap.appointment_id = $conflictApptId LIMIT 1")->fetchColumn();
+assertCheck('Confirmed appointment cancellation with valid reason updates appointment and pending service to cancelled', $cancelledStatus === 'Cancelled' && $cancelledPsStatus === 'cancelled');
 
 // Clean up temporary test appointments
+$pdo->exec("DELETE FROM performed_service_progress_log WHERE appointment_id IN ($overlapApptId, $conflictApptId)");
 $pdo->exec("DELETE ps FROM performed_service ps JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id WHERE ap.appointment_id IN ($overlapApptId, $conflictApptId)");
 $pdo->exec("DELETE rps FROM requested_pet_service rps JOIN appointment_pet ap ON ap.appointment_pet_id = rps.appointment_pet_id WHERE ap.appointment_id IN ($overlapApptId, $conflictApptId)");
 $pdo->exec("DELETE FROM appointment_pet WHERE appointment_id IN ($overlapApptId, $conflictApptId)");

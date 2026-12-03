@@ -7,6 +7,7 @@ $currentPage = (int)($currentPage ?? 1);
 $totalPages = (int)($totalPages ?? 1);
 $totalEmployees = (int)($totalEmployees ?? count($employees ?? []));
 $allEmployeesList = $allEmployees ?? $employees ?? [];
+$isGroomingUnit = (int)($unitId ?? 0) === \App\Models\Units::groomingId();
 
 $pageUrl = function (int $p) use ($unitId, $isSuper, $q, $posFilter, $statusFilter): string {
     $params = ['page' => $p];
@@ -30,7 +31,9 @@ $pageUrl = function (int $p) use ($unitId, $isSuper, $q, $posFilter, $statusFilt
   <div>
     <p class="eyebrow"><?= e($unitName) ?> Personnel</p>
     <h1>Employees</h1>
-    <p class="muted">Read-only personnel roster for <?= e($unitName) ?> staff, employment details, active work presence, and daily appointment assignments.</p>
+    <p class="muted"><?= $isGroomingUnit
+      ? 'Read-only personnel roster for ' . e($unitName) . ' staff, employment details, and active work presence.'
+      : 'Read-only personnel roster for ' . e($unitName) . ' staff, employment details, active work presence, and daily appointment assignments.' ?></p>
   </div>
 </div>
 
@@ -104,7 +107,9 @@ $pageUrl = function (int $p) use ($unitId, $isSuper, $q, $posFilter, $statusFilt
             <th>Position</th>
             <th>Email</th>
             <th>Work Status</th>
+            <?php if (!$isGroomingUnit): ?>
             <th>Daily Appointments</th>
+            <?php endif; ?>
             <th style="text-align: right;">Action</th>
           </tr>
         </thead>
@@ -132,11 +137,13 @@ $pageUrl = function (int $p) use ($unitId, $isSuper, $q, $posFilter, $statusFilt
                   <?= e($ws) ?>
                 </span>
               </td>
+              <?php if (!$isGroomingUnit): ?>
               <td>
                 <span class="meta-label">
                   <?= $dac ?> <?= $dac === 1 ? 'appointment' : 'appointments' ?>
                 </span>
               </td>
+              <?php endif; ?>
               <td style="text-align: right;">
                 <button type="button" class="btn secondary btn-sm" data-modal-open="emp-detail-<?= (int)$emp['employee_id'] ?>">
                   View Profile
@@ -220,10 +227,12 @@ $pageUrl = function (int $p) use ($unitId, $isSuper, $q, $posFilter, $statusFilt
           <span class="caption">Default Position:</span>
           <strong><?= e($emp['position']) ?></strong>
         </div>
+        <?php if (!$isGroomingUnit): ?>
         <div class="row" style="justify-content: space-between; margin-bottom: 0.35rem;">
           <span class="caption">Daily Assignments:</span>
           <strong><?= (int)($emp['daily_assignment_count'] ?? 0) ?> appointments today</strong>
         </div>
+        <?php endif; ?>
         <div class="row" style="justify-content: space-between; margin-bottom: 0.35rem;">
           <span class="caption">Date Hired:</span>
           <strong><?= e(date('F j, Y', strtotime((string)$emp['created_at']))) ?></strong>
