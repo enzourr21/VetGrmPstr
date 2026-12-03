@@ -70,6 +70,35 @@ final class UnitPaymentConfigService
     }
 
     /**
+     * Authoritative default display name for a PawCariño business unit.
+     */
+    public static function defaultBusinessName(string $unitName): string
+    {
+        $cleanUnit = trim($unitName);
+        return $cleanUnit !== '' ? ('PawCariño ' . $cleanUnit) : 'PawCariño';
+    }
+
+    /**
+     * Resolve the business display name from business_settings while gracefully normalizing
+     * untouched legacy auto-seeded 'VETGRPET <Unit>' defaults to 'PawCariño <Unit>'.
+     * Any manager-customized business name is preserved verbatim.
+     */
+    public static function resolveBusinessDisplayName(?string $configuredName, string $unitName): string
+    {
+        $cleanUnit = trim($unitName);
+        $cleanConfigured = trim((string)($configuredName ?? ''));
+        if ($cleanConfigured === '') {
+            return self::defaultBusinessName($cleanUnit);
+        }
+
+        if ($cleanUnit !== '' && strcasecmp($cleanConfigured, 'VETGRPET ' . $cleanUnit) === 0) {
+            return self::defaultBusinessName($cleanUnit);
+        }
+
+        return $cleanConfigured;
+    }
+
+    /**
      * Ensure a business_settings row exists for $businessUnitId without overwriting existing settings.
      * Online payment toggles always initialize to 0 (disabled).
      * COD initializes to 1 only for Pet Store and 0 for service units.
@@ -110,7 +139,7 @@ final class UnitPaymentConfigService
         );
         $ins->execute([
             $businessUnitId,
-            'VETGRPET ' . $unitName,
+            self::defaultBusinessName($unitName),
             $defaultEmail,
             '09175550100',
             $isPetStore ? 1 : 0,

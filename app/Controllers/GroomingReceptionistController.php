@@ -9,6 +9,7 @@ use App\Core\Session;
 use App\Models\Audit;
 use App\Models\Units;
 use App\Services\GroomingWorkflowService;
+use App\Services\Payment\UnitPaymentConfigService;
 use PDO;
 
 final class GroomingReceptionistController extends Controller
@@ -355,84 +356,24 @@ final class GroomingReceptionistController extends Controller
      */
     public function acceptRequest(int $id): void
     {
-        [$uid, $empId, $unitId] = $this->checkGroomingReceptionist();
+        [$uid] = $this->checkGroomingReceptionist();
         CSRF::check();
 
-        $stmt = $this->db->prepare(
-            "SELECT a.*, st.status_name
-             FROM appointment a
-             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-             WHERE a.appointment_id = ? AND a.business_unit_id = ?"
+        $res = GroomingWorkflowService::confirmGroomingAppointment(
+            $this->db,
+            $id,
+            $uid,
+            'receptionist'
         );
-        $stmt->execute([$id, $unitId]);
-        $appt = $stmt->fetch();
 
-        if (!$appt || !in_array($appt['status_name'], ['Pending', 'Awaiting Customer Response'], true) || !empty($appt['appointment_begin'])) {
-            $this->flash('error', 'Appointment request is not eligible for acceptance.');
+        if (!$res['ok']) {
+            $this->flash('error', (string)($res['error'] ?? 'Appointment request is not eligible for acceptance.'));
             $this->redirect('/grooming/receptionist/appointments?tab=requests');
         }
 
-        $hydrated = $this->hydrateAppointmentDetails($appt);
-        $targetDate = $appt['preferred_date'];
-        $targetTime = $appt['preferred_time'] ?: '09:00:00';
-
-        $confirmedId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Confirmed'")->fetchColumn();
-
-        $beginDt = date('Y-m-d H:i:s', strtotime("$targetDate $targetTime"));
-        $endDt = date('Y-m-d H:i:s', strtotime("$targetDate $targetTime + {$hydrated['duration_minutes']} minutes"));
-
-        $this->db->beginTransaction();
-        try {
-            // Concurrency-safe overlap validation with business unit lock (FOR UPDATE)
-            $valResult = \App\Models\AppointmentScheduleValidator::validateAppointment(
-                $this->db,
-                $unitId,
-                $targetDate,
-                $targetTime,
-                (int)$hydrated['duration_minutes'],
-                $id,
-                null,
-                true
-            );
-
-            if (!$valResult['valid']) {
-                $this->db->rollBack();
-                $this->flash('error', "Cannot accept appointment #$id: " . $valResult['error']);
-                $this->redirect('/grooming/receptionist/appointments?tab=requests');
-                return;
-            }
-
-            $lockAppt = $this->db->prepare("SELECT appointment_id FROM appointment WHERE appointment_id = ? AND business_unit_id = ? FOR UPDATE");
-            $lockAppt->execute([$id, $unitId]);
-
-            if (GroomingWorkflowService::hasAppointmentWorkflowColumns($this->db)) {
-                $up = $this->db->prepare(
-                    "UPDATE appointment
-                     SET appointment_status_id = ?, appointment_begin = ?, appointment_end = ?,
-                         confirmed_at = COALESCE(confirmed_at, UTC_TIMESTAMP()), updated_at = NOW()
-                     WHERE appointment_id = ?"
-                );
-            } else {
-                $up = $this->db->prepare(
-                    "UPDATE appointment
-                     SET appointment_status_id = ?, appointment_begin = ?, appointment_end = ?, updated_at = NOW()
-                     WHERE appointment_id = ?"
-                );
-            }
-            $up->execute([$confirmedId, $beginDt, $endDt, $id]);
-
-            // Idempotently seed missing performed_service rows with performer_employee_id = NULL
-            StaffController::seedMissingGroomingPerformedServices($this->db, $id);
-
-            Audit::log('grooming.appointment.accept', "Accepted Grooming appointment request #$id for $targetDate $targetTime.", $unitId, 'appointment', $id, $uid);
-            $this->db->commit();
-            GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
-            $this->flash('success', "Appointment request #$id accepted and confirmed for $targetDate at " . date('g:i A', strtotime($targetTime)) . ".");
-        } catch (\Throwable $e) {
-            $this->db->rollBack();
-            $this->flash('error', 'Failed to accept appointment request: ' . $e->getMessage());
-        }
-
+        $targetDate = (string)$res['preferred_date'];
+        $targetTime = (string)$res['preferred_time'];
+        $this->flash('success', "Appointment request #{$id} accepted and confirmed for {$targetDate} at " . date('g:i A', strtotime($targetTime)) . '.');
         $this->redirect('/grooming/receptionist/appointments?tab=requests');
     }
 
@@ -1281,14 +1222,18 @@ final class GroomingReceptionistController extends Controller
             $finalTotal = $isPaid ? round((float)($row['total_amount'] ?? $normalized['final_total']), 2) : $normalized['final_total'];
         }
 
-        // Load Grooming business settings for receipt header
+        // Load Grooming business settings for receipt header (respecting manager-configured name)
         $bsStmt = $this->db->prepare('SELECT business_name, business_email, contact_number FROM business_settings WHERE business_unit_id = ? LIMIT 1');
         $bsStmt->execute([self::UNIT_ID]);
         $bizSettings = $bsStmt->fetch() ?: [
-            'business_name' => 'PawCariño Grooming Services',
+            'business_name' => UnitPaymentConfigService::defaultBusinessName(Units::GROOMING),
             'business_email' => '',
             'contact_number' => '',
         ];
+        $bizSettings['business_name'] = UnitPaymentConfigService::resolveBusinessDisplayName(
+            isset($bizSettings['business_name']) ? (string)$bizSettings['business_name'] : null,
+            Units::GROOMING
+        );
 
         // Resolve cashier / receptionist display name if recorded
         $billedByName = 'Grooming Receptionist';

@@ -4999,6 +4999,10 @@ final class ManagerController extends Controller
         $setStmt = $this->db->prepare('SELECT * FROM business_settings WHERE business_unit_id = ?');
         $setStmt->execute([$unitId]);
         $settings = $setStmt->fetch() ?: [];
+        $settings['business_name'] = UnitPaymentConfigService::resolveBusinessDisplayName(
+            isset($settings['business_name']) ? (string)$settings['business_name'] : null,
+            $unitName
+        );
 
         if (empty($settings)) {
             $paymentConfigService->ensureUnitSettingsRow((int)$unitId, $unitName);
@@ -5707,7 +5711,7 @@ final class ManagerController extends Controller
             );
             $ensureStmt->execute([
                 $unitId,
-                'VETGRPET ' . Units::PET_STORE,
+                UnitPaymentConfigService::defaultBusinessName(Units::PET_STORE),
                 'petstore@vetgrpet.local',
                 '09175550100',
             ]);

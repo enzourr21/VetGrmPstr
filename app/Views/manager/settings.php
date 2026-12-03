@@ -25,7 +25,7 @@ require __DIR__ . '/_nav.php';
     <div class="settings-profile-grid">
       <div class="field" style="margin: 0;">
         <label for="prof-biz-name" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Business Name *</label>
-        <input id="prof-biz-name" name="business_name" type="text" required value="<?= e($settings['business_name'] ?? ('VETGRPET ' . $unitName)) ?>" style="width: 100%; height: 40px;">
+        <input id="prof-biz-name" name="business_name" type="text" required value="<?= e($settings['business_name'] ?? ('PawCariño ' . $unitName)) ?>" style="width: 100%; height: 40px;">
       </div>
 
       <div class="field" style="margin: 0;">

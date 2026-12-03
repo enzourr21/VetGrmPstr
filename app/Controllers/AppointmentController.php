@@ -7,6 +7,7 @@ use App\Core\Controller;
 use App\Core\CSRF;
 use App\Core\Session;
 use App\Models\Units;
+use App\Services\GroomingWorkflowService;
 
 final class AppointmentController extends Controller
 {
@@ -144,7 +145,61 @@ final class AppointmentController extends Controller
         $s = $this->db->prepare('SELECT a.*, st.status_name FROM appointment a JOIN appointment_status st ON st.appointment_status_id=a.appointment_status_id WHERE a.appointment_id=? AND a.customer_id=?');
         $s->execute([$id, $cid]);
         $a = $s->fetch() ?: $this->notFound();
-        $this->render('appointments/show', ['title' => 'Appointment request #' . $id, 'a' => $a, 'lines' => self::lines($this->db, $id), 'staff' => false]);
+        $lines = self::lines($this->db, $id);
+        $parsedNotes = GroomingWorkflowService::parseCustomerAppointmentNotes($a['notes'] ?? null);
+        $canAcceptProposal = ((int)$a['business_unit_id'] === Units::groomingId())
+            && ((string)$a['status_name'] === 'Awaiting Customer Response')
+            && empty($a['appointment_begin']);
+
+        $totalDuration = 0;
+        foreach ($lines as $l) {
+            $totalDuration += max(15, (int)($l['estimated_duration_minutes'] ?? 30));
+        }
+        if ($totalDuration <= 0) {
+            $totalDuration = 60;
+        }
+
+        $this->render('appointments/show', [
+            'title' => 'Appointment request #' . $id,
+            'a' => $a,
+            'lines' => $lines,
+            'staff' => false,
+            'parsedNotes' => $parsedNotes,
+            'canAcceptProposal' => $canAcceptProposal,
+            'totalDurationMinutes' => $totalDuration,
+        ]);
+    }
+
+    public function acceptProposal(int $id): void
+    {
+        [$uid, $cid] = $this->requireCustomer();
+        CSRF::check();
+
+        $res = GroomingWorkflowService::confirmGroomingAppointment(
+            $this->db,
+            $id,
+            $uid,
+            'customer',
+            $cid
+        );
+
+        if (!$res['ok']) {
+            $code = (int)($res['code'] ?? 422);
+            $msg = (string)($res['error'] ?? 'Unable to accept the proposed schedule.');
+            if ($code === 404) {
+                $this->notFound();
+            }
+            if ($code === 403) {
+                $this->forbidden($msg);
+            }
+            Session::flash('error', $msg);
+            $this->redirect("/appointments/{$id}");
+        }
+
+        $dateDisp = date('F j, Y', strtotime((string)$res['preferred_date']));
+        $timeDisp = date('g:i A', strtotime((string)$res['preferred_time']));
+        Session::flash('success', "Proposed schedule accepted! Your Grooming appointment #{$id} is confirmed for {$dateDisp} at {$timeDisp}.");
+        $this->redirect("/appointments/{$id}");
     }
 
     public static function lines(\PDO $db, int $appointmentId): array

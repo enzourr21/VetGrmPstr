@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Controllers\StaffController;
+use App\Models\AppointmentScheduleValidator;
 use App\Models\Audit;
 use DateTimeImmutable;
 use DateTimeZone;
@@ -1391,6 +1393,385 @@ final class GroomingWorkflowService
             'active_appointments' => $activeAppointments,
             'timezone' => $tz->getName(),
             'today_local' => $todayLocal,
+        ];
+    }
+
+    /**
+     * Parse appointment.notes for customer-facing display without exposing internal proposal/decline
+     * bracket markers or billing JSON blobs, while preserving the underlying DB column untouched.
+     *
+     * @return array{
+     *   customer_notes: string,
+     *   proposal: ?array{proposed_at: string, proposed_date: string, proposed_time: string, explanation: string},
+     *   decline: ?array{declined_at: string, reason: string}
+     * }
+     */
+    public static function parseCustomerAppointmentNotes(?string $rawNotes): array
+    {
+        $text = trim((string)($rawNotes ?? ''));
+        if ($text === '') {
+            return ['customer_notes' => '', 'proposal' => null, 'decline' => null];
+        }
+
+        // If notes holds structured JSON (e.g., billing or walk-in metadata), extract only its human 'raw' field
+        if (str_starts_with($text, '{')) {
+            $decoded = json_decode($text, true);
+            if (is_array($decoded)) {
+                $text = trim((string)($decoded['raw'] ?? ''));
+            }
+        }
+
+        if ($text === '') {
+            return ['customer_notes' => '', 'proposal' => null, 'decline' => null];
+        }
+
+        $proposal = null;
+        $decline = null;
+        $cleanLines = [];
+
+        $lines = preg_split('/\R/', $text) ?: [];
+        foreach ($lines as $line) {
+            $trimmed = trim($line);
+            if ($trimmed === '') {
+                continue;
+            }
+
+            // Grooming Receptionist proposal marker:
+            // [Proposed by Receptionist: <when> -> New Date: <date>, New Time: <time>. Note: <explanation>]
+            if (preg_match('/^\[Proposed by Receptionist:\s*(.*?)\s*->\s*New Date:\s*([^,\]]+),\s*New Time:\s*([^\.\]]+)\.\s*Note:\s*(.*?)\]$/i', $trimmed, $m)) {
+                $proposal = [
+                    'proposed_at' => trim($m[1]),
+                    'proposed_date' => trim($m[2]),
+                    'proposed_time' => trim($m[3]),
+                    'explanation' => trim($m[4]),
+                ];
+                continue;
+            }
+
+            // Veterinary Clinic proposal marker (strip internal syntax safely if viewed on shared show page)
+            if (preg_match('/^\[Proposed Alternative Schedule by Receptionist:\s*(.*?)\s*->\s*Proposed Date:\s*([^,\]]+),\s*Proposed Time:\s*([^\.\]]+)\.\s*Note:\s*(.*?)\]$/i', $trimmed, $m)) {
+                $proposal = [
+                    'proposed_at' => trim($m[1]),
+                    'proposed_date' => trim($m[2]),
+                    'proposed_time' => trim($m[3]),
+                    'explanation' => trim($m[4]),
+                ];
+                continue;
+            }
+
+            // Receptionist decline marker:
+            // [Declined by Receptionist: <when>. Reason: <reason>]
+            if (preg_match('/^\[Declined by Receptionist:\s*(.*?)\.\s*Reason:\s*(.*?)\]$/i', $trimmed, $m)) {
+                $decline = [
+                    'declined_at' => trim($m[1]),
+                    'reason' => trim($m[2]),
+                ];
+                continue;
+            }
+
+            $cleanLines[] = $trimmed;
+        }
+
+        return [
+            'customer_notes' => implode("\n", $cleanLines),
+            'proposal' => $proposal,
+            'decline' => $decline,
+        ];
+    }
+
+    /**
+     * Compute actual service duration (in minutes) for a Grooming appointment using its
+     * non-cancelled performed services (if already seeded) or non-declined requested services.
+     */
+    public static function calculateAppointmentDurationMinutes(PDO $db, int $appointmentId): int
+    {
+        $psStmt = $db->prepare(
+            "SELECT sv.estimated_duration_minutes
+             FROM appointment_pet ap
+             JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
+             JOIN service sv ON sv.service_id = ps.service_id
+             WHERE ap.appointment_id = ?
+               AND ps.performed_status <> 'cancelled'"
+        );
+        $psStmt->execute([$appointmentId]);
+        $durations = $psStmt->fetchAll(PDO::FETCH_COLUMN);
+
+        if (empty($durations)) {
+            $rpsStmt = $db->prepare(
+                "SELECT sv.estimated_duration_minutes
+                 FROM appointment_pet ap
+                 JOIN requested_pet_service rps ON rps.appointment_pet_id = ap.appointment_pet_id
+                 JOIN service sv ON sv.service_id = rps.service_id
+                 WHERE ap.appointment_id = ?
+                   AND rps.request_status <> 'declined'"
+            );
+            $rpsStmt->execute([$appointmentId]);
+            $durations = $rpsStmt->fetchAll(PDO::FETCH_COLUMN);
+        }
+
+        if (empty($durations)) {
+            return 60;
+        }
+
+        $total = 0;
+        foreach ($durations as $d) {
+            $total += max(15, (int)($d ?: 30));
+        }
+
+        return max(15, $total);
+    }
+
+    /**
+     * Shared atomic Grooming appointment confirmation workflow used by both:
+     * - Customer accepting a Receptionist-proposed schedule ($actorRole = 'customer')
+     * - Receptionist accepting a Pending / Awaiting Customer Response request ($actorRole = 'receptionist')
+     *
+     * Enforces:
+     * - Unit 3 isolation and (for customers) strict customer_id ownership.
+     * - Status eligibility:
+     *     * customer: ONLY 'Awaiting Customer Response' with appointment_begin IS NULL (never Pending/Confirmed/Cancelled).
+     *     * receptionist: 'Pending' or 'Awaiting Customer Response' with appointment_begin IS NULL.
+     * - Schedule revalidation via AppointmentScheduleValidator::validateAppointment() with FOR UPDATE lock.
+     * - Actual service duration calculation for appointment_begin and appointment_end.
+     * - Optimistic guarded status UPDATE (prevents double confirmation under concurrent requests).
+     * - Idempotent performed_service seeding via StaffController::seedMissingGroomingPerformedServices().
+     * - Atomic Audit::record() inside the transaction boundary.
+     *
+     * @return array{
+     *   ok: bool,
+     *   code: int,
+     *   error?: string,
+     *   appointment_id?: int,
+     *   preferred_date?: string,
+     *   preferred_time?: string,
+     *   appointment_begin?: string,
+     *   appointment_end?: string,
+     *   duration_minutes?: int
+     * }
+     */
+    public static function confirmGroomingAppointment(
+        PDO $db,
+        int $appointmentId,
+        int $actorUserId,
+        string $actorRole = 'receptionist',
+        ?int $customerId = null,
+        ?DateTimeImmutable $now = null
+    ): array {
+        if ($appointmentId <= 0) {
+            return ['ok' => false, 'code' => 404, 'error' => 'Appointment not found.'];
+        }
+        $role = strtolower(trim($actorRole));
+        if (!in_array($role, ['customer', 'receptionist'], true)) {
+            return ['ok' => false, 'code' => 403, 'error' => 'Unsupported confirmation actor.'];
+        }
+        if ($role === 'customer' && ($customerId === null || $customerId <= 0)) {
+            return ['ok' => false, 'code' => 403, 'error' => 'Authenticated customer account is required.'];
+        }
+
+        $tz = self::resolveUnitTimezone($db, self::UNIT_ID);
+        $todayLocal = self::todayInTimezone($tz, $now);
+        $hasCols = self::hasAppointmentWorkflowColumns($db);
+
+        try {
+            $boundary = self::beginAtomicBoundary($db);
+        } catch (Throwable) {
+            return [
+                'ok' => false,
+                'code' => 500,
+                'error' => 'Unable to establish a transaction boundary to confirm this appointment. Please try again.',
+            ];
+        }
+
+        $abortWith = static function (int $code, string $message) use ($db, $boundary): array {
+            $cleaned = self::rollbackAtomicBoundary($db, $boundary);
+            if (!$cleaned) {
+                return [
+                    'ok' => false,
+                    'code' => 500,
+                    'error' => 'Confirmation was rejected and transaction cleanup failed; please refresh and verify.',
+                ];
+            }
+            return ['ok' => false, 'code' => $code, 'error' => $message];
+        };
+
+        try {
+            // Lock appointment row first to read authoritative ownership, status, and proposed schedule
+            $apptStmt = $db->prepare(
+                "SELECT a.*, st.status_name
+                 FROM appointment a
+                 JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+                 WHERE a.appointment_id = ?
+                   AND a.business_unit_id = ?
+                 FOR UPDATE"
+            );
+            $apptStmt->execute([$appointmentId, self::UNIT_ID]);
+            $appt = $apptStmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$appt) {
+                return $abortWith(404, 'Grooming appointment not found.');
+            }
+
+            if ($role === 'customer' && (int)$appt['customer_id'] !== $customerId) {
+                return $abortWith(403, 'You are not authorized to accept a schedule proposal for this appointment.');
+            }
+
+            $currentStatus = (string)($appt['status_name'] ?? '');
+            $currentStatusId = (int)$appt['appointment_status_id'];
+            $alreadyScheduled = !empty($appt['appointment_begin']);
+
+            if ($role === 'customer') {
+                if ($currentStatus === 'Confirmed' || $alreadyScheduled) {
+                    return $abortWith(409, 'This proposed schedule has already been accepted and confirmed.');
+                }
+                if ($currentStatus !== 'Awaiting Customer Response') {
+                    return $abortWith(422, 'Only appointments awaiting your response to a proposed schedule can be accepted here.');
+                }
+            } else {
+                if ($alreadyScheduled || !in_array($currentStatus, ['Pending', 'Awaiting Customer Response'], true)) {
+                    return $abortWith(409, 'Appointment request is not eligible for acceptance.');
+                }
+            }
+
+            $targetDate = trim((string)($appt['preferred_date'] ?? ''));
+            $rawTime = trim((string)($appt['preferred_time'] ?? ''));
+            if ($role === 'customer') {
+                $dObj = DateTimeImmutable::createFromFormat('!Y-m-d', $targetDate, $tz);
+                if (!$dObj || $dObj->format('Y-m-d') !== $targetDate) {
+                    return $abortWith(422, 'The proposed appointment date is invalid. Please contact the receptionist.');
+                }
+                if ($targetDate < $todayLocal) {
+                    return $abortWith(422, 'This proposed schedule date has already passed. Please contact the receptionist for a new time.');
+                }
+                if ($rawTime === '' || !preg_match('/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/', $rawTime)) {
+                    return $abortWith(422, 'The proposed appointment time is missing or invalid. Please contact the receptionist.');
+                }
+                $targetTime = strlen($rawTime) === 5 ? $rawTime . ':00' : $rawTime;
+            } else {
+                $targetTime = $rawTime !== '' ? (strlen($rawTime) === 5 ? $rawTime . ':00' : $rawTime) : '09:00:00';
+            }
+
+            $durationMinutes = self::calculateAppointmentDurationMinutes($db, $appointmentId);
+
+            // Revalidate schedule availability atomically with business_settings FOR UPDATE lock
+            $valResult = AppointmentScheduleValidator::validateAppointment(
+                $db,
+                self::UNIT_ID,
+                $targetDate,
+                $targetTime,
+                $durationMinutes,
+                $appointmentId,
+                null,
+                true
+            );
+            if (!$valResult['valid']) {
+                return $abortWith(
+                    409,
+                    $role === 'customer'
+                        ? ('This proposed schedule is no longer available: ' . (string)$valResult['error'])
+                        : ("Cannot accept appointment #{$appointmentId}: " . (string)$valResult['error'])
+                );
+            }
+
+            $confirmedStatusId = (int)$db->query(
+                "SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Confirmed' LIMIT 1"
+            )->fetchColumn();
+            if ($confirmedStatusId <= 0) {
+                return $abortWith(500, 'Confirmed appointment status is not configured.');
+            }
+
+            $startTs = strtotime("{$targetDate} {$targetTime}");
+            if ($startTs === false) {
+                return $abortWith(422, 'Invalid appointment date or time.');
+            }
+            $beginDt = date('Y-m-d H:i:s', $startTs);
+            $endDt = date('Y-m-d H:i:s', $startTs + ($durationMinutes * 60));
+
+            if ($hasCols) {
+                $upStmt = $db->prepare(
+                    "UPDATE appointment
+                     SET appointment_status_id = ?,
+                         appointment_begin = ?,
+                         appointment_end = ?,
+                         confirmed_at = COALESCE(confirmed_at, UTC_TIMESTAMP()),
+                         updated_at = NOW()
+                     WHERE appointment_id = ?
+                       AND business_unit_id = ?
+                       AND appointment_status_id = ?
+                       AND appointment_begin IS NULL"
+                );
+            } else {
+                $upStmt = $db->prepare(
+                    "UPDATE appointment
+                     SET appointment_status_id = ?,
+                         appointment_begin = ?,
+                         appointment_end = ?,
+                         updated_at = NOW()
+                     WHERE appointment_id = ?
+                       AND business_unit_id = ?
+                       AND appointment_status_id = ?
+                       AND appointment_begin IS NULL"
+                );
+            }
+            $upStmt->execute([
+                $confirmedStatusId,
+                $beginDt,
+                $endDt,
+                $appointmentId,
+                self::UNIT_ID,
+                $currentStatusId,
+            ]);
+
+            if ($upStmt->rowCount() !== 1) {
+                return $abortWith(409, 'This appointment was already confirmed or updated by another request. Please refresh.');
+            }
+
+            // Idempotently seed missing performed_service records with performer_employee_id = NULL
+            StaffController::seedMissingGroomingPerformedServices($db, $appointmentId);
+
+            $actionCode = $role === 'customer'
+                ? 'grooming.appointment.proposal_accepted'
+                : 'grooming.appointment.accept';
+            $summary = $role === 'customer'
+                ? "Customer accepted proposed Grooming schedule for appointment #{$appointmentId} ({$targetDate} {$targetTime}, {$durationMinutes} min)."
+                : "Accepted Grooming appointment request #{$appointmentId} for {$targetDate} {$targetTime} ({$durationMinutes} min).";
+
+            Audit::record(
+                $db,
+                $actionCode,
+                $summary,
+                self::UNIT_ID,
+                $actorUserId > 0 ? $actorUserId : null,
+                null,
+                $currentStatus,
+                'Confirmed',
+                'appointment',
+                $appointmentId
+            );
+
+            self::commitAtomicBoundary($db, $boundary);
+        } catch (Throwable) {
+            $cleaned = self::rollbackAtomicBoundary($db, $boundary);
+            return [
+                'ok' => false,
+                'code' => 500,
+                'error' => $cleaned
+                    ? 'Unable to confirm this appointment due to a system error. Changes were rolled back.'
+                    : 'Unable to confirm this appointment and automatic rollback cleanup failed.',
+            ];
+        }
+
+        // Promote to operational Pending if confirmed date is today in unit timezone
+        self::syncDueConfirmedAppointmentsToPending($db, $now);
+
+        return [
+            'ok' => true,
+            'code' => 200,
+            'appointment_id' => $appointmentId,
+            'preferred_date' => $targetDate,
+            'preferred_time' => $targetTime,
+            'appointment_begin' => $beginDt,
+            'appointment_end' => $endDt,
+            'duration_minutes' => $durationMinutes,
         ];
     }
 }

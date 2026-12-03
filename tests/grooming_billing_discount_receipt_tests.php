@@ -19,6 +19,7 @@ define('APP_ROOT', dirname(__DIR__));
 
 require_once APP_ROOT . '/app/Core/Core.php';
 require_once APP_ROOT . '/app/Models/Audit.php';
+require_once APP_ROOT . '/app/Services/Payment/UnitPaymentConfigService.php';
 require_once APP_ROOT . '/app/Services/GroomingWorkflowService.php';
 require_once APP_ROOT . '/app/Controllers/GroomingReceptionistController.php';
 
