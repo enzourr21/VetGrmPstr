@@ -478,7 +478,35 @@ if ($isVetWorkspace) {
       <a href="/delivery/orders" class="<?= str_starts_with($curPath, '/delivery/orders') ? 'is-current' : '' ?>">Delivery Orders</a>
 
   <?php elseif (str_starts_with($curPath, '/staff') || $curPath === '/workspace'): ?>
+      <?php
+        $showGroomingAppointmentsNav = false;
+        if ($currentUnitId === \App\Services\InterfaceSwitcherService::UNIT_GROOMING && is_array($switcherCtx)) {
+            if ($isSuperAdmin) {
+                $showGroomingAppointmentsNav = true;
+            } elseif (\App\Services\InterfaceSwitcherService::hasAnyRoleInUnit(
+                $switcherCtx,
+                \App\Services\InterfaceSwitcherService::UNIT_GROOMING,
+                ['SALON_WORKER', 'RECEPTIONIST', 'BUSINESS_MANAGER']
+            )) {
+                $groomApptPermStmt = $db->prepare(
+                    "SELECT 1
+                     FROM account_role ar
+                     JOIN role_permission rp ON rp.role_id = ar.role_id
+                     JOIN permission p ON p.permission_id = rp.permission_id
+                     WHERE ar.user_account_id = ?
+                       AND ar.business_unit_id = ?
+                       AND p.permission_code = 'appointment.view'
+                     LIMIT 1"
+                );
+                $groomApptPermStmt->execute([(int)$switcherCtx['uid'], \App\Services\InterfaceSwitcherService::UNIT_GROOMING]);
+                $showGroomingAppointmentsNav = (bool)$groomApptPermStmt->fetchColumn();
+            }
+        }
+      ?>
       <a href="/staff/workspace" class="<?= ($curPath === '/staff/workspace' || $curPath === '/workspace') ? 'is-current' : '' ?>">Workspace</a>
+      <?php if ($showGroomingAppointmentsNav): ?>
+      <a href="/staff/appointments" class="<?= str_starts_with($curPath, '/staff/appointments') ? 'is-current' : '' ?>">Appointments</a>
+      <?php endif; ?>
       <a href="/customer-interface">Customer Interface</a>
   <?php endif; ?>
 

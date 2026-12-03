@@ -272,14 +272,15 @@ try {
     [$nurseUid] = createTestStaff($pdo, "sw_nurse_{$suffix}@test.invalid", 2, 'Hannah', 'Nurse', 'Veterinary Nurse', $pwHash, [[2, 'VETERINARY_NURSE_WORKSPACE']]);
     [$assistUid] = createTestStaff($pdo, "sw_assist_{$suffix}@test.invalid", 2, 'Leo', 'Assist', 'Veterinary Technician', $pwHash, [[2, 'VETERINARY_TECHNICIAN_WORKSPACE']]);
     [$noroleVetUid] = createTestStaff($pdo, "sw_norolevet_{$suffix}@test.invalid", 2, 'Ghost', 'Vet', 'Lead Veterinarian', $pwHash, []);
-    [$masterGroomUid] = createTestStaff($pdo, "sw_mastergroom_{$suffix}@test.invalid", 3, 'Owen', 'Master', 'Master Stylist', $pwHash, [[3, 'STYLIST_WORKSPACE'], [3, 'BATHER_WORKSPACE']]);
-    [$batherUid] = createTestStaff($pdo, "sw_bather_{$suffix}@test.invalid", 3, 'Bea', 'Bather', 'Bather', $pwHash, [[3, 'BATHER_WORKSPACE']]);
+    [$masterGroomUid] = createTestStaff($pdo, "sw_mastergroom_{$suffix}@test.invalid", 3, 'Owen', 'Master', 'Master Stylist', $pwHash, [[3, 'SALON_WORKER']]);
+    [$stylistUid] = createTestStaff($pdo, "sw_stylist_{$suffix}@test.invalid", 3, 'Sia', 'Stylist', 'Stylist', $pwHash, [[3, 'SALON_WORKER']]);
+    [$batherUid] = createTestStaff($pdo, "sw_bather_{$suffix}@test.invalid", 3, 'Bea', 'Bather', 'Bather', $pwHash, [[3, 'SALON_WORKER']]);
     [$courierUid, $courierEmpId] = createTestStaff($pdo, "sw_courier_{$suffix}@test.invalid", 1, 'Carlo', 'Courier', 'Delivery Personnel', $pwHash, [[1, 'DELIVERY_PERSONNEL']]);
     [$crossCourierUid] = createTestStaff($pdo, "sw_crosscourier_{$suffix}@test.invalid", 2, 'Cross', 'Courier', 'Veterinary Nurse', $pwHash, [[1, 'DELIVERY_PERSONNEL'], [2, 'VETERINARY_NURSE_WORKSPACE']]);
     [$multiUnitUid, $multiEmpId] = createTestStaff($pdo, "sw_multi_{$suffix}@test.invalid", 1, 'Multi', 'Manager', 'Business Manager — Pet Store', $pwHash, [[1, 'BUSINESS_MANAGER'], [2, 'INVENTORY_MANAGER'], [3, 'RECEPTIONIST']]);
     [$multiSysUid] = createTestStaff($pdo, "sw_sysmulti_{$suffix}@test.invalid", 1, 'Sys', 'Admin', 'System Administrator', $pwHash, [[1, 'SYSTEM_ADMINISTRATOR'], [3, 'SYSTEM_ADMINISTRATOR']]);
 
-    $createdUserIds = [$superUid, $leadVetUid, $assocVetUid, $nurseUid, $assistUid, $noroleVetUid, $masterGroomUid, $batherUid, $courierUid, $crossCourierUid, $multiUnitUid, $multiSysUid];
+    $createdUserIds = [$superUid, $leadVetUid, $assocVetUid, $nurseUid, $assistUid, $noroleVetUid, $masterGroomUid, $stylistUid, $batherUid, $courierUid, $crossCourierUid, $multiUnitUid, $multiSysUid];
 
     // -----------------------------------------------------------------
     // 1. Correct Business-Unit Grouping (Super Admin view)
@@ -312,9 +313,15 @@ try {
 
     $pgNames = array_column($saMenu['groups']['Pet Grooming']['items'] ?? [], 'name');
     check(
-        'Pet Grooming group contains exact discovered applicable roles',
-        $pgNames === ['Business Manager', 'Receptionist', 'Inventory Manager', 'Stylist', 'Bather'],
+        'Pet Grooming group contains exact shared Salon Worker workspace role',
+        $pgNames === ['Business Manager', 'Receptionist', 'Inventory Manager', 'Salon Worker'],
         'Actual: ' . implode(', ', $pgNames)
+    );
+    check(
+        'Super Admin switching to Salon Worker succeeds and retired legacy Grooming targets are rejected (403)',
+        $sa->get('/switch-interface?target=grooming-salon-worker')['status'] === 302
+            && $sa->get('/switch-interface?target=grooming-stylist')['status'] === 403
+            && $sa->get('/switch-interface?target=grooming-bather')['status'] === 403
     );
 
     $sysNames = array_column($saMenu['groups']['System Administrator']['items'] ?? [], 'name');
@@ -381,11 +388,14 @@ try {
 
     $nurseClient = new SwitcherHttpClient($baseUrl);
     $nurseClient->staffLogin("sw_nurse_{$suffix}@test.invalid", $pwPlain);
-    $nurseMenu = parseSwitcherMenu($nurseClient->get('/staff/workspace')['body']);
+    $nurseWsPage = $nurseClient->get('/staff/workspace');
+    $nurseMenu = parseSwitcherMenu($nurseWsPage['body']);
     check(
-        'Vet Nurse sees ONLY Veterinary Clinic -> Vet Nurse and cannot switch to Lead Vet',
+        'Vet Nurse sees ONLY Veterinary Clinic -> Vet Nurse, no Grooming Appointments link, and cannot switch to Lead Vet',
         array_column($nurseMenu['groups']['Veterinary Clinic']['items'] ?? [], 'name') === ['Vet Nurse']
+            && !str_contains($nurseWsPage['body'], 'href="/staff/appointments"')
             && $nurseClient->get('/switch-interface?target=vetclinic-lead-vet')['status'] === 403
+            && $nurseClient->get('/switch-interface?target=grooming-salon-worker')['status'] === 403
     );
 
     $assistClient = new SwitcherHttpClient($baseUrl);
@@ -406,25 +416,37 @@ try {
             && $noRoleClient->get('/switch-interface?target=vetclinic-lead-vet')['status'] === 403
     );
 
-    $masterClient = new SwitcherHttpClient($baseUrl);
-    $masterClient->staffLogin("sw_mastergroom_{$suffix}@test.invalid", $pwPlain);
-    $masterMenu = parseSwitcherMenu($masterClient->get('/staff/workspace')['body']);
-    check(
-        'Pet Grooming Master Stylist (STYLIST_WORKSPACE + BATHER_WORKSPACE) sees ONLY Stylist & Bather under Pet Grooming',
-        $masterMenu['order'] === ['Pet Grooming', 'Customer Interface']
-            && array_column($masterMenu['groups']['Pet Grooming']['items'] ?? [], 'name') === ['Stylist', 'Bather']
-            && $masterClient->get('/switch-interface?target=grooming-bather')['status'] === 302
-            && $masterClient->get('/switch-interface?target=grooming-receptionist')['status'] === 403
-    );
-
-    $batherClient = new SwitcherHttpClient($baseUrl);
-    $batherClient->staffLogin("sw_bather_{$suffix}@test.invalid", $pwPlain);
-    $batherMenu = parseSwitcherMenu($batherClient->get('/staff/workspace')['body']);
-    check(
-        'Pet Grooming Bather sees ONLY Bather and is blocked (403) from Stylist',
-        array_column($batherMenu['groups']['Pet Grooming']['items'] ?? [], 'name') === ['Bather']
-            && $batherClient->get('/switch-interface?target=grooming-stylist')['status'] === 403
-    );
+    foreach ([
+        ['label' => 'Master Stylist', 'email' => "sw_mastergroom_{$suffix}@test.invalid", 'position' => 'Master Stylist'],
+        ['label' => 'Stylist', 'email' => "sw_stylist_{$suffix}@test.invalid", 'position' => 'Stylist'],
+        ['label' => 'Bather', 'email' => "sw_bather_{$suffix}@test.invalid", 'position' => 'Bather'],
+    ] as $swCase) {
+        $swClient = new SwitcherHttpClient($baseUrl);
+        $swLogin = $swClient->staffLogin($swCase['email'], $pwPlain);
+        $swSwitch = $swClient->get('/switch-interface?target=grooming-salon-worker');
+        $swPage = $swClient->get('/staff/workspace?unit_id=3');
+        $swMenu = parseSwitcherMenu($swPage['body']);
+        $swAppts = $swClient->get('/staff/appointments');
+        check(
+            "Pet Grooming {$swCase['label']} (SALON_WORKER) uses shared Salon Worker workspace, preserves position, sees Grooming Appointments nav, and blocks legacy targets",
+            $swLogin['status'] === 302
+                && $swSwitch['status'] === 302
+                && $swSwitch['location'] === '/staff/workspace?unit_id=3'
+                && $swPage['status'] === 200
+                && $swMenu['order'] === ['Pet Grooming', 'Customer Interface']
+                && array_column($swMenu['groups']['Pet Grooming']['items'] ?? [], 'name') === ['Salon Worker']
+                && !empty($swMenu['groups']['Pet Grooming']['active'])
+                && !empty($swMenu['groups']['Pet Grooming']['items'][0]['active'])
+                && str_contains($swPage['body'], 'Default Position: <strong>' . $swCase['position'] . '</strong>')
+                && str_contains($swPage['body'], 'href="/staff/appointments"')
+                && str_contains($swPage['body'], 'SALON_WORKER')
+                && str_contains($swPage['body'], 'appointment.view')
+                && $swAppts['status'] === 200
+                && $swClient->get('/switch-interface?target=grooming-stylist')['status'] === 403
+                && $swClient->get('/switch-interface?target=grooming-bather')['status'] === 403
+                && $swClient->get('/switch-interface?target=grooming-receptionist')['status'] === 403
+        );
+    }
 
     // -----------------------------------------------------------------
     // 3. Delivery Personnel Visibility Under Pet Store

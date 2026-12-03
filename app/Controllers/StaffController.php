@@ -352,6 +352,7 @@ final class StaffController extends Controller
         if (!$this->isSuperAdmin()) {
             $hasOperationalAccess = in_array('RECEPTIONIST', $roles, true)
                 || in_array('BUSINESS_MANAGER', $roles, true)
+                || in_array('SALON_WORKER', $roles, true)
                 || in_array('STYLIST_WORKSPACE', $roles, true)
                 || in_array('BATHER_WORKSPACE', $roles, true);
             if (!$hasOperationalAccess) {
@@ -404,6 +405,7 @@ final class StaffController extends Controller
         if (!$this->isSuperAdmin()) {
             $hasOperationalAccess = in_array('RECEPTIONIST', $roles, true)
                 || in_array('BUSINESS_MANAGER', $roles, true)
+                || in_array('SALON_WORKER', $roles, true)
                 || in_array('STYLIST_WORKSPACE', $roles, true)
                 || in_array('BATHER_WORKSPACE', $roles, true);
             if (!$hasOperationalAccess) {

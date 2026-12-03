@@ -1,19 +1,37 @@
 <?php
-$canViewGroomingAppts = false;
+$hasGroomingApptViewPerm = false;
 foreach ($permissions as $perm) {
     if ($perm['permission_code'] === 'appointment.view' && $perm['business_unit_name'] === 'Grooming Services') {
-        $canViewGroomingAppts = true;
+        $hasGroomingApptViewPerm = true;
         break;
     }
 }
-if (!empty($isSuper)) {
-    $canViewGroomingAppts = true;
+$hasGroomingOperationalRole = false;
+$isSalonWorker = false;
+foreach ($roles as $roleRow) {
+    if (($roleRow['business_unit_name'] ?? '') === 'Grooming Services') {
+        $rName = (string)($roleRow['role_name'] ?? '');
+        if ($rName === 'SALON_WORKER') {
+            $isSalonWorker = true;
+        }
+        if (in_array($rName, ['SALON_WORKER', 'RECEPTIONIST', 'BUSINESS_MANAGER'], true)) {
+            $hasGroomingOperationalRole = true;
+        }
+    }
 }
+$requestedUnitId = isset($_GET['unit_id']) && ctype_digit((string)$_GET['unit_id']) ? (int)$_GET['unit_id'] : null;
+$viewingGroomingUnit = $requestedUnitId !== null
+    ? ($requestedUnitId === \App\Services\InterfaceSwitcherService::UNIT_GROOMING)
+    : ((int)($emp['business_unit_id'] ?? 0) === \App\Services\InterfaceSwitcherService::UNIT_GROOMING);
+$canViewGroomingAppts = $viewingGroomingUnit && (
+    !empty($isSuper)
+    || ($hasGroomingApptViewPerm && $hasGroomingOperationalRole)
+);
 ?>
 
 <div class="page-head">
   <div>
-    <p class="eyebrow">Staff Portal</p>
+    <p class="eyebrow"><?= ($isSalonWorker && $viewingGroomingUnit) ? 'Salon Worker Workspace' : 'Staff Portal' ?></p>
     <h1>Welcome, <?= e(($emp['first_name'] ?? 'Staff') . ' ' . ($emp['last_name'] ?? '')) ?></h1>
     <p class="muted">
       Default Position: <strong><?= e($emp['position'] ?? 'Staff') ?></strong>
@@ -22,6 +40,11 @@ if (!empty($isSuper)) {
       <?php endif; ?>
     </p>
   </div>
+  <?php if ($canViewGroomingAppts): ?>
+    <div class="row" style="gap: 0.5rem;">
+      <a href="/staff/appointments" class="btn primary btn-sm">Grooming Appointments &rarr;</a>
+    </div>
+  <?php endif; ?>
 </div>
 
 <?php if (!empty($supportsTempInventoryKey)): ?>

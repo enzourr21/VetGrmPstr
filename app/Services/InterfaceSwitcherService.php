@@ -380,34 +380,16 @@ final class InterfaceSwitcherService
                 ];
             }
 
-            $groomingWorkspaceCandidates = [];
-            if ($isSuper || self::hasAnyRoleInUnit($ctx, self::UNIT_GROOMING, ['STYLIST_WORKSPACE'])) {
-                $groomingWorkspaceCandidates[] = [
-                    'target' => 'grooming-stylist',
-                    'name' => 'Stylist',
-                ];
-            }
-            if ($isSuper || self::hasAnyRoleInUnit($ctx, self::UNIT_GROOMING, ['BATHER_WORKSPACE'])) {
-                $groomingWorkspaceCandidates[] = [
-                    'target' => 'grooming-bather',
-                    'name' => 'Bather',
-                ];
-            }
-
-            $groomWorkspaceMatched = false;
-            foreach ($groomingWorkspaceCandidates as $cand) {
+            if ($isSuper || self::hasAnyRoleInUnit($ctx, self::UNIT_GROOMING, ['SALON_WORKER'])) {
                 $isActive = $inStaffArea && $currentUnitId === self::UNIT_GROOMING && (
-                    $activeWorkspaceInterface === $cand['target']
-                    || ($activeWorkspaceInterface === '' && !$groomWorkspaceMatched)
+                    $activeWorkspaceInterface === 'grooming-salon-worker'
+                    || $activeWorkspaceInterface === ''
                 );
-                if ($isActive) {
-                    $groomWorkspaceMatched = true;
-                }
                 $groomingItems[] = [
                     'id' => self::UNIT_GROOMING,
-                    'key' => $cand['target'],
-                    'name' => $cand['name'],
-                    'url' => '/switch-interface?target=' . $cand['target'],
+                    'key' => 'grooming-salon-worker',
+                    'name' => 'Salon Worker',
+                    'url' => '/switch-interface?target=grooming-salon-worker',
                     'active' => $isActive,
                 ];
             }

@@ -742,23 +742,22 @@ final class AuthController extends Controller
             return;
         }
 
-        // 4i. Pet Grooming Role Workspaces
-        $groomTargets = [
-            'grooming-stylist' => ['role' => 'STYLIST_WORKSPACE', 'msg' => 'Pet Grooming Stylist authorization is required.'],
-            'grooming-bather' => ['role' => 'BATHER_WORKSPACE', 'msg' => 'Pet Grooming Bather authorization is required.'],
-        ];
-        if (isset($groomTargets[$target])) {
-            $cfg = $groomTargets[$target];
+        // 4i. Pet Grooming Salon Worker Workspace (shared across Bather, Stylist, Master Stylist)
+        if ($target === 'grooming-stylist' || $target === 'grooming-bather') {
+            $this->forbidden('This legacy Pet Grooming workspace target has been retired. Use the shared Salon Worker workspace instead.');
+        }
+        if ($target === 'grooming-salon-worker') {
             $uId = InterfaceSwitcherService::UNIT_GROOMING;
+            $msg = 'Pet Grooming Salon Worker authorization is required.';
             if (!isset($ctx['active_units'][$uId])) {
-                $this->forbidden($cfg['msg']);
+                $this->forbidden($msg);
             }
-            if (!$isSuper && !InterfaceSwitcherService::hasAnyRoleInUnit($ctx, $uId, [$cfg['role']])) {
-                $this->forbidden($cfg['msg']);
+            if (!$isSuper && !InterfaceSwitcherService::hasAnyRoleInUnit($ctx, $uId, ['SALON_WORKER'])) {
+                $this->forbidden($msg);
             }
             Session::set('active_context', 'employee');
             Session::forget('inventory_manager_mode');
-            Session::set('active_workspace_interface', $target);
+            Session::set('active_workspace_interface', 'grooming-salon-worker');
             $this->redirect('/staff/workspace?unit_id=' . $uId);
             return;
         }

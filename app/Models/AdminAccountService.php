@@ -30,8 +30,9 @@ final class AdminAccountService
     /** Roles that exist only for the Pet Store business unit. */
     public const PET_STORE_ROLES = ['DELIVERY_PERSONNEL'];
 
-    /** Workspace roles specific to Grooming Services. */
+    /** Workspace roles specific to Grooming Services (including retired legacy names for unit-isolation checks). */
     public const GROOMING_WORKSPACE_ROLES = [
+        'SALON_WORKER',
         'STYLIST_WORKSPACE',
         'BATHER_WORKSPACE',
     ];
@@ -62,9 +63,9 @@ final class AdminAccountService
         'Business Manager — Grooming Services' => 'BUSINESS_MANAGER',
         'Inventory Manager' => 'INVENTORY_MANAGER',
         'Receptionist' => 'RECEPTIONIST',
-        'Stylist' => 'STYLIST_WORKSPACE',
-        'Bather' => 'BATHER_WORKSPACE',
-        'Master Stylist' => ['STYLIST_WORKSPACE', 'BATHER_WORKSPACE'],
+        'Stylist' => 'SALON_WORKER',
+        'Bather' => 'SALON_WORKER',
+        'Master Stylist' => 'SALON_WORKER',
     ];
 
     public static function systemAdminPositionForUnit(string $unitName): string
@@ -101,8 +102,7 @@ final class AdminAccountService
             'RECEPTIONIST', 'VETERINARY_RECEPTIONIST' => 'RECEPTIONIST',
             'INVENTORY_MANAGER' => 'INVENTORY_MANAGER',
             'DELIVERY_PERSONNEL' => 'DELIVERY_PERSONNEL',
-            'STYLIST', 'STYLIST_WORKSPACE' => 'STYLIST_WORKSPACE',
-            'BATHER', 'BATHER_WORKSPACE' => 'BATHER_WORKSPACE',
+            'SALON_WORKER', 'STYLIST', 'STYLIST_WORKSPACE', 'BATHER', 'BATHER_WORKSPACE' => 'SALON_WORKER',
             default => $upper,
         };
     }
@@ -138,8 +138,7 @@ final class AdminAccountService
         'VETERINARIAN_WORKSPACE',
         'VETERINARY_NURSE_WORKSPACE',
         'VETERINARY_TECHNICIAN_WORKSPACE',
-        'STYLIST_WORKSPACE',
-        'BATHER_WORKSPACE',
+        'SALON_WORKER',
         'VETERINARIAN',
         'NURSE',
         'TECHNICIAN',
@@ -160,8 +159,7 @@ final class AdminAccountService
                 'VETERINARIAN_WORKSPACE',
                 'VETERINARY_NURSE_WORKSPACE',
                 'VETERINARY_TECHNICIAN_WORKSPACE',
-                'STYLIST_WORKSPACE',
-                'BATHER_WORKSPACE',
+                'SALON_WORKER',
                 'DELIVERY_PERSONNEL',
                 'VETERINARIAN',
                 'NURSE',
@@ -203,8 +201,7 @@ final class AdminAccountService
                     'BUSINESS_MANAGER',
                     'INVENTORY_MANAGER',
                     'RECEPTIONIST',
-                    'STYLIST_WORKSPACE',
-                    'BATHER_WORKSPACE',
+                    'SALON_WORKER',
                 ], true)
             ));
         } else {
@@ -465,6 +462,9 @@ final class AdminAccountService
         }
         if ($unitName !== Units::GROOMING && in_array($roleName, self::GROOMING_WORKSPACE_ROLES, true)) {
             return "The role {$roleName} can only be assigned in the Grooming Services business unit.";
+        }
+        if (in_array($roleName, ['STYLIST_WORKSPACE', 'BATHER_WORKSPACE'], true)) {
+            return "The legacy role {$roleName} has been retired. Assign SALON_WORKER in Grooming Services instead.";
         }
         if ($unitName === Units::VET_CLINIC && $roleName === 'DELIVERY_PERSONNEL') {
             return 'The DELIVERY_PERSONNEL role cannot be assigned in the Veterinary Clinic business unit.';

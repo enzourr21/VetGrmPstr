@@ -125,10 +125,17 @@ $combined2 = $pdo->query("SELECT COUNT(*) FROM business_position WHERE business_
 check('Pet Groomer & Stylist is not active', (int)$combined2 === 0);
 
 // 3. Roles in database
-$hasStylistWs = (int)$pdo->query("SELECT COUNT(*) FROM role WHERE role_name = 'STYLIST_WORKSPACE'")->fetchColumn();
-check('Role STYLIST_WORKSPACE exists in database', $hasStylistWs === 1);
-$hasBatherWs = (int)$pdo->query("SELECT COUNT(*) FROM role WHERE role_name = 'BATHER_WORKSPACE'")->fetchColumn();
-check('Role BATHER_WORKSPACE exists in database', $hasBatherWs === 1);
+$hasSalonWorker = (int)$pdo->query("SELECT COUNT(*) FROM role WHERE role_name = 'SALON_WORKER'")->fetchColumn();
+check('Role SALON_WORKER exists in database', $hasSalonWorker === 1);
+$swPerms = $pdo->query(
+    "SELECT p.permission_code
+     FROM role r
+     JOIN role_permission rp ON rp.role_id = r.role_id
+     JOIN permission p ON p.permission_id = rp.permission_id
+     WHERE r.role_name = 'SALON_WORKER'
+     ORDER BY p.permission_code"
+)->fetchAll(PDO::FETCH_COLUMN);
+check('Role SALON_WORKER retains appointment.view and grooming.progress.update', $swPerms === ['appointment.view', 'grooming.progress.update']);
 
 // 4. Owen Bennett configuration
 $owen = $pdo->query(
@@ -139,16 +146,24 @@ $owen = $pdo->query(
      WHERE e.first_name = 'Owen' AND e.last_name = 'Bennett' AND e.business_unit_id = 3"
 )->fetch();
 check('Owen Bennett Default Job is Master Stylist', ($owen['position'] ?? '') === 'Master Stylist');
-$owenRoles = explode(',', (string)($owen['roles'] ?? ''));
-check('Owen Bennett has RECEPTIONIST role', in_array('RECEPTIONIST', $owenRoles, true));
-check('Owen Bennett has STYLIST_WORKSPACE role', in_array('STYLIST_WORKSPACE', $owenRoles, true));
-check('Owen Bennett has BATHER_WORKSPACE role', in_array('BATHER_WORKSPACE', $owenRoles, true));
+$owenRoles = array_values(array_filter(explode(',', (string)($owen['roles'] ?? ''))));
+check('Owen Bennett has solely SALON_WORKER role in Grooming Services', $owenRoles === ['SALON_WORKER'], 'Actual: ' . implode(',', $owenRoles));
 
 // 5. Position-to-initial-role mappings
 $map = AdminAccountService::POSITION_INITIAL_ROLE_MAP;
-check('Master Stylist maps to STYLIST_WORKSPACE and BATHER_WORKSPACE', ($map['Master Stylist'] ?? null) === ['STYLIST_WORKSPACE', 'BATHER_WORKSPACE']);
-check('Stylist maps to STYLIST_WORKSPACE', ($map['Stylist'] ?? null) === 'STYLIST_WORKSPACE');
-check('Bather maps to BATHER_WORKSPACE', ($map['Bather'] ?? null) === 'BATHER_WORKSPACE');
+check('Master Stylist maps to SALON_WORKER', ($map['Master Stylist'] ?? null) === 'SALON_WORKER');
+check('Stylist maps to SALON_WORKER', ($map['Stylist'] ?? null) === 'SALON_WORKER');
+check('Bather maps to SALON_WORKER', ($map['Bather'] ?? null) === 'SALON_WORKER');
+check('Bather, Stylist, and Master Stylist each resolve to exactly one role (SALON_WORKER)',
+    AdminAccountService::initialRolesForPosition('Bather', Units::GROOMING, $pdo) === ['SALON_WORKER']
+    && AdminAccountService::initialRolesForPosition('Stylist', Units::GROOMING, $pdo) === ['SALON_WORKER']
+    && AdminAccountService::initialRolesForPosition('Master Stylist', Units::GROOMING, $pdo) === ['SALON_WORKER']
+);
+check('SALON_WORKER is rejected for Veterinary Clinic and Pet Store units',
+    AdminAccountService::validateRoleCompatibility('SALON_WORKER', Units::VET_CLINIC) !== null
+    && AdminAccountService::validateRoleCompatibility('SALON_WORKER', Units::PET_STORE) !== null
+    && AdminAccountService::validateRoleCompatibility('SALON_WORKER', Units::GROOMING) === null
+);
 check('Receptionist maps to RECEPTIONIST', ($map['Receptionist'] ?? null) === 'RECEPTIONIST');
 check('Inventory Manager maps to INVENTORY_MANAGER', ($map['Inventory Manager'] ?? null) === 'INVENTORY_MANAGER');
 check('Business Manager — Grooming Services maps to BUSINESS_MANAGER', ($map['Business Manager — Grooming Services'] ?? null) === 'BUSINESS_MANAGER');
@@ -159,9 +174,9 @@ check('Old Master Pet Stylist & Reception Coordinator mapping is removed', !isse
 $assignable = AdminAccountService::assignableRolesForUnit(Units::GROOMING);
 $assignableNames = array_column($assignable, 'role_name');
 sort($assignableNames);
-$expectedAssignable = ['BATHER_WORKSPACE', 'BUSINESS_MANAGER', 'INVENTORY_MANAGER', 'RECEPTIONIST', 'STYLIST_WORKSPACE', 'SYSTEM_ADMINISTRATOR'];
+$expectedAssignable = ['BUSINESS_MANAGER', 'INVENTORY_MANAGER', 'RECEPTIONIST', 'SALON_WORKER', 'SYSTEM_ADMINISTRATOR'];
 sort($expectedAssignable);
-check('Grooming Services has exactly 6 assignable system roles', $assignableNames === $expectedAssignable);
+check('Grooming Services has exactly 5 assignable system roles including SALON_WORKER', $assignableNames === $expectedAssignable, 'Actual: ' . implode(',', $assignableNames));
 
 echo "\n=== Suite B: Grooming System Administrator 4-Page Interface & Navigation ===\n";
 
@@ -233,8 +248,10 @@ check('Card for SYSTEM_ADMINISTRATOR present', str_contains($rolesPage['body'], 
 check('Card for BUSINESS_MANAGER present', str_contains($rolesPage['body'], 'BUSINESS_MANAGER'));
 check('Card for INVENTORY_MANAGER present', str_contains($rolesPage['body'], 'INVENTORY_MANAGER'));
 check('Card for RECEPTIONIST present', str_contains($rolesPage['body'], 'RECEPTIONIST'));
-check('Card for STYLIST_WORKSPACE present', str_contains($rolesPage['body'], 'STYLIST_WORKSPACE'));
-check('Card for BATHER_WORKSPACE present', str_contains($rolesPage['body'], 'BATHER_WORKSPACE'));
+check('Card for SALON_WORKER present', str_contains($rolesPage['body'], 'SALON_WORKER'));
+check('Legacy STYLIST_WORKSPACE and BATHER_WORKSPACE cards are not present in Grooming Roles page',
+    !str_contains($rolesPage['body'], 'STYLIST_WORKSPACE') && !str_contains($rolesPage['body'], 'BATHER_WORKSPACE')
+);
 check('DELIVERY_PERSONNEL role card is NOT present in Grooming', !str_contains($rolesPage['body'], 'DELIVERY_PERSONNEL'));
 check('Clinical role cards NOT present in Grooming', !str_contains($rolesPage['body'], 'VETERINARIAN_WORKSPACE'));
 
@@ -276,7 +293,7 @@ try {
         'full_name' => 'Maya Lin',
         'email' => $testEmail,
         'position' => 'Master Stylist',
-        'roles' => [], // Should automatically assign STYLIST_WORKSPACE and BATHER_WORKSPACE
+        'roles' => [], // Should automatically assign SALON_WORKER only
     ]);
     check('Creating employee with Master Stylist returns 302 redirect', $createRes['status'] === 302);
 
@@ -300,9 +317,10 @@ try {
 
     check('Created invitation position_name saved as Master Stylist', ($createdInv['position_name'] ?? '') === 'Master Stylist');
     check('Decoupled invitation stores no user_account or employee prior to acceptance', $createdInv && $createdInv['user_account_id'] === null && $createdInv['employee_id'] === null && $createdInv['status'] === 'pending' && $prematureUa === 0);
-    $createdRoles = explode(',', (string)($createdInv['roles'] ?? ''));
-    check('Master Stylist automatically assigned both STYLIST_WORKSPACE and BATHER_WORKSPACE on invitation',
-        in_array('STYLIST_WORKSPACE', $createdRoles, true) && in_array('BATHER_WORKSPACE', $createdRoles, true)
+    $createdRoles = array_values(array_filter(explode(',', (string)($createdInv['roles'] ?? ''))));
+    check('Master Stylist automatically assigned solely SALON_WORKER on invitation',
+        $createdRoles === ['SALON_WORKER'],
+        'Actual: ' . implode(',', $createdRoles)
     );
 } finally {
     // Cleanup test invitation & audit record even if an exception occurs mid-suite

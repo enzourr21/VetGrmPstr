@@ -111,7 +111,7 @@ try {
     [$bmUid, $bmEid] = $makeStaff("sec_bm_$sfx@test.invalid", 2, 'Business Manager', ['BUSINESS_MANAGER']);
     [$sysUid, $sysEid] = $makeStaff("sec_sys_$sfx@test.invalid", 2, 'System Administrator', ['SYSTEM_ADMINISTRATOR']);
     [$psUid, $psEid] = $makeStaff("sec_ps_$sfx@test.invalid", 1, 'Receptionist', ['RECEPTIONIST']);
-    [$grUid, $grEid] = $makeStaff("sec_gr_$sfx@test.invalid", 3, 'Stylist', ['STYLIST_WORKSPACE']);
+    [$grUid, $grEid] = $makeStaff("sec_gr_$sfx@test.invalid", 3, 'Stylist', ['SALON_WORKER']);
     [$unacceptedUid, $unacceptedEid] = $makeStaff("sec_unacc_$sfx@test.invalid", 2, 'Associate Veterinarian', ['VETERINARIAN_WORKSPACE']);
 
     // Add a pending (unaccepted) legacy-quarantined invitation linked to $unacceptedUid
