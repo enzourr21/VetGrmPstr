@@ -1487,15 +1487,12 @@ final class GroomingReceptionistController extends Controller
     }
 
     /**
-     * 4. RECORDS PAGE (Read-only transaction log):
-     * - Filters: All, Pending Payment, Completed
-     * - Table view with Detail Modal
+     * 4. RECORDS PAGE (Read-only transaction log of settled/paid completed grooming sessions):
+     * - Table view with Detail Modal & Printable Receipt link
      */
     public function records(): void
     {
         [$uid, , $unitId] = $this->checkGroomingReceptionist();
-
-        $filter = strtolower(trim((string)($this->get('status') ?: 'all')));
 
         $sql = "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.appointment_end,
                        a.notes, a.created_at, st.status_name,
@@ -1505,23 +1502,16 @@ final class GroomingReceptionistController extends Controller
                 FROM appointment a
                 JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
                 JOIN customer c ON c.customer_id = a.customer_id
-                LEFT JOIN service_invoice si ON si.appointment_id = a.appointment_id
+                JOIN service_invoice si ON si.appointment_id = a.appointment_id
+                                        AND si.invoice_status = 'paid'
                 LEFT JOIN payment p ON p.invoice_id = si.invoice_id
                 WHERE a.business_unit_id = ?
-                  AND st.status_name NOT IN ('Cancelled', 'Rejected')";
-
-        $params = [$unitId];
-
-        if ($filter === 'pending_payment' || $filter === 'pending payment') {
-            $sql .= " AND (st.status_name = 'Pending' OR (si.invoice_status IS NULL OR si.invoice_status != 'paid'))";
-        } elseif ($filter === 'completed') {
-            $sql .= " AND (st.status_name = 'Completed' OR si.invoice_status = 'paid')";
-        }
-
-        $sql .= " ORDER BY a.preferred_date DESC, a.appointment_id DESC LIMIT 50";
+                  AND st.status_name = 'Completed'
+                ORDER BY si.invoice_date DESC, a.appointment_id DESC
+                LIMIT 50";
 
         $stmt = $this->db->prepare($sql);
-        $stmt->execute($params);
+        $stmt->execute([$unitId]);
         $rawRecords = $stmt->fetchAll();
 
         $records = [];
@@ -1529,14 +1519,13 @@ final class GroomingReceptionistController extends Controller
             $hydrated = $this->hydrateAppointmentDetails($row);
             $breakdown = $this->calculateBillingBreakdown((int)$row['appointment_id']);
             $hydrated['billing_breakdown'] = $breakdown;
-            $hydrated['total_amount'] = !empty($row['total_amount']) ? (float)$row['total_amount'] : (float)$breakdown['total'];
+            $hydrated['total_amount'] = isset($row['total_amount']) ? (float)$row['total_amount'] : (float)$breakdown['total'];
             $records[] = $hydrated;
         }
 
         $this->render('grooming_receptionist/records', [
             'title' => 'Records · Grooming Services Receptionist',
             'records' => $records,
-            'statusFilter' => $filter,
         ]);
     }
 

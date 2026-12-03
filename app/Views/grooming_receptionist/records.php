@@ -1,36 +1,13 @@
 <?php
 $title = $title ?? 'Records · Grooming Services Receptionist';
 $recList = $records ?? [];
-$curFilter = $statusFilter ?? 'all';
 ?>
 
 <div class="page-head" style="margin-bottom: 1.5rem;">
   <div>
     <p class="eyebrow">Grooming Services Workspace</p>
     <h1>Records</h1>
-    <p class="muted">Read-only transaction log and comprehensive history of grooming sessions and payment records.</p>
-  </div>
-</div>
-
-<!-- Status Filters -->
-<div class="card" style="margin-bottom: 1.5rem; padding: 1rem 1.25rem;">
-  <div style="display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap;">
-    <span class="caption" style="font-weight: 600; text-transform: uppercase;">Filter Status:</span>
-    
-    <a href="/grooming/receptionist/records?status=all"
-       class="btn <?= $curFilter === 'all' ? 'primary' : 'ghost' ?> btn-sm">
-      All (<?= count($recList) ?>)
-    </a>
-
-    <a href="/grooming/receptionist/records?status=pending_payment"
-       class="btn <?= ($curFilter === 'pending_payment' || $curFilter === 'pending payment') ? 'primary' : 'ghost' ?> btn-sm">
-      Pending Payment
-    </a>
-
-    <a href="/grooming/receptionist/records?status=completed"
-       class="btn <?= $curFilter === 'completed' ? 'primary' : 'ghost' ?> btn-sm">
-      Completed
-    </a>
+    <p class="muted">Read-only transaction log of completed and settled grooming sessions and payment receipts.</p>
   </div>
 </div>
 
@@ -38,9 +15,9 @@ $curFilter = $statusFilter ?? 'all';
 <section class="card" style="padding: 1.5rem;">
   <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
     <div>
-      <h2 style="margin: 0; font-size: 1.25rem;">Grooming Services Session Log</h2>
+      <h2 style="margin: 0; font-size: 1.25rem;">Completed Grooming Session Records</h2>
       <p class="caption muted" style="margin: 0.2rem 0 0 0;">
-        Showing sessions awaiting payment and completed historical visits. Click any row to view full read-only details.
+        Showing settled grooming sessions with paid receipts. Click any row to view full read-only details.
       </p>
     </div>
     <span class="caption muted"><?= count($recList) ?> records</span>
@@ -49,8 +26,8 @@ $curFilter = $statusFilter ?? 'all';
   <?php if (empty($recList)): ?>
     <div class="empty" style="padding: 2.5rem 1rem; text-align: center;">
       <div style="font-size: 2.25rem; margin-bottom: 0.5rem;" aria-hidden="true">📋</div>
-      <h3 style="margin: 0 0 0.35rem 0; font-size: 1.1rem; color: var(--color-text, #111827);">No Records Found</h3>
-      <p class="muted" style="margin: 0; font-size: 0.9rem;">There are no grooming appointments matching the selected status filter.</p>
+      <h3 style="margin: 0 0 0.35rem 0; font-size: 1.1rem; color: var(--color-text, #111827);">No Settled Records Yet</h3>
+      <p class="muted" style="margin: 0; font-size: 0.9rem;">Completed grooming sessions will appear here once payment has been settled in Billing.</p>
     </div>
   <?php else: ?>
     <div style="overflow-x: auto; width: 100%;">
@@ -115,11 +92,9 @@ $curFilter = $statusFilter ?? 'all';
               </td>
               <td style="padding: 0.75rem 1rem; text-align: right;">
                 <div style="display: flex; justify-content: flex-end; gap: 0.35rem; flex-wrap: wrap;">
-                  <?php if ($isPaid || (string)($r['status_name'] ?? '') === 'Completed'): ?>
-                    <a href="/grooming/receptionist/billing/appointments/<?= (int)$r['appointment_id'] ?>/receipt" class="btn ghost btn-sm" onclick="event.stopPropagation();">
-                      <?= $isPaid ? 'Receipt' : 'Invoice' ?>
-                    </a>
-                  <?php endif; ?>
+                  <a href="/grooming/receptionist/billing/appointments/<?= (int)$r['appointment_id'] ?>/receipt" class="btn ghost btn-sm" onclick="event.stopPropagation();">
+                    Receipt
+                  </a>
                   <button type="button" class="btn ghost btn-sm" onclick="event.stopPropagation(); openRecordDetailModal(<?= (int)$r['appointment_id'] ?>)">
                     Details &rarr;
                   </button>

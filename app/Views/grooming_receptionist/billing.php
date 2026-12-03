@@ -448,9 +448,6 @@ $completed = $recentlyCompleted ?? [];
               </td>
               <td style="text-align: right;">
                 <div class="gr-billing-actions">
-                  <a href="/grooming/receptionist/billing/appointments/<?= (int)$item['appointment_id'] ?>/receipt" class="btn ghost btn-sm">
-                    Invoice
-                  </a>
                   <button type="button" class="btn primary btn-sm" onclick="startBillingForAppointment(<?= (int)$item['appointment_id'] ?>)">
                     Process Bill
                   </button>
@@ -598,7 +595,6 @@ $completed = $recentlyCompleted ?? [];
             <div class="caption muted" id="b-pets-info" style="margin-top: 0.1rem;">Pets: ---</div>
           </div>
           <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
-            <a href="#" id="b-preview-invoice-link" class="btn ghost btn-sm" target="_blank" rel="noopener">Preview Invoice</a>
             <button type="button" class="btn ghost btn-sm" onclick="backToBillingSelection()">&larr; Change Appointment</button>
           </div>
         </div>
