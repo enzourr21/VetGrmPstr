@@ -4,38 +4,37 @@ $recList = $records ?? [];
 ?>
 
 <style>
-  /* Grooming Session Details Modal — Spacious, Clean, Sticky Header/Footer */
-  .gr-rd-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(15, 23, 42, 0.48);
-    backdrop-filter: blur(3px);
-    -webkit-backdrop-filter: blur(3px);
-    z-index: 9999;
-    display: none;
-    align-items: center;
-    justify-content: center;
-    padding: 1.25rem;
-  }
-  .gr-rd-dialog {
+  /* Grooming Session Details Modal — Top-Layer Native Dialog, Clean, Sticky Header/Footer */
+  dialog#record-detail-modal.gr-rd-dialog {
     width: min(94vw, 880px);
     max-width: 880px;
-    max-height: 90vh;
+    max-height: 88vh;
+    margin: auto;
+    padding: 0;
     background: var(--surface, #ffffff);
     color: var(--ink, #111827);
     border: 1px solid var(--line-strong, #d1d5db);
     border-radius: var(--radius-lg, 16px);
     box-shadow: 0 24px 48px -12px rgba(15, 23, 42, 0.24);
+    overflow: hidden;
+  }
+  dialog#record-detail-modal.gr-rd-dialog::backdrop {
+    background: rgba(15, 23, 42, 0.48);
+    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(3px);
+  }
+  .gr-rd-shell {
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    max-height: 88vh;
+    width: 100%;
   }
   .gr-rd-header {
     display: flex;
     justify-content: space-between;
-    align-items: flex-start;
-    gap: 1.25rem;
-    padding: 1.3rem 1.75rem 1.1rem 1.75rem;
+    align-items: center;
+    gap: 1rem;
+    padding: 1.15rem 1.75rem;
     border-bottom: 1px solid var(--line, #e5e7eb);
     background: var(--surface, #ffffff);
     flex-shrink: 0;
@@ -44,35 +43,41 @@ $recList = $records ?? [];
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 0.6rem;
+    gap: 0.65rem;
   }
-  .gr-rd-header-right {
-    display: flex;
+  .gr-rd-close-btn {
+    border: none !important;
+    background: transparent;
+    box-shadow: none !important;
+    color: var(--muted, #6b7280);
+    font-size: 1.4rem;
+    line-height: 1;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    display: inline-flex;
     align-items: center;
-    gap: 1rem;
+    justify-content: center;
+    cursor: pointer;
     flex-shrink: 0;
+    transition: background-color 0.15s ease, color 0.15s ease;
   }
-  .gr-rd-header-total {
-    text-align: right;
-  }
-  .gr-rd-header-total-val {
-    font-size: 1.25rem;
-    font-weight: 800;
-    color: var(--brand, #0e8a75);
-    line-height: 1.15;
+  .gr-rd-close-btn:hover {
+    background: var(--surface-alt, #f3f4f6);
+    color: var(--ink, #111827);
   }
   .gr-rd-body {
     flex: 1 1 auto;
     overflow-y: auto;
-    padding: 1.5rem 1.75rem;
+    padding: 1.45rem 1.75rem;
   }
   .gr-rd-section + .gr-rd-section {
-    margin-top: 1.5rem;
-    padding-top: 1.4rem;
+    margin-top: 1.45rem;
+    padding-top: 1.35rem;
     border-top: 1px solid var(--line, #e5e7eb);
   }
   .gr-rd-section-heading {
-    margin: 0 0 0.9rem 0;
+    margin: 0 0 0.85rem 0;
     font-size: 0.74rem;
     font-weight: 700;
     letter-spacing: 0.06em;
@@ -82,7 +87,7 @@ $recList = $records ?? [];
   .gr-rd-kv-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.95rem 2rem;
+    gap: 0.9rem 2rem;
   }
   .gr-rd-kv {
     min-width: 0;
@@ -199,9 +204,8 @@ $recList = $records ?? [];
   }
   .gr-rd-footer {
     display: flex;
-    justify-content: space-between;
+    justify-content: flex-end;
     align-items: center;
-    flex-wrap: wrap;
     gap: 0.75rem;
     padding: 1rem 1.75rem;
     border-top: 1px solid var(--line, #e5e7eb);
@@ -209,21 +213,18 @@ $recList = $records ?? [];
     flex-shrink: 0;
   }
   @media (max-width: 720px) {
-    .gr-rd-backdrop {
-      padding: 0.65rem;
+    dialog#record-detail-modal.gr-rd-dialog {
+      width: 96vw;
+      max-height: 92vh;
     }
-    .gr-rd-dialog {
-      width: 100%;
-      max-height: 94vh;
+    .gr-rd-shell {
+      max-height: 92vh;
     }
     .gr-rd-header,
     .gr-rd-body,
     .gr-rd-footer {
       padding-left: 1.1rem;
       padding-right: 1.1rem;
-    }
-    .gr-rd-header-total {
-      display: none;
     }
     .gr-rd-kv-grid,
     .gr-rd-split-grid,
@@ -339,27 +340,18 @@ $recList = $records ?? [];
 </section>
 
 <!-- ========================================================================= -->
-<!-- MODAL: READ-ONLY GROOMING SESSION DETAILS VIEWER                          -->
+<!-- MODAL: READ-ONLY GROOMING SESSION DETAILS VIEWER (Native Top-Layer)       -->
 <!-- ========================================================================= -->
-<div id="record-detail-modal" class="gr-rd-backdrop" role="dialog" aria-modal="true" aria-labelledby="rd-modal-title" hidden>
-  <div class="gr-rd-dialog" id="record-detail-dialog">
+<dialog id="record-detail-modal" class="modal gr-rd-dialog" aria-labelledby="rd-modal-title">
+  <div class="gr-rd-shell">
     <!-- Sticky Header -->
     <div class="gr-rd-header">
-      <div style="min-width: 0;">
-        <div class="gr-rd-header-title-row">
-          <h2 style="margin: 0; font-size: 1.3rem; line-height: 1.2;" id="rd-modal-title">Grooming Session #---</h2>
-          <span id="rd-status" class="status ok">Completed</span>
-          <span id="rd-invoice-ref" class="caption muted tabular" style="font-weight: 600;"></span>
-        </div>
-        <p class="caption muted" style="margin: 0.25rem 0 0 0;">Read-only grooming session and billing record.</p>
+      <div class="gr-rd-header-title-row" style="min-width: 0;">
+        <h2 style="margin: 0; font-size: 1.3rem; line-height: 1.2;" class="tabular" id="rd-modal-title">#---</h2>
+        <span id="rd-status" class="status ok">Completed</span>
+        <span id="rd-invoice-ref" class="caption muted tabular" style="font-weight: 600;"></span>
       </div>
-      <div class="gr-rd-header-right">
-        <div class="gr-rd-header-total">
-          <div class="caption muted" style="font-size: 0.72rem; text-transform: uppercase; font-weight: 600;">Total Paid</div>
-          <div class="gr-rd-header-total-val tabular" id="rd-header-total">₱0.00</div>
-        </div>
-        <button type="button" class="btn ghost btn-sm" id="rd-close-x-btn" onclick="closeRecordDetailModal()" aria-label="Close session details" style="font-size: 1.2rem; line-height: 1; padding: 0.35rem 0.6rem;">&times;</button>
-      </div>
+      <button type="button" class="gr-rd-close-btn" id="rd-close-x-btn" onclick="closeRecordDetailModal()" aria-label="Close details">&times;</button>
     </div>
 
     <!-- Independently Scrollable Body -->
@@ -387,10 +379,6 @@ $recList = $records ?? [];
           <div class="gr-rd-kv">
             <div class="gr-rd-kv-label">Booking Date</div>
             <div class="gr-rd-kv-value tabular" id="rd-booking-date">---</div>
-          </div>
-          <div class="gr-rd-kv">
-            <div class="gr-rd-kv-label">Appointment ID</div>
-            <div class="gr-rd-kv-value tabular" id="rd-appt-id">#---</div>
           </div>
         </div>
       </section>
@@ -465,30 +453,14 @@ $recList = $records ?? [];
           </div>
         </div>
       </section>
-
-      <!-- 5. Staff Processing -->
-      <section class="gr-rd-section" aria-labelledby="rd-sec-staff">
-        <h3 id="rd-sec-staff" class="gr-rd-section-heading">Staff Processing</h3>
-        <div class="gr-rd-kv-grid">
-          <div class="gr-rd-kv">
-            <div class="gr-rd-kv-label">Grooming Staff</div>
-            <div class="gr-rd-kv-value" id="rd-groomer-staff">Not recorded</div>
-          </div>
-          <div class="gr-rd-kv">
-            <div class="gr-rd-kv-label">Billing Processed By</div>
-            <div class="gr-rd-kv-value" id="rd-billing-staff">Grooming Receptionist</div>
-          </div>
-        </div>
-      </section>
     </div>
 
     <!-- Sticky Footer -->
     <div class="gr-rd-footer">
-      <a href="#" id="rd-receipt-link" class="btn primary btn-sm" style="display: none;">View / Print Receipt</a>
-      <button type="button" class="btn ghost btn-sm" onclick="closeRecordDetailModal()" style="margin-left: auto;">Close</button>
+      <a href="#" id="rd-receipt-link" class="btn primary btn-sm" style="display: none;">Print Receipt</a>
     </div>
   </div>
-</div>
+</dialog>
 
 <script>
 function formatPaymentMethodLabel(raw, isPaid, total) {
@@ -511,8 +483,7 @@ function openRecordDetailModal(id) {
         return;
       }
       var r = data.record;
-      document.getElementById('rd-modal-title').textContent = 'Grooming Session #' + r.appointment_id;
-      document.getElementById('rd-appt-id').textContent = '#' + r.appointment_id;
+      document.getElementById('rd-modal-title').textContent = '#' + r.appointment_id;
 
       var invRefEl = document.getElementById('rd-invoice-ref');
       if (invRefEl) {
@@ -547,17 +518,6 @@ function openRecordDetailModal(id) {
       } else {
         compEl.textContent = 'Not recorded';
         compEl.classList.add('is-muted');
-      }
-
-      // Grooming staff (neutral empty state when unassigned/unrecorded)
-      var groomerEl = document.getElementById('rd-groomer-staff');
-      var groomerText = String(r.assigned_employee_display || '').trim();
-      if (groomerText !== '' && groomerText.toLowerCase() !== 'no participants yet') {
-        groomerEl.textContent = groomerText;
-        groomerEl.classList.remove('is-muted');
-      } else {
-        groomerEl.textContent = 'No groomer recorded';
-        groomerEl.classList.add('is-muted');
       }
 
       // Pets rendering
@@ -643,42 +603,43 @@ function openRecordDetailModal(id) {
         : (isPaid ? 0 : null);
 
       document.getElementById('rd-total-cost').textContent = '₱' + recTotal.toFixed(2);
-      var hdrTotal = document.getElementById('rd-header-total');
-      if (hdrTotal) hdrTotal.textContent = '₱' + recTotal.toFixed(2);
       document.getElementById('rd-payment-method').textContent = formatPaymentMethodLabel(r.payment_method, isPaid, recTotal);
       document.getElementById('rd-payment-received').textContent = recReceived !== null ? '₱' + recReceived.toFixed(2) : '—';
       document.getElementById('rd-change').textContent = recChange !== null ? '₱' + recChange.toFixed(2) : '—';
-
-      var billedByEl = document.getElementById('rd-billing-staff');
-      billedByEl.textContent = (r.billed_by_name && String(r.billed_by_name).trim() !== '')
-        ? r.billed_by_name
-        : 'Grooming Receptionist';
 
       var recLink = document.getElementById('rd-receipt-link');
       if (recLink) {
         if (r.receipt_url) {
           recLink.href = r.receipt_url;
-          recLink.textContent = isPaid ? 'View / Print Receipt' : 'View / Print Invoice';
+          recLink.textContent = 'Print Receipt';
           recLink.style.display = 'inline-flex';
         } else {
           recLink.style.display = 'none';
         }
       }
 
-      var modal = document.getElementById('record-detail-modal');
-      modal.style.display = 'flex';
-      modal.removeAttribute('hidden');
-      document.body.classList.add('has-modal-open');
-      var bodyEl = modal.querySelector('.gr-rd-body');
-      if (bodyEl) bodyEl.scrollTop = 0;
+      var dlg = document.getElementById('record-detail-modal');
+      if (dlg) {
+        if (typeof dlg.showModal === 'function') {
+          if (!dlg.open) dlg.showModal();
+        } else {
+          dlg.setAttribute('open', '');
+        }
+        document.body.classList.add('has-modal-open');
+        var bodyEl = dlg.querySelector('.gr-rd-body');
+        if (bodyEl) bodyEl.scrollTop = 0;
+      }
     });
 }
 
 function closeRecordDetailModal() {
-  var modal = document.getElementById('record-detail-modal');
-  if (!modal) return;
-  modal.style.display = 'none';
-  modal.setAttribute('hidden', '');
+  var dlg = document.getElementById('record-detail-modal');
+  if (!dlg) return;
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
   document.body.classList.remove('has-modal-open');
 }
 
@@ -687,22 +648,20 @@ function escapeHtml(str) {
 }
 
 document.addEventListener('DOMContentLoaded', function() {
-  var modal = document.getElementById('record-detail-modal');
-  if (!modal) return;
-  var mouseDownOnBackdrop = false;
-  modal.addEventListener('mousedown', function(e) {
-    mouseDownOnBackdrop = (e.target === modal);
+  var dlg = document.getElementById('record-detail-modal');
+  if (!dlg) return;
+  dlg.addEventListener('cancel', function() {
+    document.body.classList.remove('has-modal-open');
   });
-  modal.addEventListener('click', function(e) {
-    if (e.target === modal && mouseDownOnBackdrop) {
+  var mouseDownOnBackdrop = false;
+  dlg.addEventListener('mousedown', function(e) {
+    mouseDownOnBackdrop = (e.target === dlg);
+  });
+  dlg.addEventListener('click', function(e) {
+    if (e.target === dlg && mouseDownOnBackdrop) {
       closeRecordDetailModal();
     }
     mouseDownOnBackdrop = false;
-  });
-  document.addEventListener('keydown', function(e) {
-    if (e.key === 'Escape' && !modal.hasAttribute('hidden')) {
-      closeRecordDetailModal();
-    }
   });
 });
 </script>
