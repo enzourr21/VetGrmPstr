@@ -17,6 +17,7 @@ require_once APP_ROOT . '/app/Core/Core.php';
 require_once APP_ROOT . '/app/Models/Units.php';
 require_once APP_ROOT . '/app/Models/AdminAccountService.php';
 require_once APP_ROOT . '/app/Services/InterfaceSwitcherService.php';
+require_once APP_ROOT . '/app/Services/GroomingWorkflowService.php';
 require_once APP_ROOT . '/app/Controllers/StaffController.php';
 
 use App\Controllers\StaffController;

@@ -10,6 +10,7 @@ use App\Models\Audit;
 use App\Models\InventoryAccessKey;
 use App\Models\Units;
 use App\Services\EmployeeInvitationService;
+use App\Services\GroomingWorkflowService;
 
 final class StaffController extends Controller
 {
@@ -21,10 +22,10 @@ final class StaffController extends Controller
     ];
 
     /** Stable catalog identifier for Full Grooming (Bath + Haircut): Master Stylist only. */
-    public const FULL_GROOMING_SERVICE_ID = 2;
+    public const FULL_GROOMING_SERVICE_ID = GroomingWorkflowService::FULL_GROOMING_SERVICE_ID;
 
     /** Appointment statuses discoverable and viewable by Salon Workers. */
-    public const WORKER_VISIBLE_APPOINTMENT_STATUSES = ['Confirmed', 'In Progress'];
+    public const WORKER_VISIBLE_APPOINTMENT_STATUSES = GroomingWorkflowService::WORKER_VISIBLE_APPOINTMENT_STATUSES;
 
     public function loginForm(): void
     {
@@ -483,60 +484,24 @@ final class StaffController extends Controller
 
     /**
      * Authoritative position-to-service eligibility check for Grooming Salon Workers.
-     * Uses stable catalog service_id (2) for Full Grooming (Bath + Haircut) and exact
-     * grooming_category matching — never service-name substring matching.
-     * Denies NULL/unrecognized categories (even for service_id = 2) and unknown positions by default.
+     * Delegates to GroomingWorkflowService as single source of truth.
      */
     public static function isPositionEligibleForGroomingService(
         string $position,
         int $serviceId,
         ?string $groomingCategory
     ): bool {
-        $pos = trim($position);
-        if (!in_array($pos, ['Bather', 'Stylist', 'Master Stylist'], true)) {
-            return false;
-        }
-        if (
-            $groomingCategory === null
-            || !in_array($groomingCategory, ['Bathing & Brushing', 'Styling', 'Wellness', 'Specialized'], true)
-        ) {
-            return false;
-        }
-        if ($serviceId === self::FULL_GROOMING_SERVICE_ID) {
-            return $pos === 'Master Stylist';
-        }
-        return match ($pos) {
-            'Bather' => in_array($groomingCategory, ['Bathing & Brushing', 'Wellness', 'Specialized'], true),
-            'Stylist' => in_array($groomingCategory, ['Styling', 'Specialized'], true),
-            'Master Stylist' => true,
-            default => false,
-        };
+        return GroomingWorkflowService::isPositionEligibleForService($position, $serviceId, $groomingCategory);
     }
 
     /**
-     * Build a parameterized SQL predicate matching isPositionEligibleForGroomingService().
+     * Build a parameterized SQL predicate matching GroomingWorkflowService::isPositionEligibleForService().
      *
      * @return array{0: string, 1: array<int, mixed>}
      */
     public static function buildWorkerServiceEligibilitySql(string $position, string $serviceAlias = 'sv'): array
     {
-        $pos = trim($position);
-        $a = $serviceAlias;
-        return match ($pos) {
-            'Bather' => [
-                "({$a}.service_id <> ? AND {$a}.grooming_category IN ('Bathing & Brushing', 'Wellness', 'Specialized'))",
-                [self::FULL_GROOMING_SERVICE_ID],
-            ],
-            'Stylist' => [
-                "({$a}.service_id <> ? AND {$a}.grooming_category IN ('Styling', 'Specialized'))",
-                [self::FULL_GROOMING_SERVICE_ID],
-            ],
-            'Master Stylist' => [
-                "({$a}.grooming_category IN ('Bathing & Brushing', 'Styling', 'Wellness', 'Specialized'))",
-                [],
-            ],
-            default => ['1 = 0', []],
-        };
+        return GroomingWorkflowService::buildWorkerServiceEligibilitySql($position, $serviceAlias);
     }
 
     /**
@@ -756,6 +721,7 @@ final class StaffController extends Controller
             'lines' => $lines,
             'next' => $isAllAccess ? (self::TRANSITIONS[$a['status_name']] ?? []) : [],
             'canManage' => $isAllAccess,
+            'isSalonWorker' => !$isAllAccess && in_array('SALON_WORKER', $roles, true),
         ]);
     }
 
@@ -950,10 +916,40 @@ final class StaffController extends Controller
     public function updateProgress(int $id): void
     {
         $unit = Units::groomingId();
-        $this->requireStaff('appointment.view', $unit);
+        $eid = $this->requireStaff('grooming.progress.update', $unit);
         CSRF::check();
+        $uid = (int)Session::get('user_id');
 
-        $this->forbidden('This legacy Grooming progress endpoint has been retired.');
+        $performedServiceId = (int)$this->post('performed_service_id');
+        $targetStatus = $this->post('target_status');
+        $notes = $this->post('notes');
+
+        $result = GroomingWorkflowService::updateWorkerServiceProgress(
+            $this->db,
+            $id,
+            $performedServiceId,
+            $targetStatus,
+            $uid,
+            $eid,
+            $notes !== '' ? $notes : null
+        );
+
+        if (!$result['ok']) {
+            $code = (int)($result['code'] ?? 422);
+            $msg = (string)($result['error'] ?? 'Unable to update service progress.');
+            if ($code === 403) {
+                $this->forbidden($msg);
+            }
+            if ($code === 404) {
+                $this->notFound();
+            }
+            Session::flash('error', $msg);
+            $this->redirect("/staff/appointments/$id");
+        }
+
+        $label = ($result['new_status'] ?? '') === 'in_progress' ? 'In Progress' : 'Completed';
+        Session::flash('success', "Service progress updated to {$label}.");
+        $this->redirect("/staff/appointments/$id");
     }
 
     public function completeService(int $id): void

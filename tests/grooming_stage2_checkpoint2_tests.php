@@ -21,6 +21,7 @@ if (!defined('APP_ROOT')) {
 require_once APP_ROOT . '/app/Core/Core.php';
 require_once APP_ROOT . '/app/Models/Units.php';
 require_once APP_ROOT . '/app/Models/Audit.php';
+require_once APP_ROOT . '/app/Services/GroomingWorkflowService.php';
 require_once APP_ROOT . '/app/Controllers/StaffController.php';
 
 use App\Controllers\StaffController;
@@ -628,9 +629,11 @@ check(
         && !str_contains($staffApptBody, 'performer_employee_id')
 );
 check(
-    'StaffController::updateProgress() is explicitly blocked with 403 and performs zero database mutations or legacy role/performer checks',
+    'StaffController::updateProgress() enforces grooming.progress.update + CSRF and delegates to GroomingWorkflowService (no direct SQL or legacy role/performer checks)',
     $updateProgressBody !== ''
-        && str_contains($updateProgressBody, '$this->forbidden(')
+        && str_contains($updateProgressBody, "requireStaff('grooming.progress.update', \$unit)")
+        && str_contains($updateProgressBody, 'CSRF::check()')
+        && str_contains($updateProgressBody, 'GroomingWorkflowService::updateWorkerServiceProgress(')
         && !str_contains($updateProgressBody, 'UPDATE performed_service')
         && !str_contains($updateProgressBody, 'performer_employee_id')
         && !str_contains($updateProgressBody, 'STYLIST_WORKSPACE')

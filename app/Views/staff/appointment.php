@@ -33,16 +33,69 @@
   </tbody>
 </table>
 
-<h2>Selected services</h2>
+<h2><?= !empty($isSalonWorker) ? 'Eligible grooming services' : 'Selected services' ?></h2>
 <table>
-  <thead><tr><th>Pet</th><th>Service</th><th>Duration</th><th class="right">Price</th></tr></thead>
+  <thead>
+    <tr>
+      <th>Pet</th>
+      <th>Service</th>
+      <th>Duration</th>
+      <?php if (!empty($isSalonWorker)): ?>
+        <th>Status</th>
+        <th>Progress</th>
+      <?php else: ?>
+        <th class="right">Price</th>
+      <?php endif; ?>
+    </tr>
+  </thead>
   <tbody>
   <?php foreach ($lines as $l): ?>
-    <tr><td><strong><?= e($l['pet_name']) ?></strong></td><td><?= e($l['service_name']) ?></td><td class="tabular"><?= (int)$l['estimated_duration_minutes'] ?> min</td><td class="right price"><?= money($l['requested_price']) ?></td></tr>
+    <tr>
+      <td><strong><?= e($l['pet_name']) ?></strong></td>
+      <td><?= e($l['service_name']) ?></td>
+      <td class="tabular"><?= (int)$l['estimated_duration_minutes'] ?> min</td>
+      <?php if (!empty($isSalonWorker)): ?>
+        <?php
+          $psStatus = (string)($l['performed_status'] ?? 'pending');
+          $nextTarget = \App\Services\GroomingWorkflowService::allowedNextWorkerStatus($psStatus);
+          $statusLabel = match ($psStatus) {
+              'in_progress' => 'In Progress',
+              'completed' => 'Completed',
+              'cancelled' => 'Cancelled',
+              default => 'Pending',
+          };
+          $statusClass = match ($psStatus) {
+              'in_progress' => 'warn',
+              'completed' => 'ok',
+              'cancelled' => 'err',
+              default => '',
+          };
+        ?>
+        <td><span class="status <?= e($statusClass) ?>"><?= e($statusLabel) ?></span></td>
+        <td>
+          <?php if ($nextTarget !== null): ?>
+            <form method="post" action="/staff/appointments/<?= (int)$a['appointment_id'] ?>/progress" class="row" style="gap: 0.4rem; align-items: center; flex-wrap: wrap; margin: 0;">
+              <?= \App\Core\CSRF::field() ?>
+              <input type="hidden" name="performed_service_id" value="<?= (int)($l['performed_service_id'] ?? 0) ?>">
+              <input type="hidden" name="target_status" value="<?= e($nextTarget) ?>">
+              <input type="text" name="notes" placeholder="Optional note" maxlength="500" style="width: 170px; font-size: 0.84rem; padding: 0.3rem 0.5rem;">
+              <button class="btn <?= $nextTarget === 'completed' ? 'primary' : 'secondary' ?> btn-sm" type="submit">
+                <?= $nextTarget === 'in_progress' ? 'Start Service' : 'Mark Completed' ?>
+              </button>
+            </form>
+          <?php else: ?>
+            <span class="caption muted">No further worker action</span>
+          <?php endif; ?>
+        </td>
+      <?php else: ?>
+        <td class="right price"><?= money($l['requested_price']) ?></td>
+      <?php endif; ?>
+    </tr>
   <?php endforeach; ?>
   </tbody>
 </table>
 
+<?php if (empty($isSalonWorker)): ?>
 <div class="card" style="margin-top: 1.5rem;">
   <h2 style="margin-top: 0;">Process request</h2>
   <?php if ($next): ?>
@@ -55,3 +108,4 @@
     <p class="muted">No further receptionist actions for this status.</p>
   <?php endif; ?>
 </div>
+<?php endif; ?>
