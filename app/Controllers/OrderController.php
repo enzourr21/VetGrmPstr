@@ -366,6 +366,7 @@ final class OrderController extends Controller
              JOIN business_unit bu ON bu.business_unit_id=o.business_unit_id
              {$this->paymentSummaryJoinSql()}
              WHERE o.customer_id=?
+               AND o.order_status <> 'void'
              ORDER BY o.order_date DESC, o.order_id DESC"
         );
         $s->execute([$cid]);
@@ -417,7 +418,7 @@ final class OrderController extends Controller
              FROM customer_order o
              JOIN business_unit bu ON bu.business_unit_id=o.business_unit_id
              {$this->paymentSummaryJoinSql()}
-             WHERE o.order_id=? AND o.customer_id=?"
+             WHERE o.order_id=? AND o.customer_id=? AND o.order_status <> 'void'"
         );
         $s->execute([$id, $cid]);
         $o = $s->fetch() ?: $this->notFound();

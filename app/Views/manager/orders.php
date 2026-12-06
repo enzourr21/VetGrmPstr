@@ -153,6 +153,11 @@ $totalOrders = count($ordersList);
                 <span class="status <?= $badgeClass ?>">
                   <?= e(ucwords(str_replace('_', ' ', $st))) ?>
                 </span>
+                <?php if (($o['fulfillment_method'] ?? '') === 'delivery' && !empty($o['display_attempt_number'])): ?>
+                  <div class="caption" style="margin-top: 0.2rem;">
+                    Attempt <?= (int)$o['display_attempt_number'] ?> of <?= (int)($o['max_attempts'] ?? 4) ?>
+                  </div>
+                <?php endif; ?>
               </td>
               <td>
                 <button type="button" class="btn secondary btn-sm" data-modal-open="order-modal-<?= (int)$o['order_id'] ?>">
@@ -166,6 +171,183 @@ $totalOrders = count($ordersList);
     </div>
   <?php endif; ?>
 </section>
+
+<?php if (!empty($canManageVoidedOrders)): ?>
+  <?php
+  $voidedList = $voidedOrders ?? [];
+  $voidRemoveBase = !empty($isSuper) ? ('/manager/units/' . (int)$unitId . '/orders') : '/manager/orders';
+  ?>
+  <section class="card" style="margin-top: 1.5rem; border-color: #fecaca;">
+    <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.75rem;">
+      <div>
+        <h2 style="margin: 0; color: #991b1b;">Voided Delivery Orders &mdash; Pending Removal (<?= count($voidedList) ?>)</h2>
+        <p class="caption" style="margin: 0.2rem 0 0 0;">
+          Excluded from ordinary order lists. Orders below failed all 4 delivery attempts and were automatically marked <strong>Void</strong>. Prepaid payments are not auto-refunded, and in-transit stock reservations remain intact pending future reconciliation. Removing an order soft-hides it from the interface while preserving all database records and audit history.
+        </p>
+      </div>
+      <span class="caption"><?= count($voidedList) ?> active voided</span>
+    </div>
+
+    <?php if (empty($voidedList)): ?>
+      <div class="empty">No unremoved voided delivery orders.</div>
+    <?php else: ?>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Order Number</th>
+              <th>Customer</th>
+              <th>Attempts</th>
+              <th>Voided At (UTC)</th>
+              <th>Final Failure Reason</th>
+              <th>Payment</th>
+              <th>Total Amount</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($voidedList as $vo): ?>
+              <?php $vid = (int)$vo['order_id']; ?>
+              <tr>
+                <td>
+                  <strong>#ORD-<?= $vid ?></strong>
+                  <div class="caption"><?= e(date('M j, Y', strtotime((string)$vo['order_date']))) ?></div>
+                </td>
+                <td>
+                  <strong><?= e((string)$vo['customer_name']) ?></strong>
+                  <?php if (!empty($vo['customer_phone'])): ?>
+                    <div class="caption"><?= e((string)$vo['customer_phone']) ?></div>
+                  <?php endif; ?>
+                </td>
+                <td>
+                  <span class="status err">Void &middot; <?= (int)($vo['attempt_count'] ?? 4) ?> of 4</span>
+                </td>
+                <td class="caption"><?= e((string)($vo['voided_at'] ?? '—')) ?></td>
+                <td style="color: #b91c1c;"><?= e((string)($vo['delivery_failure_reason'] ?? '—')) ?></td>
+                <td>
+                  <span class="meta-label"><?= e((string)($vo['payment_method'] ?? 'COD')) ?></span>
+                  <div class="caption"><?= e(ucfirst((string)($vo['payment_status'] ?? 'pending'))) ?></div>
+                </td>
+                <td><strong><?= peso((float)$vo['total_amount']) ?></strong></td>
+                <td style="white-space: nowrap;">
+                  <div class="row" style="gap: 0.5rem; align-items: center;">
+                    <button type="button" class="btn secondary btn-sm" data-modal-open="void-order-modal-<?= $vid ?>">
+                      History
+                    </button>
+                    <form method="post" action="<?= e($voidRemoveBase . '/' . $vid . '/remove-void') ?>" style="margin: 0;">
+                      <?= \App\Core\CSRF::field() ?>
+                      <button type="submit" class="btn danger btn-sm" onclick="return confirm('Remove voided Order #ORD-<?= $vid ?> from the interface? Database order, attempt history, and audit records will remain preserved.');">
+                        Remove from Interface
+                      </button>
+                    </form>
+                  </div>
+                </td>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+    <?php endif; ?>
+  </section>
+
+  <?php foreach ($voidedList as $vo): ?>
+    <?php
+    $vid = (int)$vo['order_id'];
+    $voAttempts = $vo['delivery_attempts'] ?? [];
+    ?>
+    <dialog class="modal modal-wide" id="void-order-modal-<?= $vid ?>" aria-labelledby="void-order-title-<?= $vid ?>">
+      <div class="modal-head">
+        <div>
+          <span class="meta-label" style="margin-bottom: 0.25rem;">Voided Delivery Order</span>
+          <h3 id="void-order-title-<?= $vid ?>" style="margin: 0;">Order #ORD-<?= $vid ?></h3>
+        </div>
+        <button type="button" class="btn ghost btn-sm" data-modal-close aria-label="Close dialog">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="alert alert-warning" style="margin-bottom: 1rem; padding: 0.75rem 1rem;">
+          <strong>Automatically Voided:</strong> Failed Attempt 4 of 4 at <?= e((string)($vo['voided_at'] ?? '—')) ?> UTC
+          <?php if (!empty($vo['voided_by_name'])): ?>
+            (reported by <?= e((string)$vo['voided_by_name']) ?>)
+          <?php endif; ?>.
+          No notifications were sent. Prepaid payment records are preserved untouched (no auto-refund).
+        </div>
+
+        <h4 style="margin: 0 0 0.5rem 0;">Delivery Attempt History (<?= count($voAttempts) ?> of 4)</h4>
+        <div class="table-wrap" style="margin-bottom: 1.25rem;">
+          <table>
+            <thead>
+              <tr>
+                <th>Attempt</th>
+                <th>Courier</th>
+                <th>Dispatched (UTC)</th>
+                <th>Outcome</th>
+                <th>Failure Reason / Confirmation</th>
+              </tr>
+            </thead>
+            <tbody>
+              <?php foreach ($voAttempts as $att): ?>
+                <?php $attNum = (int)$att['attempt_number']; ?>
+                <tr>
+                  <td><strong>Attempt <?= $attNum ?> of 4</strong></td>
+                  <td><?= e((string)($att['courier_name'] ?? ('Employee #' . (int)$att['courier_employee_id']))) ?></td>
+                  <td class="caption"><?= e((string)($att['dispatched_at'] ?? '—')) ?></td>
+                  <td>
+                    <span class="status err"><?= e(ucwords(str_replace('_', ' ', (string)$att['outcome']))) ?></span>
+                    <?php if (!empty($att['failed_at'])): ?>
+                      <div class="caption"><?= e((string)$att['failed_at']) ?> UTC</div>
+                    <?php endif; ?>
+                  </td>
+                  <td>
+                    <div style="color: #b91c1c;"><?= e((string)($att['failure_reason'] ?? '—')) ?></div>
+                    <?php if ($attNum >= 2 && !empty($att['confirmed_items_match']) && !empty($att['confirmed_quantities_match']) && !empty($att['confirmed_no_damage'])): ?>
+                      <div class="caption">&#10003; 3-point accuracy confirmed by <?= e((string)($att['confirmed_by_name'] ?? 'Courier')) ?> (<?= e((string)($att['confirmed_at'] ?? '')) ?> UTC)</div>
+                    <?php endif; ?>
+                  </td>
+                </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        </div>
+
+        <h4 style="margin: 0 0 0.5rem 0;">Ordered Products (<?= count($vo['items'] ?? []) ?>)</h4>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Product</th>
+                <th>SKU</th>
+                <th>Unit Price</th>
+                <th>Quantity</th>
+                <th style="text-align: right;">Line Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              <?php foreach (($vo['items'] ?? []) as $item): ?>
+                <tr>
+                  <td><strong><?= e((string)$item['product_name']) ?></strong></td>
+                  <td><code><?= e((string)($item['sku'] ?: '—')) ?></code></td>
+                  <td><?= peso((float)$item['unit_price']) ?></td>
+                  <td><?= (int)$item['quantity'] ?></td>
+                  <td style="text-align: right;"><?= peso((float)$item['unit_price'] * (int)$item['quantity']) ?></td>
+                </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="caption" style="margin-right: auto;">Soft removal preserves order, attempt history, payment, and audit records.</span>
+        <form method="post" action="<?= e($voidRemoveBase . '/' . $vid . '/remove-void') ?>" style="margin: 0;">
+          <?= \App\Core\CSRF::field() ?>
+          <button type="submit" class="btn danger btn-sm" onclick="return confirm('Remove voided Order #ORD-<?= $vid ?> from the interface?');">
+            Remove from Interface
+          </button>
+        </form>
+        <button type="button" class="btn ghost btn-sm" data-modal-close>Close</button>
+      </div>
+    </dialog>
+  <?php endforeach; ?>
+<?php endif; ?>
 
 <!-- Read-Only Order Details Modals -->
 <?php foreach ($ordersList as $o): ?>
@@ -249,6 +431,57 @@ $totalOrders = count($ordersList);
           </div>
         </div>
       </div>
+
+      <?php if (($o['fulfillment_method'] ?? '') === 'delivery' && !empty($o['delivery_attempts'])): ?>
+        <?php $mgrAttempts = $o['delivery_attempts']; ?>
+        <h4 style="margin: 1rem 0 0.5rem 0;">Delivery Attempt History (<?= count($mgrAttempts) ?> of <?= (int)($o['max_attempts'] ?? 4) ?>)</h4>
+        <div class="table-wrap" style="margin-bottom: 1.5rem;">
+          <table>
+            <thead>
+              <tr>
+                <th>Attempt</th>
+                <th>Courier</th>
+                <th>Dispatched (UTC)</th>
+                <th>Outcome</th>
+                <?php if (empty($isInventoryManagerOnly)): ?>
+                  <th>Notes / Confirmation</th>
+                <?php endif; ?>
+              </tr>
+            </thead>
+            <tbody>
+              <?php foreach ($mgrAttempts as $att): ?>
+                <?php
+                $attNum = (int)$att['attempt_number'];
+                $attOut = (string)$att['outcome'];
+                $attCls = $attOut === 'completed' ? 'ok' : ($attOut === 'failed' ? 'err' : 'info');
+                ?>
+                <tr>
+                  <td><strong>Attempt <?= $attNum ?> of <?= (int)($o['max_attempts'] ?? 4) ?></strong></td>
+                  <td><?= e((string)($att['courier_name'] ?? ('Employee #' . (int)$att['courier_employee_id']))) ?></td>
+                  <td class="caption"><?= e((string)($att['dispatched_at'] ?? '—')) ?></td>
+                  <td>
+                    <span class="status <?= $attCls ?>"><?= e(ucwords(str_replace('_', ' ', $attOut))) ?></span>
+                  </td>
+                  <?php if (empty($isInventoryManagerOnly)): ?>
+                    <td>
+                      <?php if ($attOut === 'failed' && !empty($att['failure_reason'])): ?>
+                        <div style="color: #b91c1c;"><?= e((string)$att['failure_reason']) ?></div>
+                      <?php elseif ($attOut === 'completed'): ?>
+                        <span class="caption">Delivered</span>
+                      <?php else: ?>
+                        <span class="caption">In progress</span>
+                      <?php endif; ?>
+                      <?php if ($attNum >= 2 && !empty($att['confirmed_items_match']) && !empty($att['confirmed_quantities_match']) && !empty($att['confirmed_no_damage'])): ?>
+                        <div class="caption">&#10003; 3-point accuracy confirmed</div>
+                      <?php endif; ?>
+                    </td>
+                  <?php endif; ?>
+                </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        </div>
+      <?php endif; ?>
 
       <h4 style="margin: 1rem 0 0.5rem 0;">Ordered Products (<?= count($o['items'] ?? []) ?>)</h4>
       <div class="table-wrap" style="margin-bottom: 1.5rem;">

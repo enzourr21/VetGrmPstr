@@ -155,9 +155,18 @@ $buildTabUrl = function(string $t) use ($statusFilter, $q): string {
                 <span class="status <?= $badgeClass ?>">
                   <?= e(ucwords(str_replace('_', ' ', $st))) ?>
                 </span>
+                <?php if ($isDelivery && !empty($o['display_attempt_number'])): ?>
+                  <div class="caption muted" style="font-size: 0.75rem; margin-top: 0.2rem; font-weight: 600;">
+                    Attempt <?= (int)$o['display_attempt_number'] ?> of <?= (int)($o['max_attempts'] ?? 4) ?>
+                  </div>
+                <?php endif; ?>
                 <?php if ($st === 'delivery_failed' && !empty($o['rescheduled_date'])): ?>
-                  <div class="caption muted" style="color: #b91c1c; font-size: 0.75rem; margin-top: 0.2rem;">
+                  <div class="caption muted" style="color: #0369a1; font-size: 0.75rem; margin-top: 0.15rem;">
                     Rescheduled: <?= date('M j', strtotime((string)$o['rescheduled_date'])) ?>
+                  </div>
+                <?php elseif ($st === 'delivery_failed'): ?>
+                  <div class="caption muted" style="color: #b91c1c; font-size: 0.75rem; margin-top: 0.15rem;">
+                    Needs Reschedule
                   </div>
                 <?php endif; ?>
               </td>
@@ -173,6 +182,66 @@ $buildTabUrl = function(string $t) use ($statusFilter, $q): string {
     </div>
   <?php endif; ?>
 </section>
+
+<?php if (!empty($canManageVoidedOrders)): ?>
+  <?php $voidedList = $voidedOrders ?? []; ?>
+  <section class="card" style="margin-bottom: 2rem; border-color: #fecaca;">
+    <div class="row" style="justify-content: space-between; align-items: baseline; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap;">
+      <div>
+        <h2 style="margin: 0; font-size: 1.15rem; color: #991b1b;">Voided Delivery Orders &mdash; Pending Removal (<?= count($voidedList) ?>)</h2>
+        <p class="caption muted" style="margin: 0.25rem 0 0 0;">
+          Authorized Pet Store Business Manager view only. Orders listed here failed all 4 delivery attempts. Removing an order hides it from the interface while preserving database orders, attempt history, payments, and audit logs.
+        </p>
+      </div>
+    </div>
+
+    <?php if (empty($voidedList)): ?>
+      <p class="caption muted" style="margin: 0;">No unremoved voided delivery orders.</p>
+    <?php else: ?>
+      <div style="overflow-x: auto; width: 100%;">
+        <table style="width: 100%; border-collapse: collapse;">
+          <thead>
+            <tr style="border-bottom: 1px solid var(--line); text-align: left; background: var(--surface-raised);">
+              <th style="padding: 0.65rem 0.9rem;">Order ID</th>
+              <th style="padding: 0.65rem 0.9rem;">Customer</th>
+              <th style="padding: 0.65rem 0.9rem;">Attempts</th>
+              <th style="padding: 0.65rem 0.9rem;">Voided At (UTC)</th>
+              <th style="padding: 0.65rem 0.9rem;">Final Failure Reason</th>
+              <th style="padding: 0.65rem 0.9rem;">Payment</th>
+              <th style="padding: 0.65rem 0.9rem; text-align: right;">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($voidedList as $vo): ?>
+              <?php $vid = (int)$vo['order_id']; ?>
+              <tr style="border-bottom: 1px solid var(--line);">
+                <td style="padding: 0.7rem 0.9rem; font-weight: 600; font-family: var(--font-mono, monospace);">#ORD-<?= $vid ?></td>
+                <td style="padding: 0.7rem 0.9rem;"><?= e((string)$vo['customer_name']) ?></td>
+                <td style="padding: 0.7rem 0.9rem; white-space: nowrap;">
+                  <span class="status err">Void &middot; <?= (int)($vo['attempt_count'] ?? 4) ?> of 4</span>
+                </td>
+                <td style="padding: 0.7rem 0.9rem;" class="caption muted"><?= e((string)($vo['voided_at'] ?? '—')) ?></td>
+                <td style="padding: 0.7rem 0.9rem; color: #b91c1c;"><?= e((string)($vo['delivery_failure_reason'] ?? '—')) ?></td>
+                <td style="padding: 0.7rem 0.9rem;" class="caption">
+                  <?= e(strtoupper((string)($vo['payment_method'] ?? 'COD'))) ?> (<?= e(ucfirst((string)($vo['payment_status'] ?? 'pending'))) ?>)
+                </td>
+                <td style="padding: 0.7rem 0.9rem; text-align: right; white-space: nowrap;">
+                  <form method="post" action="/manager/orders/<?= $vid ?>/remove-void" style="display: inline; margin: 0;">
+                    <?= \App\Core\CSRF::field() ?>
+                    <input type="hidden" name="return_to" value="receptionist">
+                    <button type="submit" class="btn danger btn-sm" onclick="return confirm('Remove voided Order #ORD-<?= $vid ?> from the interface? Database order, attempt history, and audit records will be preserved.');">
+                      Remove from Interface
+                    </button>
+                  </form>
+                </td>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+    <?php endif; ?>
+  </section>
+<?php endif; ?>
 
 <!-- ======================================================== -->
 <!-- ORDER DETAILS MODALS (One for each order or selected)    -->
@@ -264,6 +333,15 @@ if (!empty($selectedOrder)) {
               <?= e(ucwords(str_replace('_', ' ', $st))) ?>
             </span>
           </div>
+          <?php if ($isDelivery && !empty($orderModal['display_attempt_number'])): ?>
+            <div class="caption" style="margin-top: 0.35rem; font-weight: 600;">
+              Attempt <?= (int)$orderModal['display_attempt_number'] ?> of <?= (int)($orderModal['max_attempts'] ?? 4) ?>
+            </div>
+          <?php elseif ($isDelivery && $st === 'processing'): ?>
+            <div class="caption muted" style="margin-top: 0.35rem;">
+              Not Dispatched (Attempt 0 of <?= (int)($orderModal['max_attempts'] ?? 4) ?>)
+            </div>
+          <?php endif; ?>
           <?php if ($isDelivery && !empty($orderModal['delivery_employee_name'])): ?>
             <div class="caption muted" style="margin-top: 0.4rem;">
               Assigned Courier: <strong><?= e($orderModal['delivery_employee_name']) ?></strong>
@@ -292,11 +370,19 @@ if (!empty($selectedOrder)) {
           <?php endif; ?>
         </div>
 
+        <?php
+        $recAttempts = $orderModal['delivery_attempts'] ?? [];
+        $recAttCount = (int)($orderModal['attempt_count'] ?? count($recAttempts));
+        $recMaxAtt = (int)($orderModal['max_attempts'] ?? 4);
+        $recRemaining = (int)($orderModal['remaining_attempts'] ?? max(0, $recMaxAtt - $recAttCount));
+        ?>
         <?php if ($st === 'delivery_failed'): ?>
           <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 1.25rem; margin-bottom: 1.5rem;">
             <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem;">
               <span style="font-size: 1.25rem;" aria-hidden="true">⚠️</span>
-              <h4 style="margin: 0; font-size: 1rem; color: #991b1b;">Recorded Delivery Failure Information</h4>
+              <h4 style="margin: 0; font-size: 1rem; color: #991b1b;">
+                Recorded Delivery Failure Information (Attempt <?= $recAttCount ?> of <?= $recMaxAtt ?> &middot; <?= $recRemaining ?> remaining)
+              </h4>
             </div>
             <div class="grid grid-2" style="gap: 0.75rem; font-size: 0.9rem;">
               <div>
@@ -304,49 +390,107 @@ if (!empty($selectedOrder)) {
                 <strong style="color: #b91c1c;"><?= e($orderModal['delivery_failure_reason'] ?: 'Customer unavailable / unreachable') ?></strong>
               </div>
               <div>
-                <span class="caption muted" style="display: block;">Failed At:</span>
-                <span><?= !empty($orderModal['delivery_failed_at']) ? date('M j, Y g:i A', strtotime((string)$orderModal['delivery_failed_at'])) : 'Recorded by Courier' ?></span>
+                <span class="caption muted" style="display: block;">Failed At (UTC):</span>
+                <span><?= !empty($orderModal['delivery_failed_at']) ? e((string)$orderModal['delivery_failed_at']) : 'Recorded by Courier' ?></span>
               </div>
             </div>
 
             <?php if (!empty($orderModal['rescheduled_date'])): ?>
               <div style="margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px dashed #fca5a5;">
-                <span class="caption muted">Current Rescheduled Date:</span>
-                <strong style="color: #991b1b;"> <?= date('l, F j, Y', strtotime((string)$orderModal['rescheduled_date'])) ?></strong>
+                <span class="caption muted">Current Rescheduled Date (Asia/Manila):</span>
+                <strong style="color: #0369a1;"> <?= date('l, F j, Y', strtotime((string)$orderModal['rescheduled_date'])) ?></strong>
                 <p class="caption muted" style="margin: 0.2rem 0 0 0;">
-                  Order status remains Delivery Failed until Delivery Personnel dispatches the order.
+                  Order status remains Delivery Failed until an active Delivery Personnel employee re-dispatches the order with 3-point accuracy confirmation.
                 </p>
               </div>
             <?php endif; ?>
 
-            <!-- Receptionist Coordination: Reschedule Form (Max 2 Calendar Days) -->
-            <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/reschedule" style="margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #fecaca;">
-              <?= \App\Core\CSRF::field() ?>
-              <label for="resched-date-<?= $ordId ?>" class="caption" style="display: block; font-weight: 600; color: #991b1b; margin-bottom: 0.35rem;">
-                Coordinate Customer Rescheduling (Max 2 calendar days from today):
-              </label>
-              <div style="display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap;">
-                <?php
-                $phToday = new \DateTimeImmutable('today', new \DateTimeZone('Asia/Manila'));
-                $todayDate = $phToday->format('Y-m-d');
-                $maxReschedDate = $phToday->modify('+2 days')->format('Y-m-d');
-                ?>
-                <input type="date"
-                       id="resched-date-<?= $ordId ?>"
-                       name="rescheduled_date"
-                       min="<?= $todayDate ?>"
-                       max="<?= $maxReschedDate ?>"
-                       value="<?= e($orderModal['rescheduled_date'] ?? $todayDate) ?>"
-                       required
-                       style="padding: 0.45rem 0.65rem; border: 1px solid #fca5a5; border-radius: 6px; font-size: 0.9rem;">
-                <button type="submit" class="btn primary btn-sm">
-                  Save Rescheduled Date
-                </button>
-              </div>
-              <p class="caption muted" style="margin: 0.4rem 0 0 0; font-size: 0.8rem;">
-                Business rule: Rescheduling is allowed up to 2 calendar days into the future. Status remains <em>Delivery Failed</em> until authorized Delivery Personnel re-dispatches.
+            <?php if ($recAttCount < $recMaxAtt): ?>
+              <!-- Receptionist Coordination: Reschedule Form (Max 2 Calendar Days, Asia/Manila) -->
+              <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/reschedule" style="margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #fecaca;">
+                <?= \App\Core\CSRF::field() ?>
+                <label for="resched-date-<?= $ordId ?>" class="caption" style="display: block; font-weight: 600; color: #991b1b; margin-bottom: 0.35rem;">
+                  Coordinate Customer Rescheduling (Required before retry &middot; Max 2 calendar days, Asia/Manila):
+                </label>
+                <div style="display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap;">
+                  <?php
+                  $phTodayStr = (string)($todayDate ?? \App\Services\DeliveryAttemptService::philippineTodayDate());
+                  $phTodayObj = \DateTimeImmutable::createFromFormat('!Y-m-d', $phTodayStr, new \DateTimeZone('Asia/Manila'))
+                      ?: new \DateTimeImmutable('today', new \DateTimeZone('Asia/Manila'));
+                  $maxReschedDate = $phTodayObj->modify('+2 days')->format('Y-m-d');
+                  ?>
+                  <input type="date"
+                         id="resched-date-<?= $ordId ?>"
+                         name="rescheduled_date"
+                         min="<?= e($phTodayStr) ?>"
+                         max="<?= e($maxReschedDate) ?>"
+                         value="<?= e($orderModal['rescheduled_date'] ?? $phTodayStr) ?>"
+                         required
+                         style="padding: 0.45rem 0.65rem; border: 1px solid #fca5a5; border-radius: 6px; font-size: 0.9rem;">
+                  <button type="submit" class="btn primary btn-sm">
+                    Save Rescheduled Date
+                  </button>
+                </div>
+                <p class="caption muted" style="margin: 0.4rem 0 0 0; font-size: 0.8rem;">
+                  Business rule: Rescheduling is required before Delivery Personnel can re-dispatch (up to 2 calendar days in Asia/Manila). Failing Attempt <?= $recMaxAtt ?> of <?= $recMaxAtt ?> automatically voids the order.
+                </p>
+              </form>
+            <?php else: ?>
+              <p class="caption" style="margin: 0.75rem 0 0 0; color: #991b1b; font-weight: 600;">
+                All <?= $recMaxAtt ?> delivery attempts have been exhausted; rescheduling is not permitted.
               </p>
-            </form>
+            <?php endif; ?>
+          </div>
+        <?php endif; ?>
+
+        <?php if (!empty($recAttempts)): ?>
+          <h4 style="margin: 0 0 0.75rem 0; font-size: 1rem;">Delivery Attempt History (<?= count($recAttempts) ?> of <?= $recMaxAtt ?>)</h4>
+          <div style="border: 1px solid var(--color-border, #e5e7eb); border-radius: 6px; overflow-x: auto; margin-bottom: 1.5rem;">
+            <table style="width: 100%; border-collapse: collapse; font-size: 0.875rem;">
+              <thead>
+                <tr style="background: var(--color-bg-subtle, #f9fafb); border-bottom: 1px solid var(--color-border, #e5e7eb); text-align: left;">
+                  <th style="padding: 0.55rem 0.75rem;">Attempt</th>
+                  <th style="padding: 0.55rem 0.75rem;">Courier</th>
+                  <th style="padding: 0.55rem 0.75rem;">Dispatched (UTC)</th>
+                  <th style="padding: 0.55rem 0.75rem;">Outcome</th>
+                  <th style="padding: 0.55rem 0.75rem;">Failure Reason / Confirmation</th>
+                </tr>
+              </thead>
+              <tbody>
+                <?php foreach ($recAttempts as $att): ?>
+                  <?php
+                  $attNum = (int)$att['attempt_number'];
+                  $attOutcome = (string)$att['outcome'];
+                  $attBadge = $attOutcome === 'completed' ? 'ok' : ($attOutcome === 'failed' ? 'err' : 'info');
+                  ?>
+                  <tr style="border-bottom: 1px solid var(--color-border, #f3f4f6);">
+                    <td style="padding: 0.55rem 0.75rem; font-weight: 600; white-space: nowrap;">Attempt <?= $attNum ?> of <?= $recMaxAtt ?></td>
+                    <td style="padding: 0.55rem 0.75rem;"><?= e((string)($att['courier_name'] ?? ('Employee #' . (int)$att['courier_employee_id']))) ?></td>
+                    <td style="padding: 0.55rem 0.75rem;" class="caption muted"><?= e((string)($att['dispatched_at'] ?? '—')) ?></td>
+                    <td style="padding: 0.55rem 0.75rem;">
+                      <span class="status <?= $attBadge ?>"><?= e(ucwords(str_replace('_', ' ', $attOutcome))) ?></span>
+                      <?php if ($attOutcome === 'failed' && !empty($att['failed_at'])): ?>
+                        <div class="caption muted"><?= e((string)$att['failed_at']) ?> UTC</div>
+                      <?php elseif ($attOutcome === 'completed' && !empty($att['completed_at'])): ?>
+                        <div class="caption muted"><?= e((string)$att['completed_at']) ?> UTC</div>
+                      <?php endif; ?>
+                    </td>
+                    <td style="padding: 0.55rem 0.75rem;">
+                      <?php if ($attOutcome === 'failed' && !empty($att['failure_reason'])): ?>
+                        <div style="color: #b91c1c;"><?= e((string)$att['failure_reason']) ?></div>
+                      <?php elseif ($attOutcome === 'completed'): ?>
+                        <span class="caption" style="color: #166534;">Delivered successfully</span>
+                      <?php else: ?>
+                        <span class="caption muted">In progress</span>
+                      <?php endif; ?>
+                      <?php if ($attNum >= 2 && !empty($att['confirmed_items_match']) && !empty($att['confirmed_quantities_match']) && !empty($att['confirmed_no_damage'])): ?>
+                        <div class="caption muted">&#10003; Confirmed by <?= e((string)($att['confirmed_by_name'] ?? 'Courier')) ?></div>
+                      <?php endif; ?>
+                    </td>
+                  </tr>
+                <?php endforeach; ?>
+              </tbody>
+            </table>
           </div>
         <?php endif; ?>
       <?php endif; ?>

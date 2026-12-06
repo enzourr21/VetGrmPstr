@@ -40,8 +40,8 @@ final class SuperAdminController extends Controller
                      WHERE ar.business_unit_id = bu.business_unit_id) AS manager_names,
                     (SELECT COUNT(*) FROM business_product bp WHERE bp.business_unit_id = bu.business_unit_id AND bp.product_status = 'active') AS product_count,
                     (SELECT COUNT(*) FROM appointment a WHERE a.business_unit_id = bu.business_unit_id) AS appointment_count,
-                    (SELECT COUNT(*) FROM customer_order co WHERE co.business_unit_id = bu.business_unit_id) AS order_count,
-                    (SELECT COALESCE(SUM(co.total_amount), 0) FROM customer_order co WHERE co.business_unit_id = bu.business_unit_id AND co.order_status <> 'cancelled') AS order_revenue
+                    (SELECT COUNT(*) FROM customer_order co WHERE co.business_unit_id = bu.business_unit_id AND co.order_status <> 'void') AS order_count,
+                    (SELECT COALESCE(SUM(co.total_amount), 0) FROM customer_order co WHERE co.business_unit_id = bu.business_unit_id AND co.order_status NOT IN ('cancelled', 'void')) AS order_revenue
              FROM business_unit bu
              ORDER BY bu.business_unit_id"
         )->fetchAll();
@@ -106,10 +106,10 @@ final class SuperAdminController extends Controller
                  JOIN user_account ua ON ua.user_account_id = ar.user_account_id AND ua.account_status = 'active'"
             )->fetchColumn(),
             'appointments' => (int)$this->db->query("SELECT COUNT(*) FROM appointment")->fetchColumn(),
-            'orders' => (int)$this->db->query("SELECT COUNT(*) FROM customer_order")->fetchColumn(),
+            'orders' => (int)$this->db->query("SELECT COUNT(*) FROM customer_order WHERE order_status <> 'void'")->fetchColumn(),
             'sales' => (int)$this->db->query("SELECT COUNT(*) FROM sale WHERE sale_status = 'completed'")->fetchColumn(),
             'revenue' => (float)$this->db->query(
-                "SELECT COALESCE((SELECT SUM(total_amount) FROM customer_order WHERE order_status <> 'cancelled'), 0)
+                "SELECT COALESCE((SELECT SUM(total_amount) FROM customer_order WHERE order_status NOT IN ('cancelled', 'void')), 0)
                       + COALESCE((SELECT SUM(total_amount) FROM sale WHERE sale_status = 'completed'), 0)"
             )->fetchColumn(),
         ];

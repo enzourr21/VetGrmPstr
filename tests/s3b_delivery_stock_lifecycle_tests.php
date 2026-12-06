@@ -16,7 +16,10 @@ declare(strict_types=1);
  *  3. Duplicate dispatch & duplicate completion blocked cleanly with ERR_CONFLICT and zero side effects.
  *  4. Missing / incomplete / corrupted reservation coverage rejected on dispatch and completion.
  *  5. Insufficient stock / batch balances and payment-callback failure roll back completely.
- *  6. Failed delivery preserves in_transit stock/reservations (no restock, no fulfill, no redispatch).
+ *  6. Failed delivery preserves in_transit stock/reservations (no restock, no fulfill), enforces mandatory
+ *     rescheduling + 3-point accuracy confirmations for retries #2-#4 without re-deducting stock, allows
+ *     any active Delivery Personnel courier to retry, settles stock once on retry completion, and voids
+ *     the order after Attempt #4 fails while keeping in_transit reservations intentionally untouched.
  *  7. Business-unit isolation, pickup rejection, and courier ownership enforcement.
  */
 
@@ -24,6 +27,7 @@ require_once dirname(__DIR__) . '/app/bootstrap.php';
 
 use App\Core\Database;
 use App\Services\CheckoutHoldService;
+use App\Services\DeliveryAttemptService;
 use App\Services\OrderReservationService;
 use App\Services\PosSaleService;
 
@@ -85,6 +89,7 @@ function check(string $label, bool $cond, string $detail = ''): void
 }
 
 $service = new OrderReservationService($pdo);
+$attemptService = new DeliveryAttemptService($pdo);
 $posService = new PosSaleService($pdo);
 $checkoutService = new CheckoutHoldService($pdo);
 
@@ -139,6 +144,13 @@ try {
     $pdo->exec("INSERT INTO employee (user_account_id, business_unit_id, first_name, last_name, position) VALUES ({$courier2Uid}, {$unitId}, 'Courier', 'Two', 'Delivery Personnel')");
     $courier2EmpId = (int)$pdo->lastInsertId();
     $cleanup['employees'][] = $courier2EmpId;
+
+    $deliveryRoleId = (int)$pdo->query("SELECT role_id FROM role WHERE role_name = 'DELIVERY_PERSONNEL' LIMIT 1")->fetchColumn();
+    if ($deliveryRoleId > 0) {
+        $insRole = $pdo->prepare('INSERT IGNORE INTO account_role (user_account_id, role_id, business_unit_id) VALUES (?, ?, ?)');
+        $insRole->execute([$courier1Uid, $deliveryRoleId, $unitId]);
+        $insRole->execute([$courier2Uid, $deliveryRoleId, $unitId]);
+    }
 
     $createProduct = static function (string $name, int $onHand, int $committed, int $inTransit, int $batchTracked) use ($pdo, $unitId, &$cleanup): array {
         $stmtP = $pdo->prepare("INSERT INTO product (product_name, product_category) VALUES (?, 'Food')");
@@ -378,6 +390,10 @@ try {
     [$bpNoMov, $invNoMov] = $createProduct('ChkS3B NoDispatchMov', 0, 2, 2, 0);
     [$ordNoMov, [$oiNoMov]] = $createOrder('delivery', 'out_for_delivery', [[$bpNoMov, 2]]);
     $pdo->prepare("UPDATE customer_order SET delivery_employee_id = ? WHERE order_id = ?")->execute([$courier1EmpId, $ordNoMov]);
+    $pdo->prepare(
+        "INSERT INTO delivery_attempt (order_id, business_unit_id, attempt_number, courier_employee_id, dispatched_by_user_id, dispatched_at, outcome)
+         VALUES (?, ?, 1, ?, ?, UTC_TIMESTAMP(), 'in_progress')"
+    )->execute([$ordNoMov, $unitId, $courier1EmpId, $courier1Uid]);
     $pdo->exec("INSERT INTO inventory_reservation (order_item_id, inventory_id, batch_id, reserved_quantity, reservation_status) VALUES ({$oiNoMov}, {$invNoMov}, NULL, 2, 'in_transit')");
     $noMovCompBlocked = false;
     try {
@@ -394,22 +410,22 @@ try {
             && $noMovCompBlocked
     );
 
-    // 8. Failed delivery keeps stock in in_transit/committed (no restock, no fulfillment, no redispatch)
+    // 8. Failed delivery lifecycle: Attempt #1 -> fail -> mandatory reschedule + 3-point accuracy confirmations ->
+    //    Attempts #2-#4 reuse existing in_transit stock without re-deduction -> Attempt #4 failure voids order.
     [$bpFail, $invFail] = $createProduct('ChkS3B FailedDeliv', 6, 0, 0, 0);
     [$ordFail, [$oiFail]] = $createOrder('delivery', 'pending', [[$bpFail, 2]]);
     $service->confirmDeliveryOrderAndReserve($ordFail, $unitId, $recepUid);
     $service->markDeliveryOrderProcessing($ordFail, $unitId, $recepUid);
-    $service->dispatchDeliveryOrder($ordFail, $unitId, $courier1EmpId, $courier1Uid);
+    $firstDisp = $service->dispatchDeliveryOrder($ordFail, $unitId, $courier1EmpId, $courier1Uid);
 
-    // Simulate DeliveryController::fail() status transition
-    $pdo->prepare("UPDATE customer_order SET order_status = 'delivery_failed', delivery_failure_reason = 'Customer unreachable', delivery_failed_at = NOW() WHERE order_id = ?")
-        ->execute([$ordFail]);
+    $fail1 = $attemptService->failDeliveryAttempt($ordFail, $unitId, $courier1EmpId, $courier1Uid, 'Customer unreachable #1');
 
-    $redispatchBlocked = false;
+    // Direct initial-dispatch call remains blocked on delivery_failed; completion blocked; unrescheduled retry blocked
+    $directDispatchBlocked = false;
     try {
         $service->dispatchDeliveryOrder($ordFail, $unitId, $courier1EmpId, $courier1Uid);
     } catch (RuntimeException $e) {
-        $redispatchBlocked = $e->getCode() === OrderReservationService::ERR_CONFLICT;
+        $directDispatchBlocked = $e->getCode() === OrderReservationService::ERR_CONFLICT;
     }
     $compFailedBlocked = false;
     try {
@@ -417,17 +433,128 @@ try {
     } catch (RuntimeException $e) {
         $compFailedBlocked = $e->getCode() === OrderReservationService::ERR_CONFLICT;
     }
+    $unreschedRetryBlocked = false;
+    try {
+        $attemptService->redispatchFailedDeliveryOrder(
+            $ordFail,
+            $unitId,
+            $courier2EmpId,
+            $courier2Uid,
+            ['items_match' => true, 'quantities_match' => true, 'no_damage' => true]
+        );
+    } catch (RuntimeException $e) {
+        $unreschedRetryBlocked = $e->getCode() === DeliveryAttemptService::ERR_CONFLICT;
+    }
+
+    $todayPh = DeliveryAttemptService::philippineTodayDate();
+    $attemptService->rescheduleFailedDelivery($ordFail, $unitId, $recepUid, $recepEmpId, $todayPh);
+
+    // Retry missing a mandatory accuracy confirmation is rejected
+    $missingConfirmBlocked = false;
+    try {
+        $attemptService->redispatchFailedDeliveryOrder(
+            $ordFail,
+            $unitId,
+            $courier2EmpId,
+            $courier2Uid,
+            ['items_match' => true, 'quantities_match' => false, 'no_damage' => true]
+        );
+    } catch (RuntimeException $e) {
+        $missingConfirmBlocked = $e->getCode() === DeliveryAttemptService::ERR_UNPROCESSABLE;
+    }
+
+    $movCountAfterFirstDisp = (int)$pdo->query(
+        "SELECT COUNT(*) FROM inventory_movement im
+         JOIN inventory_reservation ir ON ir.reservation_id = im.reservation_id
+         WHERE ir.order_item_id = {$oiFail}"
+    )->fetchColumn();
+
+    // Courier #2 handles Attempt #2, Courier #1 handles Attempt #3, Courier #2 handles Attempt #4 -> auto-void
+    $fullConfirm = ['items_match' => true, 'quantities_match' => true, 'no_damage' => true];
+    $redisp2 = $attemptService->redispatchFailedDeliveryOrder($ordFail, $unitId, $courier2EmpId, $courier2Uid, $fullConfirm);
+    $fail2 = $attemptService->failDeliveryAttempt($ordFail, $unitId, $courier2EmpId, $courier2Uid, 'Gate locked #2');
+
+    $attemptService->rescheduleFailedDelivery($ordFail, $unitId, $recepUid, $recepEmpId, $todayPh);
+    $redisp3 = $attemptService->redispatchFailedDeliveryOrder($ordFail, $unitId, $courier1EmpId, $courier1Uid, $fullConfirm);
+    $fail3 = $attemptService->failDeliveryAttempt($ordFail, $unitId, $courier1EmpId, $courier1Uid, 'No answer #3');
+
+    $attemptService->rescheduleFailedDelivery($ordFail, $unitId, $recepUid, $recepEmpId, $todayPh);
+    $redisp4 = $attemptService->redispatchFailedDeliveryOrder($ordFail, $unitId, $courier2EmpId, $courier2Uid, $fullConfirm);
+    $fail4 = $attemptService->failDeliveryAttempt($ordFail, $unitId, $courier2EmpId, $courier2Uid, 'Final attempt failed #4');
+
+    // Fifth attempt & rescheduling void order are impossible
+    $voidReschedBlocked = false;
+    try {
+        $attemptService->rescheduleFailedDelivery($ordFail, $unitId, $recepUid, $recepEmpId, $todayPh);
+    } catch (RuntimeException $e) {
+        $voidReschedBlocked = $e->getCode() === DeliveryAttemptService::ERR_CONFLICT;
+    }
+    $fifthRetryBlocked = false;
+    try {
+        $attemptService->redispatchFailedDeliveryOrder($ordFail, $unitId, $courier1EmpId, $courier1Uid, $fullConfirm);
+    } catch (RuntimeException $e) {
+        $fifthRetryBlocked = $e->getCode() === DeliveryAttemptService::ERR_CONFLICT;
+    }
+
     $invFailAfter = $pdo->query("SELECT on_hand, committed, in_transit FROM inventory WHERE inventory_id = {$invFail}")->fetch();
+    $resFailCount = (int)$pdo->query("SELECT COUNT(*) FROM inventory_reservation WHERE order_item_id = {$oiFail}")->fetchColumn();
     $resFailStatus = (string)$pdo->query("SELECT reservation_status FROM inventory_reservation WHERE order_item_id = {$oiFail}")->fetchColumn();
+    $movCountAfterVoid = (int)$pdo->query(
+        "SELECT COUNT(*) FROM inventory_movement im
+         JOIN inventory_reservation ir ON ir.reservation_id = im.reservation_id
+         WHERE ir.order_item_id = {$oiFail}"
+    )->fetchColumn();
+    $attRowsCount = (int)$pdo->query("SELECT COUNT(*) FROM delivery_attempt WHERE order_id = {$ordFail} AND outcome = 'failed'")->fetchColumn();
+    $ordVoidRow = $pdo->query("SELECT order_status, voided_at FROM customer_order WHERE order_id = {$ordFail}")->fetch();
 
     check(
-        'Failed delivery does not restock on_hand, does not fulfill reservation, and blocks both redispatch and completion',
-        $redispatchBlocked
+        'Failed delivery attempts #1-#4 reuse in_transit stock without re-deduction, require reschedule + 3-point confirmations, and void on Attempt #4',
+        ($firstDisp['attempt_number'] ?? 0) === 1
+            && $fail1['order_status'] === 'delivery_failed'
+            && $directDispatchBlocked
             && $compFailedBlocked
+            && $unreschedRetryBlocked
+            && $missingConfirmBlocked
+            && $redisp2['attempt_number'] === 2 && $fail2['order_status'] === 'delivery_failed'
+            && $redisp3['attempt_number'] === 3 && $fail3['order_status'] === 'delivery_failed'
+            && $redisp4['attempt_number'] === 4 && $fail4['order_status'] === 'void' && !empty($fail4['voided'])
+            && $voidReschedBlocked
+            && $fifthRetryBlocked
             && (int)$invFailAfter['on_hand'] === 4
             && (int)$invFailAfter['in_transit'] === 2
             && (int)$invFailAfter['committed'] === 2
+            && $resFailCount === 1
             && $resFailStatus === 'in_transit'
+            && $movCountAfterFirstDisp === 1
+            && $movCountAfterVoid === 1
+            && $attRowsCount === 4
+            && ($ordVoidRow['order_status'] ?? '') === 'void'
+            && !empty($ordVoidRow['voided_at'])
+    );
+
+    // 8b. Successful retry completion on Attempt #2 settles stock exactly once and preserves Attempt #1 history
+    [$bpRetryOk, $invRetryOk] = $createProduct('ChkS3B RetryComplete', 5, 0, 0, 0);
+    [$ordRetryOk, [$oiRetryOk]] = $createOrder('delivery', 'pending', [[$bpRetryOk, 2]]);
+    $service->confirmDeliveryOrderAndReserve($ordRetryOk, $unitId, $recepUid);
+    $service->markDeliveryOrderProcessing($ordRetryOk, $unitId, $recepUid);
+    $service->dispatchDeliveryOrder($ordRetryOk, $unitId, $courier1EmpId, $courier1Uid);
+    $attemptService->failDeliveryAttempt($ordRetryOk, $unitId, $courier1EmpId, $courier1Uid, 'Not home');
+    $attemptService->rescheduleFailedDelivery($ordRetryOk, $unitId, $recepUid, $recepEmpId, $todayPh);
+    $attemptService->redispatchFailedDeliveryOrder($ordRetryOk, $unitId, $courier2EmpId, $courier2Uid, $fullConfirm);
+    $compRetryOk = $service->completeDeliveryOrder($ordRetryOk, $unitId, $courier2EmpId, $courier2Uid);
+
+    $invRetryAfter = $pdo->query("SELECT on_hand, committed, in_transit FROM inventory WHERE inventory_id = {$invRetryOk}")->fetch();
+    $retryAtts = $pdo->query("SELECT attempt_number, courier_employee_id, outcome, failure_reason, completed_at FROM delivery_attempt WHERE order_id = {$ordRetryOk} ORDER BY attempt_number ASC")->fetchAll();
+    check(
+        'Retry completion closes Attempt #2 as completed, preserves Attempt #1 as failed, and settles stock exactly once',
+        $compRetryOk['order_status'] === 'completed'
+            && ($compRetryOk['attempt_number'] ?? 0) === 2
+            && (int)$invRetryAfter['on_hand'] === 3
+            && (int)$invRetryAfter['in_transit'] === 0
+            && (int)$invRetryAfter['committed'] === 0
+            && count($retryAtts) === 2
+            && $retryAtts[0]['outcome'] === 'failed' && $retryAtts[0]['failure_reason'] === 'Not home' && (int)$retryAtts[0]['courier_employee_id'] === $courier1EmpId
+            && $retryAtts[1]['outcome'] === 'completed' && !empty($retryAtts[1]['completed_at']) && (int)$retryAtts[1]['courier_employee_id'] === $courier2EmpId
     );
 
     // 9. Pickup order rejected from delivery dispatch & completion
@@ -645,6 +772,7 @@ try {
     }
     if ($cleanup['orders']) {
         $oList = implode(',', $cleanup['orders']);
+        $pdo->exec("DELETE FROM delivery_attempt WHERE order_id IN ({$oList})");
         $pdo->exec("DELETE FROM payment WHERE payment_type = 'refund' AND order_id IN ({$oList})");
         $pdo->exec("DELETE FROM payment WHERE order_id IN ({$oList})");
         $pdo->exec("DELETE im FROM inventory_movement im JOIN inventory_reservation ir ON ir.reservation_id = im.reservation_id JOIN order_item oi ON oi.order_item_id = ir.order_item_id WHERE oi.order_id IN ({$oList})");
@@ -670,7 +798,9 @@ try {
         $pdo->exec('DELETE FROM employee WHERE employee_id IN (' . implode(',', $cleanup['employees']) . ')');
     }
     if ($cleanup['users']) {
-        $pdo->exec('DELETE FROM user_account WHERE user_account_id IN (' . implode(',', $cleanup['users']) . ')');
+        $uList = implode(',', $cleanup['users']);
+        $pdo->exec("DELETE FROM account_role WHERE user_account_id IN ({$uList})");
+        $pdo->exec("DELETE FROM user_account WHERE user_account_id IN ({$uList})");
     }
     if ($cleanup['business_units']) {
         $pdo->exec('DELETE FROM audit_log WHERE business_unit_id IN (' . implode(',', $cleanup['business_units']) . ')');

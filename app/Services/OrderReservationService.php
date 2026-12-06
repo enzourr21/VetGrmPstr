@@ -181,9 +181,15 @@ final class OrderReservationService
             $currentStatus = (string)$order['order_status'];
             $assignedEmpId = $order['delivery_employee_id'] !== null ? (int)$order['delivery_employee_id'] : null;
 
+            if ($currentStatus === 'void') {
+                throw new RuntimeException(
+                    "Order #ORD-{$orderId} is void and cannot be dispatched.",
+                    self::ERR_CONFLICT
+                );
+            }
             if ($currentStatus === 'delivery_failed') {
                 throw new RuntimeException(
-                    "Order #ORD-{$orderId} is marked Delivery Failed and cannot be re-dispatched. Failed-delivery return inspection and reconciliation are not enabled.",
+                    "Order #ORD-{$orderId} is marked Delivery Failed. Use the retry re-dispatch workflow after Receptionist rescheduling and all three accuracy confirmations.",
                     self::ERR_CONFLICT
                 );
             }
@@ -205,6 +211,9 @@ final class OrderReservationService
                     self::ERR_CONFLICT
                 );
             }
+
+            // Ensure no prior delivery_attempt row exists (first dispatch always creates Attempt #1).
+            DeliveryAttemptService::assertNoExistingAttemptsInTransaction($this->db, $orderId);
 
             // 2. Lock order items -> inventories (ASC) -> batches (ASC) -> active reservations (ASC) -> movements (ASC).
             $orderItems = $this->lockOrderItems($orderId);
@@ -356,16 +365,25 @@ final class OrderReservationService
                 throw new RuntimeException("Order #ORD-{$orderId} could not be transitioned to out_for_delivery.", self::ERR_CONFLICT);
             }
 
+            // Record initial delivery attempt #1 atomically within the same transaction.
+            $initialAttempt = DeliveryAttemptService::insertInitialAttemptInTransaction(
+                $this->db,
+                $orderId,
+                $businessUnitId,
+                $courierEmployeeId,
+                $actorUserId
+            );
+
             $oldCourierLabel = $assignedEmpId !== null ? (string)$assignedEmpId : 'none';
             Audit::record(
                 $this->db,
                 'delivery.dispatched',
-                "Claimed and dispatched delivery order #ORD-{$orderId} (out for delivery; {$totalDispatched} unit(s) moved to in_transit).",
+                "Claimed and dispatched delivery order #ORD-{$orderId} (attempt #1 of " . DeliveryAttemptService::MAX_ATTEMPTS . "; out for delivery; {$totalDispatched} unit(s) moved to in_transit).",
                 $businessUnitId,
                 $actorUserId,
                 $courierEmployeeId,
                 "status:{$currentStatus}; courier:{$oldCourierLabel}",
-                "status:out_for_delivery; courier:{$courierEmployeeId}",
+                "status:out_for_delivery; courier:{$courierEmployeeId}; attempt:1",
                 'customer_order',
                 $orderId
             );
@@ -375,6 +393,8 @@ final class OrderReservationService
             return [
                 'order_id' => $orderId,
                 'order_status' => 'out_for_delivery',
+                'attempt_id' => $initialAttempt['attempt_id'],
+                'attempt_number' => $initialAttempt['attempt_number'],
                 'dispatched_quantity' => $totalDispatched,
                 'reservations_dispatched' => count($activeReservations),
                 'movements_created' => $movementsCreated,
@@ -416,6 +436,12 @@ final class OrderReservationService
             }
 
             $currentStatus = (string)$order['order_status'];
+            if ($currentStatus === 'void') {
+                throw new RuntimeException(
+                    "Order #ORD-{$orderId} is void and cannot be marked completed.",
+                    self::ERR_CONFLICT
+                );
+            }
             if ($currentStatus !== 'out_for_delivery') {
                 throw new RuntimeException(
                     "Order #ORD-{$orderId} must be Out for Delivery before it can be marked completed.",
@@ -438,6 +464,14 @@ final class OrderReservationService
             }
             $lockedBatches = $batchInvIds ? $this->lockInventoryBatchesByInventories(array_values($batchInvIds)) : [];
             $inTransitReservations = $this->lockCompleteInTransitReservations($orderId, $businessUnitId, $orderItems, $metaByBpId);
+
+            // Lock the single active ('in_progress') delivery attempt before performing any state mutation.
+            $activeAttempt = DeliveryAttemptService::lockActiveAttemptInTransaction(
+                $this->db,
+                $orderId,
+                $businessUnitId,
+                $courierEmployeeId
+            );
 
             // 3. Aggregate per-inventory settlement totals and verify in_transit / committed balances.
             $invSettleQty = [];
@@ -537,15 +571,23 @@ final class OrderReservationService
                 throw new RuntimeException("Order #ORD-{$orderId} could not be transitioned to completed.", self::ERR_CONFLICT);
             }
 
+            DeliveryAttemptService::completeActiveAttemptInTransaction(
+                $this->db,
+                $activeAttempt['attempt_id'],
+                $orderId,
+                $businessUnitId,
+                $courierEmployeeId
+            );
+
             Audit::record(
                 $this->db,
                 'delivery.completed',
-                "Marked delivery order #ORD-{$orderId} as delivered and completed ({$totalSettled} unit(s) settled).",
+                "Marked delivery order #ORD-{$orderId} as delivered and completed on attempt #{$activeAttempt['attempt_number']} ({$totalSettled} unit(s) settled).",
                 $businessUnitId,
                 $actorUserId,
                 $courierEmployeeId,
-                "status:out_for_delivery; courier:{$courierEmployeeId}",
-                "status:completed; courier:{$courierEmployeeId}",
+                "status:out_for_delivery; courier:{$courierEmployeeId}; attempt:{$activeAttempt['attempt_number']}",
+                "status:completed; courier:{$courierEmployeeId}; attempt:{$activeAttempt['attempt_number']}",
                 'customer_order',
                 $orderId
             );
@@ -559,6 +601,8 @@ final class OrderReservationService
             return [
                 'order_id' => $orderId,
                 'order_status' => 'completed',
+                'attempt_id' => $activeAttempt['attempt_id'],
+                'attempt_number' => $activeAttempt['attempt_number'],
                 'fulfilled_quantity' => $totalSettled,
                 'reservations_fulfilled' => count($inTransitReservations),
                 'movements_created' => $movementsCreated,

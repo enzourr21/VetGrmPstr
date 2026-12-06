@@ -138,6 +138,8 @@ $r->post('/manager/remittances/allocations/{id}/verify', 'ManagerController', 'v
 $r->post('/manager/units/{unit_id}/remittances/allocations/{id}/verify', 'ManagerController', 'verifyRemittanceAllocationUnit');
 $r->get('/manager/orders', 'ManagerController', 'orders');
 $r->get('/manager/units/{id}/orders', 'ManagerController', 'orders');
+$r->post('/manager/orders/{id}/remove-void', 'ManagerController', 'removeVoidedOrder');
+$r->post('/manager/units/{unit_id}/orders/{id}/remove-void', 'ManagerController', 'removeVoidedOrderUnit');
 $r->post('/manager/refunds/{id}/approve', 'ManagerController', 'approveRefund');
 $r->post('/manager/refunds/{id}/reject', 'ManagerController', 'rejectRefund');
 $r->post('/manager/sales/refunds/{id}/approve', 'ManagerController', 'approveRefund');
@@ -209,6 +211,7 @@ $r->get('/petstore/receptionist/employees', 'PetStoreReceptionistController', 'e
 // Pet Store Delivery Personnel Interface
 $r->get('/delivery/orders', 'DeliveryController', 'orders');
 $r->post('/delivery/orders/{id}/dispatch', 'DeliveryController', 'dispatch');
+$r->post('/delivery/orders/{id}/redispatch', 'DeliveryController', 'redispatch');
 $r->post('/delivery/orders/{id}/complete', 'DeliveryController', 'complete');
 $r->post('/delivery/orders/{id}/collect-cod', 'DeliveryController', 'collectCod');
 $r->post('/delivery/orders/{id}/fail', 'DeliveryController', 'fail');

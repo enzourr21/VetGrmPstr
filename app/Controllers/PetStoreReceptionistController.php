@@ -8,6 +8,7 @@ use App\Core\CSRF;
 use App\Core\Session;
 use App\Models\Audit;
 use App\Models\Units;
+use App\Services\DeliveryAttemptService;
 use App\Services\OrderPaymentService;
 use App\Services\OrderReservationService;
 use App\Services\PosSaleService;
@@ -150,7 +151,8 @@ final class PetStoreReceptionistController extends Controller
         $totStmt->execute([$unitId]);
         $dailyTotalSales = (float)$totStmt->fetchColumn();
 
-        // 2. Daily Sales Orders breakdown (orders placed today: pending, ready for pickup, out for delivery)
+        // 2. Daily Sales Orders breakdown (orders placed today in Asia/Manila; excludes cancelled and void)
+        $phBounds = DeliveryAttemptService::philippineDayUtcBounds();
         $ordStmt = $this->db->prepare(
             "SELECT 
                 COALESCE(SUM(CASE WHEN co.order_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_count,
@@ -159,10 +161,11 @@ final class PetStoreReceptionistController extends Controller
                 COUNT(*) AS total_daily_orders
              FROM customer_order co
              WHERE co.business_unit_id = ?
-               AND DATE(co.order_date) = CURDATE()
-               AND co.order_status NOT IN ('cancelled')"
+               AND co.order_date >= ?
+               AND co.order_date < ?
+               AND co.order_status NOT IN ('cancelled', 'void')"
         );
-        $ordStmt->execute([$unitId]);
+        $ordStmt->execute([$unitId, $phBounds['start_utc'], $phBounds['end_utc']]);
         $orderCounts = $ordStmt->fetch(PDO::FETCH_ASSOC) ?: [
             'pending_count' => 0,
             'ready_for_pickup_count' => 0,
@@ -500,6 +503,13 @@ final class PetStoreReceptionistController extends Controller
 
         $viewOrderId = isset($_GET['view']) && ctype_digit((string)$_GET['view']) ? (int)$_GET['view'] : null;
 
+        // Use Asia/Manila calendar-day bounds (converted to UTC DATETIME) instead of UTC CURDATE().
+        $phBounds = DeliveryAttemptService::philippineDayUtcBounds();
+        $todayPh = $phBounds['today'];
+        $dayStartUtc = $phBounds['start_utc'];
+        $dayEndUtc = $phBounds['end_utc'];
+        $attemptService = new DeliveryAttemptService($this->db);
+
         $sql = "SELECT co.*, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
                        c.phone AS customer_phone, ua.email AS customer_email,
                        p.payment_id, p.payment_method, p.collection_channel, p.collected_at,
@@ -511,22 +521,25 @@ final class PetStoreReceptionistController extends Controller
                 {$this->paymentSummaryJoinSql('order_id', 'co')}
                 LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
                 WHERE co.business_unit_id = ?
+                  AND co.order_status <> 'void'
                   AND (
-                      DATE(co.order_date) = CURDATE()
+                      (co.order_date >= ? AND co.order_date < ?)
                       OR (
                           co.fulfillment_method = 'delivery'
-                          AND (co.delivery_failed_at IS NOT NULL OR co.delivery_failure_reason IS NOT NULL)
                           AND (
-                              (co.order_status IN ('processing', 'out_for_delivery')
-                               AND DATE(co.updated_at) = CURDATE()
-                               AND (co.rescheduled_date IS NULL OR co.rescheduled_date <= CURDATE()))
-                              OR (co.order_status = 'delivery_failed' AND co.rescheduled_date = CURDATE())
+                              co.order_status = 'delivery_failed'
+                              OR (
+                                  (co.delivery_failed_at IS NOT NULL OR co.delivery_failure_reason IS NOT NULL)
+                                  AND co.order_status IN ('processing', 'out_for_delivery')
+                                  AND co.updated_at >= ? AND co.updated_at < ?
+                                  AND (co.rescheduled_date IS NULL OR co.rescheduled_date <= ?)
+                              )
                           )
                       )
                       OR (
                           co.order_status = 'completed'
                           AND co.order_completed_at IS NOT NULL
-                          AND DATE(co.order_completed_at) = CURDATE()
+                          AND co.order_completed_at >= ? AND co.order_completed_at < ?
                           AND NOT EXISTS (
                               SELECT 1
                               FROM refund_request rr
@@ -536,7 +549,7 @@ final class PetStoreReceptionistController extends Controller
                           )
                       )
                   )";
-        $params = [$unitId];
+        $params = [$unitId, $dayStartUtc, $dayEndUtc, $dayStartUtc, $dayEndUtc, $todayPh, $dayStartUtc, $dayEndUtc];
 
         if ($tab === 'delivery') {
             $sql .= " AND co.fulfillment_method = 'delivery'";
@@ -569,7 +582,16 @@ final class PetStoreReceptionistController extends Controller
         $stmt->execute($params);
         $orders = $stmt->fetchAll();
 
+        $deliveryOrderIds = [];
+        foreach ($orders as $row) {
+            if (($row['fulfillment_method'] ?? '') === 'delivery') {
+                $deliveryOrderIds[] = (int)$row['order_id'];
+            }
+        }
+        $attemptsByOrder = $attemptService->fetchAttemptsByOrderIds($deliveryOrderIds, $unitId);
+
         foreach ($orders as &$o) {
+            $oid = (int)$o['order_id'];
             $itStmt = $this->db->prepare(
                 "SELECT oi.order_item_id, oi.quantity, oi.unit_price,
                         p.product_name, p.sku
@@ -579,8 +601,11 @@ final class PetStoreReceptionistController extends Controller
                  WHERE oi.order_id = ?
                  ORDER BY oi.order_item_id ASC"
             );
-            $itStmt->execute([(int)$o['order_id']]);
+            $itStmt->execute([$oid]);
             $o['items'] = $itStmt->fetchAll();
+            if (($o['fulfillment_method'] ?? '') === 'delivery') {
+                $o = array_merge($o, DeliveryAttemptService::summarizeAttemptState($o, $attemptsByOrder[$oid] ?? []));
+            }
         }
         unset($o);
 
@@ -593,7 +618,7 @@ final class PetStoreReceptionistController extends Controller
                 }
             }
             if (!$selectedOrder) {
-                // Fetch directly if not in filtered list
+                // Fetch directly if not in filtered list; strictly exclude voided orders from ordinary receptionist access.
                 $sOrd = $this->db->prepare(
                     "SELECT co.*, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
                             c.phone AS customer_phone, ua.email AS customer_email,
@@ -605,7 +630,7 @@ final class PetStoreReceptionistController extends Controller
                      LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
                      {$this->paymentSummaryJoinSql('order_id', 'co')}
                      LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
-                     WHERE co.order_id = ? AND co.business_unit_id = ?
+                     WHERE co.order_id = ? AND co.business_unit_id = ? AND co.order_status <> 'void'
                      LIMIT 1"
                 );
                 $sOrd->execute([$viewOrderId, $unitId]);
@@ -622,7 +647,51 @@ final class PetStoreReceptionistController extends Controller
                     );
                     $itStmt->execute([$viewOrderId]);
                     $selectedOrder['items'] = $itStmt->fetchAll();
+                    if (($selectedOrder['fulfillment_method'] ?? '') === 'delivery') {
+                        $selAttMap = $attemptService->fetchAttemptsByOrderIds([$viewOrderId], $unitId);
+                        $selectedOrder = array_merge(
+                            $selectedOrder,
+                            DeliveryAttemptService::summarizeAttemptState($selectedOrder, $selAttMap[$viewOrderId] ?? [])
+                        );
+                    }
                 }
+            }
+        }
+
+        // Only users holding an authorized Pet Store Business Manager role (or Super Admin) may view
+        // unremoved voided delivery orders and trigger soft interface removal. Ordinary receptionists
+        // never receive voided orders in the payload.
+        $canManageVoidedOrders = $isSuper || $attemptService->userHasBusinessManagerRole($uid, $unitId);
+        $voidedOrders = [];
+        if ($canManageVoidedOrders) {
+            $voidStmt = $this->db->prepare(
+                "SELECT co.*, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
+                        c.phone AS customer_phone, ua.email AS customer_email,
+                        p.payment_method,
+                        CASE WHEN COALESCE(ps.has_refunded, 0) = 1 THEN 'refunded' ELSE p.payment_status END AS payment_status,
+                        CONCAT(deliv_emp.first_name, ' ', deliv_emp.last_name) AS delivery_employee_name,
+                        CONCAT(void_emp.first_name, ' ', void_emp.last_name) AS voided_by_name
+                 FROM customer_order co
+                 JOIN customer c ON c.customer_id = co.customer_id
+                 LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
+                 {$this->paymentSummaryJoinSql('order_id', 'co')}
+                 LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
+                 LEFT JOIN employee void_emp ON void_emp.employee_id = co.voided_by_employee_id
+                 WHERE co.business_unit_id = ?
+                   AND co.fulfillment_method = 'delivery'
+                   AND co.order_status = 'void'
+                   AND co.void_removed_at IS NULL
+                 ORDER BY co.voided_at DESC, co.order_id DESC"
+            );
+            $voidStmt->execute([$unitId]);
+            $voidedOrders = $voidStmt->fetchAll() ?: [];
+            if ($voidedOrders) {
+                $voidAttMap = $attemptService->fetchAttemptsByOrderIds(array_column($voidedOrders, 'order_id'), $unitId);
+                foreach ($voidedOrders as &$vo) {
+                    $vid = (int)$vo['order_id'];
+                    $vo = array_merge($vo, DeliveryAttemptService::summarizeAttemptState($vo, $voidAttMap[$vid] ?? []));
+                }
+                unset($vo);
             }
         }
 
@@ -636,6 +705,9 @@ final class PetStoreReceptionistController extends Controller
             'statusFilter' => $statusFilter,
             'searchQuery' => $q,
             'selectedOrder' => $selectedOrder,
+            'todayDate' => $todayPh,
+            'canManageVoidedOrders' => $canManageVoidedOrders,
+            'voidedOrders' => $voidedOrders,
         ]);
     }
 
@@ -657,7 +729,7 @@ final class PetStoreReceptionistController extends Controller
              LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
              {$this->paymentSummaryJoinSql('order_id', 'co')}
              LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
-             WHERE co.order_id = ? AND co.business_unit_id = ?
+             WHERE co.order_id = ? AND co.business_unit_id = ? AND co.order_status <> 'void'
              LIMIT 1"
         );
         $stmt->execute([$orderId, $unitId]);
@@ -684,6 +756,11 @@ final class PetStoreReceptionistController extends Controller
         );
         $itStmt->execute([$orderId]);
         $order['items'] = $itStmt->fetchAll();
+        if (($order['fulfillment_method'] ?? '') === 'delivery') {
+            $attemptService = new DeliveryAttemptService($this->db);
+            $attMap = $attemptService->fetchAttemptsByOrderIds([$orderId], $unitId);
+            $order = array_merge($order, DeliveryAttemptService::summarizeAttemptState($order, $attMap[$orderId] ?? []));
+        }
 
         if ($this->wantsJson()) {
             header('Content-Type: application/json; charset=UTF-8');
@@ -879,54 +956,46 @@ final class PetStoreReceptionistController extends Controller
      */
     public function rescheduleDelivery(int $orderId): void
     {
-        [$uid, , $unitId] = $this->checkPetStoreReceptionist();
+        [$uid, $empId, $unitId] = $this->checkPetStoreReceptionist();
         CSRF::check();
 
-        $stmt = $this->db->prepare("SELECT * FROM customer_order WHERE order_id = ? AND business_unit_id = ?");
-        $stmt->execute([$orderId, $unitId]);
-        $order = $stmt->fetch();
-
-        if (!$order) {
-            $this->notFound();
-        }
-
-        if ($order['fulfillment_method'] !== 'delivery') {
-            $this->flash('error', 'Only delivery orders can be rescheduled.');
-            $this->redirect('/petstore/receptionist/orders?tab=delivery');
-            return;
-        }
-
-        if ($order['order_status'] !== 'delivery_failed') {
-            $this->flash('error', 'Only orders in Delivery Failed status can be rescheduled.');
-            $this->redirect('/petstore/receptionist/orders?tab=delivery&view=' . $orderId);
-            return;
-        }
-
         $rescheduledDateStr = trim((string)($_POST['rescheduled_date'] ?? ''));
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $rescheduledDateStr)) {
-            $this->flash('error', 'Please enter a valid rescheduling date in YYYY-MM-DD format.');
+
+        try {
+            $attemptService = new DeliveryAttemptService($this->db);
+            $result = $attemptService->rescheduleFailedDelivery(
+                $orderId,
+                $unitId,
+                $uid,
+                $empId > 0 ? $empId : null,
+                $rescheduledDateStr
+            );
+
+            $targetDate = DateTimeImmutable::createFromFormat(
+                '!Y-m-d',
+                $result['rescheduled_date'],
+                new DateTimeZone(DeliveryAttemptService::DELIVERY_TIMEZONE)
+            );
+            $label = $targetDate ? $targetDate->format('M j, Y') : $result['rescheduled_date'];
+            $this->flash(
+                'success',
+                "Order #ORD-{$orderId} delivery rescheduled to {$label} (Asia/Manila). Order status remains Delivery Failed until re-dispatched by Delivery Personnel."
+            );
             $this->redirect('/petstore/receptionist/orders?tab=delivery&view=' . $orderId);
-            return;
-        }
-
-        $phTz = new DateTimeZone('Asia/Manila');
-        $today = new DateTimeImmutable('today', $phTz);
-        $maxDate = $today->modify('+2 days');
-        $targetDate = DateTimeImmutable::createFromFormat('!Y-m-d', $rescheduledDateStr, $phTz);
-
-        if (!$targetDate || $targetDate->format('Y-m-d') !== $rescheduledDateStr || $targetDate < $today || $targetDate > $maxDate) {
-            $this->flash('error', 'Rescheduled date must be within 2 calendar days from today (between ' . $today->format('M j, Y') . ' and ' . $maxDate->format('M j, Y') . ').');
+        } catch (RuntimeException $e) {
+            $code = $e->getCode();
+            if ($code === DeliveryAttemptService::ERR_NOT_FOUND) {
+                $this->notFound();
+            }
+            if ($code === DeliveryAttemptService::ERR_FORBIDDEN) {
+                $this->forbidden($e->getMessage());
+            }
+            $this->flash('error', $e->getMessage());
+            if (stripos($e->getMessage(), 'void') !== false) {
+                $this->redirect('/petstore/receptionist/orders?tab=delivery');
+            }
             $this->redirect('/petstore/receptionist/orders?tab=delivery&view=' . $orderId);
-            return;
         }
-
-        // Update rescheduled_date; preserve order_status as 'delivery_failed'
-        $up = $this->db->prepare("UPDATE customer_order SET rescheduled_date = ?, updated_at = NOW() WHERE order_id = ?");
-        $up->execute([$rescheduledDateStr, $orderId]);
-
-        Audit::log('petstore_receptionist.delivery.reschedule', "Coordinated delivery rescheduling for Order #{$orderId} to {$rescheduledDateStr}. Status remains Delivery Failed until dispatched.", $unitId, 'customer_order', $orderId, $uid);
-        $this->flash('success', "Order #{$orderId} delivery rescheduled to " . $targetDate->format('M j, Y') . ". Order status remains Delivery Failed until dispatched by delivery personnel.");
-        $this->redirect('/petstore/receptionist/orders?tab=delivery&view=' . $orderId);
     }
 
     // ==========================================

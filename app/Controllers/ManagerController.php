@@ -10,6 +10,7 @@ use App\Models\Audit;
 use App\Models\InventoryAccessKey;
 use App\Models\OtpService;
 use App\Models\Units;
+use App\Services\DeliveryAttemptService;
 use App\Services\GroomingWorkflowService;
 use App\Services\OrderPaymentService;
 use App\Services\Payment\UnitPaymentConfigService;
@@ -421,6 +422,7 @@ final class ManagerController extends Controller
              FROM customer_order co
              JOIN customer c ON c.customer_id = co.customer_id
              WHERE co.business_unit_id = ?
+               AND co.order_status <> 'void'
              ORDER BY co.order_date DESC, co.order_id DESC
              LIMIT 20"
         );
@@ -4824,7 +4826,8 @@ final class ManagerController extends Controller
                 LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
                 {$this->paymentSummaryJoinSql('order_id', 'co')}
                 LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
-                WHERE co.business_unit_id = ?";
+                WHERE co.business_unit_id = ?
+                  AND co.order_status <> 'void'";
         $params = [$unitId];
 
         if ($typeFilter !== 'all') {
@@ -4865,7 +4868,17 @@ final class ManagerController extends Controller
         $stmt->execute($params);
         $orders = $stmt->fetchAll();
 
+        $attemptService = new DeliveryAttemptService($this->db);
+        $deliveryOrderIds = [];
+        foreach ($orders as $row) {
+            if (($row['fulfillment_method'] ?? '') === 'delivery') {
+                $deliveryOrderIds[] = (int)$row['order_id'];
+            }
+        }
+        $attemptsByOrder = $attemptService->fetchAttemptsByOrderIds($deliveryOrderIds, (int)$unitId);
+
         foreach ($orders as &$order) {
+            $oid = (int)$order['order_id'];
             $itStmt = $this->db->prepare(
                 "SELECT oi.order_item_id, oi.quantity, oi.unit_price,
                         p.product_name, p.sku
@@ -4875,15 +4888,70 @@ final class ManagerController extends Controller
                  WHERE oi.order_id = ?
                  ORDER BY oi.order_item_id"
             );
-            $itStmt->execute([(int)$order['order_id']]);
+            $itStmt->execute([$oid]);
             $order['items'] = $itStmt->fetchAll();
 
-            // Strict privacy: For Delivery Failed orders, Inventory Manager sees status but never internal failure reasons
+            $ordAttempts = $attemptsByOrder[$oid] ?? [];
+            // Strict privacy: For Delivery Failed orders, Inventory Manager sees status & attempt count but never internal failure reasons
             if ($isInventoryManagerOnly) {
                 $order['delivery_failure_reason'] = null;
+                foreach ($ordAttempts as &$attRow) {
+                    $attRow['failure_reason'] = null;
+                }
+                unset($attRow);
+            }
+            if (($order['fulfillment_method'] ?? '') === 'delivery') {
+                $order = array_merge($order, DeliveryAttemptService::summarizeAttemptState($order, $ordAttempts));
             }
         }
         unset($order);
+
+        // Authorized Pet Store Business Manager (or Super Admin) view of unremoved voided deliveries.
+        // Strictly excluded from ordinary $orders list and never exposed to Inventory Manager-only sessions.
+        $canManageVoidedOrders = !$isInventoryManagerOnly && (int)$unitId === Units::petStoreId();
+        $voidedOrders = [];
+        if ($canManageVoidedOrders) {
+            $voidStmt = $this->db->prepare(
+                "SELECT co.*, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
+                        ua.email AS customer_email, c.phone AS customer_phone,
+                        p.payment_method,
+                        CASE WHEN COALESCE(ps.has_refunded, 0) = 1 THEN 'refunded' ELSE p.payment_status END AS payment_status,
+                        CONCAT(deliv_emp.first_name, ' ', deliv_emp.last_name) AS delivery_employee_name,
+                        CONCAT(void_emp.first_name, ' ', void_emp.last_name) AS voided_by_name
+                 FROM customer_order co
+                 JOIN customer c ON c.customer_id = co.customer_id
+                 LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
+                 {$this->paymentSummaryJoinSql('order_id', 'co')}
+                 LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
+                 LEFT JOIN employee void_emp ON void_emp.employee_id = co.voided_by_employee_id
+                 WHERE co.business_unit_id = ?
+                   AND co.fulfillment_method = 'delivery'
+                   AND co.order_status = 'void'
+                   AND co.void_removed_at IS NULL
+                 ORDER BY co.voided_at DESC, co.order_id DESC"
+            );
+            $voidStmt->execute([(int)$unitId]);
+            $voidedOrders = $voidStmt->fetchAll() ?: [];
+            if ($voidedOrders) {
+                $voidAttMap = $attemptService->fetchAttemptsByOrderIds(array_column($voidedOrders, 'order_id'), (int)$unitId);
+                foreach ($voidedOrders as &$vo) {
+                    $vid = (int)$vo['order_id'];
+                    $itStmt = $this->db->prepare(
+                        "SELECT oi.order_item_id, oi.quantity, oi.unit_price,
+                                p.product_name, p.sku
+                         FROM order_item oi
+                         JOIN business_product bp ON bp.business_product_id = oi.business_product_id
+                         JOIN product p ON p.product_id = bp.product_id
+                         WHERE oi.order_id = ?
+                         ORDER BY oi.order_item_id"
+                    );
+                    $itStmt->execute([$vid]);
+                    $vo['items'] = $itStmt->fetchAll();
+                    $vo = array_merge($vo, DeliveryAttemptService::summarizeAttemptState($vo, $voidAttMap[$vid] ?? []));
+                }
+                unset($vo);
+            }
+        }
 
         $this->render('manager/orders', [
             'title' => 'Orders · Pet Store',
@@ -4893,12 +4961,64 @@ final class ManagerController extends Controller
             'isSuper' => $isSuper,
             'isInventoryManagerOnly' => $isInventoryManagerOnly,
             'orders' => $orders,
+            'canManageVoidedOrders' => $canManageVoidedOrders,
+            'voidedOrders' => $voidedOrders,
             'typeFilter' => $typeFilter,
             'statusFilter' => $statusFilter,
             'dateFrom' => $dateFrom,
             'dateTo' => $dateTo,
             'searchQuery' => $q,
         ]);
+    }
+
+    public function removeVoidedOrder(int $id): void
+    {
+        $this->handleRemoveVoidedOrder($id, null);
+    }
+
+    public function removeVoidedOrderUnit(int $unitId, int $id): void
+    {
+        $this->handleRemoveVoidedOrder($id, $unitId);
+    }
+
+    /**
+     * Soft-remove a voided Pet Store delivery order from staff UI without deleting the order,
+     * attempt history, payment record, or audit log. Restricted strictly to Pet Store Business Manager.
+     */
+    private function handleRemoveVoidedOrder(int $orderId, ?int $routeUnitId = null): void
+    {
+        CSRF::check();
+        [$uid, , $unitId, , $isSuper] = $this->checkBusinessManager($routeUnitId);
+
+        if ((int)$unitId !== Units::petStoreId()) {
+            $this->forbidden('Voided delivery order removal is restricted to Pet Store Business Managers.');
+        }
+
+        $returnTo = trim((string)($_POST['return_to'] ?? ''));
+        $unitQuery = ($isSuper && $routeUnitId !== null) ? '?unit_id=' . (int)$unitId : '';
+        $redirectUrl = $returnTo === 'receptionist'
+            ? '/petstore/receptionist/orders?tab=delivery'
+            : '/manager/orders' . $unitQuery;
+
+        try {
+            $attemptService = new DeliveryAttemptService($this->db);
+            $attemptService->removeVoidedOrderFromInterface($orderId, (int)$unitId, (int)$uid, $isSuper);
+            $this->flash(
+                'success',
+                "Voided Order #ORD-{$orderId} has been removed from the interface. Database order, attempt history, and audit records remain preserved."
+            );
+        } catch (RuntimeException $e) {
+            $code = $e->getCode();
+            if ($code === DeliveryAttemptService::ERR_NOT_FOUND) {
+                $this->notFound();
+            }
+            if ($code === DeliveryAttemptService::ERR_FORBIDDEN) {
+                $this->forbidden($e->getMessage());
+            }
+            $this->flash('error', $e->getMessage());
+        }
+
+        $this->redirect($redirectUrl);
     }
 
     // ==========================================

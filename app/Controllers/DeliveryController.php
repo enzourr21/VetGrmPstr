@@ -8,12 +8,10 @@ use App\Core\CSRF;
 use App\Core\Session;
 use App\Models\Audit;
 use App\Models\Units;
+use App\Services\DeliveryAttemptService;
 use App\Services\OrderPaymentService;
 use App\Services\OrderReservationService;
-use DateTimeImmutable;
-use DateTimeZone;
 use RuntimeException;
-use Throwable;
 
 final class DeliveryController extends Controller
 {
@@ -29,7 +27,7 @@ final class DeliveryController extends Controller
      */
     private function philippineTodayDate(): string
     {
-        return (new DateTimeImmutable('now', new DateTimeZone('Asia/Manila')))->format('Y-m-d');
+        return DeliveryAttemptService::philippineTodayDate();
     }
 
     /**
@@ -220,6 +218,9 @@ final class DeliveryController extends Controller
         $q = trim((string)($_GET['q'] ?? ''));
         $viewOrderId = isset($_GET['view']) && ctype_digit((string)$_GET['view']) ? (int)$_GET['view'] : null;
 
+        $todayDate = $this->philippineTodayDate();
+        $attemptService = new DeliveryAttemptService($this->db);
+
         $sql = "SELECT co.*,
                        CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
                        c.phone AS customer_phone,
@@ -254,22 +255,78 @@ final class DeliveryController extends Controller
                 LEFT JOIN courier_cod_remittance active_rmt ON active_rmt.remittance_id = active_alloc.remittance_id
                 LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
                 WHERE co.business_unit_id = ?
-                  AND co.fulfillment_method = 'delivery'";
+                  AND co.fulfillment_method = 'delivery'
+                  AND co.order_status <> 'void'";
         $params = [self::PET_STORE_UNIT_ID];
 
         if ($isCourier) {
             if ($tab === 'queue') {
-                $sql .= " AND co.order_status = 'processing' AND co.delivery_employee_id IS NULL";
+                // Unclaimed prepared orders + rescheduled failed deliveries eligible for retry today (Asia/Manila)
+                // by any active Pet Store DELIVERY_PERSONNEL employee.
+                $sql .= " AND (
+                            (co.order_status = 'processing' AND co.delivery_employee_id IS NULL)
+                            OR (
+                                co.order_status = 'delivery_failed'
+                                AND co.rescheduled_date IS NOT NULL
+                                AND co.rescheduled_date <= ?
+                                AND (
+                                    SELECT COALESCE(MAX(da_q.attempt_number), 0)
+                                    FROM delivery_attempt da_q
+                                    WHERE da_q.order_id = co.order_id
+                                      AND da_q.business_unit_id = co.business_unit_id
+                                ) < ?
+                            )
+                          )";
+                $params[] = $todayDate;
+                $params[] = DeliveryAttemptService::MAX_ATTEMPTS;
             } elseif ($tab === 'active') {
                 $sql .= " AND co.order_status = 'out_for_delivery' AND co.delivery_employee_id = ?";
                 $params[] = $empId;
             } else {
-                $sql .= " AND co.order_status IN ('completed','delivery_failed') AND co.delivery_employee_id = ?";
+                // Completed orders handled by this courier (final or earlier attempt) + open failed deliveries (< 4 attempts).
+                // Voided orders are strictly excluded.
+                $sql .= " AND (
+                            (co.order_status = 'completed' AND (
+                                co.delivery_employee_id = ?
+                                OR EXISTS (
+                                    SELECT 1 FROM delivery_attempt da_h
+                                    WHERE da_h.order_id = co.order_id
+                                      AND da_h.business_unit_id = co.business_unit_id
+                                      AND da_h.courier_employee_id = ?
+                                )
+                            ))
+                            OR (
+                                co.order_status = 'delivery_failed'
+                                AND (
+                                    SELECT COALESCE(MAX(da_f.attempt_number), 0)
+                                    FROM delivery_attempt da_f
+                                    WHERE da_f.order_id = co.order_id
+                                      AND da_f.business_unit_id = co.business_unit_id
+                                ) < ?
+                            )
+                          )";
                 $params[] = $empId;
+                $params[] = $empId;
+                $params[] = DeliveryAttemptService::MAX_ATTEMPTS;
             }
         } else {
             if ($tab === 'queue') {
-                $sql .= " AND co.order_status = 'processing'";
+                $sql .= " AND (
+                            co.order_status = 'processing'
+                            OR (
+                                co.order_status = 'delivery_failed'
+                                AND co.rescheduled_date IS NOT NULL
+                                AND co.rescheduled_date <= ?
+                                AND (
+                                    SELECT COALESCE(MAX(da_q.attempt_number), 0)
+                                    FROM delivery_attempt da_q
+                                    WHERE da_q.order_id = co.order_id
+                                      AND da_q.business_unit_id = co.business_unit_id
+                                ) < ?
+                            )
+                          )";
+                $params[] = $todayDate;
+                $params[] = DeliveryAttemptService::MAX_ATTEMPTS;
             } elseif ($tab === 'active') {
                 $sql .= " AND co.order_status = 'out_for_delivery'";
             } else {
@@ -297,8 +354,13 @@ final class DeliveryController extends Controller
         $stmt->execute($params);
         $orders = $stmt->fetchAll();
 
-        $todayDate = $this->philippineTodayDate();
-        $hydrateOrder = function (array $o) use ($todayDate): array {
+        $attemptsByOrder = $attemptService->fetchAttemptsByOrderIds(
+            array_column($orders, 'order_id'),
+            self::PET_STORE_UNIT_ID
+        );
+
+        $hydrateOrder = function (array $o, ?array $preloadedAttempts = null) use ($attemptService): array {
+            $ordId = (int)$o['order_id'];
             $itStmt = $this->db->prepare(
                 "SELECT oi.order_item_id, oi.quantity, oi.unit_price, p.product_name, p.sku
                  FROM order_item oi
@@ -307,7 +369,7 @@ final class DeliveryController extends Controller
                  WHERE oi.order_id = ?
                  ORDER BY oi.order_item_id ASC"
             );
-            $itStmt->execute([(int)$o['order_id']]);
+            $itStmt->execute([$ordId]);
             $o['items'] = $itStmt->fetchAll();
 
             $elig = $this->resolvePaymentEligibility(
@@ -317,14 +379,19 @@ final class DeliveryController extends Controller
             );
             $o['payment_eligible'] = $elig['eligible'];
             $o['payment_ineligible_reason'] = $elig['reason'];
-            $o['rescheduled_future'] = ($o['order_status'] === 'delivery_failed'
-                && !empty($o['rescheduled_date'])
-                && (string)$o['rescheduled_date'] > $todayDate);
+
+            $attempts = $preloadedAttempts;
+            if ($attempts === null) {
+                $fetched = $attemptService->fetchAttemptsByOrderIds([$ordId], self::PET_STORE_UNIT_ID);
+                $attempts = $fetched[$ordId] ?? [];
+            }
+            $o = array_merge($o, DeliveryAttemptService::summarizeAttemptState($o, $attempts));
             return $o;
         };
 
         foreach ($orders as &$o) {
-            $o = $hydrateOrder($o);
+            $oid = (int)$o['order_id'];
+            $o = $hydrateOrder($o, $attemptsByOrder[$oid] ?? []);
         }
         unset($o);
 
@@ -371,7 +438,10 @@ final class DeliveryController extends Controller
                      LEFT JOIN courier_cod_remittance_allocation active_alloc ON active_alloc.active_payment_id = p.payment_id
                      LEFT JOIN courier_cod_remittance active_rmt ON active_rmt.remittance_id = active_alloc.remittance_id
                      LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
-                     WHERE co.order_id = ? AND co.business_unit_id = ? AND co.fulfillment_method = 'delivery'
+                     WHERE co.order_id = ?
+                       AND co.business_unit_id = ?
+                       AND co.fulfillment_method = 'delivery'
+                       AND co.order_status <> 'void'
                      LIMIT 1"
                 );
                 $sOrd->execute([$viewOrderId, self::PET_STORE_UNIT_ID]);
@@ -379,11 +449,22 @@ final class DeliveryController extends Controller
                 if ($candidate) {
                     $candEmp = $candidate['delivery_employee_id'] !== null ? (int)$candidate['delivery_employee_id'] : null;
                     $candStatus = (string)$candidate['order_status'];
+                    $candAttemptsMap = $attemptService->fetchAttemptsByOrderIds([(int)$candidate['order_id']], self::PET_STORE_UNIT_ID);
+                    $candAttempts = $candAttemptsMap[(int)$candidate['order_id']] ?? [];
+                    $courierParticipated = false;
+                    foreach ($candAttempts as $ca) {
+                        if ((int)($ca['courier_employee_id'] ?? 0) === $empId) {
+                            $courierParticipated = true;
+                            break;
+                        }
+                    }
                     $allowedView = !$isCourier
                         || ($candEmp === null && $candStatus === 'processing')
-                        || ($candEmp === $empId && in_array($candStatus, ['out_for_delivery', 'delivery_failed', 'completed'], true));
+                        || ($candStatus === 'delivery_failed')
+                        || ($candEmp === $empId && $candStatus === 'out_for_delivery')
+                        || ($candStatus === 'completed' && ($candEmp === $empId || $courierParticipated));
                     if ($allowedView) {
-                        $selectedOrder = $hydrateOrder($candidate);
+                        $selectedOrder = $hydrateOrder($candidate, $candAttempts);
                     }
                 }
             }
@@ -435,7 +516,7 @@ final class DeliveryController extends Controller
                 }
             );
 
-            $this->flash('success', "Order #ORD-{$orderId} is now Out for Delivery.");
+            $this->flash('success', "Order #ORD-{$orderId} is now Out for Delivery (Attempt 1 of " . DeliveryAttemptService::MAX_ATTEMPTS . ').');
             $this->redirect('/delivery/orders?tab=active&view=' . $orderId);
         } catch (RuntimeException $e) {
             $code = $e->getCode();
@@ -446,8 +527,62 @@ final class DeliveryController extends Controller
                 $this->forbidden($e->getMessage());
             }
             $this->flash('error', $e->getMessage());
+            if (stripos($e->getMessage(), 'void') !== false) {
+                $this->redirect('/delivery/orders?tab=history');
+            }
             $tab = str_contains($e->getMessage(), 'Delivery Failed') ? 'history' : 'queue';
             $this->redirect("/delivery/orders?tab={$tab}&view=" . $orderId);
+        }
+    }
+
+    /**
+     * Re-dispatch a rescheduled failed delivery order (Attempts #2-#4).
+     * Requires active Pet Store DELIVERY_PERSONNEL role (any active courier may claim a retry),
+     * valid CSRF token, mandatory receptionist reschedule date <= today (Asia/Manila),
+     * and all three server-validated order-accuracy confirmations.
+     */
+    public function redispatch(int $orderId): void
+    {
+        CSRF::check();
+        $auth = $this->requireCourierOperator();
+        $uid = $auth['uid'];
+        $empId = $auth['emp_id'];
+
+        $confirmations = DeliveryAttemptService::parseAccuracyConfirmations($_POST);
+
+        try {
+            $attemptService = new DeliveryAttemptService($this->db);
+            $result = $attemptService->redispatchFailedDeliveryOrder(
+                $orderId,
+                self::PET_STORE_UNIT_ID,
+                $empId,
+                $uid,
+                $confirmations,
+                function () use ($orderId): void {
+                    $eligibility = $this->evaluatePaymentEligibility($orderId);
+                    if (!$eligibility['eligible']) {
+                        throw new RuntimeException(
+                            (string)$eligibility['reason'],
+                            DeliveryAttemptService::ERR_UNPROCESSABLE
+                        );
+                    }
+                }
+            );
+
+            $attNum = (int)$result['attempt_number'];
+            $finalNote = $attNum === DeliveryAttemptService::MAX_ATTEMPTS
+                ? ' Final attempt — a failed delivery will automatically void this order.'
+                : '';
+            $this->flash(
+                'success',
+                "Order #ORD-{$orderId} re-dispatched (Attempt {$attNum} of " . DeliveryAttemptService::MAX_ATTEMPTS . ").{$finalNote}"
+            );
+            $this->redirect('/delivery/orders?tab=active&view=' . $orderId);
+        } catch (RuntimeException $e) {
+            $fallback = stripos($e->getMessage(), 'void') !== false
+                ? '/delivery/orders?tab=history'
+                : '/delivery/orders?tab=queue&view=' . $orderId;
+            $this->handleServiceException($e, $fallback);
         }
     }
 
@@ -613,76 +748,40 @@ final class DeliveryController extends Controller
         $uid = $auth['uid'];
         $empId = $auth['emp_id'];
 
-        $reason = trim((string)($_POST['delivery_failure_reason'] ?? ''));
-        if ($reason === '' || mb_strlen($reason) > 255) {
-            $this->flash('error', 'Please enter a valid delivery failure reason (1–255 characters).');
-            $this->redirect('/delivery/orders?tab=active&view=' . $orderId);
-            return;
-        }
+        $reason = (string)($_POST['delivery_failure_reason'] ?? '');
 
         try {
-            $this->db->beginTransaction();
-
-            $stmt = $this->db->prepare(
-                "SELECT * FROM customer_order WHERE order_id = ? AND business_unit_id = ? FOR UPDATE"
-            );
-            $stmt->execute([$orderId, self::PET_STORE_UNIT_ID]);
-            $order = $stmt->fetch();
-
-            if (!$order) {
-                $this->db->rollBack();
-                $this->notFound();
-            }
-
-            if ($order['fulfillment_method'] !== 'delivery') {
-                $this->db->rollBack();
-                $this->forbidden('Only delivery orders may be marked as delivery failed.');
-            }
-
-            if ((int)($order['delivery_employee_id'] ?? 0) !== $empId) {
-                $this->db->rollBack();
-                $this->forbidden('Only the assigned courier may report a delivery failure for this order.');
-            }
-
-            if ($order['order_status'] !== 'out_for_delivery') {
-                $this->db->rollBack();
-                $this->flash('error', "Order #ORD-{$orderId} must be Out for Delivery to report a delivery failure.");
-                $this->redirect('/delivery/orders?tab=active&view=' . $orderId);
-                return;
-            }
-
-            $up = $this->db->prepare(
-                "UPDATE customer_order
-                 SET order_status = 'delivery_failed',
-                     delivery_failure_reason = ?,
-                     delivery_failed_at = NOW(),
-                     rescheduled_date = NULL,
-                     updated_at = NOW()
-                 WHERE order_id = ?"
-            );
-            $up->execute([$reason, $orderId]);
-
-            Audit::record(
-                $this->db,
-                'delivery.failed',
-                "Reported delivery failure for order #ORD-{$orderId}: {$reason}",
+            $attemptService = new DeliveryAttemptService($this->db);
+            $result = $attemptService->failDeliveryAttempt(
+                $orderId,
                 self::PET_STORE_UNIT_ID,
-                $uid,
                 $empId,
-                "status:out_for_delivery; courier:{$empId}",
-                "status:delivery_failed; courier:{$empId}; reason:{$reason}",
-                'customer_order',
-                $orderId
+                $uid,
+                $reason
             );
 
-            $this->db->commit();
-            $this->flash('success', "Order #ORD-{$orderId} marked as Delivery Failed. Receptionist may now coordinate rescheduling.");
-            $this->redirect('/delivery/orders?tab=history&view=' . $orderId);
-        } catch (Throwable $e) {
-            if ($this->db->inTransaction()) {
-                $this->db->rollBack();
+            if (!empty($result['voided'])) {
+                $this->flash(
+                    'success',
+                    "Order #ORD-{$orderId} failed on final attempt (" . DeliveryAttemptService::MAX_ATTEMPTS . ' of '
+                    . DeliveryAttemptService::MAX_ATTEMPTS . ') and has been automatically marked Void. It is no longer visible in delivery queues.'
+                );
+                $this->redirect('/delivery/orders?tab=history');
             }
-            throw $e;
+
+            $attNum = (int)$result['attempt_number'];
+            $remaining = (int)$result['remaining_attempts'];
+            $this->flash(
+                'success',
+                "Order #ORD-{$orderId} marked as Delivery Failed (Attempt {$attNum} of "
+                . DeliveryAttemptService::MAX_ATTEMPTS . "; {$remaining} retry attempt(s) remaining). Receptionist must reschedule before re-dispatch."
+            );
+            $this->redirect('/delivery/orders?tab=history&view=' . $orderId);
+        } catch (RuntimeException $e) {
+            $fallback = stripos($e->getMessage(), 'void') !== false
+                ? '/delivery/orders?tab=history'
+                : '/delivery/orders?tab=active&view=' . $orderId;
+            $this->handleServiceException($e, $fallback);
         }
     }
 }
