@@ -997,13 +997,30 @@ final class StaffController extends Controller
             if ($target === 'Confirmed') {
                 $dateStr = (string)$cur['preferred_date'];
                 $timeStr = (string)($cur['preferred_time'] ?: '09:00:00');
-                $beginDt = date('Y-m-d H:i:s', strtotime("$dateStr $timeStr"));
-                if ($hasCols) {
-                    $u = $this->db->prepare('UPDATE appointment SET appointment_status_id=?, appointment_begin=COALESCE(appointment_begin, ?), confirmed_at=COALESCE(confirmed_at, UTC_TIMESTAMP()) WHERE appointment_id=? AND business_unit_id=? AND appointment_status_id=?');
-                } else {
-                    $u = $this->db->prepare('UPDATE appointment SET appointment_status_id=?, appointment_begin=COALESCE(appointment_begin, ?) WHERE appointment_id=? AND business_unit_id=? AND appointment_status_id=?');
+                $durationMinutes = \App\Models\AppointmentScheduleValidator::calculateAppointmentDuration($this->db, $id, 60);
+                $valResult = \App\Models\AppointmentScheduleValidator::validateAppointment(
+                    $this->db,
+                    $unit,
+                    $dateStr,
+                    $timeStr,
+                    $durationMinutes,
+                    $id,
+                    null,
+                    true
+                );
+                if (!$valResult['valid']) {
+                    $this->db->rollBack();
+                    Session::flash('error', "Cannot confirm appointment #{$id}: " . (string)$valResult['error']);
+                    $this->redirect("/staff/appointments/$id");
                 }
-                $u->execute([$tid, $beginDt, $id, $unit, $cur['appointment_status_id']]);
+                $beginDt = date('Y-m-d H:i:s', strtotime("$dateStr $timeStr"));
+                $endDt = date('Y-m-d H:i:s', strtotime("$dateStr $timeStr + {$durationMinutes} minutes"));
+                if ($hasCols) {
+                    $u = $this->db->prepare('UPDATE appointment SET appointment_status_id=?, appointment_begin=COALESCE(appointment_begin, ?), appointment_end=COALESCE(appointment_end, ?), confirmed_at=COALESCE(confirmed_at, UTC_TIMESTAMP()) WHERE appointment_id=? AND business_unit_id=? AND appointment_status_id=?');
+                } else {
+                    $u = $this->db->prepare('UPDATE appointment SET appointment_status_id=?, appointment_begin=COALESCE(appointment_begin, ?), appointment_end=COALESCE(appointment_end, ?) WHERE appointment_id=? AND business_unit_id=? AND appointment_status_id=?');
+                }
+                $u->execute([$tid, $beginDt, $endDt, $id, $unit, $cur['appointment_status_id']]);
             } else {
                 $u = $this->db->prepare('UPDATE appointment SET appointment_status_id=? WHERE appointment_id=? AND business_unit_id=? AND appointment_status_id=?');
                 $u->execute([$tid, $id, $unit, $cur['appointment_status_id']]);

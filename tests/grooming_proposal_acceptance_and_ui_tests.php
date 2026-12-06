@@ -304,9 +304,15 @@ final class ProposalFakePdo extends PDO
             return ['rows' => [['appointment_status_id' => 1]]];
         }
 
-        // 8b. Operating hours check (no row => gracefully skipped)
+        // 8b. Operating hours check (7-day valid schedule for happy-path proposal fixtures)
         if (str_contains($norm, 'FROM operating_hours')) {
-            return ['rows' => []];
+            $dow = isset($params[1]) ? (int)$params[1] : 1;
+            return ['rows' => [[
+                'is_open' => 1,
+                'open_time' => '08:00:00',
+                'close_time' => '19:00:00',
+                'day_name' => \App\Models\AppointmentScheduleValidator::DAY_NAMES[$dow] ?? 'Monday',
+            ]]];
         }
 
         // 9b. Optimistic UPDATE appointment for customer counter-proposal

@@ -248,7 +248,11 @@ final class GroomingWorkflowService
      */
     public static function syncDueConfirmedAppointmentsToPending(PDO $db, ?DateTimeImmutable $now = null): int
     {
-        $tz = self::resolveUnitTimezone($db, self::UNIT_ID);
+        $tzRes = AppointmentScheduleValidator::resolveUnitTimezoneStrict($db, self::UNIT_ID);
+        if (!$tzRes['valid'] || !$tzRes['timezone'] instanceof DateTimeZone) {
+            return 0;
+        }
+        $tz = $tzRes['timezone'];
         $todayLocal = self::todayInTimezone($tz, $now);
         $hasCols = self::hasAppointmentWorkflowColumns($db);
 
@@ -804,7 +808,11 @@ final class GroomingWorkflowService
             : null;
         $positionSnapshot = (string)$auth['position'];
         $actorLabel = !empty($auth['is_super_admin']) ? 'Super Administrator' : $positionSnapshot;
-        $tz = self::resolveUnitTimezone($db, self::UNIT_ID);
+        $tzRes = AppointmentScheduleValidator::resolveUnitTimezoneStrict($db, self::UNIT_ID);
+        if (!$tzRes['valid'] || !$tzRes['timezone'] instanceof DateTimeZone) {
+            return ['ok' => false, 'code' => 422, 'error' => (string)$tzRes['error']];
+        }
+        $tz = $tzRes['timezone'];
         $todayLocal = self::todayInTimezone($tz, $now);
         $hasCols = self::hasAppointmentWorkflowColumns($db);
 
@@ -1607,7 +1615,11 @@ final class GroomingWorkflowService
             return ['ok' => false, 'code' => 403, 'error' => 'Authenticated customer account is required.'];
         }
 
-        $tz = self::resolveUnitTimezone($db, self::UNIT_ID);
+        $tzRes = AppointmentScheduleValidator::resolveUnitTimezoneStrict($db, self::UNIT_ID);
+        if (!$tzRes['valid'] || !$tzRes['timezone'] instanceof DateTimeZone) {
+            return ['ok' => false, 'code' => 422, 'error' => (string)$tzRes['error']];
+        }
+        $tz = $tzRes['timezone'];
         $todayLocal = self::todayInTimezone($tz, $now);
         $hasCols = self::hasAppointmentWorkflowColumns($db);
 
@@ -1853,7 +1865,11 @@ final class GroomingWorkflowService
             return ['ok' => false, 'code' => 403, 'error' => 'Authenticated customer account is required.'];
         }
 
-        $tz = self::resolveUnitTimezone($db, self::UNIT_ID);
+        $tzRes = AppointmentScheduleValidator::resolveUnitTimezoneStrict($db, self::UNIT_ID);
+        if (!$tzRes['valid'] || !$tzRes['timezone'] instanceof DateTimeZone) {
+            return ['ok' => false, 'code' => 422, 'error' => (string)$tzRes['error']];
+        }
+        $tz = $tzRes['timezone'];
         $todayLocal = self::todayInTimezone($tz, $now);
 
         $cleanDate = trim($proposedDate);
@@ -1874,28 +1890,6 @@ final class GroomingWorkflowService
         $cleanNote = trim($proposalNote);
         if (mb_strlen($cleanNote) > 300) {
             return ['ok' => false, 'code' => 422, 'error' => 'Your message must be 300 characters or fewer.'];
-        }
-
-        // Check operating hours if configured for Grooming Services
-        try {
-            $dayOfWeek = (int)$dObj->format('N'); // 1 (Mon) .. 7 (Sun)
-            $ohStmt = $db->prepare('SELECT is_open, open_time, close_time FROM operating_hours WHERE business_unit_id = ? AND day_of_week = ? LIMIT 1');
-            $ohStmt->execute([self::UNIT_ID, $dayOfWeek]);
-            $oh = $ohStmt->fetch(PDO::FETCH_ASSOC);
-            if ($oh) {
-                if (empty($oh['is_open'])) {
-                    return ['ok' => false, 'code' => 422, 'error' => 'Grooming Services is closed on ' . $dObj->format('l') . 's. Please choose another day.'];
-                }
-                if (!empty($oh['open_time']) && !empty($oh['close_time'])) {
-                    if ($cleanTime < (string)$oh['open_time'] || $cleanTime >= (string)$oh['close_time']) {
-                        $openDisp = date('g:i A', strtotime((string)$oh['open_time']));
-                        $closeDisp = date('g:i A', strtotime((string)$oh['close_time']));
-                        return ['ok' => false, 'code' => 422, 'error' => "Please choose a time within Grooming operating hours ({$openDisp} – {$closeDisp})."];
-                    }
-                }
-            }
-        } catch (Throwable) {
-            // Gracefully skip if operating_hours is unavailable in minimal test fixtures
         }
 
         try {

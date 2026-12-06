@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use PDO;
 
 /**
@@ -19,6 +21,321 @@ use PDO;
 class AppointmentScheduleValidator
 {
     public const DEFAULT_MAX_OVERLAP_MINUTES = 15;
+
+    /**
+     * Canonical ISO-8601 day-of-week names (1 = Monday .. 7 = Sunday).
+     */
+    public const DAY_NAMES = [
+        1 => 'Monday',
+        2 => 'Tuesday',
+        3 => 'Wednesday',
+        4 => 'Thursday',
+        5 => 'Friday',
+        6 => 'Saturday',
+        7 => 'Sunday',
+    ];
+
+    /**
+     * Strictly resolve the configured IANA timezone for a business unit from business_settings.
+     * Fails closed when missing, empty, or invalid — never silently falls back to PHP/MySQL server timezone.
+     *
+     * @return array{valid: bool, timezone: ?DateTimeZone, timezone_name: ?string, error: ?string, rule: ?string}
+     */
+    public static function resolveUnitTimezoneStrict(PDO $db, int $businessUnitId): array
+    {
+        try {
+            $stmt = $db->prepare('SELECT timezone FROM business_settings WHERE business_unit_id = ? LIMIT 1');
+            $stmt->execute([$businessUnitId]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        } catch (\Throwable) {
+            return [
+                'valid' => false,
+                'timezone' => null,
+                'timezone_name' => null,
+                'error' => 'Unable to load business timezone configuration. Scheduling is blocked until settings are configured.',
+                'rule' => 'timezone',
+            ];
+        }
+
+        if (!$row || !isset($row['timezone'])) {
+            return [
+                'valid' => false,
+                'timezone' => null,
+                'timezone_name' => null,
+                'error' => 'Business timezone is not configured for this business unit. Please contact a Business Manager.',
+                'rule' => 'timezone',
+            ];
+        }
+
+        $tzName = trim((string)$row['timezone']);
+        if ($tzName === '' || !in_array($tzName, DateTimeZone::listIdentifiers(), true)) {
+            return [
+                'valid' => false,
+                'timezone' => null,
+                'timezone_name' => $tzName !== '' ? $tzName : null,
+                'error' => "Configured business timezone ('{$tzName}') is invalid. Please contact a Business Manager to update settings.",
+                'rule' => 'timezone',
+            ];
+        }
+
+        try {
+            $tz = new DateTimeZone($tzName);
+        } catch (\Throwable) {
+            return [
+                'valid' => false,
+                'timezone' => null,
+                'timezone_name' => $tzName,
+                'error' => "Configured business timezone ('{$tzName}') is invalid. Please contact a Business Manager to update settings.",
+                'rule' => 'timezone',
+            ];
+        }
+
+        return [
+            'valid' => true,
+            'timezone' => $tz,
+            'timezone_name' => $tzName,
+            'error' => null,
+            'rule' => null,
+        ];
+    }
+
+    /**
+     * Normalize a HH:MM or HH:MM:SS time string to HH:MM:SS, or return null if invalid.
+     */
+    public static function normalizeTimeString(?string $raw): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $clean = trim($raw);
+        if (!preg_match('/^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/', $clean, $m)) {
+            return null;
+        }
+        return sprintf('%s:%s:%s', $m[1], $m[2], $m[3] ?? '00');
+    }
+
+    /**
+     * Authoritatively validate that an appointment date, start time, and full duration fit
+     * within the business unit's configured operating hours in the business unit's timezone.
+     *
+     * Fails closed on missing/invalid timezone, missing/incomplete/invalid operating hours,
+     * closed days, start before opening, start at/after closing, or end extending beyond closing.
+     * Ending exactly at closing time is permitted.
+     *
+     * @return array{
+     *   valid: bool,
+     *   error: ?string,
+     *   rule: ?string,
+     *   timezone: ?DateTimeZone,
+     *   start_dt: ?DateTimeImmutable,
+     *   end_dt: ?DateTimeImmutable,
+     *   conflict_id: ?int
+     * }
+     */
+    public static function validateOperatingHours(
+        PDO $db,
+        int $businessUnitId,
+        string $date,
+        ?string $startTime,
+        int $durationMinutes
+    ): array {
+        $tzRes = self::resolveUnitTimezoneStrict($db, $businessUnitId);
+        if (!$tzRes['valid'] || !$tzRes['timezone'] instanceof DateTimeZone) {
+            return [
+                'valid' => false,
+                'error' => (string)$tzRes['error'],
+                'rule' => 'timezone',
+                'timezone' => null,
+                'start_dt' => null,
+                'end_dt' => null,
+                'conflict_id' => null,
+            ];
+        }
+        $tz = $tzRes['timezone'];
+
+        $cleanDate = trim($date);
+        $dateObj = DateTimeImmutable::createFromFormat('!Y-m-d', $cleanDate, $tz);
+        if (!$dateObj || $dateObj->format('Y-m-d') !== $cleanDate) {
+            return [
+                'valid' => false,
+                'error' => 'Invalid appointment date format.',
+                'rule' => 'format',
+                'timezone' => $tz,
+                'start_dt' => null,
+                'end_dt' => null,
+                'conflict_id' => null,
+            ];
+        }
+
+        $dayOfWeek = (int)$dateObj->format('N'); // 1 (Monday) .. 7 (Sunday)
+        $dayName = self::DAY_NAMES[$dayOfWeek] ?? $dateObj->format('l');
+
+        try {
+            $ohStmt = $db->prepare(
+                'SELECT is_open, open_time, close_time, day_name
+                 FROM operating_hours
+                 WHERE business_unit_id = ? AND day_of_week = ?
+                 LIMIT 1'
+            );
+            $ohStmt->execute([$businessUnitId, $dayOfWeek]);
+            $oh = $ohStmt->fetch(PDO::FETCH_ASSOC);
+        } catch (\Throwable) {
+            return [
+                'valid' => false,
+                'error' => "Unable to verify operating hours for {$dayName}. Scheduling is blocked until operating hours are configured.",
+                'rule' => 'operating_hours_config',
+                'timezone' => $tz,
+                'start_dt' => null,
+                'end_dt' => null,
+                'conflict_id' => null,
+            ];
+        }
+
+        if (!$oh) {
+            return [
+                'valid' => false,
+                'error' => "Operating hours are not configured for {$dayName}. Please contact a Business Manager to configure weekly operating hours.",
+                'rule' => 'operating_hours_config',
+                'timezone' => $tz,
+                'start_dt' => null,
+                'end_dt' => null,
+                'conflict_id' => null,
+            ];
+        }
+
+        if (empty($oh['is_open'])) {
+            return [
+                'valid' => false,
+                'error' => "This business unit is closed on {$dayName}s. Please choose another day.",
+                'rule' => 'closed_day',
+                'timezone' => $tz,
+                'start_dt' => null,
+                'end_dt' => null,
+                'conflict_id' => null,
+            ];
+        }
+
+        $openTime = self::normalizeTimeString(isset($oh['open_time']) ? (string)$oh['open_time'] : null);
+        $closeTime = self::normalizeTimeString(isset($oh['close_time']) ? (string)$oh['close_time'] : null);
+        if ($openTime === null || $closeTime === null) {
+            return [
+                'valid' => false,
+                'error' => "Operating hours for {$dayName} are incomplete or invalid. Please contact a Business Manager.",
+                'rule' => 'operating_hours_config',
+                'timezone' => $tz,
+                'start_dt' => null,
+                'end_dt' => null,
+                'conflict_id' => null,
+            ];
+        }
+
+        $openDt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', "{$cleanDate} {$openTime}", $tz);
+        $closeDt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', "{$cleanDate} {$closeTime}", $tz);
+        if (!$openDt || !$closeDt || $closeDt <= $openDt) {
+            return [
+                'valid' => false,
+                'error' => "Operating hours for {$dayName} have an invalid open/close range. Please contact a Business Manager.",
+                'rule' => 'operating_hours_config',
+                'timezone' => $tz,
+                'start_dt' => null,
+                'end_dt' => null,
+                'conflict_id' => null,
+            ];
+        }
+
+        // Allow date-only validation when caller has no preferred start time yet
+        if ($startTime === null || trim($startTime) === '') {
+            return [
+                'valid' => true,
+                'error' => null,
+                'rule' => null,
+                'timezone' => $tz,
+                'start_dt' => null,
+                'end_dt' => null,
+                'conflict_id' => null,
+            ];
+        }
+
+        $cleanStart = self::normalizeTimeString($startTime);
+        if ($cleanStart === null) {
+            return [
+                'valid' => false,
+                'error' => 'Invalid appointment start time format.',
+                'rule' => 'format',
+                'timezone' => $tz,
+                'start_dt' => null,
+                'end_dt' => null,
+                'conflict_id' => null,
+            ];
+        }
+
+        $startDt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', "{$cleanDate} {$cleanStart}", $tz);
+        if (!$startDt || $startDt->format('Y-m-d') !== $cleanDate || $startDt->format('H:i:s') !== $cleanStart) {
+            return [
+                'valid' => false,
+                'error' => 'The selected appointment date and time is not valid in the business timezone.',
+                'rule' => 'format',
+                'timezone' => $tz,
+                'start_dt' => null,
+                'end_dt' => null,
+                'conflict_id' => null,
+            ];
+        }
+
+        $effectiveDuration = max(15, $durationMinutes);
+        $endDt = $startDt->modify("+{$effectiveDuration} minutes");
+
+        $openDisp = $openDt->format('g:i A');
+        $closeDisp = $closeDt->format('g:i A');
+        $startDisp = $startDt->format('g:i A');
+        $endDisp = $endDt->format('g:i A');
+
+        if ($startDt < $openDt) {
+            return [
+                'valid' => false,
+                'error' => "Selected start time ({$startDisp}) is before {$dayName} operating hours ({$openDisp} – {$closeDisp}).",
+                'rule' => 'before_open',
+                'timezone' => $tz,
+                'start_dt' => $startDt,
+                'end_dt' => $endDt,
+                'conflict_id' => null,
+            ];
+        }
+
+        if ($startDt >= $closeDt) {
+            return [
+                'valid' => false,
+                'error' => "Selected start time ({$startDisp}) is at or after {$dayName} closing time ({$openDisp} – {$closeDisp}).",
+                'rule' => 'at_or_after_close',
+                'timezone' => $tz,
+                'start_dt' => $startDt,
+                'end_dt' => $endDt,
+                'conflict_id' => null,
+            ];
+        }
+
+        if ($endDt > $closeDt) {
+            return [
+                'valid' => false,
+                'error' => "The appointment ({$startDisp} – {$endDisp}, {$effectiveDuration} min) extends beyond {$dayName} closing time ({$closeDisp}). Please choose an earlier time.",
+                'rule' => 'exceeds_close',
+                'timezone' => $tz,
+                'start_dt' => $startDt,
+                'end_dt' => $endDt,
+                'conflict_id' => null,
+            ];
+        }
+
+        return [
+            'valid' => true,
+            'error' => null,
+            'rule' => null,
+            'timezone' => $tz,
+            'start_dt' => $startDt,
+            'end_dt' => $endDt,
+            'conflict_id' => null,
+        ];
+    }
 
     /**
      * Retrieve the configured maximum appointment overlap for a business unit.
@@ -282,23 +599,20 @@ class AppointmentScheduleValidator
             $maxOverlapMinutes = self::getMaxOverlapMinutes($db, $businessUnitId);
         }
 
-        // Clean time format
-        if (preg_match('/^\d{1,2}:\d{2}$/', $startTime)) {
-            $startTime .= ':00';
+        // Enforce business-unit timezone and full-duration operating hours (fail-closed)
+        $ohResult = self::validateOperatingHours($db, $businessUnitId, $date, $startTime, $durationMinutes);
+        if (!$ohResult['valid']) {
+            return $ohResult;
         }
 
-        $targetStartTs = strtotime("$date $startTime");
-        if ($targetStartTs === false) {
-            return [
-                'valid' => false,
-                'error' => 'Invalid appointment date or start time format.',
-                'rule' => 'format',
-                'conflict_id' => null,
-            ];
-        }
-
-        $durationMinutes = max(15, $durationMinutes);
-        $targetEndTs = $targetStartTs + ($durationMinutes * 60);
+        /** @var DateTimeZone $tz */
+        $tz = $ohResult['timezone'];
+        /** @var DateTimeImmutable $targetStartDt */
+        $targetStartDt = $ohResult['start_dt'];
+        /** @var DateTimeImmutable $targetEndDt */
+        $targetEndDt = $ohResult['end_dt'];
+        $targetStartTs = $targetStartDt->getTimestamp();
+        $targetEndTs = $targetEndDt->getTimestamp();
 
         // Query active appointments that occupy the schedule on that date.
         // Unconfirmed Pending requests (appointment_begin IS NULL) and Awaiting Customer Response do not reserve slots,
@@ -321,26 +635,34 @@ class AppointmentScheduleValidator
         $existingAppts = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         foreach ($existingAppts as $row) {
-            $rawStart = !empty($row['appointment_begin']) ? $row['appointment_begin'] : ($row['preferred_date'] . ' ' . ($row['preferred_time'] ?: '09:00:00'));
-            $existStartTs = strtotime((string)$rawStart);
+            $rawStart = !empty($row['appointment_begin'])
+                ? (string)$row['appointment_begin']
+                : ((string)$row['preferred_date'] . ' ' . ((string)($row['preferred_time'] ?: '09:00:00')));
+            $existStartDt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', substr($rawStart, 0, 19), $tz);
+            if (!$existStartDt) {
+                continue;
+            }
+            $existStartTs = $existStartDt->getTimestamp();
 
             if (!empty($row['appointment_end'])) {
-                $existEndTs = strtotime((string)$row['appointment_end']);
+                $existEndDt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', substr((string)$row['appointment_end'], 0, 19), $tz);
+                $existEndTs = $existEndDt ? $existEndDt->getTimestamp() : ($existStartTs + (self::calculateAppointmentDuration($db, (int)$row['appointment_id'], 30) * 60));
             } else {
                 $dur = self::calculateAppointmentDuration($db, (int)$row['appointment_id'], 30);
-                $existEndTs = $existStartTs + ($dur * 60);
+                $existEndDt = $existStartDt->modify("+{$dur} minutes");
+                $existEndTs = $existEndDt->getTimestamp();
             }
 
             // RULE A — Same start time is ALWAYS prohibited within the business unit
             if ($targetStartTs === $existStartTs) {
-                $timeDisplay = date('g:i A', $existStartTs);
+                $timeDisplay = $existStartDt->format('g:i A');
                 return [
                     'valid' => false,
                     'error' => "An existing appointment (#{$row['appointment_id']}) is already scheduled at the exact same start time ({$timeDisplay}). Two appointments must never have identical start times within the same business unit.",
                     'rule' => 'same_start',
                     'conflict_id' => (int)$row['appointment_id'],
-                    'conflict_start' => date('H:i:s', $existStartTs),
-                    'conflict_end' => date('H:i:s', $existEndTs),
+                    'conflict_start' => $existStartDt->format('H:i:s'),
+                    'conflict_end' => (new DateTimeImmutable('@' . $existEndTs))->setTimezone($tz)->format('H:i:s'),
                     'max_allowed' => $maxOverlapMinutes,
                 ];
             }
@@ -351,8 +673,8 @@ class AppointmentScheduleValidator
             $overlapMins = (int)ceil($overlapSecs / 60);
 
             if ($overlapMins > 0 && $overlapMins > $maxOverlapMinutes) {
-                $existStartDisplay = date('g:i A', $existStartTs);
-                $existEndDisplay = date('g:i A', $existEndTs);
+                $existStartDisplay = $existStartDt->format('g:i A');
+                $existEndDisplay = (new DateTimeImmutable('@' . $existEndTs))->setTimezone($tz)->format('g:i A');
                 return [
                     'valid' => false,
                     'error' => "The requested appointment overlaps with appointment #{$row['appointment_id']} ({$existStartDisplay} – {$existEndDisplay}) by {$overlapMins} minutes, which exceeds the allowed maximum overlap of {$maxOverlapMinutes} minutes.",
@@ -360,8 +682,8 @@ class AppointmentScheduleValidator
                     'conflict_id' => (int)$row['appointment_id'],
                     'overlap_minutes' => $overlapMins,
                     'max_allowed' => $maxOverlapMinutes,
-                    'conflict_start' => date('H:i:s', $existStartTs),
-                    'conflict_end' => date('H:i:s', $existEndTs),
+                    'conflict_start' => $existStartDt->format('H:i:s'),
+                    'conflict_end' => (new DateTimeImmutable('@' . $existEndTs))->setTimezone($tz)->format('H:i:s'),
                 ];
             }
         }

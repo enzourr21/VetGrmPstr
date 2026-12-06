@@ -5017,19 +5017,62 @@ final class ManagerController extends Controller
             $this->redirect($redirectUrl);
         }
 
+        $validatedDays = [];
+        for ($d = 1; $d <= 7; $d++) {
+            $dayName = \App\Models\AppointmentScheduleValidator::DAY_NAMES[$d];
+            $dayData = is_array($hours[$d] ?? null) ? $hours[$d] : [];
+            $isOpen = !empty($dayData['is_open']) ? 1 : 0;
+
+            if ($isOpen === 1) {
+                $openTime = \App\Models\AppointmentScheduleValidator::normalizeTimeString(
+                    isset($dayData['open_time']) ? (string)$dayData['open_time'] : null
+                );
+                $closeTime = \App\Models\AppointmentScheduleValidator::normalizeTimeString(
+                    isset($dayData['close_time']) ? (string)$dayData['close_time'] : null
+                );
+                if ($openTime === null || $closeTime === null) {
+                    $this->flash('error', "Invalid opening or closing time format for {$dayName}.");
+                    $this->redirect($redirectUrl);
+                }
+                if ($closeTime <= $openTime) {
+                    $this->flash('error', "Closing time must be later than opening time for {$dayName}.");
+                    $this->redirect($redirectUrl);
+                }
+            } else {
+                // Closed days must never retain an active opening/closing schedule
+                $openTime = null;
+                $closeTime = null;
+            }
+
+            $validatedDays[$d] = [
+                'day_name' => $dayName,
+                'is_open' => $isOpen,
+                'open_time' => $openTime,
+                'close_time' => $closeTime,
+            ];
+        }
+
         $this->db->beginTransaction();
         try {
-            $upd = $this->db->prepare(
-                'UPDATE operating_hours SET is_open = ?, open_time = ?, close_time = ?
-                 WHERE business_unit_id = ? AND day_of_week = ?'
+            $upsert = $this->db->prepare(
+                'INSERT INTO operating_hours (business_unit_id, day_of_week, day_name, is_open, open_time, close_time)
+                 VALUES (?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE
+                     day_name = VALUES(day_name),
+                     is_open = VALUES(is_open),
+                     open_time = VALUES(open_time),
+                     close_time = VALUES(close_time)'
             );
 
-            for ($d = 1; $d <= 7; $d++) {
-                $dayData = $hours[$d] ?? [];
-                $isOpen = !empty($dayData['is_open']) ? 1 : 0;
-                $openTime = $isOpen ? ($dayData['open_time'] ?? '08:00:00') : '00:00:00';
-                $closeTime = $isOpen ? ($dayData['close_time'] ?? '19:00:00') : '00:00:00';
-                $upd->execute([$isOpen, $openTime, $closeTime, $unitId, $d]);
+            foreach ($validatedDays as $d => $cfg) {
+                $upsert->execute([
+                    $unitId,
+                    $d,
+                    $cfg['day_name'],
+                    $cfg['is_open'],
+                    $cfg['open_time'],
+                    $cfg['close_time'],
+                ]);
             }
 
             Audit::log('operating_hours.update', 'Updated 7-day operating hours schedule', $unitId, null, null, $uid);
@@ -5037,7 +5080,9 @@ final class ManagerController extends Controller
             $this->db->commit();
             $this->flash('success', 'Operating hours schedule updated successfully.');
         } catch (\Throwable $e) {
-            $this->db->rollBack();
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
             $this->flash('error', 'Failed to update operating hours: ' . $e->getMessage());
         }
 

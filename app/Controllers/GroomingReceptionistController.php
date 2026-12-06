@@ -691,9 +691,16 @@ final class GroomingReceptionistController extends Controller
             $totalAppointmentDuration = 60;
         }
 
-        // Part 3 Validation: Appointment Date & Time
-        $dObj = \DateTime::createFromFormat('Y-m-d', $apptDate);
-        if (!$dObj || $dObj->format('Y-m-d') !== $apptDate || $dObj < new \DateTime('today')) {
+        // Part 3 Validation: Appointment Date & Time in configured business timezone
+        $tzRes = \App\Models\AppointmentScheduleValidator::resolveUnitTimezoneStrict($this->db, $unitId);
+        if (!$tzRes['valid'] || !$tzRes['timezone'] instanceof \DateTimeZone) {
+            $this->flash('error', (string)$tzRes['error']);
+            $this->redirect('/grooming/receptionist/appointments?tab=calendar');
+        }
+        $tz = $tzRes['timezone'];
+        $todayLocal = (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->setTimezone($tz)->format('Y-m-d');
+        $dObj = \DateTimeImmutable::createFromFormat('!Y-m-d', $apptDate, $tz);
+        if (!$dObj || $dObj->format('Y-m-d') !== $apptDate || $apptDate < $todayLocal) {
             $this->flash('error', 'Appointment date must be today or a future date. Past dates are not allowed.');
             $this->redirect('/grooming/receptionist/appointments?tab=calendar');
         }
@@ -705,28 +712,10 @@ final class GroomingReceptionistController extends Controller
 
         $timeFormatted = strlen($apptTime) === 5 ? $apptTime . ':00' : $apptTime;
 
-        // Operating hours & cutoff validation
-        $dayOfWeek = (int)$dObj->format('N'); // 1 = Mon ... 7 = Sun
-        $ohStmt = $this->db->prepare("SELECT is_open, open_time, close_time FROM operating_hours WHERE business_unit_id = ? AND day_of_week = ?");
-        $ohStmt->execute([$unitId, $dayOfWeek]);
-        $oh = $ohStmt->fetch();
-
-        if ($oh) {
-            if (!$oh['is_open']) {
-                $this->flash('error', "Grooming Services is closed on " . $dObj->format('l') . "s.");
-                $this->redirect('/grooming/receptionist/appointments?tab=calendar');
-            }
-            if ($oh['open_time'] && $oh['close_time']) {
-                if ($timeFormatted < $oh['open_time'] || $timeFormatted >= $oh['close_time']) {
-                    $this->flash('error', "Selected time falls outside operating hours (" . date('g:i A', strtotime($oh['open_time'])) . " - " . date('g:i A', strtotime($oh['close_time'])) . ").");
-                    $this->redirect('/grooming/receptionist/appointments?tab=calendar');
-                }
-            }
-        }
-
         $confirmedStatusId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Confirmed'")->fetchColumn();
-        $beginDt = date('Y-m-d H:i:s', strtotime("$apptDate $timeFormatted"));
-        $endDt = date('Y-m-d H:i:s', strtotime("$apptDate $timeFormatted + {$totalAppointmentDuration} minutes"));
+        $beginDtObj = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', "$apptDate $timeFormatted", $tz);
+        $beginDt = $beginDtObj ? $beginDtObj->format('Y-m-d H:i:s') : date('Y-m-d H:i:s', strtotime("$apptDate $timeFormatted"));
+        $endDt = $beginDtObj ? $beginDtObj->modify("+{$totalAppointmentDuration} minutes")->format('Y-m-d H:i:s') : date('Y-m-d H:i:s', strtotime("$apptDate $timeFormatted + {$totalAppointmentDuration} minutes"));
 
         // Store guest details in structured notes payload
         $notesPayload = [

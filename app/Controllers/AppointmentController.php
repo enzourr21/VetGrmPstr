@@ -98,8 +98,17 @@ final class AppointmentController extends Controller
         $date = $this->post('preferred_date');
         $time = $this->post('preferred_time');
         $notes = $this->post('notes');
-        $d = \DateTime::createFromFormat('Y-m-d', $date);
-        if (!$d || $d->format('Y-m-d') !== $date || $d < new \DateTime('today')) $errors['preferred_date'] = 'Choose a date today or later.';
+        $tzRes = \App\Models\AppointmentScheduleValidator::resolveUnitTimezoneStrict($this->db, $unit);
+        if (!$tzRes['valid'] || !$tzRes['timezone'] instanceof \DateTimeZone) {
+            $errors['preferred_date'] = (string)$tzRes['error'];
+        } else {
+            $tz = $tzRes['timezone'];
+            $todayInTz = (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->setTimezone($tz)->format('Y-m-d');
+            $d = \DateTimeImmutable::createFromFormat('!Y-m-d', $date, $tz);
+            if (!$d || $d->format('Y-m-d') !== $date || $date < $todayInTz) {
+                $errors['preferred_date'] = 'Choose a date today or later.';
+            }
+        }
         if ($time !== '' && !preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $time)) $errors['preferred_time'] = 'Enter a valid time.';
         if (mb_strlen($notes) > 1000) $errors['notes'] = 'Maximum 1000 characters.';
 
@@ -123,12 +132,31 @@ final class AppointmentController extends Controller
             if (count($c->fetchAll()) !== count($selected)) $errors['pets'] = 'One of the selected pets is not available.';
 
             // every service must be active and match this appointment's service category (price from DB)
-            $allSvc = array_values(array_unique(array_merge(...array_values($selected))));
+            $allOccurrenceSvc = array_merge(...array_values($selected));
+            $allSvc = array_values(array_unique($allOccurrenceSvc));
             $ph2 = implode(',', array_fill(0, count($allSvc), '?'));
             $q = $this->db->prepare("SELECT service_id, base_price FROM service WHERE service_category=? AND service_status='active' AND service_id IN ($ph2)");
             $q->execute([$type, ...$allSvc]);
             $prices = array_column($q->fetchAll(), 'base_price', 'service_id');
-            if (count($prices) !== count($allSvc)) $errors['pets'] = 'One of the selected services is not available.';
+            if (count($prices) !== count($allSvc)) {
+                $errors['pets'] = 'One of the selected services is not available.';
+            } else {
+                // Enforce centralized operating-hours validation using full multi-pet duration
+                $durationMinutes = \App\Models\AppointmentScheduleValidator::calculateServiceDuration($this->db, $allOccurrenceSvc);
+                $ohCheck = \App\Models\AppointmentScheduleValidator::validateOperatingHours(
+                    $this->db,
+                    $unit,
+                    $date,
+                    $time !== '' ? $time : null,
+                    $durationMinutes
+                );
+                if (!$ohCheck['valid']) {
+                    $errKey = in_array($ohCheck['rule'], ['closed_day', 'timezone', 'operating_hours_config'], true)
+                        ? 'preferred_date'
+                        : 'preferred_time';
+                    $errors[$errKey] = (string)$ohCheck['error'];
+                }
+            }
         }
 
         if ($errors) {

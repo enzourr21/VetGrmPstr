@@ -183,9 +183,22 @@ final class DurationHydrationFakePdo extends PDO
     {
         $norm = preg_replace('/\s+/', ' ', trim($sql)) ?? trim($sql);
 
-        // 1. max_appointment_overlap_minutes lookup
+        // 1. business_settings timezone & max_appointment_overlap_minutes lookup
+        if (str_contains($norm, 'SELECT timezone FROM business_settings')) {
+            return [['timezone' => 'Asia/Manila']];
+        }
         if (str_contains($norm, 'FROM business_settings WHERE business_unit_id = ?')) {
             return [['max_appointment_overlap_minutes' => $this->maxOverlapMinutes]];
+        }
+        // 1b. operating_hours lookup (all 7 days open 08:00-19:00 for overlap test fixtures)
+        if (str_contains($norm, 'FROM operating_hours WHERE business_unit_id = ? AND day_of_week = ?')) {
+            $dow = (int)$params[1];
+            return [[
+                'is_open' => 1,
+                'open_time' => '08:00:00',
+                'close_time' => '19:00:00',
+                'day_name' => AppointmentScheduleValidator::DAY_NAMES[$dow] ?? 'Monday',
+            ]];
         }
 
         // 2. Service duration lookup by IN (...)
