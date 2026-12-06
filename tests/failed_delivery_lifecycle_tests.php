@@ -543,9 +543,15 @@ final class FailedDeliveryFakePdo extends PDO
                 $cItems = 1; $cQty = 1; $cDmg = 1;
             }
 
-            // Enforce DB unique constraints (uk_da_order_attempt_num, uk_da_active_order) & CHECK range 1..4
+            // Enforce DB unique constraints (uk_da_order_attempt_num, uk_da_active_order),
+            // attempt range 1..4, and chk_da_retry_dispatched_at (attempt_number = 1 OR dispatched_at IS NOT NULL).
             if ($attemptNum < 1 || $attemptNum > 4) {
                 $e = new PDOException('Check constraint chk_da_attempt_number_range violated', 3819);
+                $e->errorInfo = ['HY000', 3819, $e->getMessage()];
+                throw $e;
+            }
+            if ($attemptNum >= 2 && ($dispatchedAt === '' || $params[5] === null)) {
+                $e = new PDOException('Check constraint chk_da_retry_dispatched_at violated', 3819);
                 $e->errorInfo = ['HY000', 3819, $e->getMessage()];
                 throw $e;
             }
@@ -663,6 +669,61 @@ final class FailedDeliveryFakePdo extends PDO
                 return ['rows' => [], 'affected' => 1];
             }
             return ['rows' => [], 'affected' => 0];
+        }
+
+        if (str_starts_with($norm, 'UPDATE delivery_attempt da SET da.dispatched_at = NULL')) {
+            $mig038AppliedAt = $this->state['schema_migrations']['038_failed_delivery_attempt_lifecycle.sql'] ?? null;
+            $updated = 0;
+            foreach ($this->state['delivery_attempt'] as &$da) {
+                if (
+                    (int)$da['attempt_number'] !== 1
+                    || (string)$da['outcome'] !== 'failed'
+                    || $da['dispatched_at'] === null
+                    || $da['failed_at'] === null
+                    || (string)$da['dispatched_at'] !== (string)$da['failed_at']
+                ) {
+                    continue;
+                }
+
+                $oid = (int)$da['order_id'];
+                $hasPost038Audit = false;
+                $hasPre038FailAudit = false;
+                foreach ($this->state['audit_log'] as $al) {
+                    if (($al['target_type'] ?? null) !== 'customer_order' || (int)($al['target_id'] ?? 0) !== $oid) {
+                        continue;
+                    }
+                    $code = (string)($al['action_code'] ?? '');
+                    $nv = (string)($al['new_value'] ?? '');
+                    if (
+                        ($code === 'delivery.dispatched' && str_ends_with($nv, '; attempt:1'))
+                        || ($code === 'delivery.failed' && str_contains($nv, '; attempt:1;'))
+                    ) {
+                        $hasPost038Audit = true;
+                    }
+                    if ($code === 'delivery.failed' && !str_contains($nv, '; attempt:1;')) {
+                        $hasPre038FailAudit = true;
+                    }
+                }
+                if ($hasPost038Audit) {
+                    continue;
+                }
+
+                $createdAt = (string)($da['created_at'] ?? '');
+                $hasBackfillProvenance = (
+                    (string)($da['failure_reason'] ?? '') === 'Delivery failure recorded prior to attempt tracking'
+                    || ($mig038AppliedAt !== null && $createdAt !== '' && $createdAt <= $mig038AppliedAt)
+                    || ($createdAt !== '' && $createdAt > (string)$da['failed_at'])
+                    || $hasPre038FailAudit
+                );
+                if (!$hasBackfillProvenance) {
+                    continue;
+                }
+
+                $da['dispatched_at'] = null;
+                $updated++;
+            }
+            unset($da);
+            return ['rows' => [], 'affected' => $updated];
         }
 
         if (str_starts_with($norm, "UPDATE delivery_attempt SET outcome = 'completed'")) {
@@ -2003,6 +2064,145 @@ check(
         && !str_contains($mig039, 'UPDATE delivery_attempt')
         && str_contains($mig039Down, 'DROP CHECK chk_da_retry_dispatched_at')
         && str_contains($mig039Down, 'WHERE dispatched_at IS NULL')
+);
+
+// =========================================================================
+// Migration 040: Behavioral verification of conservative legacy backfill correction
+// =========================================================================
+$mig040 = (string)file_get_contents(dirname(__DIR__) . '/database/migrations/040_correct_legacy_failed_attempt_dispatched_at.sql');
+$mig040Down = (string)file_get_contents(dirname(__DIR__) . '/database/migrations/down/040_correct_legacy_failed_attempt_dispatched_at.down.sql');
+
+// Extract the exact UPDATE statement from Migration 040 and execute it against seeded provenance scenarios
+$upd040Pos = strpos($mig040, 'UPDATE delivery_attempt da');
+$upd040Sql = $upd040Pos !== false ? trim(substr($mig040, $upd040Pos)) : '';
+$upd040Sql = rtrim($upd040Sql, ';');
+
+$db040 = buildSeededDb();
+$db040->state['schema_migrations'] = [
+    '038_failed_delivery_attempt_lifecycle.sql' => '2026-06-15 00:00:00',
+];
+$db040->state['delivery_attempt'] = [
+    // 1. Legacy backfilled failed Attempt #1 (created during Migration 038, pre-038 failure) -> MUST be nulled
+    1 => [
+        'attempt_id' => 1, 'order_id' => 901, 'business_unit_id' => 1, 'attempt_number' => 1,
+        'courier_employee_id' => 101, 'dispatched_by_user_id' => 1,
+        'dispatched_at' => '2026-06-10 08:30:00', 'outcome' => 'failed',
+        'failure_reason' => 'Customer unavailable', 'failed_at' => '2026-06-10 08:30:00',
+        'completed_at' => null, 'confirmed_items_match' => 0, 'confirmed_quantities_match' => 0,
+        'confirmed_no_damage' => 0, 'confirmed_by_employee_id' => null, 'confirmed_at' => null,
+        'created_at' => '2026-06-15 00:00:00', 'updated_at' => '2026-06-15 00:00:00',
+    ],
+    // 2. Legacy backfilled failed Attempt #1 with Migration-038 sentinel failure reason (no schema_migrations needed) -> MUST be nulled
+    2 => [
+        'attempt_id' => 2, 'order_id' => 902, 'business_unit_id' => 1, 'attempt_number' => 1,
+        'courier_employee_id' => 102, 'dispatched_by_user_id' => 2,
+        'dispatched_at' => '2026-06-11 09:00:00', 'outcome' => 'failed',
+        'failure_reason' => 'Delivery failure recorded prior to attempt tracking', 'failed_at' => '2026-06-11 09:00:00',
+        'completed_at' => null, 'confirmed_items_match' => 0, 'confirmed_quantities_match' => 0,
+        'confirmed_no_damage' => 0, 'confirmed_by_employee_id' => null, 'confirmed_at' => null,
+        'created_at' => '2026-06-15 00:00:00', 'updated_at' => '2026-06-15 00:00:00',
+    ],
+    // 3. Genuine post-038 same-second dispatch & failure (has post-038 '; attempt:1' audit log) -> MUST be preserved
+    3 => [
+        'attempt_id' => 3, 'order_id' => 903, 'business_unit_id' => 1, 'attempt_number' => 1,
+        'courier_employee_id' => 101, 'dispatched_by_user_id' => 1,
+        'dispatched_at' => '2026-06-16 10:00:00', 'outcome' => 'failed',
+        'failure_reason' => 'Immediate refusal', 'failed_at' => '2026-06-16 10:00:00',
+        'completed_at' => null, 'confirmed_items_match' => 0, 'confirmed_quantities_match' => 0,
+        'confirmed_no_damage' => 0, 'confirmed_by_employee_id' => null, 'confirmed_at' => null,
+        'created_at' => '2026-06-16 10:00:00', 'updated_at' => '2026-06-16 10:00:00',
+    ],
+    // 4. Genuine post-038 Attempt #1 with dispatched_at < failed_at -> MUST be preserved
+    4 => [
+        'attempt_id' => 4, 'order_id' => 904, 'business_unit_id' => 1, 'attempt_number' => 1,
+        'courier_employee_id' => 101, 'dispatched_by_user_id' => 1,
+        'dispatched_at' => '2026-06-16 09:00:00', 'outcome' => 'failed',
+        'failure_reason' => 'Not home', 'failed_at' => '2026-06-16 10:30:00',
+        'completed_at' => null, 'confirmed_items_match' => 0, 'confirmed_quantities_match' => 0,
+        'confirmed_no_damage' => 0, 'confirmed_by_employee_id' => null, 'confirmed_at' => null,
+        'created_at' => '2026-06-16 09:00:00', 'updated_at' => '2026-06-16 10:30:00',
+    ],
+    // 5. Ambiguous post-038 row (created after 038, created_at == failed_at, no audit log, non-sentinel) -> conservatively preserved
+    5 => [
+        'attempt_id' => 5, 'order_id' => 905, 'business_unit_id' => 1, 'attempt_number' => 1,
+        'courier_employee_id' => 101, 'dispatched_by_user_id' => 1,
+        'dispatched_at' => '2026-06-17 11:00:00', 'outcome' => 'failed',
+        'failure_reason' => 'Manual test row', 'failed_at' => '2026-06-17 11:00:00',
+        'completed_at' => null, 'confirmed_items_match' => 0, 'confirmed_quantities_match' => 0,
+        'confirmed_no_damage' => 0, 'confirmed_by_employee_id' => null, 'confirmed_at' => null,
+        'created_at' => '2026-06-17 11:00:00', 'updated_at' => '2026-06-17 11:00:00',
+    ],
+    // 6. Retry Attempt #2 with same-second dispatched_at == failed_at -> MUST NEVER be nulled (retry constraint)
+    6 => [
+        'attempt_id' => 6, 'order_id' => 901, 'business_unit_id' => 1, 'attempt_number' => 2,
+        'courier_employee_id' => 102, 'dispatched_by_user_id' => 2,
+        'dispatched_at' => '2026-06-16 12:00:00', 'outcome' => 'failed',
+        'failure_reason' => 'Retry failed immediately', 'failed_at' => '2026-06-16 12:00:00',
+        'completed_at' => null, 'confirmed_items_match' => 1, 'confirmed_quantities_match' => 1,
+        'confirmed_no_damage' => 1, 'confirmed_by_employee_id' => 102, 'confirmed_at' => '2026-06-16 12:00:00',
+        'created_at' => '2026-06-16 12:00:00', 'updated_at' => '2026-06-16 12:00:00',
+    ],
+];
+$db040->state['audit_log'] = [
+    // Pre-038 failure audit for order 901 (no '; attempt:1;')
+    1 => ['action_code' => 'delivery.failed', 'target_type' => 'customer_order', 'target_id' => 901, 'new_value' => 'status:delivery_failed; courier:101; reason:Customer unavailable'],
+    // Post-038 dispatch & failure audit for order 903 (contains '; attempt:1')
+    2 => ['action_code' => 'delivery.dispatched', 'target_type' => 'customer_order', 'target_id' => 903, 'new_value' => 'status:out_for_delivery; courier:101; attempt:1'],
+    3 => ['action_code' => 'delivery.failed', 'target_type' => 'customer_order', 'target_id' => 903, 'new_value' => 'status:delivery_failed; courier:101; attempt:1; reason:Immediate refusal'],
+];
+
+$stmt040 = $db040->prepare($upd040Sql);
+$stmt040->execute();
+$firstRunAffected = $stmt040->rowCount();
+// Re-running must be idempotent (0 rows affected)
+$stmt040Again = $db040->prepare($upd040Sql);
+$stmt040Again->execute();
+$secondRunAffected = $stmt040Again->rowCount();
+
+check(
+    'Mig040-1: Backfilled legacy failed Attempt #1 rows are nulled while preserving failed_at, failure_reason, courier, and updated_at',
+    $firstRunAffected === 2
+        && $secondRunAffected === 0
+        && $db040->state['delivery_attempt'][1]['dispatched_at'] === null
+        && $db040->state['delivery_attempt'][1]['failed_at'] === '2026-06-10 08:30:00'
+        && $db040->state['delivery_attempt'][1]['failure_reason'] === 'Customer unavailable'
+        && (int)$db040->state['delivery_attempt'][1]['courier_employee_id'] === 101
+        && $db040->state['delivery_attempt'][1]['updated_at'] === '2026-06-15 00:00:00'
+        && $db040->state['delivery_attempt'][2]['dispatched_at'] === null
+        && $db040->state['delivery_attempt'][2]['failed_at'] === '2026-06-11 09:00:00'
+);
+
+check(
+    'Mig040-2: Genuine post-038 same-second Attempt #1, normal Attempt #1, ambiguous row, and Retry Attempt #2 are preserved intact',
+    $db040->state['delivery_attempt'][3]['dispatched_at'] === '2026-06-16 10:00:00'
+        && $db040->state['delivery_attempt'][4]['dispatched_at'] === '2026-06-16 09:00:00'
+        && $db040->state['delivery_attempt'][5]['dispatched_at'] === '2026-06-17 11:00:00'
+        && $db040->state['delivery_attempt'][6]['dispatched_at'] === '2026-06-16 12:00:00'
+);
+
+// Retry attempts (#2-#4) cannot be inserted with NULL dispatched_at (CHECK constraint enforcement)
+$retryNullBlocked = false;
+try {
+    $insRetryNull = $db040->prepare(
+        "INSERT INTO delivery_attempt (
+            order_id, business_unit_id, attempt_number, courier_employee_id,
+            dispatched_by_user_id, dispatched_at, outcome,
+            confirmed_items_match, confirmed_quantities_match, confirmed_no_damage,
+            confirmed_by_employee_id, confirmed_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 'in_progress', 1, 1, 1, ?, ?)"
+    );
+    $insRetryNull->execute([902, 1, 2, 102, 2, null, 102, '2026-06-18 10:00:00']);
+} catch (PDOException $e) {
+    $retryNullBlocked = str_contains($e->getMessage(), 'chk_da_retry_dispatched_at');
+}
+check(
+    'Mig040-3: Retry attempts (#2-#4) cannot be inserted without a dispatch timestamp and Migration 040 rollback does not fabricate timestamps',
+    $retryNullBlocked
+        && str_contains($mig040, 'SET da.dispatched_at = NULL')
+        && str_contains($mig040, "al.new_value LIKE '%; attempt:1'")
+        && str_contains($mig040, '038_failed_delivery_attempt_lifecycle.sql')
+        && !str_contains($mig040Down, 'UPDATE delivery_attempt')
+        && str_contains($mig040Down, 'DO 0;')
 );
 
 $routesSrc = (string)file_get_contents(dirname(__DIR__) . '/public/index.php');
