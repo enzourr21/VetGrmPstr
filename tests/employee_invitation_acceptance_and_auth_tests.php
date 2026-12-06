@@ -728,7 +728,7 @@ function makeAcceptanceFixture(): array
     $knownHash = password_hash('ExistingCustomerPass!2026', PASSWORD_DEFAULT);
 
     $pdo->users = [
-        1 => ['user_account_id' => 1, 'email' => 'super@pawcarino.test', 'username' => 'superadmin', 'password_hash' => $knownHash, 'account_status' => 'active', 'is_super_admin' => 1, 'email_verified_at' => '2026-01-01 00:00:00'],
+        1 => ['user_account_id' => 1, 'email' => 'super@pawcarino.test', 'username' => 'systemadmin', 'password_hash' => $knownHash, 'account_status' => 'active', 'is_super_admin' => 1, 'email_verified_at' => '2026-01-01 00:00:00'],
         13 => ['user_account_id' => 13, 'email' => 'accepted.emp@pawcarino.test', 'username' => 'accepted_emp', 'password_hash' => $knownHash, 'account_status' => 'active', 'is_super_admin' => 0, 'email_verified_at' => '2026-11-19 10:00:00'],
         14 => ['user_account_id' => 14, 'email' => 'legacy.unverified@pawcarino.test', 'username' => 'legacy_unv', 'password_hash' => $knownHash, 'account_status' => 'active', 'is_super_admin' => 0, 'email_verified_at' => null],
         // Legacy quarantined unresolved invitee (#16)
@@ -785,7 +785,7 @@ function makeAcceptanceFixture(): array
         202 => [
             'invitation_id' => 202, 'user_account_id' => null, 'employee_id' => null, 'business_unit_id' => 1,
             'invited_email' => 'cust.nulluser@example.com', 'first_name' => 'Nora', 'last_name' => 'AdminName',
-            'username' => null, 'phone' => '09179999999', 'position_id' => 12, 'position_name' => 'Inventory Manager',
+            'username' => null, 'phone' => '09179999999', 'position_id' => 11, 'position_name' => 'Receptionist',
             'token_hash' => EmployeeInvitationService::hashToken($tokens['cust_pending']),
             'status' => 'pending', 'expires_at' => '2026-11-22 12:00:00', 'accepted_at' => null, 'revoked_at' => null,
             'is_legacy_quarantined' => 0, 'created_at' => '2026-11-20 12:00:00', 'updated_at' => '2026-11-20 12:00:00',
@@ -827,7 +827,7 @@ function makeAcceptanceFixture(): array
 
     $pdo->invitationRoles = [
         ['invitation_id' => 201, 'role_id' => 3],
-        ['invitation_id' => 202, 'role_id' => 4],
+        ['invitation_id' => 202, 'role_id' => 3],
         ['invitation_id' => 203, 'role_id' => 3],
         ['invitation_id' => 204, 'role_id' => 3],
         ['invitation_id' => 206, 'role_id' => 3],
@@ -1244,7 +1244,7 @@ test('Stage 1: New employee acceptance while Super Admin #211 is signed in prese
     $knownHash = password_hash('SuperAdminPass!2026', PASSWORD_DEFAULT);
     $pdo->users[211] = [
         'user_account_id' => 211,
-        'email' => 'superadmin@vetgrpet.local',
+        'email' => 'systemadmin@vetgrpet.local',
         'username' => 'superadmin211',
         'password_hash' => $knownHash,
         'account_status' => 'active',
@@ -1272,7 +1272,7 @@ test('Stage 1: New employee acceptance while Super Admin #211 is signed in prese
         $queuedFlash = [['info', 'Admin queued flash must stay untouched']];
         $_SESSION = [
             'user_id' => 211,
-            'email' => 'superadmin@vetgrpet.local',
+            'email' => 'systemadmin@vetgrpet.local',
             'employee_id' => 150,
             'base_context' => 'employee',
             'active_context' => 'employee',
@@ -1292,7 +1292,7 @@ test('Stage 1: New employee acceptance while Super Admin #211 is signed in prese
 
         // Isolated chrome: no Super Admin email, avatar, interface switcher, logout, or admin flash
         assertTrue(str_contains($getHtml, 'Set up your employee account'), 'GET must render setup form');
-        assertTrue(!str_contains($getHtml, 'superadmin@vetgrpet.local'), 'GET must not display unrelated signed-in email');
+        assertTrue(!str_contains($getHtml, 'systemadmin@vetgrpet.local'), 'GET must not display unrelated signed-in email');
         assertTrue(!str_contains($getHtml, 'will sign out that session'), 'GET must not display sign-out warning');
         assertTrue(!str_contains($getHtml, 'admin-profile-toggle') && !str_contains($getHtml, 'Switch Interface'), 'GET must not render unrelated admin avatar or interface switcher');
         assertTrue(!str_contains($getHtml, 'action="/logout"'), 'GET must not render unrelated logout form');
@@ -1315,7 +1315,7 @@ test('Stage 1: New employee acceptance while Super Admin #211 is signed in prese
         assertTrue(str_contains($postHtml, 'Employee account activated'), 'POST must render acceptance success view');
         assertTrue(str_contains($postHtml, 'Carla Mendoza') && str_contains($postHtml, 'new.invitee@pawcarino.test') && str_contains($postHtml, 'RECEPTIONIST'), 'Success page must show new employee details');
         assertTrue(str_contains($postHtml, 'href="/login"'), 'Success page must link to /login');
-        assertTrue(!str_contains($postHtml, 'superadmin@vetgrpet.local') && !str_contains($postHtml, 'admin-profile-toggle') && !str_contains($postHtml, 'Switch Interface') && !str_contains($postHtml, 'action="/logout"'), 'Success page must hide unrelated admin chrome');
+        assertTrue(!str_contains($postHtml, 'systemadmin@vetgrpet.local') && !str_contains($postHtml, 'admin-profile-toggle') && !str_contains($postHtml, 'Switch Interface') && !str_contains($postHtml, 'action="/logout"'), 'Success page must hide unrelated admin chrome');
         assertTrue(!str_contains($postHtml, 'Admin queued flash must stay untouched'), 'Success page must not drain unrelated admin flash');
 
         // Verify complete Super Admin #211 $_SESSION snapshot is strictly unchanged
@@ -1335,7 +1335,7 @@ test('Stage 1: New employee acceptance while Super Admin #211 is signed in prese
         $ctrl->accept();
         $replayHtml = (string)ob_get_clean();
         assertTrue(str_contains($replayHtml, 'Invitation unavailable'), 'Replay must render Invitation unavailable');
-        assertTrue(!str_contains($replayHtml, 'superadmin@vetgrpet.local') && !str_contains($replayHtml, 'admin-profile-toggle'), 'Invalid/replay view must also isolate chrome');
+        assertTrue(!str_contains($replayHtml, 'systemadmin@vetgrpet.local') && !str_contains($replayHtml, 'admin-profile-toggle'), 'Invalid/replay view must also isolate chrome');
         assertTrue(count($pdo->users) === $userCountBefore + 1 && count($pdo->employees) === $empCountBefore + 1, 'Replay must not create duplicate records');
         assertTrue($_SESSION === $sessionSnapshot, 'Replay must preserve complete $_SESSION snapshot strictly unchanged');
     } finally {
@@ -1353,7 +1353,7 @@ test('Stage 1: Invalid CSRF on invitation acceptance while Super Admin #211 is s
     $queuedFlash = [['info', 'Admin queued flash must stay untouched on 419']];
     $expectedSession = [
         'user_id' => 211,
-        'email' => 'superadmin@vetgrpet.local',
+        'email' => 'systemadmin@vetgrpet.local',
         'employee_id' => 150,
         'base_context' => 'employee',
         'active_context' => 'employee',
@@ -1433,7 +1433,7 @@ PHP;
     assertTrue((int)$result['status'] === 419, 'Invalid CSRF submission must return HTTP 419');
     $html = (string)$result['html'];
     assertTrue(str_contains($html, '419') && str_contains($html, 'Your form expired'), 'Error page must render HTTP 419 message');
-    assertTrue(!str_contains($html, 'superadmin@vetgrpet.local'), 'CSRF 419 error page must not render administrator email');
+    assertTrue(!str_contains($html, 'systemadmin@vetgrpet.local'), 'CSRF 419 error page must not render administrator email');
     assertTrue(!str_contains($html, 'admin-profile-toggle') && !preg_match('/>ES</', $html), 'CSRF 419 error page must not render administrator avatar or initials');
     assertTrue(!str_contains($html, 'Switch Interface'), 'CSRF 419 error page must not render interface switcher');
     assertTrue(!str_contains($html, 'action="/logout"'), 'CSRF 419 error page must not render logout controls');

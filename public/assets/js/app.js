@@ -7017,4 +7017,165 @@
       });
     });
   })();
+
+  // ---- Universal No-Reload Pagination Across All Views ----------------
+  (function () {
+    var PAGINATION_LINK_SELECTOR = [
+      'nav.pagination-centered a[href]',
+      'nav.pagination a[href]',
+      '.pagination-bar a[href]',
+      'nav[aria-label*="paginat" i] a[href]',
+      'nav[aria-label*="pages" i] a[href]',
+      'a.pagination-prev[href]',
+      'a.pagination-next[href]',
+      'a[href*="service_page="]'
+    ].join(', ');
+
+    var activeFetch = false;
+
+    function findPaginationContainer(el) {
+      return el.closest('section.card, div.card, section[id], main') || document.querySelector('main');
+    }
+
+    function matchContainerInDoc(doc, container, navAriaLabel) {
+      if (container && container.id) {
+        var byId = doc.getElementById(container.id);
+        if (byId) return byId;
+      }
+      if (navAriaLabel) {
+        var navs = doc.querySelectorAll('nav[aria-label]');
+        for (var i = 0; i < navs.length; i++) {
+          if (navs[i].getAttribute('aria-label') === navAriaLabel) {
+            var matched = findPaginationContainer(navs[i]);
+            if (matched) return matched;
+          }
+        }
+      }
+      if (container && container.tagName) {
+        var main = document.querySelector('main');
+        var nextMain = doc.querySelector('main');
+        if (main && nextMain) {
+          var sel = container.classList.contains('card') ? '.card' : container.tagName.toLowerCase();
+          var curList = Array.prototype.slice.call(main.querySelectorAll(sel));
+          var idx = curList.indexOf(container);
+          if (idx !== -1) {
+            var nextList = nextMain.querySelectorAll(sel);
+            if (nextList[idx]) return nextList[idx];
+          }
+        }
+      }
+      return doc.querySelector('main');
+    }
+
+    function revealSwappedNodes(root) {
+      if (!root) return;
+      if (root.hasAttribute && root.hasAttribute('data-reveal')) {
+        root.classList.add('is-revealed');
+      }
+      root.querySelectorAll('[data-reveal]').forEach(function (el) {
+        el.classList.add('is-revealed');
+      });
+    }
+
+    function bindModalsIn(root) {
+      if (!root) return;
+      root.querySelectorAll('[data-modal-open]').forEach(function (btn) {
+        if (btn.dataset.pawModalBound) return;
+        btn.dataset.pawModalBound = '1';
+        btn.addEventListener('click', function () {
+          var dlgId = btn.getAttribute('data-modal-open');
+          var dlg = document.getElementById(dlgId);
+          if (dlg && typeof dlg.showModal === 'function') {
+            dlg._triggerBtn = btn;
+            dlg.showModal();
+          }
+        });
+      });
+    }
+
+    async function navigatePaginated(url, container, navAriaLabel, pushHistory) {
+      if (activeFetch || !container) return;
+      activeFetch = true;
+      container.setAttribute('aria-busy', 'true');
+      container.style.opacity = '0.6';
+
+      try {
+        var res = await fetch(url, {
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+          credentials: 'same-origin'
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        var ct = (res.headers.get('Content-Type') || '').toLowerCase();
+        if (ct.indexOf('text/html') === -1) throw new Error('Non-HTML response');
+
+        var html = await res.text();
+        var doc = new DOMParser().parseFromString(html, 'text/html');
+        var nextContainer = matchContainerInDoc(doc, container, navAriaLabel);
+        if (!nextContainer) throw new Error('Target container not found');
+
+        container.innerHTML = nextContainer.innerHTML;
+        revealSwappedNodes(container);
+        bindModalsIn(container);
+        container.dispatchEvent(new CustomEvent('pawcarino:paginated', { bubbles: true, detail: { url: url } }));
+
+        if (pushHistory && window.history && typeof window.history.pushState === 'function') {
+          window.history.pushState({
+            pawcarinoPaginated: true,
+            url: url,
+            containerId: container.id || '',
+            navAriaLabel: navAriaLabel || ''
+          }, '', url);
+        }
+      } catch (err) {
+        window.location.href = url;
+      } finally {
+        activeFetch = false;
+        container.removeAttribute('aria-busy');
+        container.style.opacity = '';
+      }
+    }
+
+    document.addEventListener('click', function (e) {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      var link = e.target && e.target.closest ? e.target.closest(PAGINATION_LINK_SELECTOR) : null;
+      if (!link || !link.href) return;
+      if (link.hasAttribute('download') || (link.target && link.target !== '_self')) return;
+      if (link.closest('dialog')) return;
+
+      var parsed;
+      try {
+        parsed = new URL(link.href, window.location.origin);
+      } catch (err) {
+        return;
+      }
+      if (parsed.origin !== window.location.origin || parsed.pathname !== window.location.pathname) return;
+
+      var container = findPaginationContainer(link);
+      if (!container) return;
+
+      var nav = link.closest('nav[aria-label]');
+      var navAriaLabel = nav ? (nav.getAttribute('aria-label') || '') : '';
+      e.preventDefault();
+      navigatePaginated(parsed.toString(), container, navAriaLabel, true);
+    });
+
+    window.addEventListener('popstate', function (e) {
+      var state = e.state;
+      if (!state || !state.pawcarinoPaginated) return;
+      var container = state.containerId ? document.getElementById(state.containerId) : null;
+      if (!container && state.navAriaLabel) {
+        var navs = document.querySelectorAll('nav[aria-label]');
+        for (var i = 0; i < navs.length; i++) {
+          if (navs[i].getAttribute('aria-label') === state.navAriaLabel) {
+            container = findPaginationContainer(navs[i]);
+            break;
+          }
+        }
+      }
+      container = container || document.querySelector('main');
+      if (container) {
+        navigatePaginated(window.location.href, container, state.navAriaLabel || '', false);
+      }
+    });
+  })();
 })();

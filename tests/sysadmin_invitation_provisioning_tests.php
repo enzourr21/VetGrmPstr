@@ -634,7 +634,7 @@ function makeProvisioningFixture(): FakeProvisioningPdo
         4 => ['role_name' => 'INVENTORY_MANAGER', 'description' => 'Inventory Manager'],
     ];
     $pdo->users = [
-        1 => ['user_account_id' => 1, 'email' => 'super@pawcarino.test', 'username' => 'superadmin', 'password_hash' => 'x', 'account_status' => 'active', 'is_super_admin' => 1, 'email_verified_at' => '2026-01-01 00:00:00'],
+        1 => ['user_account_id' => 1, 'email' => 'super@pawcarino.test', 'username' => 'systemadmin', 'password_hash' => 'x', 'account_status' => 'active', 'is_super_admin' => 1, 'email_verified_at' => '2026-01-01 00:00:00'],
         2 => ['user_account_id' => 2, 'email' => 'sysadmin.pet@pawcarino.test', 'username' => 'sysadmin_pet', 'password_hash' => 'x', 'account_status' => 'active', 'is_super_admin' => 1, 'email_verified_at' => '2026-01-01 00:00:00'],
         3 => ['user_account_id' => 3, 'email' => 'sysadmin.vet@pawcarino.test', 'username' => 'sysadmin_vet', 'password_hash' => 'x', 'account_status' => 'active', 'is_super_admin' => 0, 'email_verified_at' => '2026-01-01 00:00:00'],
         4 => ['user_account_id' => 4, 'email' => 'receptionist.pet@pawcarino.test', 'username' => 'receptionist_pet', 'password_hash' => 'x', 'account_status' => 'active', 'is_super_admin' => 0, 'email_verified_at' => '2026-01-01 00:00:00'],

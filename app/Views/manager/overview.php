@@ -35,7 +35,6 @@
     <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
       <div>
         <h2 style="margin: 0;">Confirmed Appointments (<?= count($confirmedAppointments) ?>)</h2>
-        <p class="caption" style="margin: 0.2rem 0 0 0;">Upcoming confirmed customer appointments for Pet Store.</p>
       </div>
       <span class="status ok"><?= count($confirmedAppointments) ?> Confirmed</span>
     </div>
@@ -72,7 +71,6 @@
     <div style="margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; flex-wrap: wrap;">
       <div>
         <h2 style="margin: 0;">Stocks Running Low (<?= count($lowStockProducts) ?>)</h2>
-        <p class="caption" style="margin: 0.2rem 0 0 0;">Pet Store products with available stock at or below threshold</p>
       </div>
       <span class="status <?= count($lowStockProducts) > 0 ? 'err' : 'ok' ?>">
         <?= count($lowStockProducts) ?> Low Stock
@@ -117,7 +115,6 @@
   <section class="card petstore-overview-equal-card" style="overflow-x: hidden; display: flex; flex-direction: column; height: 100%;">
     <div style="margin-bottom: 1rem;">
       <h2 style="margin: 0;">Pending Refund Requests (<?= count($pendingRefunds) ?>)</h2>
-      <p class="caption" style="margin: 0.2rem 0 0 0;">Customer requests awaiting manager review</p>
     </div>
 
     <?php if (empty($pendingRefunds)): ?>
@@ -158,7 +155,6 @@
   <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1.25rem;">
     <div>
       <h2 style="margin: 0 0 0.25rem 0;">Recent Sales</h2>
-      <p class="caption" style="margin: 0;">Unified operational record of recent walk-in sales and online orders.</p>
     </div>
     <a href="/manager/sales<?= $unitQuery ?>" class="btn secondary btn-sm">Open Sales Workspace &rarr;</a>
   </div>

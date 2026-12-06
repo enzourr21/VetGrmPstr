@@ -202,10 +202,16 @@ final class ProfileController extends Controller
             $unitName = $isSuperAdmin ? 'System-Wide' : 'Unassigned';
         }
 
+        $position = trim((string)($row['position'] ?? ''));
+        if ($isSuperAdmin && strcasecmp($position, 'Super Administrator') === 0) {
+            $position = 'System Administrator';
+        }
+
         return [
             'ok' => true,
             'code' => 200,
             'has_employee_record' => true,
+            'is_system_admin' => $isSuperAdmin,
             'is_super_admin' => $isSuperAdmin,
             'profile' => [
                 'employee_id' => $employeeId,
@@ -215,7 +221,7 @@ final class ProfileController extends Controller
                 'phone' => $row['phone'] !== null ? (string)$row['phone'] : null,
                 'email' => (string)($row['email'] ?? ''),
                 'email_verified_at' => $row['email_verified_at'] ?? null,
-                'position' => (string)($row['position'] ?? ''),
+                'position' => $position,
                 'business_unit_id' => $unitId,
                 'business_unit_name' => $unitName,
             ],

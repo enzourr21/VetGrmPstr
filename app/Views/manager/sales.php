@@ -135,7 +135,6 @@ $renderRefundNotice = static function (array $tx): string {
     <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
       <div>
         <h2 style="margin: 0;">Walk-in Sales Transactions</h2>
-        <p class="caption" style="margin: 0.2rem 0 0 0;">Successful in-store cashier transactions sorted by date and time (newest first).</p>
       </div>
       <span class="caption"><?= count($walkInSales) ?> records</span>
     </div>
@@ -311,7 +310,6 @@ $renderRefundNotice = static function (array $tx): string {
     <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
       <div>
         <h2 style="margin: 0;"><?= e($channelHeading) ?></h2>
-        <p class="caption" style="margin: 0.2rem 0 0 0;"><?= e($channelDesc) ?></p>
       </div>
       <span class="caption"><?= count($ordersList) ?> records</span>
     </div>

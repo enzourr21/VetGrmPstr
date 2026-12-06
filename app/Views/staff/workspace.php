@@ -76,9 +76,6 @@ $canViewGroomingAppts = $viewingGroomingUnit && (
     <div class="row" style="justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 1rem;">
       <div>
         <h2 style="margin: 0 0 0.25rem 0;">Temporary Inventory Access</h2>
-        <p class="caption" style="margin: 0;">
-          Enter a valid temporary Inventory Access Key issued by your <strong><?= e($emp['business_unit_name'] ?? '') ?></strong> Business Manager.
-        </p>
       </div>
       <form method="post" action="/staff/inventory-access" class="row" style="gap: 0.5rem; align-items: center; margin: 0;">
         <?= \App\Core\CSRF::field() ?>
@@ -98,7 +95,6 @@ $canViewGroomingAppts = $viewingGroomingUnit && (
 <div class="grid grid-2" style="align-items: start; gap: 1.5rem;">
   <section class="card">
     <h2>Assigned Roles</h2>
-    <p class="caption" style="margin-bottom: 1rem;">Your active RBAC roles scoped by business unit.</p>
     <?php if (!$roles): ?>
       <div class="empty">No unit roles assigned.</div>
     <?php else: ?>
@@ -127,7 +123,6 @@ $canViewGroomingAppts = $viewingGroomingUnit && (
 
   <section class="card">
     <h2>Effective Permissions</h2>
-    <p class="caption" style="margin-bottom: 1rem;">Operations authorized for your employee session.</p>
     <?php if (!$permissions): ?>
       <div class="empty">No granular permissions granted.</div>
     <?php else: ?>

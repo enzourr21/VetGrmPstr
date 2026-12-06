@@ -47,9 +47,6 @@ $buildTabUrl = function(string $t) use ($statusFilter, $q): string {
   <div class="row" style="justify-content: space-between; align-items: flex-end; gap: 1rem; margin-bottom: 1.25rem; flex-wrap: wrap;">
     <div>
       <h2 style="margin: 0; font-size: 1.25rem;"><?= e($tabs[$activeTab] ?? 'Pet Store Orders') ?> (<?= count($orders) ?>)</h2>
-      <p class="caption muted" style="margin: 0.25rem 0 0 0;">
-        Click any order row to inspect full order details, line items, delivery status, or advance pickup transitions.
-      </p>
     </div>
 
     <form method="get" action="/petstore/receptionist/orders" class="row" style="gap: 0.75rem; align-items: flex-end; flex-wrap: wrap; flex: 1 1 420px; justify-content: flex-end;">
@@ -193,9 +190,6 @@ $allowVoidRemoval = !empty($canRemoveVoidedOrders) || (!isset($canRemoveVoidedOr
     <div class="row" style="justify-content: space-between; align-items: baseline; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap;">
       <div>
         <h2 style="margin: 0; font-size: 1.15rem; color: #991b1b;">Voided Delivery Orders &mdash; Pending Removal (<?= count($voidedList) ?>)</h2>
-        <p class="caption muted" style="margin: 0.25rem 0 0 0;">
-          Orders listed here failed all 4 delivery attempts. Only an active Pet Store Business Manager may remove a voided order from the interface (hiding it while preserving database orders, attempt history, payments, and audit logs).
-        </p>
       </div>
     </div>
 

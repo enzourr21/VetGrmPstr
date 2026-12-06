@@ -208,8 +208,8 @@ curl_setopt($ch, CURLOPT_URL, $base . '/login');
 curl_setopt($ch, CURLOPT_POST, true);
 curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query([
     'csrf_token' => $loginCsrf,
-    'email' => 'superadmin@vetgrpet.local',
-    'password' => 'SuperAdmin!2026',
+    'email' => 'systemadmin@vetgrpet.local',
+    'password' => 'SystemAdmin!2026',
 ]));
 curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
 $superResp = curl_exec($ch);

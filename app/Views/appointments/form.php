@@ -956,7 +956,6 @@ $scheduleConfig = [
         <div class="appt-pet-selector-head">
           <div>
             <h2 id="select-pets-heading">Select Pet(s)</h2>
-            <p>Choose which pet(s) to include in this appointment.</p>
           </div>
           <a class="action-link" href="/pets/new">+ Register another pet</a>
         </div>
@@ -1069,7 +1068,6 @@ $scheduleConfig = [
         <div class="appt-schedule-head">
           <div class="appt-schedule-title-wrap">
             <h2 id="preferred-schedule-heading">Preferred Schedule</h2>
-            <p>Choose a date and an optional time slot.</p>
           </div>
           <div class="appt-schedule-pill" data-schedule-pill aria-live="polite">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">

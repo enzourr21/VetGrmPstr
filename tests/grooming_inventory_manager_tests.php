@@ -429,7 +429,7 @@ check('Anonymous visitor redirected from /manager/inventory (302)', $anonInv['st
 // SECTION 8: Super Admin Interface Switcher
 // -------------------------------------------------------------
 echo "\n--- 8. Super Admin Interface Switcher ---\n";
-$saCookies = staffLogin('superadmin@vetgrpet.local', 'SuperAdmin!2026');
+$saCookies = staffLogin('systemadmin@vetgrpet.local', 'SystemAdmin!2026');
 check('Super Admin signs in successfully', !empty($saCookies));
 
 // Switch to Grooming Inventory Manager

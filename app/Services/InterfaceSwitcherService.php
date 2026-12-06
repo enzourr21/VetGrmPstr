@@ -99,15 +99,13 @@ final class InterfaceSwitcherService
             foreach ($roleRows as $r) {
                 $bId = (int)$r['business_unit_id'];
                 $rName = (string)$r['role_name'];
-                // Ignore obsolete admin role rows if any remain prior to migration
-                if ($rName === 'SUPER_ADMINISTRATOR' || $rName === 'SYSTEM_ADMINISTRATOR') {
+                // Ignore obsolete admin and retired Inventory Manager role rows if any remain prior to migration
+                if ($rName === 'SUPER_ADMINISTRATOR' || $rName === 'SYSTEM_ADMINISTRATOR' || $rName === 'INVENTORY_MANAGER') {
                     continue;
                 }
                 $rolesByUnit[$bId][$rName] = true;
                 if ($rName === 'BUSINESS_MANAGER' && !in_array($bId, $bmUnits, true)) {
                     $bmUnits[] = $bId;
-                } elseif ($rName === 'INVENTORY_MANAGER' && !in_array($bId, $imUnits, true)) {
-                    $imUnits[] = $bId;
                 }
             }
         }
@@ -256,7 +254,7 @@ final class InterfaceSwitcherService
                     'key' => 'petstore-bm',
                     'name' => 'Business Manager',
                     'url' => '/switch-interface?target=manager&unit_id=1',
-                    'active' => str_starts_with($curPath, '/manager') && $activeContext !== 'customer' && !$isInvMode && $currentUnitId === self::UNIT_PET_STORE,
+                    'active' => str_starts_with($curPath, '/manager') && $activeContext !== 'customer' && $currentUnitId === self::UNIT_PET_STORE,
                 ];
             }
             if ($isSuper || self::hasAnyRoleInUnit($ctx, self::UNIT_PET_STORE, ['RECEPTIONIST'])) {
@@ -266,15 +264,6 @@ final class InterfaceSwitcherService
                     'name' => 'Receptionist',
                     'url' => '/switch-interface?target=petstore-receptionist',
                     'active' => str_starts_with($curPath, '/petstore/receptionist') && $activeContext !== 'customer',
-                ];
-            }
-            if ($isSuper || self::hasAnyRoleInUnit($ctx, self::UNIT_PET_STORE, ['INVENTORY_MANAGER'])) {
-                $petStoreItems[] = [
-                    'id' => self::UNIT_PET_STORE,
-                    'key' => 'petstore-im',
-                    'name' => 'Inventory Manager',
-                    'url' => '/switch-interface?target=inventory-manager&unit_id=1',
-                    'active' => str_starts_with($curPath, '/manager') && $activeContext !== 'customer' && $isInvMode && $currentUnitId === self::UNIT_PET_STORE,
                 ];
             }
             if (self::canAccessDelivery($ctx)) {
@@ -301,7 +290,7 @@ final class InterfaceSwitcherService
                     'key' => 'vetclinic-bm',
                     'name' => 'Business Manager',
                     'url' => '/switch-interface?target=manager&unit_id=2',
-                    'active' => str_starts_with($curPath, '/manager') && $activeContext !== 'customer' && !$isInvMode && $currentUnitId === self::UNIT_VET_CLINIC,
+                    'active' => str_starts_with($curPath, '/manager') && $activeContext !== 'customer' && $currentUnitId === self::UNIT_VET_CLINIC,
                 ];
             }
             if ($isSuper || self::hasAnyRoleInUnit($ctx, self::UNIT_VET_CLINIC, ['RECEPTIONIST'])) {
@@ -311,15 +300,6 @@ final class InterfaceSwitcherService
                     'name' => 'Receptionist',
                     'url' => '/switch-interface?target=vetclinic-receptionist',
                     'active' => str_starts_with($curPath, '/vetclinic/receptionist') && $activeContext !== 'customer',
-                ];
-            }
-            if ($isSuper || self::hasAnyRoleInUnit($ctx, self::UNIT_VET_CLINIC, ['INVENTORY_MANAGER'])) {
-                $vetItems[] = [
-                    'id' => self::UNIT_VET_CLINIC,
-                    'key' => 'vetclinic-im',
-                    'name' => 'Inventory Manager',
-                    'url' => '/switch-interface?target=inventory-manager&unit_id=2',
-                    'active' => str_starts_with($curPath, '/manager') && $activeContext !== 'customer' && $isInvMode && $currentUnitId === self::UNIT_VET_CLINIC,
                 ];
             }
 
@@ -389,7 +369,7 @@ final class InterfaceSwitcherService
                     'key' => 'grooming-bm',
                     'name' => 'Business Manager',
                     'url' => '/switch-interface?target=manager&unit_id=3',
-                    'active' => str_starts_with($curPath, '/manager') && $activeContext !== 'customer' && !$isInvMode && $currentUnitId === self::UNIT_GROOMING,
+                    'active' => str_starts_with($curPath, '/manager') && $activeContext !== 'customer' && $currentUnitId === self::UNIT_GROOMING,
                 ];
             }
             if ($isSuper || self::hasAnyRoleInUnit($ctx, self::UNIT_GROOMING, ['RECEPTIONIST'])) {
@@ -399,15 +379,6 @@ final class InterfaceSwitcherService
                     'name' => 'Receptionist',
                     'url' => '/switch-interface?target=grooming-receptionist',
                     'active' => str_starts_with($curPath, '/grooming/receptionist') && $activeContext !== 'customer',
-                ];
-            }
-            if ($isSuper || self::hasAnyRoleInUnit($ctx, self::UNIT_GROOMING, ['INVENTORY_MANAGER'])) {
-                $groomingItems[] = [
-                    'id' => self::UNIT_GROOMING,
-                    'key' => 'grooming-im',
-                    'name' => 'Inventory Manager',
-                    'url' => '/switch-interface?target=inventory-manager&unit_id=3',
-                    'active' => str_starts_with($curPath, '/manager') && $activeContext !== 'customer' && $isInvMode && $currentUnitId === self::UNIT_GROOMING,
                 ];
             }
 

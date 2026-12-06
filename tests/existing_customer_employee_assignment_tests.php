@@ -984,19 +984,31 @@ test('Successful direct assignment preserves user_account, customer, and all exi
     ]);
     assertTrue(!$dup['ok'] && $dup['status'] === 409, 'Second assignment attempt for same customer must fail 409');
 
-    // Valid unit role submitted by numeric role_id ('5' = INVENTORY_MANAGER) plus auto position role (DELIVERY_PERSONNEL) succeeds on customer #21
-    $byIdRes = $svc->assignExistingCustomerToUnit(2, 1, [
+    // Retired INVENTORY_MANAGER role ID ('5') must be rejected cleanly
+    $retiredImRes = $svc->assignExistingCustomerToUnit(2, 1, [
         'user_account_id' => 21,
         'business_unit_id' => 1,
         'position' => 'Delivery Personnel',
         'roles' => ['5'],
     ]);
     assertTrue(
+        !$retiredImRes['ok'] && in_array($retiredImRes['status'], [403, 422], true),
+        'Retired INVENTORY_MANAGER role ID (5) must be rejected'
+    );
+
+    // Valid unit role submitted by numeric role_id ('4' = RECEPTIONIST) plus auto position role (DELIVERY_PERSONNEL) succeeds on customer #21
+    $byIdRes = $svc->assignExistingCustomerToUnit(2, 1, [
+        'user_account_id' => 21,
+        'business_unit_id' => 1,
+        'position' => 'Delivery Personnel',
+        'roles' => ['4'],
+    ]);
+    assertTrue(
         $byIdRes['ok'] === true
         && $byIdRes['status'] === 201
         && in_array('DELIVERY_PERSONNEL', $byIdRes['roles'], true)
-        && in_array('INVENTORY_MANAGER', $byIdRes['roles'], true),
-        'Valid assignable role ID (5) plus automatic position role (DELIVERY_PERSONNEL) must succeed'
+        && in_array('RECEPTIONIST', $byIdRes['roles'], true),
+        'Valid assignable role ID (4) plus automatic position role (DELIVERY_PERSONNEL) must succeed'
     );
 });
 

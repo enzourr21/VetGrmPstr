@@ -13,7 +13,6 @@
   <div class="section-header" style="margin-top: 0;">
     <div>
       <h2>Global System Administrators</h2>
-      <p class="muted">System Administrators are global identities and do not require Business Unit employee or role assignments.</p>
     </div>
   </div>
 
@@ -56,9 +55,6 @@
   <div class="card">
     <span class="section-kicker">Provision Global Administrator</span>
     <h2 style="margin-top: 0.15rem;">Create Global System Administrator Account</h2>
-    <p class="muted" style="margin-bottom: 1.25rem;">
-      Provisions a global <strong>System Administrator</strong> identity with unrestricted system-wide access across all Business Units. Does not create a Business Unit employee assignment or <code>account_role</code> row. Passwords are hashed before storage and never recorded in plaintext.
-    </p>
 
     <?php if (!empty($errors['general'])): ?>
       <div class="flash flash-error" role="alert"><?= e($errors['general']) ?></div>
@@ -76,7 +72,7 @@
 
         <div class="field">
           <label for="sa_email">2. Email address <span class="label-optional">(Used for Admin Sign-In)</span></label>
-          <input id="sa_email" name="email" type="email" autocomplete="email" required placeholder="sysadmin@vetgrpet.local" aria-describedby="sa_email_error" aria-invalid="<?= isset($errors['email']) ? 'true' : 'false' ?>" value="<?= e($old['email'] ?? '') ?>">
+          <input id="sa_email" name="email" type="email" autocomplete="email" required placeholder="systemadmin@vetgrpet.local" aria-describedby="sa_email_error" aria-invalid="<?= isset($errors['email']) ? 'true' : 'false' ?>" value="<?= e($old['email'] ?? '') ?>">
           <div class="field-error" id="sa_email_error" data-sa-email-error <?= isset($errors['email']) ? '' : 'hidden' ?>><?= e($errors['email'] ?? '') ?></div>
         </div>
 

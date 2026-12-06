@@ -104,7 +104,7 @@ echo "====================================================================\n";
 // SECTION 1: Super Administrator Navigation & Global Absence of Banner/Subnav
 // ---------------------------------------------------------------------
 echo "\n--- Section 1: Super Administrator Topbar Navigation ---\n";
-$saCookies = staffLogin('superadmin@vetgrpet.local', 'SuperAdmin!2026');
+$saCookies = staffLogin('systemadmin@vetgrpet.local', 'SystemAdmin!2026');
 check('Super Admin signs in successfully', !empty($saCookies));
 
 $saPages = [

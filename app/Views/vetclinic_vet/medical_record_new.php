@@ -42,7 +42,6 @@ $defaultWeight = $val('weight_kg', ($selectedPet && $selectedPet['weight_kg'] !=
       <div class="vet-panel-head">
         <div>
           <h2>1. Patient &amp; Consultation</h2>
-          <p class="vet-panel-sub">Link this medical record to the patient and consultation date</p>
         </div>
         <?php if ($linkedAppointment): ?>
           <span class="vet-code tabular">Appointment #<?= (int)$linkedAppointment['appointment_id'] ?></span>
@@ -118,7 +117,6 @@ $defaultWeight = $val('weight_kg', ($selectedPet && $selectedPet['weight_kg'] !=
       <div class="vet-panel-head">
         <div>
           <h2>2. Physical Measurements</h2>
-          <p class="vet-panel-sub">Record triage vitals now or add them anytime before finalizing</p>
         </div>
       </div>
 
@@ -181,7 +179,6 @@ $defaultWeight = $val('weight_kg', ($selectedPet && $selectedPet['weight_kg'] !=
       <div class="vet-panel-head">
         <div>
           <h2>3. Initial SOAP Assessment</h2>
-          <p class="vet-panel-sub">You will be able to order diagnostics, log treatments, issue prescriptions, and finalize after creating the chart</p>
         </div>
       </div>
 

@@ -26,7 +26,6 @@ $isWorkspaceRoute = str_starts_with($curPath, '/system-admin')
 $isSuperAdmin = false;
 $isSysAdmin = false;
 $hasBmRole = false;
-$hasImRole = false;
 $switcherCtx = null;
 $adminInitials = 'SA';
 $customerInitials = 'CU';
@@ -40,7 +39,6 @@ if ($isSignedIn && $baseContext === 'employee') {
     $isSuperAdmin = !empty($switcherCtx['is_system_admin']) || !empty($switcherCtx['is_super_admin']);
     $isSysAdmin = $isSuperAdmin;
     $hasBmRole = !empty($switcherCtx['bm_units']);
-    $hasImRole = !empty($switcherCtx['im_units']);
 
     $first = $switcherCtx['first_name'] ?? '';
     $last = $switcherCtx['last_name'] ?? '';
@@ -96,8 +94,6 @@ if (str_starts_with($curPath, '/petstore/receptionist') || str_starts_with($curP
     $activeUnitId = (int)$switcherCtx['sysadmin_units'][0];
 } elseif ($hasBmRole && !empty($switcherCtx['bm_units'])) {
     $activeUnitId = (int)$switcherCtx['bm_units'][0];
-} elseif ($hasImRole && !empty($switcherCtx['im_units'])) {
-    $activeUnitId = (int)$switcherCtx['im_units'][0];
 } elseif (!empty($switcherCtx['emp_unit_id'])) {
     $activeUnitId = (int)$switcherCtx['emp_unit_id'];
 } elseif (!empty($switcherCtx['role_rows'][0]['business_unit_id'])) {
@@ -107,14 +103,8 @@ if (str_starts_with($curPath, '/petstore/receptionist') || str_starts_with($curP
 }
 $currentUnitId = $activeUnitId;
 
-// Inventory Manager Mode resolution
-if ($isIsolatedChrome) {
-    $isInvMode = false;
-} elseif ($isSuperAdmin) {
-    $isInvMode = !empty(\App\Core\Session::get('inventory_manager_mode'));
-} else {
-    $isInvMode = !empty(\App\Core\Session::get('inventory_manager_mode')) || (!$hasBmRole && $hasImRole);
-}
+// Retired Inventory Manager mode is always disabled
+$isInvMode = false;
 
 // Temporary Inventory Access Key check
 $isTempInv = !$isIsolatedChrome && !empty($isTempKeyAccess);
@@ -401,19 +391,6 @@ if ($isVetWorkspace) {
     <?php if ($isTempInv): ?>
       <a href="/manager/inventory" class="<?= str_starts_with($curPath, '/manager/inventory') ? 'is-current' : '' ?>">Inventory</a>
       <a href="/staff/workspace">&larr; Employee Workspace</a>
-    <?php elseif ($isInvMode): ?>
-      <?php if ((int)$currentUnitId === 1): /* Pet Store Inventory Manager */ ?>
-        <a href="/manager/orders<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/orders') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Orders</a>
-        <a href="/manager/inventory<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/inventory') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Inventory</a>
-        <a href="/manager/employees<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/employees') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Employees</a>
-      <?php elseif ((int)$currentUnitId === 2): /* Veterinary Clinic Inventory Manager: EXACTLY 3 pages */ ?>
-        <a href="/manager/inventory<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/inventory') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Inventory</a>
-        <a href="/manager/medical-records<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/medical-records') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Medical Records</a>
-        <a href="/manager/employees<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/employees') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Employees</a>
-      <?php else: /* Grooming Services Inventory Manager */ ?>
-        <a href="/manager/inventory<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/inventory') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Inventory</a>
-        <a href="/manager/employees<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/employees') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Employees</a>
-      <?php endif; ?>
     <?php else: /* Business Manager */ ?>
       <?php if ((int)$currentUnitId === 1): /* Pet Store Business Manager */ ?>
         <a href="/manager<?= $unitQuery ?>" class="<?= ($curPath === '/manager' || preg_match('#^/manager/units/\d+(/overview)?$#', $curPath) || $curPath === '/manager/overview') ? 'is-current' : '' ?>">Overview</a>
@@ -422,7 +399,7 @@ if ($isVetWorkspace) {
         <a href="/manager/remittances<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/remittances') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Remittances</a>
         <a href="/manager/employees<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/employees') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Employees</a>
         <a href="/manager/attendance<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/attendance') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Attendance</a>
-        <a href="/manager/products<?= $unitQuery ?>" class="<?= ((str_contains($curPath, '/products') || str_contains($curPath, '/inventory')) && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Products &amp; Inventory</a>
+        <a href="/manager/products<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/products') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Products</a>
         <a href="/manager/settings<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/settings') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Business Settings</a>
       <?php elseif ((int)$currentUnitId === 2): /* Veterinary Clinic Business Manager */ ?>
         <a href="/manager<?= $unitQuery ?>" class="<?= ($curPath === '/manager' || preg_match('#^/manager/units/\d+(/overview)?$#', $curPath) || $curPath === '/manager/overview') ? 'is-current' : '' ?>">Overview</a>
@@ -430,6 +407,7 @@ if ($isVetWorkspace) {
         <a href="/manager/employees<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/employees') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Employees</a>
         <a href="/manager/attendance<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/attendance') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Attendance</a>
         <a href="/manager/services<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/services') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Services</a>
+        <a href="/manager/products<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/products') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Products</a>
         <a href="/manager/inventory<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/inventory') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Inventory</a>
         <a href="/manager/medical-records<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/medical-records') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Medical Records</a>
         <a href="/manager/settings<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/settings') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Business Settings</a>
@@ -439,6 +417,7 @@ if ($isVetWorkspace) {
         <a href="/manager/employees<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/employees') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Employees</a>
         <a href="/manager/attendance<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/attendance') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Attendance</a>
         <a href="/manager/services<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/services') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Services</a>
+        <a href="/manager/products<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/products') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Products</a>
         <a href="/manager/inventory<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/inventory') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Inventory</a>
         <a href="/manager/settings<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/settings') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Business Settings</a>
       <?php endif; ?>
@@ -536,7 +515,6 @@ if ($isVetWorkspace) {
                 !$isSuperAdmin
                 && !$isSysAdmin
                 && !$hasBmRole
-                && !$hasImRole
                 && $currentUnitId === \App\Services\InterfaceSwitcherService::UNIT_GROOMING
                 && \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit(
                     $switcherCtx,

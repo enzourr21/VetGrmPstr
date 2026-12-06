@@ -112,7 +112,6 @@ foreach ($diagnostics as $dg) {
         <div class="vet-panel-head">
           <div>
             <h2>Authorized Finalized-Record Revision</h2>
-            <p class="vet-panel-sub">State why this clinical chart is being revised, edit only the fields that require correction or addendum, and submit. The original finalized record remains preserved as Revision #0.</p>
           </div>
           <button type="button" class="vet-modal-close" data-cancel-revision-mode aria-label="Cancel revision mode">&times;</button>
         </div>
@@ -131,7 +130,6 @@ foreach ($diagnostics as $dg) {
       <div class="vet-panel-head">
         <div>
           <h2>Physical Measurements</h2>
-          <p class="vet-panel-sub">Weight, temperature, pulse, respiration, hydration, CRT, and mucous membranes</p>
         </div>
       </div>
 
@@ -206,7 +204,6 @@ foreach ($diagnostics as $dg) {
       <div class="vet-panel-head">
         <div>
           <h2>SOAP Clinical Assessment</h2>
-          <p class="vet-panel-sub">Structured clinical reasoning required for record finalization</p>
         </div>
       </div>
 
@@ -273,7 +270,6 @@ foreach ($diagnostics as $dg) {
     <div class="vet-panel-head">
       <div>
         <h2>Diagnostic Tests &amp; Results</h2>
-        <p class="vet-panel-sub">Ordered panels, imaging, cytology, and veterinarian-reviewed findings</p>
       </div>
       <?php if ($isEditable): ?>
         <button type="button" class="vet-btn vet-btn-secondary vet-btn-sm" data-open-modal="modal-order-diagnostic">
@@ -354,7 +350,6 @@ foreach ($diagnostics as $dg) {
     <div class="vet-panel-head">
       <div>
         <h2>Treatments &amp; In-Clinic Medication</h2>
-        <p class="vet-panel-sub">Clinical documentation only — treatments recorded here do not create or alter billing invoices</p>
       </div>
       <?php if ($isEditable): ?>
         <button type="button" class="vet-btn vet-btn-secondary vet-btn-sm" data-open-modal="modal-add-treatment">
@@ -414,7 +409,6 @@ foreach ($diagnostics as $dg) {
     <div class="vet-panel-head">
       <div>
         <h2>Veterinarian-Issued Prescriptions</h2>
-        <p class="vet-panel-sub">Take-home medications, dosage regimens, and owner administration instructions</p>
       </div>
       <?php if ($isEditable): ?>
         <button type="button" class="vet-btn vet-btn-secondary vet-btn-sm" data-open-modal="modal-issue-rx">

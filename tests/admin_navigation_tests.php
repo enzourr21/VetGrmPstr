@@ -144,7 +144,7 @@ assertCheck('Guest navigation does NOT display profile dropdown', !str_contains(
 // -------------------------------------------------------------------------
 echo "\n--- Section 2: Super Administrator Navigation & Single Nav Bar ---\n";
 $superClient = new TestClient($base);
-$superLogin = $superClient->loginStaff('superadmin@vetgrpet.local', 'SuperAdmin!2026');
+$superLogin = $superClient->loginStaff('systemadmin@vetgrpet.local', 'SystemAdmin!2026');
 assertCheck('Super Admin logs in successfully (302 redirect)', $superLogin['status'] === 302);
 
 $superDash = $superClient->get('/super-admin');

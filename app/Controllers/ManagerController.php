@@ -36,16 +36,14 @@ final class ManagerController extends Controller
      */
     private function checkBusinessManager(?int $routeUnitId = null): array
     {
-        if (Session::get('inventory_manager_mode')) {
-            $this->forbidden('Access denied: Business Manager privileges are required.');
-        }
         return $this->requireBusinessManager($routeUnitId);
     }
 
     /**
-     * Helper for Inventory access: permits Business Manager, Inventory Manager, Super Admin,
+     * Helper for Inventory access: permits Business Manager, global System Administrator,
      * or an active operational employee of the same unit holding a valid, unexpired Inventory Access Key.
-     * Returns: [$uid, $employeeId, $unitId, $unitName, $isSuper, $isInventoryManagerOnly, $isTempKeyAccess, $tempKeyGrant]
+     * The retired INVENTORY_MANAGER role is no longer authorized.
+     * Returns: [$uid, $employeeId, $unitId, $unitName, $isSuper, $isTempKeyOnly, $isTempKeyAccess, $tempKeyGrant]
      */
     private function checkManagerOrInventoryManager(?int $routeUnitId = null): array
     {
@@ -55,7 +53,7 @@ final class ManagerController extends Controller
             $this->redirect('/login');
         }
 
-        $baseContext = Session::get('base_context', Session::get('employee_id') ? 'employee' : 'customer');
+        $baseContext = Session::get('base_context', (Session::get('employee_id') || Session::get('is_super_admin')) ? 'employee' : 'customer');
         $activeContext = Session::get('active_context', $baseContext);
         $authMethod = Session::get('auth_method', 'email');
         if ($baseContext !== 'employee' || $activeContext === 'customer' || $authMethod === 'username') {
@@ -73,10 +71,9 @@ final class ManagerController extends Controller
             : null;
         $targetUnitId = $routeUnitId ?? $postUnitId ?? $queryUnitId;
 
-        if ($this->isSuperAdmin()) {
+        if ($this->isSystemAdmin()) {
             $u = $targetUnitId !== null ? (Units::find($targetUnitId) ?: $this->notFound()) : (Units::find(Units::petStoreId()) ?: Units::all()[0]);
-            $isInvOnly = (bool)Session::get('inventory_manager_mode', false);
-            return [(int)$uid, (int)Session::get('employee_id', 0), (int)$u['business_unit_id'], (string)$u['business_unit_name'], true, $isInvOnly, false, null];
+            return [(int)$uid, (int)Session::get('employee_id', 0), (int)$u['business_unit_id'], (string)$u['business_unit_name'], true, false, false, null];
         }
 
         $s = $this->db->prepare(
@@ -84,7 +81,7 @@ final class ManagerController extends Controller
              FROM user_account ua
              JOIN employee e ON e.user_account_id = ua.user_account_id AND e.employee_status = 'active'
              JOIN account_role ar ON ar.user_account_id = ua.user_account_id
-             JOIN role r ON r.role_id = ar.role_id AND r.role_name IN ('BUSINESS_MANAGER', 'INVENTORY_MANAGER')
+             JOIN role r ON r.role_id = ar.role_id AND r.role_name = 'BUSINESS_MANAGER'
              JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id AND bu.business_unit_status = 'active'
              WHERE ua.user_account_id = ? AND ua.account_status = 'active'
              ORDER BY bu.business_unit_id"
@@ -94,11 +91,9 @@ final class ManagerController extends Controller
 
         if ($rows) {
             $byUnitId = [];
-            $rolesByUnit = [];
             foreach ($rows as $r) {
                 $bId = (int)$r['business_unit_id'];
                 $byUnitId[$bId] = $r;
-                $rolesByUnit[$bId][] = (string)$r['role_name'];
             }
 
             foreach ([$routeUnitId, $queryUnitId, $postUnitId] as $chkUnit) {
@@ -109,10 +104,8 @@ final class ManagerController extends Controller
 
             $chosen = $targetUnitId !== null ? $byUnitId[$targetUnitId] : $rows[0];
             $chosenUnitId = (int)$chosen['business_unit_id'];
-            $unitRoles = $rolesByUnit[$chosenUnitId] ?? [];
-            $isInvOnly = (bool)Session::get('inventory_manager_mode') || (!in_array('BUSINESS_MANAGER', $unitRoles, true) && in_array('INVENTORY_MANAGER', $unitRoles, true));
 
-            return [(int)$uid, (int)$chosen['employee_id'], $chosenUnitId, (string)$chosen['business_unit_name'], false, $isInvOnly, false, null];
+            return [(int)$uid, (int)$chosen['employee_id'], $chosenUnitId, (string)$chosen['business_unit_name'], false, false, false, null];
         }
 
         // Temporary Inventory Access Key check (must be an active operational employee of the exact same unit)
@@ -127,7 +120,7 @@ final class ManagerController extends Controller
         $empStmt->execute([(int)$uid]);
         $emp = $empStmt->fetch();
         if (!$emp) {
-            $this->forbidden('Business Manager or Inventory Manager privileges are required.');
+            $this->forbidden('Business Manager privileges or a valid Inventory Access Key are required.');
         }
 
         $empUnitId = (int)$emp['business_unit_id'];
@@ -147,7 +140,7 @@ final class ManagerController extends Controller
             || (int)($grant['employee_id'] ?? 0) !== $empId
             || (int)($grant['unit_id'] ?? 0) !== $empUnitId
         ) {
-            $this->forbidden('Business Manager or Inventory Manager privileges are required.');
+            $this->forbidden('Business Manager privileges or a valid Inventory Access Key are required.');
         }
 
         $validGrant = InventoryAccessKey::validateSessionGrant($this->db, (int)($grant['key_id'] ?? 0), $empUnitId);
@@ -189,46 +182,6 @@ final class ManagerController extends Controller
     // ==========================================
     public function dashboard(?int $routeUnitId = null): void
     {
-        $uid = Session::get('user_id');
-        if ($uid) {
-            $this->requireInvitationAcceptedForSession(
-                (int)$uid,
-                'Your employee account must complete invitation activation before accessing manager workspaces.'
-            );
-            $isInvMode = (bool)Session::get('inventory_manager_mode', false);
-            if ($isInvMode) {
-                $targetUnit = $routeUnitId ?? (isset($_GET['unit_id']) && ctype_digit((string)$_GET['unit_id']) ? (int)$_GET['unit_id'] : null);
-                if ($targetUnit === null && !$this->isSuperAdmin()) {
-                    $chk = $this->db->prepare("SELECT ar.business_unit_id FROM account_role ar JOIN role r ON r.role_id = ar.role_id WHERE ar.user_account_id = ? AND r.role_name = 'INVENTORY_MANAGER' LIMIT 1");
-                    $chk->execute([(int)$uid]);
-                    $targetUnit = (int)($chk->fetchColumn() ?: 1);
-                }
-                $targetUnit = $targetUnit ?? 1;
-                $uQ = ($this->isSuperAdmin() && $targetUnit) ? '?unit_id=' . $targetUnit : '';
-                if ($targetUnit === 1) {
-                    $this->redirect('/manager/orders' . $uQ);
-                } else {
-                    $this->redirect('/manager/inventory' . $uQ);
-                }
-                return;
-            }
-            $chkRole = $this->db->prepare(
-                "SELECT ar.business_unit_id, r.role_name FROM account_role ar JOIN role r ON r.role_id = ar.role_id WHERE ar.user_account_id = ? AND r.role_name IN ('BUSINESS_MANAGER', 'INVENTORY_MANAGER')"
-            );
-            $chkRole->execute([(int)$uid]);
-            $userRoleRows = $chkRole->fetchAll();
-            $userRoles = array_column($userRoleRows, 'role_name');
-            if (in_array('INVENTORY_MANAGER', $userRoles, true) && !in_array('BUSINESS_MANAGER', $userRoles, true)) {
-                $userUnitId = (int)($userRoleRows[0]['business_unit_id'] ?? 1);
-                if ($userUnitId === 1) {
-                    $this->redirect('/manager/orders');
-                } else {
-                    $this->redirect('/manager/inventory');
-                }
-                return;
-            }
-        }
-
         [, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
 
         // Grooming Services Business Manager Overview (business_unit_id = 3)
@@ -2499,10 +2452,8 @@ final class ManagerController extends Controller
      */
     public function medicalRecords(?int $routeUnitId = null): void
     {
-        [$uid, , $unitId, $unitName, $isSuper, $isInvOnly, $isTempKeyAccess] = $this->checkManagerOrInventoryManager($routeUnitId);
-        if ($isTempKeyAccess) {
-            $this->forbidden('Temporary key holders cannot access medical records.');
-        }
+        [$uid, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        $isInvOnly = false;
         if ($isSuper && (int)$unitId === Units::petStoreId()) {
             $unitId = Units::vetClinicId();
             $unit = Units::find($unitId);
@@ -2601,10 +2552,8 @@ final class ManagerController extends Controller
             $routeUnitId = null;
         }
 
-        [$uid, , $unitId, $unitName, $isSuper, $isInvOnly, $isTempKeyAccess] = $this->checkManagerOrInventoryManager($routeUnitId);
-        if ($isTempKeyAccess) {
-            $this->forbidden('Temporary key holders cannot access medical records.');
-        }
+        [$uid, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        $isInvOnly = false;
         if ($isSuper && (int)$unitId === Units::petStoreId()) {
             $unitId = Units::vetClinicId();
             $unit = Units::find($unitId);
@@ -3332,290 +3281,237 @@ final class ManagerController extends Controller
     {
         [, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
 
-        if ((int)$unitId !== Units::petStoreId()) {
-            $this->forbidden('Product catalog management is exclusively available to Pet Store.');
-        }
-
         $q = trim((string)($_GET['q'] ?? ''));
         $catFilter = trim((string)($_GET['category'] ?? ''));
-        $statusFilter = trim((string)($_GET['status'] ?? ''));
+        $rawAvail = trim((string)($_GET['availability'] ?? ($_GET['status'] ?? '')));
+        $availFilter = match (strtolower($rawAvail)) {
+            'available', 'active' => 'available',
+            'unavailable', 'inactive' => 'unavailable',
+            default => '',
+        };
+        $page = isset($_GET['page']) && ctype_digit((string)$_GET['page']) ? max(1, (int)$_GET['page']) : 1;
 
-        $sql = "SELECT bp.business_product_id, bp.selling_price, bp.product_status,
-                       p.product_id, p.product_name, p.description, p.product_category, p.sku, p.image_url
-                FROM business_product bp
-                JOIN product p ON p.product_id = bp.product_id
-                WHERE bp.business_unit_id = ?";
-        $params = [$unitId];
+        $svc = new \App\Services\BusinessProductCatalogService($this->db);
+        $listing = $svc->listUnitProducts($unitId, [
+            'q' => $q,
+            'category' => $catFilter,
+            'availability' => $availFilter,
+        ], $page, 12);
 
-        if ($q !== '') {
-            $sql .= " AND (p.product_name LIKE ? OR p.sku LIKE ?)";
-            $params[] = "%$q%";
-            $params[] = "%$q%";
+        if (isset($_GET['format']) && $_GET['format'] === 'json') {
+            $jsonRows = [];
+            foreach ($listing['rows'] as $p) {
+                $bpId = (int)$p['business_product_id'];
+                $jsonRows[] = [
+                    'business_product_id' => $bpId,
+                    'product_id' => (int)$p['product_id'],
+                    'product_name' => (string)$p['product_name'],
+                    'description' => (string)($p['description'] ?? ''),
+                    'sku' => (string)($p['sku'] ?? ''),
+                    'product_category' => (string)($p['product_category'] ?? ''),
+                    'image_url' => $p['image_url'] !== null ? (string)$p['image_url'] : '',
+                    'selling_price' => (float)$p['selling_price'],
+                    'selling_price_formatted' => peso((float)$p['selling_price']),
+                    'product_status' => (string)$p['product_status'],
+                    'toggle_action' => $isSuper
+                        ? "/manager/units/{$unitId}/products/{$bpId}/status"
+                        : "/manager/products/{$bpId}/status",
+                ];
+            }
+            header('Content-Type: application/json; charset=utf-8');
+            header('Cache-Control: no-store');
+            echo json_encode([
+                'ok' => true,
+                'page' => (int)$listing['page'],
+                'pages' => (int)$listing['pages'],
+                'total' => (int)$listing['total'],
+                'range_start' => (int)$listing['range_start'],
+                'range_end' => (int)$listing['range_end'],
+                'counts' => $listing['counts'],
+                'rows' => $jsonRows,
+            ], JSON_UNESCAPED_UNICODE);
+            return;
         }
-        if ($catFilter !== '') {
-            $sql .= " AND p.product_category = ?";
-            $params[] = $catFilter;
-        }
-        if ($statusFilter !== '') {
-            $sql .= " AND bp.product_status = ?";
-            $params[] = $statusFilter;
-        }
 
-        $sql .= " ORDER BY p.product_name ASC";
-        $stmt = $this->db->prepare($sql);
-        $stmt->execute($params);
-        $products = $stmt->fetchAll();
-
-        // Extract distinct categories
-        $catStmt = $this->db->prepare(
-            "SELECT DISTINCT p.product_category
-             FROM business_product bp
-             JOIN product p ON p.product_id = bp.product_id
-             WHERE bp.business_unit_id = ?
-             ORDER BY p.product_category"
-        );
-        $catStmt->execute([$unitId]);
-        $categories = $catStmt->fetchAll(PDO::FETCH_COLUMN);
+        $initialCatalog = $svc->browseGlobalCatalog($unitId, [], 1, 8);
 
         $this->render('manager/products', [
-            'title' => "Products Catalog · $unitName",
+            'title' => "Products · $unitName",
             'activeTab' => 'products',
             'unitId' => $unitId,
             'unitName' => $unitName,
             'isSuper' => $isSuper,
             'allUnits' => $isSuper ? Units::all() : [],
-            'products' => $products,
-            'categories' => $categories,
+            'products' => $listing['rows'],
+            'listing' => $listing,
+            'categories' => $listing['categories'],
+            'catalogCategories' => $initialCatalog['categories'],
+            'initialCatalog' => $initialCatalog,
             'searchQuery' => $q,
             'categoryFilter' => $catFilter,
-            'statusFilter' => $statusFilter,
+            'availabilityFilter' => $availFilter,
         ]);
     }
 
     /**
-     * Handle uploaded product image with size and MIME validation.
-     * Preserves existing product image if no replacement is selected during editing.
+     * JSON endpoint for searching & paginating the shared global product catalog
+     * inside the Business Manager "Add Product" modal. Read-only; zero stock data.
      */
-    private function handleUploadedProductImage(?string $currentUrl = null): ?string
+    public function browseGlobalCatalog(?int $routeUnitId = null): void
     {
-        if (empty($_FILES['product_image']['name']) || ($_FILES['product_image']['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
-            // If fallback image_url passed in POST (e.g. from existing automated test calls), preserve or use it
-            $postUrl = trim((string)($_POST['image_url'] ?? ''));
-            return $postUrl !== '' ? $postUrl : $currentUrl;
+        [, , $unitId] = $this->checkBusinessManager($routeUnitId);
+
+        $q = trim((string)($_GET['q'] ?? ''));
+        $catFilter = trim((string)($_GET['category'] ?? ''));
+        $page = isset($_GET['page']) && ctype_digit((string)$_GET['page']) ? max(1, (int)$_GET['page']) : 1;
+
+        $svc = new \App\Services\BusinessProductCatalogService($this->db);
+        $result = $svc->browseGlobalCatalog($unitId, [
+            'q' => $q,
+            'category' => $catFilter,
+        ], $page, 8);
+
+        $rows = [];
+        foreach ($result['rows'] as $r) {
+            $rows[] = [
+                'product_id' => (int)$r['product_id'],
+                'product_name' => (string)$r['product_name'],
+                'description' => (string)$r['description'],
+                'product_category' => (string)$r['product_category'],
+                'sku' => (string)$r['sku'],
+                'image_url' => $r['image_url'],
+                'reference_price' => (float)$r['reference_price'],
+                'reference_price_formatted' => peso((float)$r['reference_price']),
+                'is_added' => (bool)$r['is_added'],
+                'unit_product_status' => $r['unit_product_status'],
+            ];
         }
 
-        $file = $_FILES['product_image'];
-        if ($file['error'] !== UPLOAD_ERR_OK) {
-            throw new \RuntimeException('File upload error code: ' . $file['error']);
-        }
-
-        $maxSize = 5 * 1024 * 1024; // 5 MB
-        if ($file['size'] > $maxSize) {
-            throw new \InvalidArgumentException('Uploaded image exceeds maximum allowed size of 5MB.');
-        }
-
-        $tmpPath = $file['tmp_name'];
-        $finfo = new \finfo(FILEINFO_MIME_TYPE);
-        $mime = $finfo->file($tmpPath);
-
-        $allowedMimes = [
-            'image/jpeg' => 'jpg',
-            'image/png'  => 'png',
-            'image/webp' => 'webp',
-            'image/gif'  => 'gif',
-        ];
-
-        if (!isset($allowedMimes[$mime])) {
-            throw new \InvalidArgumentException('Invalid image format. Allowed formats: PNG, JPG, WebP, GIF.');
-        }
-
-        $ext = $allowedMimes[$mime];
-        $filename = 'prod_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
-        $uploadDir = dirname(__DIR__, 2) . '/public/uploads/products';
-        if (!is_dir($uploadDir)) {
-            mkdir($uploadDir, 0755, true);
-        }
-
-        $destPath = $uploadDir . '/' . $filename;
-        if (!move_uploaded_file($tmpPath, $destPath)) {
-            throw new \RuntimeException('Failed to save uploaded image file.');
-        }
-
-        return '/uploads/products/' . $filename;
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        echo json_encode([
+            'ok' => true,
+            'rows' => $rows,
+            'total' => $result['total'],
+            'page' => $result['page'],
+            'pages' => $result['pages'],
+            'range_start' => $result['range_start'],
+            'range_end' => $result['range_end'],
+        ], JSON_UNESCAPED_UNICODE);
     }
 
-    public function storeProduct(): void
+    /**
+     * Build a safe redirect URL back to /manager/products preserving unit & filter query state.
+     */
+    private function productsRedirectUrl(int $unitId, bool $isSuper): string
     {
-        [$uid, , $unitId] = $this->checkBusinessManager();
-        if ((int)$unitId !== Units::petStoreId()) {
-            $this->forbidden('Product catalog management is exclusively available to Pet Store.');
+        $params = [];
+        if ($isSuper) {
+            $params['unit_id'] = $unitId;
         }
+        $returnQ = trim((string)($_POST['return_q'] ?? ''));
+        $returnCat = trim((string)($_POST['return_category'] ?? ''));
+        $returnAvail = trim((string)($_POST['return_availability'] ?? ''));
+        $returnPage = trim((string)($_POST['return_page'] ?? ''));
+        if ($returnQ !== '') {
+            $params['q'] = $returnQ;
+        }
+        if ($returnCat !== '') {
+            $params['category'] = $returnCat;
+        }
+        if (in_array($returnAvail, ['available', 'unavailable'], true)) {
+            $params['availability'] = $returnAvail;
+        }
+        if ($returnPage !== '' && ctype_digit($returnPage) && (int)$returnPage > 1) {
+            $params['page'] = (int)$returnPage;
+        }
+        return '/manager/products' . ($params ? '?' . http_build_query($params) : '');
+    }
+
+    /**
+     * Add an existing shared global catalog product (`product_id`) to the Business Unit's
+     * digital store. Never creates global products and never modifies inventory/stock.
+     */
+    public function storeProduct(?int $routeUnitId = null): void
+    {
+        [$uid, , $unitId, , $isSuper] = $this->checkBusinessManager($routeUnitId);
         CSRF::check();
 
-        $name = trim((string)($_POST['product_name'] ?? ''));
-        $sku = trim((string)($_POST['sku'] ?? ''));
-        $category = trim((string)($_POST['product_category'] ?? ''));
-        $price = (float)($_POST['selling_price'] ?? 0);
-        $desc = trim((string)($_POST['description'] ?? ''));
+        $productId = isset($_POST['product_id']) && ctype_digit((string)$_POST['product_id'])
+            ? (int)$_POST['product_id']
+            : 0;
 
-        if ($name === '' || $sku === '' || $category === '' || $price <= 0) {
-            $this->flash('error', 'Product name, SKU, category, and a positive selling price are required.');
-            $this->redirect('/manager/products');
+        $svc = new \App\Services\BusinessProductCatalogService($this->db);
+        $res = $svc->addProductToUnit($unitId, $productId, $uid);
+
+        $wantsJson = (isset($_SERVER['HTTP_ACCEPT']) && str_contains((string)$_SERVER['HTTP_ACCEPT'], 'application/json'))
+            || (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'XMLHttpRequest');
+
+        if ($wantsJson) {
+            http_response_code($res['status']);
+            header('Content-Type: application/json; charset=utf-8');
+            header('Cache-Control: no-store');
+            echo json_encode($res, JSON_UNESCAPED_UNICODE);
+            return;
         }
 
-        // Check SKU uniqueness
-        $chk = $this->db->prepare('SELECT product_id FROM product WHERE sku = ?');
-        $chk->execute([$sku]);
-        if ($chk->fetch()) {
-            $this->flash('error', "SKU '$sku' is already assigned to another catalog product.");
-            $this->redirect('/manager/products');
-        }
-
-        try {
-            $imageUrl = $this->handleUploadedProductImage(null);
-        } catch (\Throwable $e) {
-            $this->flash('error', $e->getMessage());
-            $this->redirect('/manager/products');
-        }
-
-        $this->db->beginTransaction();
-        try {
-            // 1. Insert into product
-            $pStmt = $this->db->prepare(
-                'INSERT INTO product (product_name, description, product_category, sku, image_url)
-                 VALUES (?, ?, ?, ?, ?)'
-            );
-            $pStmt->execute([$name, $desc ?: null, $category, $sku, $imageUrl ?: null]);
-            $productId = (int)$this->db->lastInsertId();
-
-            // 2. Insert into business_product
-            $bpStmt = $this->db->prepare(
-                'INSERT INTO business_product (business_unit_id, product_id, selling_price, product_status, requires_batch_tracking)
-                 VALUES (?, ?, ?, "active", 0)'
-            );
-            $bpStmt->execute([$unitId, $productId, $price]);
-            $bpId = (int)$this->db->lastInsertId();
-
-            // 3. Initialize inventory
-            $invStmt = $this->db->prepare(
-                'INSERT INTO inventory (business_product_id, on_hand, committed)
-                 VALUES (?, 0, 0)'
-            );
-            $invStmt->execute([$bpId]);
-
-            Audit::log('product.create', "Created product '$name' ($sku) in Pet Store", $unitId, 'business_product', $bpId, $uid);
-
-            $this->db->commit();
-            $this->flash('success', "Product '$name' added to catalog successfully.");
-        } catch (\Throwable $e) {
-            $this->db->rollBack();
-            $this->flash('error', 'Failed to create product: ' . $e->getMessage());
-        }
-
-        $this->redirect('/manager/products');
+        $this->flash($res['ok'] ? 'success' : 'error', $res['message']);
+        $this->redirect($this->productsRedirectUrl($unitId, $isSuper));
     }
 
+    /**
+     * Global product editing is explicitly excluded from Business Manager permissions.
+     */
     public function updateProduct(int $businessProductId): void
     {
-        [$uid, , $unitId] = $this->checkBusinessManager();
-        if ((int)$unitId !== Units::petStoreId()) {
-            $this->forbidden('Product catalog management is exclusively available to Pet Store.');
-        }
+        $this->checkBusinessManager();
         CSRF::check();
-
-        $name = trim((string)($_POST['product_name'] ?? ''));
-        $sku = trim((string)($_POST['sku'] ?? ''));
-        $category = trim((string)($_POST['product_category'] ?? ''));
-        $price = (float)($_POST['selling_price'] ?? 0);
-        $desc = trim((string)($_POST['description'] ?? ''));
-
-        if ($name === '' || $sku === '' || $category === '' || $price <= 0) {
-            $this->flash('error', 'Product name, SKU, category, and a positive selling price are required.');
-            $this->redirect('/manager/products');
-        }
-
-        $bpStmt = $this->db->prepare(
-            'SELECT bp.product_id, p.image_url
-             FROM business_product bp
-             JOIN product p ON p.product_id = bp.product_id
-             WHERE bp.business_product_id = ? AND bp.business_unit_id = ?'
-        );
-        $bpStmt->execute([$businessProductId, $unitId]);
-        $bp = $bpStmt->fetch();
-        if (!$bp) {
-            $this->notFound();
-        }
-        $productId = (int)$bp['product_id'];
-        $currentImageUrl = $bp['image_url'] ?? null;
-
-        // Check SKU uniqueness on other products
-        $chk = $this->db->prepare('SELECT product_id FROM product WHERE sku = ? AND product_id <> ?');
-        $chk->execute([$sku, $productId]);
-        if ($chk->fetch()) {
-            $this->flash('error', "SKU '$sku' is already in use by another product.");
-            $this->redirect('/manager/products');
-        }
-
-        try {
-            $imageUrl = $this->handleUploadedProductImage($currentImageUrl);
-        } catch (\Throwable $e) {
-            $this->flash('error', $e->getMessage());
-            $this->redirect('/manager/products');
-        }
-
-        $this->db->beginTransaction();
-        try {
-            $updP = $this->db->prepare(
-                'UPDATE product SET product_name = ?, description = ?, product_category = ?, sku = ?, image_url = ?
-                 WHERE product_id = ?'
-            );
-            $updP->execute([$name, $desc ?: null, $category, $sku, $imageUrl ?: null, $productId]);
-
-            $updBp = $this->db->prepare('UPDATE business_product SET selling_price = ? WHERE business_product_id = ?');
-            $updBp->execute([$price, $businessProductId]);
-
-            Audit::log('product.update', "Updated product '$name' ($sku)", $unitId, 'business_product', $businessProductId, $uid);
-
-            $this->db->commit();
-            $this->flash('success', "Product '$name' updated successfully.");
-        } catch (\Throwable $e) {
-            $this->db->rollBack();
-            $this->flash('error', 'Failed to update product: ' . $e->getMessage());
-        }
-
-        $this->redirect('/manager/products');
+        $this->forbidden('Global product editing is not permitted for Business Managers.');
     }
 
-    public function toggleProductStatus(int $businessProductId): void
+    public function toggleProductStatusUnit(int $routeUnitId, int $businessProductId): void
     {
-        [$uid, , $unitId] = $this->checkBusinessManager();
-        if ((int)$unitId !== Units::petStoreId()) {
-            $this->forbidden('Product catalog management is exclusively available to Pet Store.');
-        }
+        $this->toggleProductStatus($businessProductId, $routeUnitId);
+    }
+
+    /**
+     * Mark a Business Unit's digital store product Available ('active') or Unavailable ('inactive').
+     */
+    public function toggleProductStatus(int $businessProductId, ?int $routeUnitId = null): void
+    {
+        [$uid, , $unitId, , $isSuper] = $this->checkBusinessManager($routeUnitId);
         CSRF::check();
 
-        $newStatus = trim((string)($_POST['status'] ?? ''));
-        if (!in_array($newStatus, ['active', 'inactive'], true)) {
-            $this->flash('error', 'Invalid status transition.');
-            $this->redirect('/manager/products');
+        $rawTarget = trim((string)($_POST['availability'] ?? ($_POST['status'] ?? '')));
+        $svc = new \App\Services\BusinessProductCatalogService($this->db);
+        $res = $svc->setAvailability($unitId, $businessProductId, $rawTarget, $uid);
+
+        $wantsJson = (isset($_SERVER['HTTP_ACCEPT']) && str_contains((string)$_SERVER['HTTP_ACCEPT'], 'application/json'))
+            || (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'XMLHttpRequest');
+
+        if ($wantsJson) {
+            $statusCode = (!$res['ok'] && $res['status'] === 404) ? 403 : (int)$res['status'];
+            $payload = $res;
+            if (!$res['ok'] && $res['status'] === 404) {
+                $payload['message'] = 'You are not authorized to modify products outside your assigned Business Unit.';
+            }
+            if ($res['ok']) {
+                $summary = $svc->listUnitProducts($unitId, [], 1, 1);
+                $payload['counts'] = $summary['counts'];
+            }
+            http_response_code($statusCode);
+            header('Content-Type: application/json; charset=utf-8');
+            header('Cache-Control: no-store');
+            echo json_encode($payload, JSON_UNESCAPED_UNICODE);
+            return;
         }
 
-        $stmt = $this->db->prepare('SELECT p.product_name FROM business_product bp JOIN product p ON p.product_id = bp.product_id WHERE bp.business_product_id = ? AND bp.business_unit_id = ?');
-        $stmt->execute([$businessProductId, $unitId]);
-        $prod = $stmt->fetch();
-        if (!$prod) {
-            $this->notFound();
+        if (!$res['ok'] && $res['status'] === 404) {
+            $this->forbidden('You are not authorized to modify products outside your assigned Business Unit.');
         }
 
-        // Soft deactivation / re-activation (preserves historical records and identity)
-        $upd = $this->db->prepare('UPDATE business_product SET product_status = ? WHERE business_product_id = ?');
-        $upd->execute([$newStatus, $businessProductId]);
-
-        Audit::log('product.status_toggle', "Changed status of '{$prod['product_name']}' to $newStatus (historical records preserved)", $unitId, 'business_product', $businessProductId, $uid);
-
-        $actionText = $newStatus === 'active' ? 'activated' : 'deactivated';
-        $this->flash('success', "Product '{$prod['product_name']}' has been $actionText. Historical records remain preserved.");
-        $this->redirect('/manager/products');
+        $this->flash($res['ok'] ? 'success' : 'error', $res['message']);
+        $this->redirect($this->productsRedirectUrl($unitId, $isSuper));
     }
 
     // ==========================================
@@ -4668,15 +4564,8 @@ final class ManagerController extends Controller
     // ==========================================
     public function employees(?int $routeUnitId = null): void
     {
-        [$uid, $employeeId, $unitId, $unitName, $isSuper, $isInventoryManagerOnly, $isTempKeyAccess] = $this->checkManagerOrInventoryManager($routeUnitId);
-
-        if ($isTempKeyAccess) {
-            $this->forbidden('Temporary inventory access keys do not grant access to the employee roster.');
-        }
-
-        if ($isInventoryManagerOnly && !in_array((int)$unitId, [1, 2, 3], true)) {
-            $this->forbidden('Access denied: you cannot access another business unit.');
-        }
+        [$uid, $employeeId, $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        $isInventoryManagerOnly = false;
 
         $q = trim((string)($_GET['q'] ?? ''));
         $posFilter = trim((string)($_GET['position'] ?? ''));
@@ -4775,15 +4664,12 @@ final class ManagerController extends Controller
     }
 
     // ==========================================
-    // 5B. ORDERS PAGE (READ-ONLY MONITORING FOR INVENTORY MANAGER & BM)
+    // 5B. ORDERS PAGE (READ-ONLY MONITORING FOR BUSINESS MANAGER)
     // ==========================================
     public function orders(?int $routeUnitId = null): void
     {
-        [$uid, $employeeId, $unitId, $unitName, $isSuper, $isInventoryManagerOnly, $isTempKeyAccess] = $this->checkManagerOrInventoryManager($routeUnitId);
-
-        if ($isTempKeyAccess) {
-            $this->forbidden('Temporary inventory access keys do not grant access to customer orders.');
-        }
+        [$uid, $employeeId, $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        $isInventoryManagerOnly = false;
 
         if ((int)$unitId !== 1) {
             $this->forbidden('The orders monitoring page is available for Pet Store only.');
@@ -4880,25 +4766,16 @@ final class ManagerController extends Controller
             $order['items'] = $itStmt->fetchAll();
 
             $ordAttempts = $attemptsByOrder[$oid] ?? [];
-            // Strict privacy: For Delivery Failed orders, Inventory Manager sees status & attempt count but never internal failure reasons
-            if ($isInventoryManagerOnly) {
-                $order['delivery_failure_reason'] = null;
-                foreach ($ordAttempts as &$attRow) {
-                    $attRow['failure_reason'] = null;
-                }
-                unset($attRow);
-            }
             if (($order['fulfillment_method'] ?? '') === 'delivery') {
                 $order = array_merge($order, DeliveryAttemptService::summarizeAttemptState($order, $ordAttempts));
             }
         }
         unset($order);
 
-        // Authorized Pet Store Business Manager (and Super Admin in read-only oversight) view of
-        // unremoved voided deliveries. Strictly excluded from ordinary $orders list and never exposed
-        // to Inventory Manager-only sessions. Soft-removal mutation is restricted strictly to active
-        // Pet Store BUSINESS_MANAGER role holders (never Super Admin alone).
-        $canViewVoidedOrders = !$isInventoryManagerOnly && (int)$unitId === Units::petStoreId();
+        // Authorized Pet Store Business Manager (and System Administrator in read-only oversight) view of
+        // unremoved voided deliveries. Soft-removal mutation is restricted strictly to active
+        // Pet Store BUSINESS_MANAGER role holders (never System Administrator alone).
+        $canViewVoidedOrders = (int)$unitId === Units::petStoreId();
         $canRemoveVoidedOrders = $canViewVoidedOrders
             && $attemptService->userHasBusinessManagerRole((int)$uid, Units::petStoreId());
         $voidedOrders = [];
@@ -5072,7 +4949,6 @@ final class ManagerController extends Controller
 
         $uid = (int)Session::get('user_id', 0);
         $canManageCodAutoVerify = ((int)$unitId === Units::petStoreId())
-            && !Session::get('inventory_manager_mode')
             && $this->findActivePetStoreBusinessManagerEmployeeId($uid) > 0;
 
         $this->render('manager/settings', [
@@ -5459,11 +5335,7 @@ final class ManagerController extends Controller
             $this->redirect('/login');
         }
 
-        if (Session::get('inventory_manager_mode')) {
-            $this->forbidden('Access denied: Business Manager privileges are required.');
-        }
-
-        $baseContext = Session::get('base_context', Session::get('employee_id') ? 'employee' : 'customer');
+        $baseContext = Session::get('base_context', (Session::get('employee_id') || Session::get('is_super_admin')) ? 'employee' : 'customer');
         $activeContext = Session::get('active_context', $baseContext);
         $authMethod = Session::get('auth_method', 'email');
         if ($baseContext !== 'employee' || $activeContext === 'customer' || $authMethod === 'username') {

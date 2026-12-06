@@ -83,7 +83,6 @@ $isConfirmedSchedule = !empty($a['appointment_begin']);
 
   <div id="counter-propose-panel" hidden style="margin-top: 1.15rem; padding-top: 1.15rem; border-top: 1px dashed var(--line-strong, #d1d5db);">
     <h3 style="margin: 0 0 0.25rem 0; font-size: 1rem;">Propose a Different Schedule</h3>
-    <p class="caption muted" style="margin: 0 0 0.9rem 0;">Pick a date and time that works better for you. Your request will go back to the receptionist for confirmation.</p>
 
     <form method="post" action="/appointments/<?= $apptId ?>/propose-schedule" id="counter-propose-form">
       <?= \App\Core\CSRF::field() ?>

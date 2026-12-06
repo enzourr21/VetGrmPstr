@@ -30,7 +30,6 @@ $unitInvitations = $unitInvitations ?? [];
   <div class="row" style="justify-content: space-between; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">
     <div>
       <h2 style="margin: 0 0 0.25rem;">Pending &amp; Expired Invitations (<?= count($unitInvitations) ?>)</h2>
-      <p class="caption" style="margin: 0;">Invitations do not create employee accounts until accepted by the recipient.</p>
     </div>
   </div>
 
@@ -104,7 +103,6 @@ $unitInvitations = $unitInvitations ?? [];
   <div class="row" style="justify-content: space-between; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">
     <div>
       <h2 style="margin: 0 0 0.25rem;">Unit Employee Roster (<?= (int)$totalEmployees ?>)</h2>
-      <p class="caption" style="margin: 0;">Employees assigned to <?= e($unitName) ?>. Showing 6 per page.</p>
     </div>
     <div class="row" style="gap: 0.5rem;">
       <a href="/sysadmin/roles<?= $unitQuery ?>" class="btn ghost btn-sm">Edit Role Assignments &rarr;</a>
@@ -244,7 +242,6 @@ if (!is_array($selectedRoles)) {
 <div class="grid grid-2" style="align-items: start; gap: 1.5rem;">
   <section class="card">
     <h2>Create Employee in <?= e($unitName) ?></h2>
-    <p class="caption" style="margin-bottom: 1rem;">All new accounts created here are automatically bound to <strong><?= e($unitName) ?></strong>.</p>
 
     <form method="post" action="/sysadmin/employees<?= $unitQuery ?>" novalidate>
       <?= \App\Core\CSRF::field() ?>
@@ -359,7 +356,6 @@ if (!is_array($selectedRoles)) {
     <div class="row" style="justify-content: space-between; margin-bottom: 1rem;">
       <div>
         <h2>Unit Employee Roster (<?= count($employees) ?>)</h2>
-        <p class="caption">Employees assigned to <?= e($unitName) ?>.</p>
       </div>
       <a href="/sysadmin/roles<?= $unitQuery ?>" class="btn ghost btn-sm">Edit Role Assignments &rarr;</a>
     </div>

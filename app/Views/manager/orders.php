@@ -15,11 +15,9 @@ $totalOrders = count($ordersList);
     <h1>Orders</h1>
     <p class="muted">Read-only monitoring of customer online pickup and delivery orders for <?= e($unitName) ?>.</p>
   </div>
-  <?php if (empty($isInventoryManagerOnly)): ?>
-    <div>
-      <a href="/manager/sales<?= $unitQuery ?>" class="btn secondary btn-sm">Sales &rarr;</a>
-    </div>
-  <?php endif; ?>
+  <div>
+    <a href="/manager/sales<?= $unitQuery ?>" class="btn secondary btn-sm">Sales &rarr;</a>
+  </div>
 </div>
 
 <!-- Filtering & Search Bar -->
@@ -87,7 +85,6 @@ $totalOrders = count($ordersList);
   <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
     <div>
       <h2 style="margin: 0;">Online Orders (<?= $totalOrders ?>)</h2>
-      <p class="caption" style="margin: 0.2rem 0 0 0;">Strictly read-only monitoring. Order modifications, pickup confirmation, and delivery dispatches are handled by operational staff.</p>
     </div>
     <span class="caption"><?= $totalOrders ?> orders found</span>
   </div>
@@ -185,9 +182,6 @@ $allowVoidRemoval = !empty($canRemoveVoidedOrders) || (!isset($canRemoveVoidedOr
     <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.75rem;">
       <div>
         <h2 style="margin: 0; color: #991b1b;">Voided Delivery Orders &mdash; Pending Removal (<?= count($voidedList) ?>)</h2>
-        <p class="caption" style="margin: 0.2rem 0 0 0;">
-          Excluded from ordinary order lists. Orders below failed all 4 delivery attempts and were automatically marked <strong>Void</strong>. Prepaid payments are not auto-refunded, and in-transit stock reservations remain intact pending future reconciliation. Removing an order soft-hides it from the interface while preserving all database records and audit history.
-        </p>
       </div>
       <span class="caption"><?= count($voidedList) ?> active voided</span>
     </div>
@@ -457,9 +451,7 @@ $allowVoidRemoval = !empty($canRemoveVoidedOrders) || (!isset($canRemoveVoidedOr
                 <th>Courier</th>
                 <th>Dispatched (UTC)</th>
                 <th>Outcome</th>
-                <?php if (empty($isInventoryManagerOnly)): ?>
-                  <th>Notes / Confirmation</th>
-                <?php endif; ?>
+                <th>Notes / Confirmation</th>
               </tr>
             </thead>
             <tbody>
@@ -476,20 +468,18 @@ $allowVoidRemoval = !empty($canRemoveVoidedOrders) || (!isset($canRemoveVoidedOr
                   <td>
                     <span class="status <?= $attCls ?>"><?= e(ucwords(str_replace('_', ' ', $attOut))) ?></span>
                   </td>
-                  <?php if (empty($isInventoryManagerOnly)): ?>
-                    <td>
-                      <?php if ($attOut === 'failed' && !empty($att['failure_reason'])): ?>
-                        <div style="color: #b91c1c;"><?= e((string)$att['failure_reason']) ?></div>
-                      <?php elseif ($attOut === 'completed'): ?>
-                        <span class="caption">Delivered</span>
-                      <?php else: ?>
-                        <span class="caption">In progress</span>
-                      <?php endif; ?>
-                      <?php if ($attNum >= 2 && !empty($att['confirmed_items_match']) && !empty($att['confirmed_quantities_match']) && !empty($att['confirmed_no_damage'])): ?>
-                        <div class="caption">&#10003; 3-point accuracy confirmed</div>
-                      <?php endif; ?>
-                    </td>
-                  <?php endif; ?>
+                  <td>
+                    <?php if ($attOut === 'failed' && !empty($att['failure_reason'])): ?>
+                      <div style="color: #b91c1c;"><?= e((string)$att['failure_reason']) ?></div>
+                    <?php elseif ($attOut === 'completed'): ?>
+                      <span class="caption">Delivered</span>
+                    <?php else: ?>
+                      <span class="caption">In progress</span>
+                    <?php endif; ?>
+                    <?php if ($attNum >= 2 && !empty($att['confirmed_items_match']) && !empty($att['confirmed_quantities_match']) && !empty($att['confirmed_no_damage'])): ?>
+                      <div class="caption">&#10003; 3-point accuracy confirmed</div>
+                    <?php endif; ?>
+                  </td>
                 </tr>
               <?php endforeach; ?>
             </tbody>

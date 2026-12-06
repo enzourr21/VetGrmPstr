@@ -60,7 +60,6 @@ $renderRosterItem = function (array $emp) use ($unitId, $unitQuery, $positions, 
   <div class="row" style="justify-content: space-between; margin-bottom: 1rem;">
     <div>
       <h2>Unit Employee Roster (<?= count($employees) ?>)</h2>
-      <p class="caption">Employees assigned to <?= e($unitName) ?>.</p>
     </div>
     <div class="row">
       <button type="button" class="btn secondary btn-sm" data-modal-open="roster-modal">Show All</button>

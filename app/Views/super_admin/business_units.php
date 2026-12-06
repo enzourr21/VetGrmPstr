@@ -41,7 +41,6 @@
   <div class="section-header" style="margin-top: 0;">
     <div>
       <h2>Operating Branches</h2>
-      <p class="muted">Physical branch locations linked to each business unit.</p>
     </div>
   </div>
   <table>

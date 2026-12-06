@@ -22,7 +22,6 @@ $initialRoleForSelectedPos = $positionRoleMap[$selectedPos] ?? null;
 ?>
 <section class="card" data-role-picker>
   <h2>Create Employee in <?= e($unitName) ?></h2>
-  <p class="caption" style="margin-bottom: 1rem;">All new accounts created here are automatically bound to <strong><?= e($unitName) ?></strong>.</p>
 
   <form method="post" action="/sysadmin/employees<?= $unitQuery ?>" novalidate>
     <?= \App\Core\CSRF::field() ?>

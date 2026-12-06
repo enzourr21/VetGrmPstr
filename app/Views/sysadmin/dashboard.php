@@ -10,7 +10,7 @@ if (!empty($isPetStore)) {
   </div>
 </div>
 
-<section class="grid grid-4" style="margin-bottom: 2rem;" aria-label="Unit at a glance">
+<section class="grid grid-3" style="margin-bottom: 2rem;" aria-label="Unit at a glance">
   <article class="card stat-card">
     <span class="eyebrow">Total Employees</span>
     <strong class="stat-value"><?= (int)$totalEmployees ?></strong>
@@ -20,11 +20,6 @@ if (!empty($isPetStore)) {
     <span class="eyebrow">Active Employees</span>
     <strong class="stat-value"><?= (int)$activeEmployees ?></strong>
     <p class="caption">Active staff with system access</p>
-  </article>
-  <article class="card stat-card">
-    <span class="eyebrow">System Roles</span>
-    <strong class="stat-value"><?= (int)$totalRoles ?></strong>
-    <p class="caption">Configured roles available in unit</p>
   </article>
   <article class="card stat-card">
     <span class="eyebrow">Active Positions</span>
@@ -37,7 +32,6 @@ if (!empty($isPetStore)) {
   <div class="overview-card-header">
     <div>
       <h2 id="attention-heading" style="margin: 0; font-size: 1.25rem;">Administrative Attention</h2>
-      <p class="caption" style="margin: 0.25rem 0 0;">Items and accounts in <?= e($unitName) ?> requiring administrative follow-up.</p>
     </div>
     <span class="status <?= !empty($attentionItems) ? 'warn' : 'ok' ?>">
       <?= count($attentionItems) ?> <?= count($attentionItems) === 1 ? 'item' : 'items' ?>
@@ -77,7 +71,6 @@ if (!empty($isPetStore)) {
   <div class="overview-card-header">
     <div>
       <h2 id="recent-activity-heading" style="margin: 0; font-size: 1.25rem;">Recent Administrative Activity</h2>
-      <p class="caption" style="margin: 0.25rem 0 0;">Recent administrative changes recorded within <?= e($unitName) ?>.</p>
     </div>
     <a href="/sysadmin/activity<?= $unitQuery ?>" class="btn ghost btn-sm">Full Activity Log &rarr;</a>
   </div>
@@ -171,7 +164,6 @@ foreach ($positions as $pos) {
     <div class="row" style="justify-content: space-between; margin-bottom: 1rem;">
       <div>
         <h2><?= e($unitName) ?> Employees</h2>
-        <p class="caption">Accounts scoped to this business unit.</p>
       </div>
       <a href="/sysadmin/employees<?= $unitQuery ?>" class="btn ghost btn-sm">Manage all &rarr;</a>
     </div>
@@ -211,7 +203,6 @@ foreach ($positions as $pos) {
     <div class="row" style="justify-content: space-between; margin-bottom: 1rem;">
       <div>
         <h2>Recent <?= e($unitName) ?> Audit Activity</h2>
-        <p class="caption">Administrative actions logged within <?= e($unitName) ?>.</p>
       </div>
       <a href="/sysadmin/roles<?= $unitQuery ?>" class="btn ghost btn-sm">Roles &amp; Permissions &rarr;</a>
     </div>

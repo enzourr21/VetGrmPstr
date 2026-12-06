@@ -75,7 +75,6 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
   <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1rem;">
     <div>
       <h2 style="margin: 0;">Pending &amp; In Progress Appointments</h2>
-      <p class="caption muted" style="margin: 0.2rem 0 0 0;">Active grooming appointments ready for or currently in service.</p>
     </div>
     <a href="/staff/appointments" class="btn ghost btn-sm">Open Appointments &rarr;</a>
   </div>

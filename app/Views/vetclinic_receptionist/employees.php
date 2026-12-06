@@ -45,9 +45,6 @@ $totalEmployees = count($allEmployees);
   <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
     <div>
       <h2 style="margin: 0; font-size: 1.25rem;"><?= e($unitName) ?> Personnel Directory (<?= $totalEmployees ?>)</h2>
-      <p class="caption muted" style="margin: 0.25rem 0 0 0;">
-        Read-only staff roster for Veterinary Clinic. Employee positions, roles, and administrative rights are managed by Administrators.
-      </p>
     </div>
     <span class="caption muted"><?= $totalEmployees ?> staff members</span>
   </div>

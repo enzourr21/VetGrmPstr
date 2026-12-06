@@ -43,11 +43,17 @@ final class AdminAccountService
         'SYSTEM_ADMINISTRATOR',
     ];
 
+    /** Retired operational roles that can no longer be newly assigned. */
+    public const RETIRED_ROLES = [
+        'INVENTORY_MANAGER',
+        'STYLIST_WORKSPACE',
+        'BATHER_WORKSPACE',
+    ];
+
     /** Explicit mapping of default position title to designated initial system role name(s). */
     public const POSITION_INITIAL_ROLE_MAP = [
         // Pet Store
         'Business Manager — Pet Store' => 'BUSINESS_MANAGER',
-        'Inventory Manager' => 'INVENTORY_MANAGER',
         'Receptionist' => 'RECEPTIONIST',
         'Delivery Personnel' => 'DELIVERY_PERSONNEL',
         // Veterinary Clinic
@@ -128,10 +134,9 @@ final class AdminAccountService
         return $roles[0] ?? null;
     }
 
-    /** Assignable business-unit employee roles (never SUPER_ADMINISTRATOR or SYSTEM_ADMINISTRATOR). */
+    /** Assignable business-unit employee roles (never SUPER_ADMINISTRATOR, SYSTEM_ADMINISTRATOR, or retired INVENTORY_MANAGER). */
     public const ASSIGNABLE_ROLES = [
         'BUSINESS_MANAGER',
-        'INVENTORY_MANAGER',
         'RECEPTIONIST',
         'DELIVERY_PERSONNEL',
         'VETERINARIAN_WORKSPACE',
@@ -149,10 +154,9 @@ final class AdminAccountService
         $rows = $db->query(
             "SELECT role_id, role_name, description
              FROM role
-             WHERE role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR')
+             WHERE role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR', 'INVENTORY_MANAGER')
              ORDER BY FIELD(role_name,
                 'BUSINESS_MANAGER',
-                'INVENTORY_MANAGER',
                 'RECEPTIONIST',
                 'VETERINARIAN_WORKSPACE',
                 'VETERINARY_NURSE_WORKSPACE',
@@ -171,7 +175,6 @@ final class AdminAccountService
                 $rows,
                 fn(array $r): bool => in_array($r['role_name'], [
                     'BUSINESS_MANAGER',
-                    'INVENTORY_MANAGER',
                     'RECEPTIONIST',
                     'VETERINARIAN_WORKSPACE',
                     'VETERINARY_NURSE_WORKSPACE',
@@ -183,7 +186,6 @@ final class AdminAccountService
                 $rows,
                 fn(array $r): bool => in_array($r['role_name'], [
                     'BUSINESS_MANAGER',
-                    'INVENTORY_MANAGER',
                     'RECEPTIONIST',
                     'DELIVERY_PERSONNEL',
                 ], true)
@@ -193,7 +195,6 @@ final class AdminAccountService
                 $rows,
                 fn(array $r): bool => in_array($r['role_name'], [
                     'BUSINESS_MANAGER',
-                    'INVENTORY_MANAGER',
                     'RECEPTIONIST',
                     'SALON_WORKER',
                 ], true)
@@ -447,6 +448,9 @@ final class AdminAccountService
             || in_array(strtoupper(trim($roleName)), self::NON_ASSIGNABLE_ADMIN_ROLES, true)
         ) {
             return 'System Administrator authority is a global account designation and cannot be assigned as a business-unit role.';
+        }
+        if ($normalized === 'INVENTORY_MANAGER' || strtoupper(trim($roleName)) === 'INVENTORY_MANAGER') {
+            return 'The Inventory Manager role has been retired and cannot be assigned.';
         }
         if ($unitName === null || $unitName === '') {
             return null;

@@ -34,7 +34,6 @@
     <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
       <div>
         <h2 style="margin: 0;">Products &amp; Inventory (<?= count($products) ?>)</h2>
-        <p class="caption" style="margin: 0.2rem 0 0 0;">Dedicated product catalog and inventory monitoring.</p>
       </div>
       <a href="/manager/inventory" class="btn secondary btn-sm">Open Inventory &rarr;</a>
     </div>

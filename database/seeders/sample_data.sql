@@ -85,7 +85,6 @@ SELECT bu.business_unit_id, pos.position_name, pos.description
 FROM (
   SELECT 'Pet Store' AS uname, 'System Administrator' AS position_name, 'Manages Pet Store accounts, roles, and positions' AS description
   UNION ALL SELECT 'Pet Store', 'Business Manager — Pet Store', 'Operational manager for Pet Store'
-  UNION ALL SELECT 'Pet Store', 'Inventory Manager', 'Oversees Pet Store stock levels, receiving, and inventory accuracy'
   UNION ALL SELECT 'Pet Store', 'Receptionist', 'Front-desk customer assistance for Pet Store'
   UNION ALL SELECT 'Pet Store', 'Delivery Personnel', 'Handles Pet Store order dispatch, delivery tracking, and COD collection'
   UNION ALL SELECT 'Veterinary Clinic', 'System Administrator', 'Manages Veterinary Clinic accounts, roles, and positions'
@@ -97,7 +96,6 @@ FROM (
   UNION ALL SELECT 'Veterinary Clinic', 'Receptionist', 'Clinical front-desk and appointment coordination'
   UNION ALL SELECT 'Grooming Services', 'System Administrator', 'Manages Grooming Services accounts, roles, and positions'
   UNION ALL SELECT 'Grooming Services', 'Business Manager — Grooming Services', 'Operational manager for Grooming Services'
-  UNION ALL SELECT 'Grooming Services', 'Inventory Manager', 'Grooming stock oversight: tracks inventory levels, receiving, and supplies'
   UNION ALL SELECT 'Grooming Services', 'Master Stylist', 'Advanced styling, breed standard cuts, and specialized grooming'
   UNION ALL SELECT 'Grooming Services', 'Receptionist', 'Grooming appointment intake and scheduling'
   UNION ALL SELECT 'Grooming Services', 'Stylist', 'Pet styling, haircuts, and coat finishing'

@@ -13,16 +13,10 @@
   <article class="card">
     <span class="meta-label">Global Scope</span>
     <h3 style="margin-top: 0.5rem;">System Administrator</h3>
-    <p class="muted">
-      Global system-wide administrative identity (not assigned through business-unit <code>account_role</code> records). Retains unrestricted access across all Business Units, administrative dashboards, employee/role management, attendance approvals, and interface switching without requiring an employee or unit assignment.
-    </p>
   </article>
   <article class="card">
     <span class="meta-label">Business-Unit Scope</span>
     <h3 style="margin-top: 0.5rem;">Business Managers &amp; Operational Staff</h3>
-    <p class="muted">
-      Assigned through <code>account_role</code> scoped to a specific <code>business_unit_id</code> (Pet Store, Veterinary Clinic, or Grooming Services). Business Managers and operational staff are strictly isolated to their assigned unit(s) and cannot assume global System Administrator authority.
-    </p>
   </article>
 </div>
 
@@ -31,7 +25,6 @@
   <div class="section-header" style="margin-top: 0;">
     <div>
       <h2>System Role Definitions</h2>
-      <p class="muted">Permission bundles and active assignment counts across the platform.</p>
     </div>
   </div>
   <table>
@@ -65,7 +58,6 @@
   <div class="section-header" style="margin-top: 0;">
     <div>
       <h2>Permission Catalog</h2>
-      <p class="muted">Granular backend capability codes enforced across controllers.</p>
     </div>
   </div>
   <table>

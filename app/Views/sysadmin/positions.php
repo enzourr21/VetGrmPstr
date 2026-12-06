@@ -14,7 +14,6 @@ $unitQuery = !empty($isSuper) ? '?unit_id=' . (int)$unitId : '';
 <div class="grid grid-2" style="align-items: start; gap: 1.5rem;">
   <section class="card">
     <h2>Create Position in <?= e($unitName) ?></h2>
-    <p class="caption" style="margin-bottom: 1rem;">Positions are scoped to <?= e($unitName) ?> (Unit #<?= (int)$unitId ?>).</p>
 
     <form method="post" action="/sysadmin/positions<?= $unitQuery ?>" novalidate>
       <?= \App\Core\CSRF::field() ?>
@@ -46,7 +45,6 @@ $unitQuery = !empty($isSuper) ? '?unit_id=' . (int)$unitId : '';
 
   <section class="card">
     <h2><?= e($unitName) ?> Positions (<?= count($positions) ?>)</h2>
-    <p class="caption" style="margin-bottom: 1rem;">Toggle position availability for new employee assignments.</p>
 
     <?php if (!$positions): ?>
       <div class="empty">No positions defined for <?= e($unitName) ?> yet.</div>

@@ -2,7 +2,7 @@
 require __DIR__ . '/_nav.php';
 $invTab = $inventoryTab ?? 'stock';
 $q = $searchQuery ?? '';
-$isInvManager = !empty($isInventoryManagerOnly);
+$isInvManager = !empty($isTempKeyAccess);
 ?>
 
 <div class="page-head">
@@ -238,13 +238,6 @@ $isInvManager = !empty($isInventoryManagerOnly);
     <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
       <div>
         <h2 style="margin: 0;"><?= e($unitName) ?> Stock Levels</h2>
-        <p class="caption" style="margin: 0.2rem 0 0 0;">
-          <?php if ((int)$unitId === \App\Models\Units::vetClinicId()): ?>
-            Veterinary Clinic animal-health inventory with batch number and expiration date tracking. Stock adjustments require mandatory audit reasons.
-          <?php else: ?>
-            Prioritizing out-of-stock items (A–Z) followed by in-stock inventory. Stock adjustments require mandatory audit reasons.
-          <?php endif; ?>
-        </p>
       </div>
       <span class="caption"><?= count($inventoryItems) ?> items</span>
     </div>
@@ -537,21 +530,12 @@ $isInvManager = !empty($isInventoryManagerOnly);
   <section class="card" <?= !$isInvManager ? 'style="margin-bottom: 1.5rem;"' : '' ?>>
     <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
       <div>
-        <h2 style="margin: 0;">Purchase Order Requests (<?= count($purchaseOrderRequests ?? []) ?>)</h2>
-        <p class="caption" style="margin: 0.2rem 0 0 0;">
-          <?php if ($isInvManager): ?>
-            Stock replenishment requisitions submitted for Business Manager review and approval.
-          <?php else: ?>
-            Stock replenishment requests submitted by the Inventory Manager awaiting review and purchase order generation.
-          <?php endif; ?>
-        </p>
+        <h2 style="margin: 0;">Request Purchase Order (<?= count($purchaseOrderRequests ?? []) ?>)</h2>
       </div>
       <div>
-        <?php if ($isInvManager): ?>
-          <button type="button" class="btn primary btn-sm" data-modal-open="po-request-modal">
-            Request Purchase Order
-          </button>
-        <?php endif; ?>
+        <button type="button" class="btn primary btn-sm" data-modal-open="po-request-modal">
+          Request Purchase Order
+        </button>
       </div>
     </div>
 
@@ -620,7 +604,6 @@ $isInvManager = !empty($isInventoryManagerOnly);
       <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
         <div>
           <h2 style="margin: 0;">Purchase Orders &amp; Stock Receiving</h2>
-          <p class="caption" style="margin: 0.2rem 0 0 0;">Purchase orders do not increase stock upon creation; only accepted received quantities update inventory.</p>
         </div>
         <div>
           <button type="button" class="btn primary btn-sm" data-modal-open="po-create-modal">
@@ -1001,9 +984,6 @@ $isInvManager = !empty($isInventoryManagerOnly);
     <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
       <div>
         <h2 style="margin: 0;"><?= e($unitName) ?> Movement History</h2>
-        <p class="caption" style="margin: 0.2rem 0 0 0;">
-          Audit trail of inventory movements, receiving events, manual adjustments, write-offs, and batch allocations.
-        </p>
       </div>
       <span class="caption"><?= count($movements ?? []) ?> movements recorded</span>
     </div>
@@ -1183,7 +1163,7 @@ $isInvManager = !empty($isInventoryManagerOnly);
   <?php endforeach; ?>
 </template>
 
-<!-- PURCHASE ORDER REQUEST MODAL (FOR INVENTORY MANAGER & BM) -->
+<!-- REQUEST PURCHASE ORDER MODAL -->
 <dialog class="modal modal-wide" id="po-request-modal" aria-labelledby="por-modal-title">
   <div class="modal-head">
     <div>

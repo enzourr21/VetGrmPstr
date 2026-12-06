@@ -19,10 +19,14 @@ if (PHP_SAPI !== 'cli') {
 require_once dirname(__DIR__) . '/config/database.php';
 
 /**
- * Provision the permanent Super Administrator account inside a transaction.
- * Returns ['created' => bool, 'user_id' => int, 'email' => string, 'message' => string].
+ * Provision the global System Administrator account inside a transaction.
+ * If an existing global System Administrator still uses the legacy default credentials
+ * (superadmin@vetgrpet.local / superadmin / SuperAdmin!2026), safely migrates them to
+ * the updated System Administrator credentials without overwriting custom passwords.
+ *
+ * Returns ['created' => bool, 'migrated' => bool, 'user_id' => int, 'email' => string, 'message' => string].
  */
-function provisionSuperAdmin(PDO $pdo, string $email, string $firstName, string $lastName, ?string $username, string $password): array
+function provisionSystemAdmin(PDO $pdo, string $email, string $firstName, string $lastName, ?string $username, string $password): array
 {
     $email = strtolower(trim($email));
     $firstName = trim($firstName);
@@ -42,18 +46,87 @@ function provisionSuperAdmin(PDO $pdo, string $email, string $firstName, string 
         throw new InvalidArgumentException('Password must be at least 10 characters.');
     }
 
-    // Prevent accidental duplicate initial global System Administrator creation
+    // Check for existing global System Administrator
     $existing = $pdo->query(
-        "SELECT ua.user_account_id, ua.email
+        "SELECT ua.user_account_id, ua.email, ua.username, ua.password_hash
          FROM user_account ua
          WHERE ua.is_super_admin = 1
+         ORDER BY ua.user_account_id ASC
          LIMIT 1"
     )->fetch();
 
     if ($existing) {
+        $existingUid = (int)$existing['user_account_id'];
+        $existingEmail = strtolower(trim((string)$existing['email']));
+        $existingUsername = $existing['username'] !== null ? strtolower(trim((string)$existing['username'])) : null;
+
+        // Safely migrate legacy default superadmin credentials to the new systemadmin defaults
+        if ($existingEmail === 'superadmin@vetgrpet.local' && $email === 'systemadmin@vetgrpet.local') {
+            $dupTargetEmail = $pdo->prepare('SELECT user_account_id FROM user_account WHERE email = ? AND user_account_id <> ?');
+            $dupTargetEmail->execute([$email, $existingUid]);
+            if ($dupTargetEmail->fetchColumn()) {
+                throw new RuntimeException("Cannot migrate legacy credentials: email '$email' is already in use.");
+            }
+
+            $nextUsername = $existingUsername;
+            if ($username !== null && ($existingUsername === null || $existingUsername === 'superadmin')) {
+                $dupTargetUser = $pdo->prepare('SELECT user_account_id FROM user_account WHERE username = ? AND user_account_id <> ?');
+                $dupTargetUser->execute([$username, $existingUid]);
+                if ($dupTargetUser->fetchColumn()) {
+                    throw new RuntimeException("Cannot migrate legacy credentials: username '$username' is already in use.");
+                }
+                $nextUsername = $username;
+            }
+
+            $shouldUpdatePassword = password_verify('SuperAdmin!2026', (string)$existing['password_hash']);
+
+            $pdo->beginTransaction();
+            try {
+                if ($shouldUpdatePassword) {
+                    $newHash = password_hash($password, PASSWORD_DEFAULT);
+                    $pdo->prepare('UPDATE user_account SET email = ?, username = ?, password_hash = ? WHERE user_account_id = ?')
+                        ->execute([$email, $nextUsername, $newHash, $existingUid]);
+                } else {
+                    $pdo->prepare('UPDATE user_account SET email = ?, username = ? WHERE user_account_id = ?')
+                        ->execute([$email, $nextUsername, $existingUid]);
+                }
+
+                $pdo->prepare(
+                    "UPDATE employee
+                     SET position = 'System Administrator'
+                     WHERE user_account_id = ? AND position = 'Super Administrator'"
+                )->execute([$existingUid]);
+
+                $pdo->prepare(
+                    "INSERT INTO audit_log (actor_user_id, business_unit_id, action_code, target_type, target_id, summary, ip_address)
+                     VALUES (?, NULL, 'system_admin.credentials_migrated', 'user_account', ?, ?, 'CLI')"
+                )->execute([
+                    $existingUid,
+                    $existingUid,
+                    "Updated global System Administrator login identifier from superadmin@vetgrpet.local to {$email}" . ($shouldUpdatePassword ? ' (default password rotated).' : ' (custom password preserved).'),
+                ]);
+
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                throw $e;
+            }
+
+            return [
+                'created' => false,
+                'migrated' => true,
+                'user_id' => $existingUid,
+                'email' => $email,
+                'message' => "System Administrator credentials updated to $email (username: " . ($nextUsername ?? 'none') . ($shouldUpdatePassword ? '; default password updated' : '; custom password preserved') . ').',
+            ];
+        }
+
         return [
             'created' => false,
-            'user_id' => (int)$existing['user_account_id'],
+            'migrated' => false,
+            'user_id' => $existingUid,
             'email' => (string)$existing['email'],
             'message' => "System Administrator already exists ({$existing['email']}); duplicate creation prevented.",
         ];
@@ -100,6 +173,7 @@ function provisionSuperAdmin(PDO $pdo, string $email, string $firstName, string 
         $pdo->commit();
         return [
             'created' => true,
+            'migrated' => false,
             'user_id' => $uid,
             'email' => $email,
             'message' => "System Administrator created: $email (username: " . ($username ?? 'none') . ")",
@@ -112,11 +186,17 @@ function provisionSuperAdmin(PDO $pdo, string $email, string $firstName, string 
     }
 }
 
+/** Backwards-compatible alias for provisionSystemAdmin(). */
+function provisionSuperAdmin(PDO $pdo, string $email, string $firstName, string $lastName, ?string $username, string $password): array
+{
+    return provisionSystemAdmin($pdo, $email, $firstName, $lastName, $username, $password);
+}
+
 if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
-    $email = $argv[1] ?? 'superadmin@vetgrpet.local';
+    $email = $argv[1] ?? 'systemadmin@vetgrpet.local';
     $first = $argv[2] ?? 'Evelyn';
     $last  = $argv[3] ?? 'Sterling';
-    $uname = $argv[4] ?? 'superadmin';
+    $uname = $argv[4] ?? 'systemadmin';
 
     $pw = getenv('SYSTEM_ADMIN_PASSWORD') ?: (getenv('SUPER_ADMIN_PASSWORD') ?: '');
     if ($pw === '') {
@@ -124,12 +204,12 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
             echo 'System Administrator Password (min 10 chars): ';
             $pw = trim((string)fgets(STDIN));
         } else {
-            $pw = 'SuperAdmin!2026';
+            $pw = 'SystemAdmin!2026';
         }
     }
 
     try {
-        $res = provisionSuperAdmin($pdo, $email, $first, $last, $uname, $pw);
+        $res = provisionSystemAdmin($pdo, $email, $first, $last, $uname, $pw);
         echo $res['message'] . "\n";
         exit(0);
     } catch (Throwable $e) {

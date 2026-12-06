@@ -64,7 +64,6 @@ $unitIconSvg = static function (string $unitName): string {
   <div class="section-header" style="margin-top: 0;">
     <div>
       <h2 id="managers-heading">Business Unit Managers</h2>
-      <p class="muted">Unit leads overseeing operations.</p>
     </div>
   </div>
   <div class="grid">
@@ -98,7 +97,6 @@ $unitIconSvg = static function (string $unitName): string {
   <div class="section-header" style="<?= $managers ? '' : 'margin-top: 0;' ?>">
     <div>
       <h2 id="team-heading">Clinical, Grooming &amp; Care Team</h2>
-      <p class="muted">Specialists assigned to each unit.</p>
     </div>
   </div>
 

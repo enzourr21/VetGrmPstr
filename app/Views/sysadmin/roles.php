@@ -13,7 +13,6 @@ $unitQuery = !empty($isSuper) ? '?unit_id=' . (int)$unitId : '';
 
 <section class="card" style="margin-bottom: 1.75rem;">
   <h2>Employee Role Assignments in <?= e($unitName) ?></h2>
-  <p class="caption" style="margin-bottom: 1rem;">Changes apply strictly to <strong><?= e($unitName) ?></strong> and never modify roles in other business units.</p>
 
   <?php if (!$employees): ?>
     <div class="empty">No employees in <?= e($unitName) ?> yet.</div>

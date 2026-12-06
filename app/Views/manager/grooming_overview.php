@@ -113,7 +113,6 @@
     <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.85rem; gap: 0.5rem; flex-wrap: wrap;">
       <div>
         <h2 style="margin: 0; font-size: 1.15rem;">Pending Refunds</h2>
-        <p class="caption" style="margin: 0.2rem 0 0 0;">Customer refund requests for <?= e($unitName) ?> awaiting review</p>
       </div>
       <strong class="stat-value" style="font-size: 1.6rem; <?= count($pendingRefunds) > 0 ? 'color: var(--err);' : '' ?>">
         <?= count($pendingRefunds) ?>
@@ -154,7 +153,6 @@
     <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.85rem; gap: 0.5rem; flex-wrap: wrap;">
       <div>
         <h2 style="margin: 0; font-size: 1.15rem;">Stock Alerts</h2>
-        <p class="caption" style="margin: 0.2rem 0 0 0;">Grooming inventory products at or below threshold (≤ 10)</p>
       </div>
       <span class="status <?= count($stockAlerts) > 0 ? 'err' : 'ok' ?>">
         <?= count($stockAlerts) ?> low stock
@@ -201,7 +199,6 @@
   <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 1rem; gap: 0.5rem; flex-wrap: wrap;">
     <div>
       <h2 style="margin: 0; font-size: 1.15rem;">Employees Present</h2>
-      <p class="caption" style="margin: 0.2rem 0 0 0;">Active Grooming Services staff prioritized by attendance &amp; operational precedence</p>
     </div>
     <a href="/manager/employees<?= $unitQuery ?>" class="caption" style="font-weight: 600;">View All Staff &rarr;</a>
   </div>

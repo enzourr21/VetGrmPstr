@@ -94,14 +94,6 @@ final class AuthController extends Controller
             return '/manager';
         }
         foreach ($roles as $r) {
-            if ($r['role_name'] === 'INVENTORY_MANAGER') {
-                if ($r['business_unit_name'] === Units::PET_STORE || (int)($r['business_unit_id'] ?? 0) === 1) {
-                    return '/manager/orders';
-                }
-                return '/manager/inventory';
-            }
-        }
-        foreach ($roles as $r) {
             if ($r['role_name'] === 'RECEPTIONIST') {
                 if ($r['business_unit_name'] === Units::PET_STORE || (int)($r['business_unit_id'] ?? 0) === 1) {
                     return '/petstore/receptionist/overview';
@@ -620,30 +612,9 @@ final class AuthController extends Controller
             return;
         }
 
-        // 4b. Inventory Manager Interface
+        // 4b. Retired Inventory Manager Interface (explicitly rejected)
         if ($target === 'inventory-manager' || $target === 'inventory_manager') {
-            if (!$isSuper) {
-                $authorized = $unitId !== null
-                    ? InterfaceSwitcherService::hasAnyRoleInUnit($ctx, $unitId, ['INVENTORY_MANAGER'])
-                    : !empty($ctx['im_units']);
-                if (!$authorized) {
-                    $this->forbidden('Inventory Manager authorization is required.');
-                }
-            }
-            Session::set('active_context', 'employee');
-            Session::set('inventory_manager_mode', true);
-            Session::forget('active_workspace_interface');
-            if ($unitId === null && !$isSuper && !empty($ctx['im_units'])) {
-                $unitId = (int)$ctx['im_units'][0];
-                $unitQuery = '?unit_id=' . $unitId;
-            }
-            $targetUnit = $unitId ?? InterfaceSwitcherService::UNIT_PET_STORE;
-            if ($targetUnit === InterfaceSwitcherService::UNIT_PET_STORE) {
-                $this->redirect('/manager/orders' . $unitQuery);
-            } else {
-                $this->redirect('/manager/inventory' . $unitQuery);
-            }
-            return;
+            $this->forbidden('The Inventory Manager interface has been removed.');
         }
 
         // 4c. Pet Store Receptionist Interface

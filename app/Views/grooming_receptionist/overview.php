@@ -19,11 +19,6 @@ $totalSvcPages = $totalServicePages ?? 1;
   <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 1rem; border-bottom: 1px solid var(--color-border, #e5e7eb); padding-bottom: 0.75rem;">
     <div>
       <h2 style="margin: 0; font-size: 1.25rem;">Current / Upcoming Appointment</h2>
-      <p class="caption muted" style="margin: 0.2rem 0 0 0;">
-        <?= $curAppt && ($curAppt['status_name'] ?? '') === 'In Progress'
-          ? 'Live active session currently underway in the grooming studio.'
-          : 'Next scheduled appointment for today (' . date('M j, Y') . ').' ?>
-      </p>
     </div>
     <?php if ($curAppt): ?>
       <span class="status <?= e($curAppt['status_badge_class'] ?? 'info') ?>">
@@ -123,7 +118,6 @@ $totalSvcPages = $totalServicePages ?? 1;
       <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.75rem;">
         <div>
           <h2 style="margin: 0; font-size: 1.15rem;">Grooming Services Catalog</h2>
-          <p class="caption muted" style="margin: 0.15rem 0 0 0;">Active grooming care treatments and standard service rates.</p>
         </div>
         <span class="caption muted"><?= (int)$totalServices ?> services</span>
       </div>
@@ -177,7 +171,6 @@ $totalSvcPages = $totalServicePages ?? 1;
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
         <div>
           <h2 style="margin: 0; font-size: 1.15rem;">Today's Appointment Summary</h2>
-          <p class="caption muted" style="margin: 0.15rem 0 0 0;">Booking and fulfillment status for <?= date('F j, Y') ?>.</p>
         </div>
         <span style="font-size: 1.35rem;" aria-hidden="true">📅</span>
       </div>
@@ -225,7 +218,6 @@ $totalSvcPages = $totalServicePages ?? 1;
   <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
     <div>
       <h2 style="margin: 0; font-size: 1.15rem;">Employees Present &amp; Work Status</h2>
-      <p class="caption muted" style="margin: 0.2rem 0 0 0;">Active personnel roster for Grooming Services showing current duty attendance.</p>
     </div>
     <span class="caption muted"><?= count($employeesPresent) ?> staff listed</span>
   </div>

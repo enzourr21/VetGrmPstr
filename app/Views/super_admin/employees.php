@@ -84,9 +84,6 @@
   <div class="card">
     <span class="section-kicker">Direct Account Creation</span>
     <h2 style="margin-top: 0.15rem;">Create Business-Unit Employee Account</h2>
-    <p class="muted" style="margin-bottom: 1.25rem;">
-      Collects the employee's full name, email address, assigned business unit, default position, system role(s), and initial password. Passwords are hashed immediately and never stored or displayed in recoverable form.
-    </p>
 
     <?php if (!empty($errors['general'])): ?>
       <div class="flash flash-error" role="alert"><?= e($errors['general']) ?></div>

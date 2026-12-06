@@ -295,9 +295,9 @@ $superCtx = buildCtx(1, 'Super Administrator', [], true);
 $superMenu = menuGroupsById(InterfaceSwitcherService::buildAuthorizedMenu($superCtx, '/super-admin', 'employee', true, 1, false, ''));
 check(
     'Super Admin sees consolidated Pet Grooming group plus unchanged Veterinary Clinic and Pet Store groups',
-    array_column($superMenu['grooming']['units'] ?? [], 'name') === ['Business Manager', 'Receptionist', 'Inventory Manager', 'Salon Worker']
-        && array_column($superMenu['vetclinic']['units'] ?? [], 'name') === ['Business Manager', 'Receptionist', 'Inventory Manager', 'Lead Vet', 'Associate Vet', 'Vet Nurse', 'Vet Assistant']
-        && array_column($superMenu['petstore']['units'] ?? [], 'name') === ['Business Manager', 'Receptionist', 'Inventory Manager', 'Delivery Personnel']
+    array_column($superMenu['grooming']['units'] ?? [], 'name') === ['Business Manager', 'Receptionist', 'Salon Worker']
+        && array_column($superMenu['vetclinic']['units'] ?? [], 'name') === ['Business Manager', 'Receptionist', 'Lead Vet', 'Associate Vet', 'Vet Nurse', 'Vet Assistant']
+        && array_column($superMenu['petstore']['units'] ?? [], 'name') === ['Business Manager', 'Receptionist', 'Delivery Personnel']
 );
 
 foreach ([
@@ -371,24 +371,24 @@ $fakePdo = new InMemoryRbacPdo();
 $groomAssignable = array_column(AdminAccountService::assignableRolesForUnit(Units::GROOMING, $fakePdo), 'role_name');
 sort($groomAssignable);
 check(
-    'Grooming assignableRolesForUnit() exposes exact 4 operational roles including SALON_WORKER (no legacy workspace or admin roles)',
-    $groomAssignable === ['BUSINESS_MANAGER', 'INVENTORY_MANAGER', 'RECEPTIONIST', 'SALON_WORKER'],
+    'Grooming assignableRolesForUnit() exposes exact 3 operational roles including SALON_WORKER (no legacy workspace, Inventory Manager, or admin roles)',
+    $groomAssignable === ['BUSINESS_MANAGER', 'RECEPTIONIST', 'SALON_WORKER'],
     implode(', ', $groomAssignable)
 );
 
 $vetAssignable = array_column(AdminAccountService::assignableRolesForUnit(Units::VET_CLINIC, $fakePdo), 'role_name');
 sort($vetAssignable);
 check(
-    'Veterinary Clinic assignableRolesForUnit() exposes exact 6 operational roles (no obsolete admin roles)',
-    $vetAssignable === ['BUSINESS_MANAGER', 'INVENTORY_MANAGER', 'RECEPTIONIST', 'VETERINARIAN_WORKSPACE', 'VETERINARY_NURSE_WORKSPACE', 'VETERINARY_TECHNICIAN_WORKSPACE'],
+    'Veterinary Clinic assignableRolesForUnit() exposes exact 5 operational roles (no obsolete Inventory Manager or admin roles)',
+    $vetAssignable === ['BUSINESS_MANAGER', 'RECEPTIONIST', 'VETERINARIAN_WORKSPACE', 'VETERINARY_NURSE_WORKSPACE', 'VETERINARY_TECHNICIAN_WORKSPACE'],
     implode(', ', $vetAssignable)
 );
 
 $psAssignable = array_column(AdminAccountService::assignableRolesForUnit(Units::PET_STORE, $fakePdo), 'role_name');
 sort($psAssignable);
 check(
-    'Pet Store assignableRolesForUnit() exposes exact 4 operational roles (no obsolete admin roles)',
-    $psAssignable === ['BUSINESS_MANAGER', 'DELIVERY_PERSONNEL', 'INVENTORY_MANAGER', 'RECEPTIONIST'],
+    'Pet Store assignableRolesForUnit() exposes exact 3 operational roles (no obsolete Inventory Manager or admin roles)',
+    $psAssignable === ['BUSINESS_MANAGER', 'DELIVERY_PERSONNEL', 'RECEPTIONIST'],
     implode(', ', $psAssignable)
 );
 

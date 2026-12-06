@@ -247,9 +247,6 @@ $recList = $records ?? [];
   <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
     <div>
       <h2 style="margin: 0; font-size: 1.25rem;">Completed Grooming Session Records</h2>
-      <p class="caption muted" style="margin: 0.2rem 0 0 0;">
-        Showing settled grooming sessions with paid receipts. Click any row to view full read-only details.
-      </p>
     </div>
     <span class="caption muted"><?= count($recList) ?> records</span>
   </div>

@@ -155,7 +155,6 @@ $statusBadgeClass = match ($currentStatus) {
   <!-- Recent Check-In Request History -->
   <section class="card">
     <h2 style="margin: 0 0 0.25rem 0; font-size: 1.1rem;">Recent Check-In Requests</h2>
-    <p class="caption muted" style="margin: 0 0 1rem 0;">Preserved history of your daily check-in requests and manager decisions.</p>
     <?php if (empty($recentRequests)): ?>
       <div class="empty">No attendance check-in requests recorded yet.</div>
     <?php else: ?>
@@ -200,7 +199,6 @@ $statusBadgeClass = match ($currentStatus) {
   <!-- Recent Approved Attendance History -->
   <section class="card">
     <h2 style="margin: 0 0 0.25rem 0; font-size: 1.1rem;">Attendance History</h2>
-    <p class="caption muted" style="margin: 0 0 1rem 0;">Days with confirmed daily attendance records.</p>
     <?php if (empty($recentAttendances)): ?>
       <div class="empty">No approved attendance records yet.</div>
     <?php else: ?>

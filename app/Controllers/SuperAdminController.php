@@ -252,7 +252,7 @@ final class SuperAdminController extends Controller
         return $this->db->query(
             "SELECT role_id, role_name, description
              FROM role
-             WHERE role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR', 'VETERINARY_TECHNICIAN_WORKSPACE', 'VETERINARIAN', 'NURSE', 'TECHNICIAN', 'STYLIST_WORKSPACE', 'BATHER_WORKSPACE')
+             WHERE role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR', 'INVENTORY_MANAGER', 'VETERINARY_TECHNICIAN_WORKSPACE', 'VETERINARIAN', 'NURSE', 'TECHNICIAN', 'STYLIST_WORKSPACE', 'BATHER_WORKSPACE')
              ORDER BY role_id"
         )->fetchAll();
     }
@@ -318,9 +318,9 @@ final class SuperAdminController extends Controller
              FROM role r
              LEFT JOIN role_permission rp ON rp.role_id = r.role_id
              LEFT JOIN permission p ON p.permission_id = rp.permission_id
-             WHERE r.role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR')
+             WHERE r.role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR', 'INVENTORY_MANAGER')
              GROUP BY r.role_id, r.role_name, r.description
-             ORDER BY FIELD(r.role_name, 'BUSINESS_MANAGER', 'INVENTORY_MANAGER', 'DELIVERY_PERSONNEL', 'VETERINARIAN_WORKSPACE', 'VETERINARY_NURSE_WORKSPACE', 'VETERINARY_TECHNICIAN_WORKSPACE', 'SALON_WORKER', 'RECEPTIONIST'), r.role_name"
+             ORDER BY FIELD(r.role_name, 'BUSINESS_MANAGER', 'DELIVERY_PERSONNEL', 'VETERINARIAN_WORKSPACE', 'VETERINARY_NURSE_WORKSPACE', 'VETERINARY_TECHNICIAN_WORKSPACE', 'SALON_WORKER', 'RECEPTIONIST'), r.role_name"
         )->fetchAll();
 
         $permissions = $this->db->query(
@@ -328,7 +328,7 @@ final class SuperAdminController extends Controller
                     GROUP_CONCAT(DISTINCT r.role_name ORDER BY r.role_name SEPARATOR ', ') AS granted_to_roles
              FROM permission p
              LEFT JOIN role_permission rp ON rp.permission_id = p.permission_id
-             LEFT JOIN role r ON r.role_id = rp.role_id AND r.role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR')
+             LEFT JOIN role r ON r.role_id = rp.role_id AND r.role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR', 'INVENTORY_MANAGER')
              GROUP BY p.permission_id, p.permission_code, p.description
              ORDER BY p.permission_code"
         )->fetchAll();
@@ -338,7 +338,7 @@ final class SuperAdminController extends Controller
              FROM business_unit bu
              CROSS JOIN role r
              LEFT JOIN account_role ar ON ar.business_unit_id = bu.business_unit_id AND ar.role_id = r.role_id
-             WHERE r.role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR')
+             WHERE r.role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR', 'INVENTORY_MANAGER')
              GROUP BY bu.business_unit_id, bu.business_unit_name, r.role_id, r.role_name
              ORDER BY bu.business_unit_id, r.role_id"
         )->fetchAll();

@@ -399,9 +399,6 @@ $completed = $recentlyCompleted ?? [];
       <h2 id="awaiting-billing-title" style="margin: 0; font-size: 1.2rem;">
         Completed Appointments Awaiting Payment (<?= count($ongoing) ?>)
       </h2>
-      <p class="caption muted" style="margin: 0.2rem 0 0 0;">
-        Completed grooming sessions ready for invoicing, per-service adjustments, and payment settlement.
-      </p>
     </div>
     <span class="caption muted"><?= date('F j, Y') ?></span>
   </div>
@@ -468,9 +465,6 @@ $completed = $recentlyCompleted ?? [];
       <h2 id="settled-billing-title" style="margin: 0; font-size: 1.2rem;">
         Recently Completed &amp; Settled Appointments (<?= count($completed) ?>)
       </h2>
-      <p class="caption muted" style="margin: 0.2rem 0 0 0;">
-        Recent grooming sessions with settled payments and printable service receipts.
-      </p>
     </div>
   </div>
 

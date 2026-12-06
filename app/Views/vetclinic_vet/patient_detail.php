@@ -56,7 +56,6 @@ $initials = strtoupper(substr((string)$pet['pet_name'], 0, 2));
         <div class="vet-panel-head">
           <div>
             <h2>Medical Records</h2>
-            <p class="vet-panel-sub">Chronological Veterinary Clinic charts for <?= e($pet['pet_name']) ?></p>
           </div>
           <a href="/vetclinic/vet/medical-records?pet_id=<?= $pid ?>" class="vet-link-action">Filter all charts &rarr;</a>
         </div>
@@ -110,7 +109,6 @@ $initials = strtoupper(substr((string)$pet['pet_name'], 0, 2));
         <div class="vet-panel-head">
           <div>
             <h2>Previous Veterinary Clinic Consultations</h2>
-            <p class="vet-panel-sub">Strictly Veterinary Clinic visits</p>
           </div>
         </div>
         <?php if ($appointments === []): ?>

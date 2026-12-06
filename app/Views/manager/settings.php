@@ -15,7 +15,6 @@ require __DIR__ . '/_nav.php';
   <div class="settings-card-head">
     <div>
       <h2 class="settings-card-title">1. Business Profile</h2>
-      <p class="caption muted" style="margin: 0.15rem 0 0 0;">Store identity &amp; customer contact</p>
     </div>
   </div>
 
@@ -53,7 +52,6 @@ require __DIR__ . '/_nav.php';
   <div class="settings-card-head">
     <div>
       <h2 class="settings-card-title">2. Operating Hours</h2>
-      <p class="caption muted" style="margin: 0.15rem 0 0 0;">Weekly schedule for 7 days (Monday through Sunday). Customers view these operating hours across store channels.</p>
     </div>
   </div>
 
@@ -156,7 +154,6 @@ require __DIR__ . '/_nav.php';
   <div class="settings-card-head">
     <div>
       <h2 class="settings-card-title">3. Business Policies</h2>
-      <p class="caption muted" style="margin: 0.15rem 0 0 0;">Established <?= e($unitName) ?> operational guidelines, standards, and patient compliance rules</p>
     </div>
     <span class="meta-label">Read-Only</span>
   </div>
@@ -268,9 +265,6 @@ require __DIR__ . '/_nav.php';
           <h3 style="margin: 0 0 0.25rem 0; font-size: 1.05rem; font-weight: 700; color: var(--ink);">
             Appointment Scheduling &amp; Overlap Policy
           </h3>
-          <p class="caption muted" style="margin: 0; line-height: 1.45; font-size: 0.84rem;">
-            Configure the allowed appointment time overlap for <?= e($unitName) ?>.
-          </p>
         </div>
         <span class="meta-label">Configurable Policy</span>
       </div>
@@ -535,9 +529,6 @@ require __DIR__ . '/_nav.php';
           <h3 style="margin: 0 0 0.25rem 0; font-size: 1.05rem; font-weight: 700; color: var(--ink);">
             COD Remittance Verification
           </h3>
-          <p class="caption muted" style="margin: 0; line-height: 1.45; font-size: 0.84rem;">
-            Controls whether courier COD handover completions recorded by Pet Store Receptionists automatically count as verified or require Business Manager verification.
-          </p>
         </div>
         <span class="status <?= $autoVerifyCodOn ? 'ok' : 'neutral' ?>" id="cod-auto-verify-badge">
           <?= $autoVerifyCodOn ? 'On (Auto-Verify)' : 'Off (Manual Verification)' ?>

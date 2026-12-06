@@ -5,7 +5,6 @@
   <div class="row" style="justify-content: space-between; margin-bottom: 1rem;">
     <div>
       <h2>Default Positions (<?= count($allPositions) ?>)</h2>
-      <p class="caption">Primary job designations for <?= e($unitName) ?>. Inactive positions are hidden from new accounts; existing employees keep their recorded position.</p>
     </div>
   </div>
 

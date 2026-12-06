@@ -87,7 +87,6 @@ $actionBase = !empty($isSuper)
   <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
     <div>
       <h2 style="margin: 0;">Pending Check-In Requests Today (<?= count($pendingToday) ?>)</h2>
-      <p class="caption muted" style="margin: 0.2rem 0 0 0;">Approving a request creates the employee's daily attendance record and sets their status to <strong>Free</strong>.</p>
     </div>
   </div>
 
@@ -152,7 +151,6 @@ $actionBase = !empty($isSuper)
   <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
     <div>
       <h2 style="margin: 0;">Today's Unit Attendance Status (<?= count($roster) ?>)</h2>
-      <p class="caption muted" style="margin: 0.2rem 0 0 0;">All active employees in <?= e((string)$unitName) ?>. Employees without approved attendance today appear as <strong>Not Checked-in</strong>.</p>
     </div>
   </div>
 
@@ -205,7 +203,6 @@ $actionBase = !empty($isSuper)
 <?php if (!empty($stalePending)): ?>
   <section class="card" style="margin-bottom: 1.5rem;">
     <h2 style="margin: 0 0 0.25rem 0; font-size: 1.05rem;">Expired Unapproved Requests from Previous Business Days (<?= count($stalePending) ?>)</h2>
-    <p class="caption muted" style="margin: 0 0 0.85rem 0;">Preserved for audit history. Because decisions must occur on the same business day, these requests can no longer be approved or rejected.</p>
     <div class="table-wrap">
       <table>
         <thead>
@@ -236,7 +233,6 @@ $actionBase = !empty($isSuper)
 <!-- Recent Decisions History -->
 <section class="card">
   <h2 style="margin: 0 0 0.25rem 0; font-size: 1.1rem;">Recent Attendance Request Decisions</h2>
-  <p class="caption muted" style="margin: 0 0 1rem 0;">Historical log of approved and rejected requests for <?= e((string)$unitName) ?>.</p>
   <?php if (empty($recentDecided)): ?>
     <div class="empty">No attendance decisions recorded yet.</div>
   <?php else: ?>

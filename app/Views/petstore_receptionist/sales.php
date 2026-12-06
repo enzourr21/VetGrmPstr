@@ -69,9 +69,6 @@ $title = $title ?? 'Overview · Pet Store Receptionist';
       <h2 style="margin: 0; font-size: 1.25rem;">
         Recent Sales Transactions
       </h2>
-      <p class="caption muted" style="margin: 0.25rem 0 0 0;">
-        Displaying today's completed walk-in sales transactions sorted newest first.
-      </p>
     </div>
     <div style="display: flex; gap: 0.5rem; align-items: center;">
       <button type="button" class="btn primary btn-sm" data-modal-open="new-sale-modal">

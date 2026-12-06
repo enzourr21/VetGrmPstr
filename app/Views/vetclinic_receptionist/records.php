@@ -51,9 +51,6 @@ $q = $searchQuery ?? '';
   <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
     <div>
       <h2 style="margin: 0; font-size: 1.25rem;">Veterinary Clinic Consultation Log</h2>
-      <p class="caption muted" style="margin: 0.2rem 0 0 0;">
-        Showing sessions awaiting payment and completed historical visits. Administrative and billing records only.
-      </p>
     </div>
     <span class="caption muted"><?= count($recList) ?> records</span>
   </div>
@@ -147,7 +144,6 @@ $q = $searchQuery ?? '';
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; border-bottom: 1px solid var(--color-border, #e5e7eb); padding-bottom: 0.75rem;">
       <div>
         <h2 style="margin: 0; font-size: 1.25rem;" id="rd-modal-title">Consultation Record #---</h2>
-        <p class="caption muted" style="margin: 0.2rem 0 0 0;">Comprehensive administrative appointment and payment record.</p>
       </div>
       <button type="button" class="btn ghost btn-sm" onclick="closeRecordDetailModal()" style="font-size: 1.25rem; line-height: 1; padding: 0.25rem 0.5rem;" aria-label="Close modal">✕</button>
     </div>

@@ -91,7 +91,15 @@ WHERE position_name IN (
 
 UPDATE employee AS e
 JOIN user_account AS ua ON ua.user_account_id = e.user_account_id
-SET e.position = 'System Administrator'
+SET e.position = 'System Administrator',
+    e.business_unit_id = CASE
+        WHEN EXISTS (
+            SELECT 1
+            FROM account_role ar_op
+            WHERE ar_op.user_account_id = ua.user_account_id
+        ) THEN e.business_unit_id
+        ELSE NULL
+    END
 WHERE ua.is_super_admin = 1
   AND e.position = 'Super Administrator';
 

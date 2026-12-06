@@ -88,7 +88,6 @@ $pageUrl = function (int $p) use ($unitId, $isSuper, $q, $posFilter, $statusFilt
   <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
     <div>
       <h2 style="margin: 0;"><?= e($unitName) ?> Employee Roster (<?= $totalEmployees ?>)</h2>
-      <p class="caption" style="margin: 0.2rem 0 0 0;">Read-only roster. Employee account administration and role assignments are managed by the System Administrator.</p>
     </div>
     <span class="caption"><?= $totalEmployees ?> staff members</span>
   </div>

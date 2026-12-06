@@ -415,6 +415,9 @@ final class SysAdminController extends Controller
             "SELECT role_id FROM role WHERE role_name IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR')"
         )->fetchAll(\PDO::FETCH_COLUMN);
         $forbiddenRoleIdStrings = array_map('strval', $forbiddenRoleIds ?: []);
+        $retiredInvRoleId = (string)($this->db->query(
+            "SELECT role_id FROM role WHERE role_name = 'INVENTORY_MANAGER' LIMIT 1"
+        )->fetchColumn() ?: '');
 
         foreach ($rawRoles as $rv) {
             $norm = AdminAccountService::normalizeRoleName($rv);
@@ -424,6 +427,13 @@ final class SysAdminController extends Controller
                 || (ctype_digit($rv) && in_array($rv, $forbiddenRoleIdStrings, true))
             ) {
                 $this->forbidden('Global System Administrator authority cannot be assigned as a business-unit role.');
+            }
+            if (
+                $norm === 'INVENTORY_MANAGER'
+                || strtoupper($rv) === 'INVENTORY_MANAGER'
+                || ($retiredInvRoleId !== '' && ctype_digit($rv) && $rv === $retiredInvRoleId)
+            ) {
+                $this->forbidden('The Inventory Manager role has been retired and cannot be assigned.');
             }
             $rObj = ctype_digit($rv) ? ($allowedById[$rv] ?? null) : ($allowedByName[$norm] ?? ($allowedByName[strtoupper($rv)] ?? null));
             if (!$rObj) {
@@ -927,7 +937,38 @@ final class SysAdminController extends Controller
             'date_from' => isset($_GET['date_from']) && is_string($_GET['date_from']) ? $_GET['date_from'] : '',
             'date_to' => isset($_GET['date_to']) && is_string($_GET['date_to']) ? $_GET['date_to'] : '',
         ];
-        $page = isset($_GET['page']) && ctype_digit((string)$_GET['page']) ? (int)$_GET['page'] : 1;
+        $page = isset($_GET['page']) && ctype_digit((string)$_GET['page']) ? max(1, (int)$_GET['page']) : 1;
+        $result = Audit::activityForUnit($unitId, $filters, $page, 15);
+
+        if (isset($_GET['format']) && $_GET['format'] === 'json') {
+            $labels = Audit::ADMIN_ACTIVITY_TYPES;
+            $formattedRows = [];
+            foreach ($result['rows'] as $row) {
+                $actorName = trim((string)($row['actor_name'] ?? ''));
+                $actorEmail = trim((string)($row['actor_email'] ?? ''));
+                $affectedName = trim((string)($row['affected_name'] ?? ''));
+                $actionCode = (string)($row['action_code'] ?? '');
+                $formattedRows[] = [
+                    'date_time' => date('M j, Y, g:i A', strtotime((string)$row['created_at'])),
+                    'actor' => $actorName !== '' ? $actorName : ($actorEmail !== '' ? $actorEmail : 'System'),
+                    'activity' => $labels[$actionCode] ?? $actionCode,
+                    'affected' => $affectedName !== '' ? $affectedName : '—',
+                    'summary' => (string)($row['summary'] ?? ''),
+                    'old_value' => $row['old_value'] !== null ? (string)$row['old_value'] : null,
+                    'new_value' => $row['new_value'] !== null ? (string)$row['new_value'] : null,
+                ];
+            }
+            header('Content-Type: application/json; charset=utf-8');
+            header('Cache-Control: no-store');
+            echo json_encode([
+                'ok' => true,
+                'page' => (int)$result['page'],
+                'pages' => (int)$result['pages'],
+                'total' => (int)$result['total'],
+                'rows' => $formattedRows,
+            ], JSON_UNESCAPED_UNICODE);
+            return;
+        }
 
         $this->render('sysadmin/activity', [
             'title' => "Activity Log · $unitName System Admin",
@@ -938,7 +979,7 @@ final class SysAdminController extends Controller
             'isPetStore' => true,
             'allUnits' => $isSuper ? Units::all() : [],
             'filters' => $filters,
-            'result' => Audit::activityForUnit($unitId, $filters, $page, 15),
+            'result' => $result,
             'employeeOptions' => $this->unitEmployees($unitId),
         ]);
     }

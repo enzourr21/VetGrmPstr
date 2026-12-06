@@ -144,8 +144,8 @@ require __DIR__ . '/../database/seed.php';
 // =========================================================================
 echo "\nSuite 1: Super Administrator controlled creation & duplicate prevention\n";
 $superRow = $pdo->query("SELECT user_account_id, email, username, password_hash, is_super_admin FROM user_account WHERE is_super_admin = 1")->fetch();
-check('S1', 'Exactly one permanent Super Administrator exists in user_account', (bool)$superRow && $superRow['email'] === 'superadmin@vetgrpet.local');
-check('S1', 'Super Administrator password is stored as a secure bcrypt hash', password_verify('SuperAdmin!2026', (string)$superRow['password_hash']) && !str_contains((string)$superRow['password_hash'], 'SuperAdmin!2026'));
+check('S1', 'Exactly one permanent Super Administrator exists in user_account', (bool)$superRow && $superRow['email'] === 'systemadmin@vetgrpet.local');
+check('S1', 'Super Administrator password is stored as a secure bcrypt hash', password_verify('SystemAdmin!2026', (string)$superRow['password_hash']) && !str_contains((string)$superRow['password_hash'], 'SystemAdmin!2026'));
 
 $dupAttempt = provisionSuperAdmin($pdo, 'another.super@vetgrpet.local', 'Second', 'Super', 'superadmin2', 'AnotherSuper!2026');
 $superCount = (int)$pdo->query("SELECT COUNT(*) FROM user_account WHERE is_super_admin = 1")->fetchColumn();
@@ -159,13 +159,13 @@ $sa = new AdminHttpClient($base);
 $loginPage = $sa->get('/login');
 check('S2', 'Login page includes Demo Super Administrator button', str_contains($loginPage['body'], 'action="/demo/super-admin"'));
 
-$step1 = $sa->post('/login/email', ['csrf_token' => $sa->csrf($loginPage['body']), 'email' => 'superadmin@vetgrpet.local']);
+$step1 = $sa->post('/login/email', ['csrf_token' => $sa->csrf($loginPage['body']), 'email' => 'systemadmin@vetgrpet.local']);
 check('S2', 'Super Admin email step validates and unlocks password step', $step1['status'] === 200);
 
 $step2 = $sa->post('/login', [
     'csrf_token' => $sa->csrf($step1['body']),
-    'email' => 'superadmin@vetgrpet.local',
-    'password' => 'SuperAdmin!2026',
+    'email' => 'systemadmin@vetgrpet.local',
+    'password' => 'SystemAdmin!2026',
 ]);
 check('S2', 'Super Admin email+password login redirects to /super-admin', $step2['status'] === 302 && $step2['location'] === '/super-admin');
 

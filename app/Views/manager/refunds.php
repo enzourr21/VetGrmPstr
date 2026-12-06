@@ -68,9 +68,6 @@ $totalRefundsCount = $totalRefundsCount ?? count($refundRequests);
   <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
     <div>
       <h2 style="margin: 0;">Customer Refund Requests (<?= count($refundRequests) ?>)</h2>
-      <p class="caption" style="margin: 0.2rem 0 0 0;">
-        Showing <?= count($refundRequests) ?> of <?= (int)$totalRefundsCount ?> total requests (<?= (int)$pendingRefundsCount ?> pending review).
-      </p>
     </div>
     <span class="caption"><?= count($refundRequests) ?> records</span>
   </div>

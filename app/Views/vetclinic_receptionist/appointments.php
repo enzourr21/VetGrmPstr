@@ -55,9 +55,6 @@ $selectedApptId = $selectedApptId ?? null;
     <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
       <div>
         <h2 style="margin: 0; font-size: 1.25rem;">Incoming Appointment Requests (<?= count($reqList) ?>)</h2>
-        <p class="caption muted" style="margin: 0.2rem 0 0 0;">
-          Review online medical bookings from registered customers. Accept the schedule or propose an alternative consultation time.
-        </p>
       </div>
     </div>
 
@@ -423,7 +420,6 @@ $selectedApptId = $selectedApptId ?? null;
   <div class="modal-head">
     <div>
       <h3 id="walkin-modal-title" style="margin: 0; font-size: 1.25rem;">+ Walk-in Medical Appointment</h3>
-      <p class="caption muted" style="margin: 0.2rem 0 0 0;">Register and confirm an in-person medical visit for today or future dates.</p>
     </div>
     <button type="button" class="btn ghost btn-sm" onclick="closeWalkinModal()">&times;</button>
   </div>

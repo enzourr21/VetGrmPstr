@@ -48,9 +48,6 @@ $buildTabUrl = function (string $t) use ($q): string {
   <div class="row" style="justify-content: space-between; align-items: flex-end; gap: 1rem; margin-bottom: 1.25rem; flex-wrap: wrap;">
     <div>
       <h2 style="margin: 0; font-size: 1.25rem;"><?= e($tabs[$activeTab] ?? 'Delivery Orders') ?> (<?= count($orders) ?>)</h2>
-      <p class="caption muted" style="margin: 0.25rem 0 0 0;">
-        Click any order row to inspect delivery address, customer contact, items, and available actions.
-      </p>
     </div>
 
     <form method="get" action="/delivery/orders" class="row" style="gap: 0.75rem; align-items: flex-end; flex-wrap: wrap; flex: 1 1 280px; max-width: 440px;">

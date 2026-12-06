@@ -151,10 +151,13 @@ $r->post('/manager/units/{id}/sales/refunds/{ref_id}/approve', 'ManagerControlle
 $r->post('/manager/units/{id}/sales/refunds/{ref_id}/reject', 'ManagerController', 'rejectRefundUnit');
 $r->get('/manager/products', 'ManagerController', 'products');
 $r->get('/manager/units/{id}/products', 'ManagerController', 'products');
+$r->get('/manager/products/catalog', 'ManagerController', 'browseGlobalCatalog');
+$r->get('/manager/units/{id}/products/catalog', 'ManagerController', 'browseGlobalCatalog');
 $r->post('/manager/products', 'ManagerController', 'storeProduct');
 $r->post('/manager/units/{id}/products', 'ManagerController', 'storeProduct');
 $r->post('/manager/products/{id}/update', 'ManagerController', 'updateProduct');
 $r->post('/manager/products/{id}/status', 'ManagerController', 'toggleProductStatus');
+$r->post('/manager/units/{id}/products/{bp_id}/status', 'ManagerController', 'toggleProductStatusUnit');
 $r->get('/manager/inventory', 'ManagerController', 'inventory');
 $r->get('/manager/units/{id}/inventory', 'ManagerController', 'inventory');
 $r->post('/manager/inventory/generate-key', 'ManagerController', 'generateInventoryKey');

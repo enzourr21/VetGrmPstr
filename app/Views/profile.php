@@ -22,7 +22,6 @@
     <div class="row" style="justify-content:space-between; align-items:flex-start; gap:0.75rem; margin-bottom:1rem">
       <div>
         <h2 id="employee-assignment-title" style="margin:0">Account &amp; Work Assignment</h2>
-        <p class="caption" style="margin-top:0.25rem">Managed by your administrator and shown read-only here.</p>
       </div>
       <?php if ($empVerified): ?>
         <span class="status ok">Email verified</span>
@@ -168,7 +167,6 @@
 
 <section class="card" style="margin-top:1.25rem" aria-labelledby="profile-wallets-title">
   <h2 id="profile-wallets-title" style="margin-top:0">Linked Payment Accounts</h2>
-  <p class="muted" style="margin-bottom:1rem">Register and verify your GCash or Maya account to use online wallet payments at checkout.</p>
   <div class="form-grid-2">
     <?php foreach (['gcash' => 'GCash', 'maya' => 'Maya'] as $wKey => $wLabel):
       $wMobile = trim((string)($c[$wKey . '_mobile'] ?? ''));

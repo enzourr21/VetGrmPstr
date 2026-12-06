@@ -53,7 +53,6 @@ $recordsByPet = $a['records_by_pet'] ?? [];
         <div class="vet-panel-head">
           <div>
             <h2>Patients in This Consultation</h2>
-            <p class="vet-panel-sub">Access each patient's clinical profile or start/continue their consultation chart</p>
           </div>
         </div>
 
@@ -105,7 +104,6 @@ $recordsByPet = $a['records_by_pet'] ?? [];
         <div class="vet-panel-head">
           <div>
             <h2>Scheduled Clinical Services</h2>
-            <p class="vet-panel-sub">Assigned services for this appointment</p>
           </div>
         </div>
         <?php if (empty($a['services'])): ?>

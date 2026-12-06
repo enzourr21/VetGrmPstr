@@ -82,9 +82,6 @@ final class AttendanceController extends Controller
      */
     private function checkBusinessManagerForAttendance(?int $routeUnitId = null): array
     {
-        if (Session::get('inventory_manager_mode')) {
-            $this->forbidden('Access denied: Business Manager privileges are required for attendance management.');
-        }
         return $this->requireBusinessManager($routeUnitId);
     }
 

@@ -298,7 +298,7 @@ function buildSeededPdo(): ProfileFakePdo
         14 => ['email' => 'no.emp@vetgrpet.local', 'email_verified_at' => '2026-01-01 00:00:00', 'account_status' => 'active', 'is_super_admin' => 0],
         15 => ['email' => 'inactive.unit@vetgrpet.local', 'email_verified_at' => '2026-01-01 00:00:00', 'account_status' => 'active', 'is_super_admin' => 0],
         16 => ['email' => 'invited.emp@vetgrpet.local', 'email_verified_at' => null, 'account_status' => 'active', 'is_super_admin' => 0],
-        99 => ['email' => 'superadmin@vetgrpet.local', 'email_verified_at' => '2026-01-01 00:00:00', 'account_status' => 'active', 'is_super_admin' => 1],
+        99 => ['email' => 'systemadmin@vetgrpet.local', 'email_verified_at' => '2026-01-01 00:00:00', 'account_status' => 'active', 'is_super_admin' => 1],
         98 => ['email' => 'superadmin.with.emp@vetgrpet.local', 'email_verified_at' => '2026-01-01 00:00:00', 'account_status' => 'active', 'is_super_admin' => 1],
     ];
 
@@ -469,7 +469,7 @@ assertSame(true, $saLoad['ok'], 'Super Admin without employee record loads witho
 assertSame(200, $saLoad['code'], 'Super Admin without employee record returns 200');
 assertSame(false, $saLoad['has_employee_record'], 'Super Admin without employee record reports has_employee_record = false');
 assertSame(true, $saLoad['is_super_admin'], 'Super Admin flag preserved');
-assertSame('superadmin@vetgrpet.local', $saLoad['profile']['email'], 'Super Admin email displayed from user_account');
+assertSame('systemadmin@vetgrpet.local', $saLoad['profile']['email'], 'Super Admin email displayed from user_account');
 assertSame('System Administrator', $saLoad['profile']['position'], 'System Admin displays System Administrator position label');
 assertSame('System-Wide', $saLoad['profile']['business_unit_name'], 'Super Admin displays System-Wide business unit label');
 assertSame(0, $db->employeeInsertCount, 'Loading Super Admin profile NEVER fabricates an employee row');
@@ -536,7 +536,7 @@ $saHtml = $renderView([
     'emp' => $saLoad['profile'],
     'errors' => [],
 ]);
-assertTrue(str_contains($saHtml, 'superadmin@vetgrpet.local'), 'Super Admin view displays email');
+assertTrue(str_contains($saHtml, 'systemadmin@vetgrpet.local'), 'Super Admin view displays email');
 assertTrue(str_contains($saHtml, 'System Administrator'), 'System Admin view displays role label');
 assertTrue(str_contains($saHtml, 'System-Wide'), 'Super Admin view displays System-Wide business unit');
 assertTrue(!str_contains($saHtml, '<form method="post" action="/profile"'), 'Super Admin without employee record does NOT render employee edit form');

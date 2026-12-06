@@ -51,7 +51,6 @@
   <div class="section-header" style="margin-top: 0;">
     <div>
       <h2>Business Units Overview</h2>
-      <p class="muted">Inspect unit status, assigned Business Managers, and enter unit-specific interfaces.</p>
     </div>
     <a class="action-link" href="/system-admin/business-units">Detailed unit breakdown <span class="arrow" aria-hidden="true">&rarr;</span></a>
   </div>
@@ -88,7 +87,6 @@
   <div class="section-header" style="margin-top: 0;">
     <div>
       <h2>Recent System Activity</h2>
-      <p class="muted">Latest recorded administrative and authentication events across VETGRPET.</p>
     </div>
     <a class="action-link" href="/system-admin/activity">View full audit log <span class="arrow" aria-hidden="true">&rarr;</span></a>
   </div>

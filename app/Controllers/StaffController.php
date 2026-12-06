@@ -198,8 +198,7 @@ final class StaffController extends Controller
         }
 
         $hasPermanentInventoryAccess = $isSuper
-            || in_array('BUSINESS_MANAGER', $roleNames, true)
-            || in_array('INVENTORY_MANAGER', $roleNames, true);
+            || in_array('BUSINESS_MANAGER', $roleNames, true);
         $supportsTempInventoryKey = !$hasPermanentInventoryAccess
             && $empUnitId > 0
             && InventoryAccessKey::isUnitSupported($empUnitId);
