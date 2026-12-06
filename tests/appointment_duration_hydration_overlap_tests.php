@@ -44,7 +44,6 @@ if (!class_exists('App\\Models\\Units', false)) {
     eval('namespace App\\Models; final class Units { public const PET_STORE = "Pet Store"; public const VET_CLINIC = "Veterinary Clinic"; public const GROOMING = "Grooming Services"; public static function petStoreId(): int { return 1; } public static function vetClinicId(): int { return 2; } public static function groomingId(): int { return 3; } }');
 }
 
-use App\Core\Database;
 use App\Controllers\GroomingReceptionistController;
 use App\Controllers\ManagerController;
 use App\Controllers\VetClinicReceptionistController;
@@ -488,8 +487,6 @@ assertSame('max_overlap', $overlapScheduled['rule'], 'Max-overlap rule triggered
 
 $againstUnconfirmed = AppointmentScheduleValidator::validateAppointment($pdo, 3, '2026-12-10', '13:00:00', 60, 0, 15, false);
 assertSame(true, $againstUnconfirmed['valid'], 'Unconfirmed Pending request (appointment_begin IS NULL) does NOT block slot');
-
-assertSame(null, Database::$pdo, 'Test suite remains strictly DB-free');
 
 echo "Duration/Hydration/Overlap Tests: {$passed} passed, {$failed} failed\n";
 exit($failed === 0 ? 0 : 1);

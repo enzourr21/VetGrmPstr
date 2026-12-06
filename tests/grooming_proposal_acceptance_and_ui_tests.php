@@ -224,7 +224,7 @@ final class ProposalFakePdo extends PDO
         }
 
         // 5. Active service occurrences lookup via performed_service
-        if (str_contains($norm, 'FROM performed_service ps JOIN appointment_pet ap')) {
+        if (str_starts_with($norm, 'SELECT ') && str_contains($norm, 'FROM performed_service ps JOIN appointment_pet ap')) {
             $aid = (int)$params[0];
             $out = [];
             foreach ($this->performedServices as $idx => $ps) {
@@ -250,7 +250,7 @@ final class ProposalFakePdo extends PDO
         }
 
         // 6. Active service occurrences lookup via requested_pet_service
-        if (str_contains($norm, 'FROM requested_pet_service rps JOIN appointment_pet ap')) {
+        if (str_starts_with($norm, 'SELECT ') && str_contains($norm, 'FROM requested_pet_service rps JOIN appointment_pet ap')) {
             $aid = (int)$params[0];
             $out = [];
             foreach ($this->requestedServices as $idx => $rps) {
