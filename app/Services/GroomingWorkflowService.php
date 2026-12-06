@@ -1221,6 +1221,63 @@ final class GroomingWorkflowService
                 );
             }
 
+            // Atomically cancel unfinished performed_service rows (pending / in_progress) and log each actual transition
+            $psLockStmt = $db->prepare(
+                "SELECT ps.performed_service_id, ps.appointment_pet_id, ps.performed_status
+                 FROM performed_service ps
+                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+                 WHERE ap.appointment_id = ?
+                   AND ps.performed_status IN ('pending', 'in_progress')
+                 ORDER BY ps.performed_service_id ASC
+                 FOR UPDATE"
+            );
+            $psLockStmt->execute([$appointmentId]);
+            $eligibleServices = $psLockStmt->fetchAll(PDO::FETCH_ASSOC);
+
+            if ($eligibleServices !== []) {
+                $psUpdStmt = $db->prepare(
+                    "UPDATE performed_service
+                     SET performed_status = 'cancelled', updated_at = UTC_TIMESTAMP()
+                     WHERE performed_service_id = ?
+                       AND performed_status = ?"
+                );
+                $psLogStmt = $db->prepare(
+                    "INSERT INTO performed_service_progress_log (
+                         performed_service_id, appointment_pet_id, appointment_id, business_unit_id,
+                         previous_status, new_status,
+                         actor_user_id, actor_employee_id, actor_position_snapshot,
+                         is_correction, correction_reason, notes
+                     ) VALUES (?, ?, ?, ?, ?, 'cancelled', ?, ?, ?, 0, NULL, ?)"
+                );
+                $psLogNote = "Appointment cancelled: {$cleanReason}";
+
+                foreach ($eligibleServices as $psRow) {
+                    $psId = (int)$psRow['performed_service_id'];
+                    $apId = (int)$psRow['appointment_pet_id'];
+                    $prevPsStatus = (string)$psRow['performed_status'];
+
+                    $psUpdStmt->execute([$psId, $prevPsStatus]);
+                    if ($psUpdStmt->rowCount() !== 1) {
+                        return $abortWith(
+                            409,
+                            'A service on this appointment was modified by a concurrent request. Please refresh and try again.'
+                        );
+                    }
+
+                    $psLogStmt->execute([
+                        $psId,
+                        $apId,
+                        $appointmentId,
+                        self::UNIT_ID,
+                        $prevPsStatus,
+                        $actorUserId,
+                        $empId,
+                        $positionSnapshot,
+                        $psLogNote,
+                    ]);
+                }
+            }
+
             Audit::record(
                 $db,
                 'grooming.appointment.cancelled',

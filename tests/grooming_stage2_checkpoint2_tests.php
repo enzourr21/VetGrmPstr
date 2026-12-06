@@ -47,6 +47,8 @@ final class Checkpoint2FakePdo extends PDO
     public bool $txActive = false;
     public int $commits = 0;
     public int $rollbacks = 0;
+    public bool $failOnProgressLogInsert = false;
+    private ?array $txSnapshot = null;
     /** @var array<int, string> */
     public array $statuses = [
         1 => 'Pending',
@@ -75,9 +77,39 @@ final class Checkpoint2FakePdo extends PDO
     public function __construct() {}
 
     public function inTransaction(): bool { return $this->txActive; }
-    public function beginTransaction(): bool { $this->txActive = true; return true; }
-    public function commit(): bool { $this->txActive = false; $this->commits++; return true; }
-    public function rollBack(): bool { $this->txActive = false; $this->rollbacks++; return true; }
+    public function beginTransaction(): bool
+    {
+        $this->txActive = true;
+        $this->txSnapshot = [
+            'appointments' => $this->appointments,
+            'performedServices' => $this->performedServices,
+            'progressLogs' => $this->progressLogs,
+            'auditLogs' => $this->auditLogs,
+            'participants' => $this->participants,
+        ];
+        return true;
+    }
+    public function commit(): bool
+    {
+        $this->txActive = false;
+        $this->txSnapshot = null;
+        $this->commits++;
+        return true;
+    }
+    public function rollBack(): bool
+    {
+        $this->txActive = false;
+        if ($this->txSnapshot !== null) {
+            $this->appointments = $this->txSnapshot['appointments'];
+            $this->performedServices = $this->txSnapshot['performedServices'];
+            $this->progressLogs = $this->txSnapshot['progressLogs'];
+            $this->auditLogs = $this->txSnapshot['auditLogs'];
+            $this->participants = $this->txSnapshot['participants'];
+            $this->txSnapshot = null;
+        }
+        $this->rollbacks++;
+        return true;
+    }
     public function exec(string $statement): int|false { return 0; }
 
     public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
@@ -196,9 +228,11 @@ final class Checkpoint2FakePdo extends PDO
                 // 4. Update single performed_service to cancelled
                 if (stripos($this->sql, 'UPDATE performed_service') !== false && stripos($this->sql, "performed_status = 'cancelled'") !== false) {
                     $psId = (int)$params[0];
+                    $expectedPrev = isset($params[1]) ? (string)$params[1] : null;
                     if (
                         isset($this->pdo->performedServices[$psId])
                         && in_array($this->pdo->performedServices[$psId]['performed_status'], ['pending', 'in_progress'], true)
+                        && ($expectedPrev === null || $this->pdo->performedServices[$psId]['performed_status'] === $expectedPrev)
                     ) {
                         $this->pdo->performedServices[$psId]['performed_status'] = 'cancelled';
                         $this->affected = 1;
@@ -208,6 +242,9 @@ final class Checkpoint2FakePdo extends PDO
 
                 // 5. Insert performed_service_progress_log
                 if (stripos($this->sql, 'INSERT INTO performed_service_progress_log') !== false) {
+                    if ($this->pdo->failOnProgressLogInsert) {
+                        throw new PDOException('Simulated performed_service_progress_log insert failure');
+                    }
                     $this->pdo->progressLogs[] = [
                         'progress_log_id' => $this->pdo->nextLogId++,
                         'performed_service_id' => (int)$params[0],
@@ -1090,11 +1127,45 @@ check(
         && $svcCancelPdo->performedServices[8007]['performed_status'] === 'cancelled'
         && count($svcCancelPdo->progressLogs) === 4
         && ($svcCancelPdo->progressLogs[3]['actor_user_id'] ?? null) === 1
-        && ($svcCancelPdo->progressLogs[3]['actor_employee_id'] ?? 'missing') === null
+        && array_key_exists('actor_employee_id', $svcCancelPdo->progressLogs[3])
+        && $svcCancelPdo->progressLogs[3]['actor_employee_id'] === null
         && ($svcCancelPdo->progressLogs[3]['actor_position_snapshot'] ?? null) === 'Super Administrator',
     '8007=' . $svcCancelPdo->performedServices[8007]['performed_status'] . ', progressLogs=' . count($svcCancelPdo->progressLogs)
 );
 check('Service cancelGroomingAppointment() creates ZERO rows in appointment_grooming_participant', count($svcCancelPdo->participants) === 0);
+
+// Appointment with zero performed_service rows cancels cleanly
+$svcCancelPdo->appointments[886] = ['appointment_id' => 886, 'business_unit_id' => 3, 'appointment_status_id' => 3, 'preferred_date' => '2026-12-13', 'appointment_begin' => '2026-12-13 09:00:00', 'confirmed_at' => '2026-12-06 01:00:00', 'notes' => '', 'cancellation_reason' => null];
+$logsBeforeEmpty = count($svcCancelPdo->progressLogs);
+$resEmptyPs = GroomingWorkflowService::cancelGroomingAppointment($svcCancelPdo, 886, 'Rescheduled', 70, 12, true);
+check(
+    'Service cancelGroomingAppointment() handles appointments with zero performed_service rows cleanly',
+    $resEmptyPs['ok'] === true
+        && $svcCancelPdo->appointments[886]['appointment_status_id'] === 6
+        && count($svcCancelPdo->progressLogs) === $logsBeforeEmpty
+);
+
+// Rollback atomicity test: failure during performed_service_progress_log insert rolls back appointment & performed_service updates
+$svcCancelPdo->appointments[887] = ['appointment_id' => 887, 'business_unit_id' => 3, 'appointment_status_id' => 3, 'preferred_date' => '2026-12-14', 'appointment_begin' => '2026-12-14 09:00:00', 'confirmed_at' => '2026-12-06 01:00:00', 'notes' => 'Original note', 'cancellation_reason' => null];
+$svcCancelPdo->appointmentPets[] = ['appointment_pet_id' => 8871, 'appointment_id' => 887, 'pet_id' => 1];
+$svcCancelPdo->performedServices[8009] = ['performed_service_id' => 8009, 'requested_pet_service_id' => 9, 'appointment_pet_id' => 8871, 'service_id' => 1, 'performed_price' => 25.00, 'quantity' => 1, 'performed_status' => 'pending', 'performer_employee_id' => null];
+$rollbacksBefore = $svcCancelPdo->rollbacks;
+$logsBeforeFail = count($svcCancelPdo->progressLogs);
+$auditsBeforeFail = count($svcCancelPdo->auditLogs);
+$svcCancelPdo->failOnProgressLogInsert = true;
+$resRollback = GroomingWorkflowService::cancelGroomingAppointment($svcCancelPdo, 887, 'Rescheduled', 70, 12, true);
+$svcCancelPdo->failOnProgressLogInsert = false;
+check(
+    'Progress-log insert failure rolls back appointment status, performed_service status, progress logs, and audit logs atomically',
+    $resRollback['ok'] === false
+        && (int)$resRollback['code'] === 500
+        && $svcCancelPdo->rollbacks === $rollbacksBefore + 1
+        && $svcCancelPdo->appointments[887]['appointment_status_id'] === 3
+        && $svcCancelPdo->appointments[887]['notes'] === 'Original note'
+        && $svcCancelPdo->performedServices[8009]['performed_status'] === 'pending'
+        && count($svcCancelPdo->progressLogs) === $logsBeforeFail
+        && count($svcCancelPdo->auditLogs) === $auditsBeforeFail
+);
 
 echo "\n=== 5B. Legacy Helper-Specific Tests (StaffController::cancelGroomingPerformedServices) ===\n";
 
