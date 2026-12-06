@@ -1013,8 +1013,8 @@ final class StaffController extends Controller
                     Session::flash('error', "Cannot confirm appointment #{$id}: " . (string)$valResult['error']);
                     $this->redirect("/staff/appointments/$id");
                 }
-                $beginDt = date('Y-m-d H:i:s', strtotime("$dateStr $timeStr"));
-                $endDt = date('Y-m-d H:i:s', strtotime("$dateStr $timeStr + {$durationMinutes} minutes"));
+                $beginDt = $valResult['start_dt']->format('Y-m-d H:i:s');
+                $endDt = $valResult['end_dt']->format('Y-m-d H:i:s');
                 if ($hasCols) {
                     $u = $this->db->prepare('UPDATE appointment SET appointment_status_id=?, appointment_begin=COALESCE(appointment_begin, ?), appointment_end=COALESCE(appointment_end, ?), confirmed_at=COALESCE(confirmed_at, UTC_TIMESTAMP()) WHERE appointment_id=? AND business_unit_id=? AND appointment_status_id=?');
                 } else {

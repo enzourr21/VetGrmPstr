@@ -695,6 +695,9 @@ class AppointmentScheduleValidator
             'conflict_id' => null,
             'overlap_minutes' => 0,
             'max_allowed' => $maxOverlapMinutes,
+            'timezone' => $tz,
+            'start_dt' => $targetStartDt,
+            'end_dt' => $targetEndDt,
         ];
     }
 }

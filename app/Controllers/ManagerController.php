@@ -2373,8 +2373,8 @@ final class ManagerController extends Controller
                     return;
                 }
 
-                $beginDt = date('Y-m-d H:i:s', strtotime("$targetDate $targetTime"));
-                $endDt = date('Y-m-d H:i:s', strtotime("$targetDate $targetTime + {$durationMinutes} minutes"));
+                $beginDt = $valResult['start_dt']->format('Y-m-d H:i:s');
+                $endDt = $valResult['end_dt']->format('Y-m-d H:i:s');
 
                 $upd = $this->db->prepare(
                     "UPDATE appointment
@@ -5004,39 +5004,66 @@ final class ManagerController extends Controller
         $this->redirect($redirectUrl);
     }
 
-    public function updateOperatingHours(): void
+    /**
+     * Validate and transactionally persist a complete 7-day weekly operating-hours submission.
+     *
+     * Requires all 7 weekday entries (1..7) to be present arrays (never silently closes missing days).
+     * An explicitly unchecked is_open checkbox inside a present weekday array represents a closed day
+     * and clears open_time/close_time to NULL.
+     *
+     * @return array{ok: bool, error: ?string}
+     */
+    public static function persistOperatingHours(\PDO $db, int $unitId, mixed $hours, int $actorUid): array
     {
-        [$uid, , $unitId] = $this->checkBusinessManager();
-        CSRF::check();
-
-        $redirectUrl = ($this->isSuperAdmin() && isset($_GET['unit_id'])) ? '/manager/settings?unit_id=' . (int)$unitId : '/manager/settings';
-
-        $hours = $_POST['hours'] ?? [];
         if (!is_array($hours)) {
-            $this->flash('error', 'Invalid operating hours submitted.');
-            $this->redirect($redirectUrl);
+            return ['ok' => false, 'error' => 'Invalid operating hours submitted.'];
+        }
+
+        foreach (array_keys($hours) as $rawKey) {
+            if (!is_int($rawKey) || $rawKey < 1 || $rawKey > 7) {
+                return ['ok' => false, 'error' => 'Malformed operating hours submission: unexpected weekday key.'];
+            }
         }
 
         $validatedDays = [];
         for ($d = 1; $d <= 7; $d++) {
             $dayName = \App\Models\AppointmentScheduleValidator::DAY_NAMES[$d];
-            $dayData = is_array($hours[$d] ?? null) ? $hours[$d] : [];
-            $isOpen = !empty($dayData['is_open']) ? 1 : 0;
+            if (!array_key_exists($d, $hours) || !is_array($hours[$d])) {
+                return [
+                    'ok' => false,
+                    'error' => "Operating hours entry for {$dayName} is missing or malformed. All seven weekdays must be submitted.",
+                ];
+            }
+
+            $dayData = $hours[$d];
+            if (array_key_exists('is_open', $dayData)) {
+                $rawOpen = $dayData['is_open'];
+                if (is_array($rawOpen) || is_object($rawOpen)) {
+                    return ['ok' => false, 'error' => "Invalid open/closed toggle for {$dayName}."];
+                }
+                $openStr = is_bool($rawOpen) ? ($rawOpen ? '1' : '0') : strtolower(trim((string)$rawOpen));
+                if (!in_array($openStr, ['', '0', '1', 'on', 'true', 'false'], true)) {
+                    return ['ok' => false, 'error' => "Invalid open/closed toggle for {$dayName}."];
+                }
+                $isOpen = in_array($openStr, ['1', 'on', 'true'], true) ? 1 : 0;
+            } else {
+                // Explicitly unchecked checkbox within a present weekday row => closed day
+                $isOpen = 0;
+            }
 
             if ($isOpen === 1) {
-                $openTime = \App\Models\AppointmentScheduleValidator::normalizeTimeString(
-                    isset($dayData['open_time']) ? (string)$dayData['open_time'] : null
-                );
-                $closeTime = \App\Models\AppointmentScheduleValidator::normalizeTimeString(
-                    isset($dayData['close_time']) ? (string)$dayData['close_time'] : null
-                );
+                $rawOpenTime = $dayData['open_time'] ?? null;
+                $rawCloseTime = $dayData['close_time'] ?? null;
+                if (!is_string($rawOpenTime) || !is_string($rawCloseTime)) {
+                    return ['ok' => false, 'error' => "Invalid opening or closing time format for {$dayName}."];
+                }
+                $openTime = \App\Models\AppointmentScheduleValidator::normalizeTimeString($rawOpenTime);
+                $closeTime = \App\Models\AppointmentScheduleValidator::normalizeTimeString($rawCloseTime);
                 if ($openTime === null || $closeTime === null) {
-                    $this->flash('error', "Invalid opening or closing time format for {$dayName}.");
-                    $this->redirect($redirectUrl);
+                    return ['ok' => false, 'error' => "Invalid opening or closing time format for {$dayName}."];
                 }
                 if ($closeTime <= $openTime) {
-                    $this->flash('error', "Closing time must be later than opening time for {$dayName}.");
-                    $this->redirect($redirectUrl);
+                    return ['ok' => false, 'error' => "Closing time must be later than opening time for {$dayName}."];
                 }
             } else {
                 // Closed days must never retain an active opening/closing schedule
@@ -5052,9 +5079,9 @@ final class ManagerController extends Controller
             ];
         }
 
-        $this->db->beginTransaction();
+        $db->beginTransaction();
         try {
-            $upsert = $this->db->prepare(
+            $upsert = $db->prepare(
                 'INSERT INTO operating_hours (business_unit_id, day_of_week, day_name, is_open, open_time, close_time)
                  VALUES (?, ?, ?, ?, ?, ?)
                  ON DUPLICATE KEY UPDATE
@@ -5075,17 +5102,38 @@ final class ManagerController extends Controller
                 ]);
             }
 
-            Audit::log('operating_hours.update', 'Updated 7-day operating hours schedule', $unitId, null, null, $uid);
+            Audit::record(
+                $db,
+                'operating_hours.update',
+                'Updated 7-day operating hours schedule',
+                $unitId,
+                $actorUid
+            );
 
-            $this->db->commit();
-            $this->flash('success', 'Operating hours schedule updated successfully.');
+            $db->commit();
+            return ['ok' => true, 'error' => null];
         } catch (\Throwable $e) {
-            if ($this->db->inTransaction()) {
-                $this->db->rollBack();
+            if ($db->inTransaction()) {
+                $db->rollBack();
             }
-            $this->flash('error', 'Failed to update operating hours: ' . $e->getMessage());
+            return ['ok' => false, 'error' => 'Failed to update operating hours: ' . $e->getMessage()];
+        }
+    }
+
+    public function updateOperatingHours(): void
+    {
+        [$uid, , $unitId] = $this->checkBusinessManager();
+        CSRF::check();
+
+        $redirectUrl = ($this->isSuperAdmin() && isset($_GET['unit_id'])) ? '/manager/settings?unit_id=' . (int)$unitId : '/manager/settings';
+
+        $res = self::persistOperatingHours($this->db, (int)$unitId, $_POST['hours'] ?? null, (int)$uid);
+        if (!$res['ok']) {
+            $this->flash('error', (string)$res['error']);
+            $this->redirect($redirectUrl);
         }
 
+        $this->flash('success', 'Operating hours schedule updated successfully.');
         $this->redirect($redirectUrl);
     }
 

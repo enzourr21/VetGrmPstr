@@ -346,9 +346,6 @@ final class VetClinicReceptionistController extends Controller
 
         $confirmedId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Confirmed'")->fetchColumn();
 
-        $beginDt = date('Y-m-d H:i:s', strtotime("$targetDate $targetTime"));
-        $endDt = date('Y-m-d H:i:s', strtotime("$targetDate $targetTime + {$durationMinutes} minutes"));
-
         $this->db->beginTransaction();
         try {
             // Concurrency-safe overlap validation with business unit lock (FOR UPDATE)
@@ -369,6 +366,9 @@ final class VetClinicReceptionistController extends Controller
                 $this->redirect('/vetclinic/receptionist/appointments?tab=requests');
                 return;
             }
+
+            $beginDt = $valResult['start_dt']->format('Y-m-d H:i:s');
+            $endDt = $valResult['end_dt']->format('Y-m-d H:i:s');
 
             // Select highest-priority available qualified clinician inside the locked transaction (returns null => Unassigned)
             $serviceNames = \App\Services\VeterinarianClinicalService::loadAppointmentServiceNamesForQualification($this->db, $id);
@@ -730,9 +730,6 @@ final class VetClinicReceptionistController extends Controller
         $timeFormatted = strlen($apptTime) === 5 ? $apptTime . ':00' : $apptTime;
 
         $confirmedStatusId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Confirmed'")->fetchColumn();
-        $beginDtObj = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', "$apptDate $timeFormatted", $tz);
-        $beginDt = $beginDtObj ? $beginDtObj->format('Y-m-d H:i:s') : date('Y-m-d H:i:s', strtotime("$apptDate $timeFormatted"));
-        $endDt = $beginDtObj ? $beginDtObj->modify("+{$totalAppointmentDuration} minutes")->format('Y-m-d H:i:s') : date('Y-m-d H:i:s', strtotime("$apptDate $timeFormatted + {$totalAppointmentDuration} minutes"));
 
         // Store guest details in structured notes payload
         $notesPayload = [
@@ -769,6 +766,9 @@ final class VetClinicReceptionistController extends Controller
                 $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
                 return;
             }
+
+            $beginDt = $valResult['start_dt']->format('Y-m-d H:i:s');
+            $endDt = $valResult['end_dt']->format('Y-m-d H:i:s');
 
             // Select highest-priority available qualified clinician inside the locked transaction (returns null => Unassigned)
             $walkInServiceNames = \App\Services\VeterinarianClinicalService::loadServiceNamesByIds($this->db, $allUniqueServiceIds);

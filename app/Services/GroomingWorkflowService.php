@@ -1730,12 +1730,8 @@ final class GroomingWorkflowService
                 return $abortWith(500, 'Confirmed appointment status is not configured.');
             }
 
-            $startTs = strtotime("{$targetDate} {$targetTime}");
-            if ($startTs === false) {
-                return $abortWith(422, 'Invalid appointment date or time.');
-            }
-            $beginDt = date('Y-m-d H:i:s', $startTs);
-            $endDt = date('Y-m-d H:i:s', $startTs + ($durationMinutes * 60));
+            $beginDt = $valResult['start_dt']->format('Y-m-d H:i:s');
+            $endDt = $valResult['end_dt']->format('Y-m-d H:i:s');
 
             if ($hasCols) {
                 $upStmt = $db->prepare(

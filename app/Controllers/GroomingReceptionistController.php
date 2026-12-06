@@ -713,9 +713,6 @@ final class GroomingReceptionistController extends Controller
         $timeFormatted = strlen($apptTime) === 5 ? $apptTime . ':00' : $apptTime;
 
         $confirmedStatusId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Confirmed'")->fetchColumn();
-        $beginDtObj = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', "$apptDate $timeFormatted", $tz);
-        $beginDt = $beginDtObj ? $beginDtObj->format('Y-m-d H:i:s') : date('Y-m-d H:i:s', strtotime("$apptDate $timeFormatted"));
-        $endDt = $beginDtObj ? $beginDtObj->modify("+{$totalAppointmentDuration} minutes")->format('Y-m-d H:i:s') : date('Y-m-d H:i:s', strtotime("$apptDate $timeFormatted + {$totalAppointmentDuration} minutes"));
 
         // Store guest details in structured notes payload
         $notesPayload = [
@@ -749,6 +746,8 @@ final class GroomingReceptionistController extends Controller
                 $this->redirect('/grooming/receptionist/appointments?tab=calendar');
                 return;
             }
+            $beginDt = $valResult['start_dt']->format('Y-m-d H:i:s');
+            $endDt = $valResult['end_dt']->format('Y-m-d H:i:s');
             $branchId = Units::mainBranchId($unitId);
             $insAppt = $this->db->prepare(
                 "INSERT INTO appointment (business_unit_id, branch_id, customer_id, appointment_status_id, appointment_type, preferred_date, preferred_time, appointment_begin, appointment_end, notes)

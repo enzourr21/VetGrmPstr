@@ -25,11 +25,13 @@ require_once APP_ROOT . '/app/Models/Audit.php';
 require_once APP_ROOT . '/app/Models/AppointmentScheduleValidator.php';
 require_once APP_ROOT . '/app/Services/GroomingWorkflowService.php';
 require_once APP_ROOT . '/app/Controllers/StaffController.php';
+require_once APP_ROOT . '/app/Controllers/ManagerController.php';
 
 if (!class_exists('App\\Models\\Units', false)) {
     eval('namespace App\\Models; final class Units { public const PET_STORE = "Pet Store"; public const VET_CLINIC = "Veterinary Clinic"; public const GROOMING = "Grooming Services"; public static function petStoreId(): int { return 1; } public static function vetClinicId(): int { return 2; } public static function groomingId(): int { return 3; } }');
 }
 
+use App\Controllers\ManagerController;
 use App\Models\AppointmentScheduleValidator;
 use App\Services\GroomingWorkflowService;
 
@@ -293,7 +295,26 @@ final class OperatingHoursFakePdo extends PDO
             return ['rows' => [['appointment_status_id' => 1]]];
         }
 
-        // 10. UPDATE appointment (proposal / confirm)
+        // 10. Upsert operating_hours (ManagerController::persistOperatingHours)
+        if (str_starts_with($norm, 'INSERT INTO operating_hours')) {
+            [$unitId, $dow, $dayName, $isOpen, $openTime, $closeTime] = [
+                (int)$params[0],
+                (int)$params[1],
+                (string)$params[2],
+                (int)$params[3],
+                $params[4],
+                $params[5],
+            ];
+            $this->operatingHours[$unitId][$dow] = [
+                'is_open' => $isOpen,
+                'open_time' => $openTime,
+                'close_time' => $closeTime,
+                'day_name' => $dayName,
+            ];
+            return ['affected' => 1];
+        }
+
+        // 11. UPDATE appointment (proposal / confirm)
         if (str_starts_with($norm, 'UPDATE appointment SET ')) {
             return ['affected' => 1];
         }
@@ -448,21 +469,152 @@ $maxOverlap = AppointmentScheduleValidator::validateAppointment($pdo, 2, $mon, '
 assertSame('max_overlap', $maxOverlap['rule'], 'Existing max_overlap rule remains intact');
 $validAfter = AppointmentScheduleValidator::validateAppointment($pdo, 2, $mon, '11:00:00', 60, 0);
 assertSame(true, $validAfter['valid'], 'Non-overlapping in-hours slot (11:00-12:00) passes');
+assertTrue(
+    ($validAfter['start_dt'] ?? null) instanceof DateTimeImmutable
+        && ($validAfter['end_dt'] ?? null) instanceof DateTimeImmutable
+        && $validAfter['start_dt']->getTimezone()->getName() === 'Asia/Manila'
+        && $validAfter['start_dt']->format('Y-m-d H:i:s') === "{$mon} 11:00:00"
+        && $validAfter['end_dt']->format('Y-m-d H:i:s') === "{$mon} 12:00:00",
+    'validateAppointment() returns timezone-aware start_dt and end_dt in business timezone'
+);
 
 // =========================================================================
-// 7. Scheduling entry-point wiring verification (all paths call centralized validator)
+// 7. ManagerController::persistOperatingHours() behavioral validation & save
 // =========================================================================
+$validSevenDays = [];
+for ($d = 1; $d <= 5; $d++) {
+    $validSevenDays[$d] = ['day_of_week' => $d, 'is_open' => '1', 'open_time' => '08:30', 'close_time' => '18:30'];
+}
+$validSevenDays[6] = ['day_of_week' => 6, 'is_open' => '0', 'open_time' => '09:00', 'close_time' => '17:00']; // explicitly closed via '0'
+$validSevenDays[7] = ['day_of_week' => 7, 'open_time' => '09:00', 'close_time' => '17:00']; // explicitly unchecked checkbox => closed
+
+// 7a. Missing weekday entry (#7 omitted) must be rejected without silently closing or altering DB
+$missingDayPayload = $validSevenDays;
+unset($missingDayPayload[7]);
+$pdo->operatingHours[2][7] = ['is_open' => 1, 'open_time' => '10:00:00', 'close_time' => '16:00:00', 'day_name' => 'Sunday'];
+$resMissingDay = ManagerController::persistOperatingHours($pdo, 2, $missingDayPayload, 1);
+assertSame(false, $resMissingDay['ok'], 'persistOperatingHours rejects incomplete submission missing Sunday (#7)');
+assertSame(1, $pdo->operatingHours[2][7]['is_open'], 'Existing Sunday operating hours remain untouched when incomplete submission is rejected');
+
+// 7b. Malformed weekday entry (scalar instead of array, unexpected key #8, invalid is_open)
+$malformedScalar = $validSevenDays;
+$malformedScalar[3] = 'not-an-array';
+assertSame(false, ManagerController::persistOperatingHours($pdo, 2, $malformedScalar, 1)['ok'], 'persistOperatingHours rejects non-array weekday entry');
+
+$unexpectedKey = $validSevenDays;
+$unexpectedKey[8] = ['is_open' => '1', 'open_time' => '08:00', 'close_time' => '17:00'];
+assertSame(false, ManagerController::persistOperatingHours($pdo, 2, $unexpectedKey, 1)['ok'], 'persistOperatingHours rejects unexpected weekday key #8');
+
+$badToggle = $validSevenDays;
+$badToggle[1]['is_open'] = 'maybe';
+assertSame(false, ManagerController::persistOperatingHours($pdo, 2, $badToggle, 1)['ok'], 'persistOperatingHours rejects invalid is_open value');
+
+// 7c. Invalid opening/closing times & close <= open
+$badFormat = $validSevenDays;
+$badFormat[2]['open_time'] = '25:00';
+assertSame(false, ManagerController::persistOperatingHours($pdo, 2, $badFormat, 1)['ok'], 'persistOperatingHours rejects malformed time (25:00)');
+
+$invertedRange = $validSevenDays;
+$invertedRange[4]['open_time'] = '18:00';
+$invertedRange[4]['close_time'] = '09:00';
+assertSame(false, ManagerController::persistOperatingHours($pdo, 2, $invertedRange, 1)['ok'], 'persistOperatingHours rejects close_time < open_time');
+
+$equalRange = $validSevenDays;
+$equalRange[4]['open_time'] = '09:00';
+$equalRange[4]['close_time'] = '09:00';
+assertSame(false, ManagerController::persistOperatingHours($pdo, 2, $equalRange, 1)['ok'], 'persistOperatingHours rejects close_time == open_time');
+
+// 7d. Valid 7-day submission saves all 7 days and clears open/close times on explicitly closed days
+$resValidSave = ManagerController::persistOperatingHours($pdo, 2, $validSevenDays, 1);
+assertSame(true, $resValidSave['ok'], 'persistOperatingHours accepts valid 7-day submission with explicitly closed Sat/Sun');
+assertSame('08:30:00', $pdo->operatingHours[2][1]['open_time'], 'Monday open_time normalized to 08:30:00');
+assertSame('18:30:00', $pdo->operatingHours[2][1]['close_time'], 'Monday close_time normalized to 18:30:00');
+assertSame(0, $pdo->operatingHours[2][6]['is_open'], 'Explicitly closed Saturday saved with is_open=0');
+assertSame(null, $pdo->operatingHours[2][6]['open_time'], 'Closed Saturday clears open_time to NULL');
+assertSame(null, $pdo->operatingHours[2][6]['close_time'], 'Closed Saturday clears close_time to NULL');
+assertSame(0, $pdo->operatingHours[2][7]['is_open'], 'Unchecked Sunday saved with is_open=0');
+assertSame(null, $pdo->operatingHours[2][7]['open_time'], 'Closed Sunday clears open_time to NULL');
+assertSame('closed_day', AppointmentScheduleValidator::validateOperatingHours($pdo, 2, '2026-12-13', '10:00:00', 30)['rule'], 'Saved closed Sunday is immediately enforced by validator');
+
+// =========================================================================
+// 8. Method-body-level wiring & timezone-safe timestamp verification
+// =========================================================================
+$extractMethod = static function (string $src, string $methodName): string {
+    $pattern = '/(?:public|private|protected)\s+(?:static\s+)?function\s+' . preg_quote($methodName, '/') . '\([^)]*\)[^{]*\{(.*?)\n    \}/s';
+    return preg_match($pattern, $src, $m) ? $m[1] : '';
+};
+
 $apptCtrlSrc = (string)file_get_contents(APP_ROOT . '/app/Controllers/AppointmentController.php');
 $staffCtrlSrc = (string)file_get_contents(APP_ROOT . '/app/Controllers/StaffController.php');
 $mgrCtrlSrc = (string)file_get_contents(APP_ROOT . '/app/Controllers/ManagerController.php');
 $grRecSrc = (string)file_get_contents(APP_ROOT . '/app/Controllers/GroomingReceptionistController.php');
 $vetRecSrc = (string)file_get_contents(APP_ROOT . '/app/Controllers/VetClinicReceptionistController.php');
+$wfSrc = (string)file_get_contents(APP_ROOT . '/app/Services/GroomingWorkflowService.php');
 
-assertTrue(str_contains($apptCtrlSrc, 'AppointmentScheduleValidator::validateOperatingHours('), 'AppointmentController::store() calls centralized validateOperatingHours()');
-assertTrue(str_contains($staffCtrlSrc, 'AppointmentScheduleValidator::validateAppointment('), 'StaffController::setStatus() calls centralized validateAppointment()');
-assertTrue(str_contains($grRecSrc, 'AppointmentScheduleValidator::validateAppointment(') && !str_contains($grRecSrc, 'FROM operating_hours WHERE business_unit_id'), 'GroomingReceptionistController uses centralized validator without fail-open ad-hoc query');
-assertTrue(str_contains($vetRecSrc, 'AppointmentScheduleValidator::validateAppointment(') && !str_contains($vetRecSrc, 'FROM operating_hours WHERE business_unit_id'), 'VetClinicReceptionistController uses centralized validator without fail-open ad-hoc query');
-assertTrue(str_contains($mgrCtrlSrc, 'INSERT INTO operating_hours') && str_contains($mgrCtrlSrc, 'ON DUPLICATE KEY UPDATE') && str_contains($mgrCtrlSrc, 'Closing time must be later than opening time'), 'ManagerController::updateOperatingHours() validates all 7 days, rejects close <= open, and upserts safely');
+$storeBody = $extractMethod($apptCtrlSrc, 'store');
+assertTrue(
+    str_contains($storeBody, 'AppointmentScheduleValidator::resolveUnitTimezoneStrict(')
+        && str_contains($storeBody, 'AppointmentScheduleValidator::validateOperatingHours('),
+    'AppointmentController::store() resolves unit timezone strictly and calls validateOperatingHours()'
+);
+
+$staffSetStatusBody = $extractMethod($staffCtrlSrc, 'setStatus');
+assertTrue(
+    str_contains($staffSetStatusBody, 'AppointmentScheduleValidator::validateAppointment(')
+        && str_contains($staffSetStatusBody, "\$valResult['start_dt']->format('Y-m-d H:i:s')")
+        && str_contains($staffSetStatusBody, "\$valResult['end_dt']->format('Y-m-d H:i:s')")
+        && !str_contains($staffSetStatusBody, 'strtotime('),
+    'StaffController::setStatus() validates via validateAppointment() and uses validated start_dt/end_dt without strtotime()'
+);
+
+$wfConfirmBody = $extractMethod($wfSrc, 'confirmGroomingAppointment');
+assertTrue(
+    str_contains($wfConfirmBody, 'AppointmentScheduleValidator::validateAppointment(')
+        && str_contains($wfConfirmBody, "\$valResult['start_dt']->format('Y-m-d H:i:s')")
+        && str_contains($wfConfirmBody, "\$valResult['end_dt']->format('Y-m-d H:i:s')")
+        && !str_contains($wfConfirmBody, 'strtotime('),
+    'GroomingWorkflowService::confirmGroomingAppointment() uses validated start_dt/end_dt without strtotime()'
+);
+
+$grProposeBody = $extractMethod($grRecSrc, 'proposeSchedule');
+$grWalkInBody = $extractMethod($grRecSrc, 'createWalkIn');
+assertTrue(str_contains($grProposeBody, 'AppointmentScheduleValidator::validateAppointment('), 'GroomingReceptionistController::proposeSchedule() calls validateAppointment()');
+assertTrue(
+    str_contains($grWalkInBody, 'AppointmentScheduleValidator::validateAppointment(')
+        && str_contains($grWalkInBody, "\$valResult['start_dt']->format('Y-m-d H:i:s')")
+        && str_contains($grWalkInBody, "\$valResult['end_dt']->format('Y-m-d H:i:s')")
+        && !str_contains($grWalkInBody, 'FROM operating_hours'),
+    'GroomingReceptionistController::createWalkIn() calls validateAppointment() and uses validated start_dt/end_dt'
+);
+
+$vetAcceptBody = $extractMethod($vetRecSrc, 'acceptRequest');
+$vetProposeBody = $extractMethod($vetRecSrc, 'proposeSchedule');
+$vetWalkInBody = $extractMethod($vetRecSrc, 'createWalkIn');
+assertTrue(
+    str_contains($vetAcceptBody, 'AppointmentScheduleValidator::validateAppointment(')
+        && str_contains($vetAcceptBody, "\$valResult['start_dt']->format('Y-m-d H:i:s')")
+        && str_contains($vetAcceptBody, "\$valResult['end_dt']->format('Y-m-d H:i:s')"),
+    'VetClinicReceptionistController::acceptRequest() calls validateAppointment() and uses validated start_dt/end_dt'
+);
+assertTrue(str_contains($vetProposeBody, 'AppointmentScheduleValidator::validateAppointment('), 'VetClinicReceptionistController::proposeSchedule() calls validateAppointment()');
+assertTrue(
+    str_contains($vetWalkInBody, 'AppointmentScheduleValidator::validateAppointment(')
+        && str_contains($vetWalkInBody, "\$valResult['start_dt']->format('Y-m-d H:i:s')")
+        && str_contains($vetWalkInBody, "\$valResult['end_dt']->format('Y-m-d H:i:s')")
+        && !str_contains($vetWalkInBody, 'FROM operating_hours'),
+    'VetClinicReceptionistController::createWalkIn() calls validateAppointment() and uses validated start_dt/end_dt'
+);
+
+$mgrStatusBody = $extractMethod($mgrCtrlSrc, 'updateAppointmentStatus');
+$mgrHoursBody = $extractMethod($mgrCtrlSrc, 'updateOperatingHours');
+assertTrue(
+    str_contains($mgrStatusBody, 'AppointmentScheduleValidator::validateAppointment(')
+        && str_contains($mgrStatusBody, "\$valResult['start_dt']->format('Y-m-d H:i:s')")
+        && str_contains($mgrStatusBody, "\$valResult['end_dt']->format('Y-m-d H:i:s')")
+        && !str_contains($mgrStatusBody, 'strtotime('),
+    'ManagerController::updateAppointmentStatus() calls validateAppointment() and uses validated start_dt/end_dt without strtotime()'
+);
+assertTrue(str_contains($mgrHoursBody, 'self::persistOperatingHours('), 'ManagerController::updateOperatingHours() delegates to strict persistOperatingHours()');
 
 echo "Operating Hours & Timezone Tests: {$passed} passed, {$failed} failed\n";
 exit($failed === 0 ? 0 : 1);
