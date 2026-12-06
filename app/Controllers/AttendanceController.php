@@ -1,0 +1,263 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Controllers;
+
+use App\Core\Controller;
+use App\Core\CSRF;
+use App\Core\Session;
+use App\Models\Units;
+use App\Services\EmployeeAttendanceService;
+use RuntimeException;
+
+final class AttendanceController extends Controller
+{
+    private function flash(string $type, string $message): void
+    {
+        Session::flash($type, $message);
+    }
+
+    /**
+     * Authorize an active email-authenticated employee with a business unit assignment.
+     *
+     * @return array{uid:int, employee_id:int, business_unit_id:int, business_unit_name:string, first_name:string, last_name:string, position:string, email:string}
+     */
+    private function requireActiveEmployeeForAttendance(): array
+    {
+        $uid = Session::get('user_id');
+        if (!$uid) {
+            Session::set('return_to', $_SERVER['REQUEST_URI'] ?? '/staff/attendance');
+            $this->redirect('/staff/login');
+        }
+
+        $baseContext = Session::get('base_context', Session::get('employee_id') ? 'employee' : 'customer');
+        $activeContext = Session::get('active_context', $baseContext);
+        $authMethod = Session::get('auth_method', 'email');
+        if ($baseContext !== 'employee' || $activeContext === 'customer' || $authMethod === 'username') {
+            $this->forbidden('An email-authenticated employee session is required to access attendance.');
+        }
+
+        $this->requireInvitationAcceptedForSession(
+            (int)$uid,
+            'Your employee account must complete invitation activation before accessing attendance.'
+        );
+
+        $stmt = $this->db->prepare(
+            "SELECT ua.user_account_id, ua.email,
+                    e.employee_id, e.first_name, e.last_name, e.position, e.business_unit_id,
+                    bu.business_unit_name
+             FROM user_account ua
+             JOIN employee e ON e.user_account_id = ua.user_account_id
+                              AND e.employee_status = 'active'
+                              AND e.business_unit_id IS NOT NULL
+             JOIN business_unit bu ON bu.business_unit_id = e.business_unit_id
+                                   AND bu.business_unit_status = 'active'
+             WHERE ua.user_account_id = ?
+               AND ua.account_status = 'active'
+             LIMIT 1"
+        );
+        $stmt->execute([(int)$uid]);
+        $row = $stmt->fetch();
+
+        if (!$row) {
+            $this->forbidden('An active employee profile assigned to an active business unit is required for attendance.');
+        }
+
+        return [
+            'uid' => (int)$row['user_account_id'],
+            'employee_id' => (int)$row['employee_id'],
+            'business_unit_id' => (int)$row['business_unit_id'],
+            'business_unit_name' => (string)$row['business_unit_name'],
+            'first_name' => (string)$row['first_name'],
+            'last_name' => (string)$row['last_name'],
+            'position' => (string)$row['position'],
+            'email' => (string)$row['email'],
+        ];
+    }
+
+    /**
+     * Authorize a Business Manager (or Super Administrator) for attendance management.
+     *
+     * @return array{0:int, 1:int, 2:int, 3:string, 4:bool}
+     */
+    private function checkBusinessManagerForAttendance(?int $routeUnitId = null): array
+    {
+        if (Session::get('inventory_manager_mode')) {
+            $this->forbidden('Access denied: Business Manager privileges are required for attendance management.');
+        }
+        return $this->requireBusinessManager($routeUnitId);
+    }
+
+    /**
+     * Employee Attendance View: current daily status, check-in request form, and history.
+     */
+    public function myAttendance(): void
+    {
+        $emp = $this->requireActiveEmployeeForAttendance();
+        $service = new EmployeeAttendanceService($this->db);
+        $snapshot = $service->getEmployeeAttendanceSnapshot($emp['employee_id'], $emp['business_unit_id']);
+        $isUnitBm = $service->userHasActiveBusinessManagerAssignment($emp['uid'], $emp['business_unit_id']);
+
+        $this->render('staff/attendance', [
+            'title' => 'My Attendance · ' . $emp['business_unit_name'],
+            'emp' => $emp,
+            'snapshot' => $snapshot,
+            'isUnitBusinessManager' => $isUnitBm,
+        ]);
+    }
+
+    /**
+     * Employee Check-In Request Submission (POST /staff/attendance/request).
+     */
+    public function submitRequest(): void
+    {
+        CSRF::check();
+        $emp = $this->requireActiveEmployeeForAttendance();
+        $note = trim((string)($_POST['request_note'] ?? ''));
+
+        try {
+            $service = new EmployeeAttendanceService($this->db);
+            $res = $service->submitCheckInRequest(
+                $emp['employee_id'],
+                $emp['uid'],
+                $emp['business_unit_id'],
+                $note !== '' ? $note : null
+            );
+            $this->flash(
+                'success',
+                "Attendance check-in request submitted for {$res['attendance_date']}. Your status remains Not Checked-in until approved by your Business Manager."
+            );
+        } catch (RuntimeException $e) {
+            if ($e->getCode() === EmployeeAttendanceService::ERR_FORBIDDEN) {
+                $this->forbidden($e->getMessage());
+            }
+            $this->flash('error', $e->getMessage());
+        }
+
+        $this->redirect('/staff/attendance');
+    }
+
+    /**
+     * Business Manager Attendance Management Page (GET /manager/attendance).
+     */
+    public function managerDashboard(?int $routeUnitId = null): void
+    {
+        [$uid, $employeeId, $unitId, $unitName, $isSuper] = $this->checkBusinessManagerForAttendance($routeUnitId);
+        $service = new EmployeeAttendanceService($this->db);
+        $overview = $service->getUnitAttendanceOverview($unitId);
+
+        $canSelfConfirm = $service->userHasActiveBusinessManagerAssignment($uid, $unitId);
+        $managerOwnSnapshot = ($canSelfConfirm && $employeeId > 0)
+            ? $service->getEmployeeAttendanceSnapshot($employeeId, $unitId)
+            : null;
+
+        $this->render('manager/attendance', [
+            'title' => "Attendance · {$unitName}",
+            'activeTab' => 'attendance',
+            'unitId' => $unitId,
+            'unitName' => $unitName,
+            'isSuper' => $isSuper,
+            'allUnits' => $isSuper ? Units::all() : [],
+            'actorUid' => $uid,
+            'actorEmployeeId' => $employeeId,
+            'overview' => $overview,
+            'canSelfConfirm' => $canSelfConfirm,
+            'managerOwnSnapshot' => $managerOwnSnapshot,
+        ]);
+    }
+
+    public function approveRequest(int $id): void
+    {
+        $this->handleDecision($id, EmployeeAttendanceService::REQ_APPROVED, null);
+    }
+
+    public function approveRequestUnit(int $unitId, int $id): void
+    {
+        $this->handleDecision($id, EmployeeAttendanceService::REQ_APPROVED, $unitId);
+    }
+
+    public function rejectRequest(int $id): void
+    {
+        $this->handleDecision($id, EmployeeAttendanceService::REQ_REJECTED, null);
+    }
+
+    public function rejectRequestUnit(int $unitId, int $id): void
+    {
+        $this->handleDecision($id, EmployeeAttendanceService::REQ_REJECTED, $unitId);
+    }
+
+    private function handleDecision(int $requestId, string $decision, ?int $routeUnitId): void
+    {
+        CSRF::check();
+        [$uid, , $unitId, , $isSuper] = $this->checkBusinessManagerForAttendance($routeUnitId);
+        $note = trim((string)($_POST['decision_note'] ?? ''));
+
+        $redirectUrl = '/manager/attendance' . ($isSuper ? ('?unit_id=' . (int)$unitId) : '');
+
+        try {
+            $service = new EmployeeAttendanceService($this->db);
+            $res = $service->decideCheckInRequest(
+                $requestId,
+                $unitId,
+                $uid,
+                $decision,
+                $note !== '' ? $note : null
+            );
+            if ($decision === EmployeeAttendanceService::REQ_APPROVED) {
+                $this->flash(
+                    'success',
+                    "Approved attendance request #{$requestId} for {$res['attendance_date']}. Employee status is now Free."
+                );
+            } else {
+                $this->flash(
+                    'success',
+                    "Rejected attendance request #{$requestId} for {$res['attendance_date']}. Employee status remains Not Checked-in."
+                );
+            }
+        } catch (RuntimeException $e) {
+            $code = $e->getCode();
+            if ($code === EmployeeAttendanceService::ERR_NOT_FOUND) {
+                $this->notFound();
+            }
+            if ($code === EmployeeAttendanceService::ERR_FORBIDDEN) {
+                $this->forbidden($e->getMessage());
+            }
+            $this->flash('error', $e->getMessage());
+        }
+
+        $this->redirect($redirectUrl);
+    }
+
+    public function confirmOwnAttendance(): void
+    {
+        $this->handleSelfConfirm(null);
+    }
+
+    public function confirmOwnAttendanceUnit(int $unitId): void
+    {
+        $this->handleSelfConfirm($unitId);
+    }
+
+    private function handleSelfConfirm(?int $routeUnitId): void
+    {
+        CSRF::check();
+        [$uid, , $unitId, , $isSuper] = $this->checkBusinessManagerForAttendance($routeUnitId);
+        $redirectUrl = '/manager/attendance' . ($isSuper ? ('?unit_id=' . (int)$unitId) : '');
+
+        try {
+            $service = new EmployeeAttendanceService($this->db);
+            $res = $service->confirmManagerOwnAttendance($unitId, $uid);
+            $this->flash(
+                'success',
+                "Your attendance for {$res['attendance_date']} has been confirmed. Your daily status is now Free."
+            );
+        } catch (RuntimeException $e) {
+            if ($e->getCode() === EmployeeAttendanceService::ERR_FORBIDDEN) {
+                $this->forbidden($e->getMessage());
+            }
+            $this->flash('error', $e->getMessage());
+        }
+
+        $this->redirect($redirectUrl);
+    }
+}

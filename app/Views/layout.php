@@ -420,12 +420,14 @@ if ($isVetWorkspace) {
         <a href="/manager/refunds<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/refunds') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Refunds</a>
         <a href="/manager/remittances<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/remittances') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Remittances</a>
         <a href="/manager/employees<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/employees') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Employees</a>
+        <a href="/manager/attendance<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/attendance') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Attendance</a>
         <a href="/manager/products<?= $unitQuery ?>" class="<?= ((str_contains($curPath, '/products') || str_contains($curPath, '/inventory')) && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Products &amp; Inventory</a>
         <a href="/manager/settings<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/settings') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Business Settings</a>
       <?php elseif ((int)$currentUnitId === 2): /* Veterinary Clinic Business Manager */ ?>
         <a href="/manager<?= $unitQuery ?>" class="<?= ($curPath === '/manager' || preg_match('#^/manager/units/\d+(/overview)?$#', $curPath) || $curPath === '/manager/overview') ? 'is-current' : '' ?>">Overview</a>
         <a href="/manager/appointments<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/appointments') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Appointments</a>
         <a href="/manager/employees<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/employees') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Employees</a>
+        <a href="/manager/attendance<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/attendance') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Attendance</a>
         <a href="/manager/services<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/services') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Services</a>
         <a href="/manager/inventory<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/inventory') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Inventory</a>
         <a href="/manager/medical-records<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/medical-records') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Medical Records</a>
@@ -434,6 +436,7 @@ if ($isVetWorkspace) {
         <a href="/manager<?= $unitQuery ?>" class="<?= ($curPath === '/manager' || preg_match('#^/manager/units/\d+(/overview)?$#', $curPath) || $curPath === '/manager/overview') ? 'is-current' : '' ?>">Overview</a>
         <a href="/manager/appointments<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/appointments') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Appointments</a>
         <a href="/manager/employees<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/employees') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Employees</a>
+        <a href="/manager/attendance<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/attendance') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Attendance</a>
         <a href="/manager/services<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/services') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Services</a>
         <a href="/manager/inventory<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/inventory') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Inventory</a>
         <a href="/manager/settings<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/settings') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Business Settings</a>
@@ -445,6 +448,7 @@ if ($isVetWorkspace) {
       <a href="/petstore/receptionist/orders" class="<?= str_starts_with($curPath, '/petstore/receptionist/orders') ? 'is-current' : '' ?>">Orders</a>
       <a href="/petstore/receptionist/remittances" class="<?= str_starts_with($curPath, '/petstore/receptionist/remittances') ? 'is-current' : '' ?>">Remittances</a>
       <a href="/petstore/receptionist/employees" class="<?= str_starts_with($curPath, '/petstore/receptionist/employees') ? 'is-current' : '' ?>">Employees</a>
+      <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
 
   <?php elseif (str_starts_with($curPath, '/grooming/receptionist')): ?>
       <a href="/grooming/receptionist/overview" class="<?= str_starts_with($curPath, '/grooming/receptionist/overview') ? 'is-current' : '' ?>">Overview</a>
@@ -452,6 +456,7 @@ if ($isVetWorkspace) {
       <a href="/grooming/receptionist/billing" class="<?= str_starts_with($curPath, '/grooming/receptionist/billing') ? 'is-current' : '' ?>">Billing</a>
       <a href="/grooming/receptionist/records" class="<?= str_starts_with($curPath, '/grooming/receptionist/records') ? 'is-current' : '' ?>">Records</a>
       <a href="/grooming/receptionist/employees" class="<?= str_starts_with($curPath, '/grooming/receptionist/employees') ? 'is-current' : '' ?>">Employees</a>
+      <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
 
   <?php elseif (str_starts_with($curPath, '/vetclinic/receptionist')): ?>
       <a href="/vetclinic/receptionist/overview" class="<?= str_starts_with($curPath, '/vetclinic/receptionist/overview') ? 'is-current' : '' ?>">Overview</a>
@@ -459,6 +464,7 @@ if ($isVetWorkspace) {
       <a href="/vetclinic/receptionist/billing" class="<?= str_starts_with($curPath, '/vetclinic/receptionist/billing') ? 'is-current' : '' ?>">Billing</a>
       <a href="/vetclinic/receptionist/records" class="<?= str_starts_with($curPath, '/vetclinic/receptionist/records') ? 'is-current' : '' ?>">Records</a>
       <a href="/vetclinic/receptionist/employees" class="<?= str_starts_with($curPath, '/vetclinic/receptionist/employees') ? 'is-current' : '' ?>">Employees</a>
+      <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
 
   <?php elseif (str_starts_with($curPath, '/vetclinic/vet')): ?>
       <a href="/vetclinic/vet/overview" class="has-nav-icon <?= ($curPath === '/vetclinic/vet' || str_starts_with($curPath, '/vetclinic/vet/overview')) ? 'is-current' : '' ?>">
@@ -485,9 +491,11 @@ if ($isVetWorkspace) {
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"></path><path d="m8.5 8.5 7 7"></path></svg>
         <span>Prescriptions</span>
       </a>
+      <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
 
   <?php elseif (str_starts_with($curPath, '/delivery')): ?>
       <a href="/delivery/orders" class="<?= str_starts_with($curPath, '/delivery/orders') ? 'is-current' : '' ?>">Delivery Orders</a>
+      <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
 
   <?php elseif (str_starts_with($curPath, '/staff') || $curPath === '/workspace'): ?>
       <?php
@@ -507,8 +515,10 @@ if ($isVetWorkspace) {
       <?php if ($isSalonWorkerNav): ?>
       <a href="/staff/overview" class="<?= ($curPath === '/staff/overview' || $curPath === '/staff/workspace' || $curPath === '/workspace') ? 'is-current' : '' ?>">Overview</a>
       <a href="/staff/appointments" class="<?= str_starts_with($curPath, '/staff/appointments') ? 'is-current' : '' ?>">Appointments</a>
+      <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
       <?php else: ?>
       <a href="/staff/workspace" class="<?= ($curPath === '/staff/workspace' || $curPath === '/workspace') ? 'is-current' : '' ?>">Workspace</a>
+      <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
       <?php if ($currentUnitId === \App\Services\InterfaceSwitcherService::UNIT_GROOMING && is_array($switcherCtx) && ($isSuperAdmin || \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_GROOMING, ['RECEPTIONIST', 'BUSINESS_MANAGER']))): ?>
       <a href="/staff/appointments" class="<?= str_starts_with($curPath, '/staff/appointments') ? 'is-current' : '' ?>">Appointments</a>
       <?php endif; ?>

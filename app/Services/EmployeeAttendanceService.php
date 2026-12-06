@@ -1,0 +1,1173 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Core\Database;
+use App\Models\AppointmentScheduleValidator;
+use App\Models\Audit;
+use DateTimeImmutable;
+use DateTimeZone;
+use PDO;
+use PDOException;
+use RuntimeException;
+use Throwable;
+
+/**
+ * Employee Attendance Foundation Service.
+ *
+ * Manages:
+ * - Separated attendance check-in request lifecycle (`employee_attendance_request`)
+ *   and daily approved attendance status (`employee_attendance`).
+ * - Three canonical daily statuses:
+ *     * `not_checked_in`    -> "Not Checked-in" (no approved attendance row for today)
+ *     * `free`              -> "Free" (attendance approved, not occupied by a task)
+ *     * `occupied_on_duty`  -> "Occupied / On-Duty" (reserved for future operational integration)
+ * - Fail-closed business-unit timezone and operating-hours enforcement using existing
+ *   `business_settings.timezone` and `operating_hours` tables (never PHP server date or UTC date).
+ * - Transactional row-locked submission, manager approval/rejection (same-unit BUSINESS_MANAGER
+ *   or DB-verified active Super Admin; strictly blocks self-approval), and dedicated
+ *   Business Manager self-confirmation for their own unit.
+ */
+final class EmployeeAttendanceService
+{
+    public const STATUS_NOT_CHECKED_IN = 'not_checked_in';
+    public const STATUS_FREE = 'free';
+    public const STATUS_OCCUPIED_ON_DUTY = 'occupied_on_duty';
+
+    public const REQ_PENDING = 'pending';
+    public const REQ_APPROVED = 'approved';
+    public const REQ_REJECTED = 'rejected';
+
+    public const SOURCE_MANAGER_APPROVED = 'manager_approved';
+    public const SOURCE_MANAGER_SELF_CONFIRM = 'manager_self_confirm';
+
+    public const ERR_NOT_FOUND = 404;
+    public const ERR_FORBIDDEN = 403;
+    public const ERR_CONFLICT = 409;
+    public const ERR_UNPROCESSABLE = 422;
+
+    private PDO $db;
+
+    public function __construct(?PDO $db = null)
+    {
+        $this->db = $db ?? Database::pdo();
+    }
+
+    public static function statusLabel(string $status): string
+    {
+        return match ($status) {
+            self::STATUS_FREE => 'Free',
+            self::STATUS_OCCUPIED_ON_DUTY => 'Occupied / On-Duty',
+            default => 'Not Checked-in',
+        };
+    }
+
+    /**
+     * Resolve the business unit's current local date/time and validate that the unit is open
+     * right now within its configured operating hours in its configured IANA timezone.
+     *
+     * Fails closed whenever timezone or operating-hours configuration is missing, incomplete,
+     * invalid, marked closed, or outside open/close bounds.
+     *
+     * @return array{
+     *   valid:bool,
+     *   business_date:?string,
+     *   timezone_name:?string,
+     *   local_now:?string,
+     *   utc_now:string,
+     *   day_name:?string,
+     *   is_open:bool,
+     *   open_time:?string,
+     *   close_time:?string,
+     *   error:?string,
+     *   rule:?string
+     * }
+     */
+    public static function resolveBusinessUnitWindow(
+        PDO $db,
+        int $businessUnitId,
+        ?DateTimeImmutable $now = null
+    ): array {
+        $utcTz = new DateTimeZone('UTC');
+        $utcInstant = $now !== null ? $now->setTimezone($utcTz) : new DateTimeImmutable('now', $utcTz);
+        $utcNowStr = $utcInstant->format('Y-m-d H:i:s');
+
+        $tzRes = AppointmentScheduleValidator::resolveUnitTimezoneStrict($db, $businessUnitId);
+        if (!$tzRes['valid'] || !$tzRes['timezone'] instanceof DateTimeZone) {
+            return [
+                'valid' => false,
+                'business_date' => null,
+                'timezone_name' => $tzRes['timezone_name'],
+                'local_now' => null,
+                'utc_now' => $utcNowStr,
+                'day_name' => null,
+                'is_open' => false,
+                'open_time' => null,
+                'close_time' => null,
+                'error' => (string)($tzRes['error'] ?? 'Business unit timezone is not configured.'),
+                'rule' => 'timezone',
+            ];
+        }
+
+        $tz = $tzRes['timezone'];
+        $tzName = (string)$tzRes['timezone_name'];
+        $localNow = $utcInstant->setTimezone($tz);
+        $businessDate = $localNow->format('Y-m-d');
+        $localNowStr = $localNow->format('Y-m-d H:i:s');
+        $dayOfWeek = (int)$localNow->format('N'); // 1 = Monday .. 7 = Sunday
+        $dayName = AppointmentScheduleValidator::DAY_NAMES[$dayOfWeek] ?? $localNow->format('l');
+
+        try {
+            $ohStmt = $db->prepare(
+                'SELECT is_open, open_time, close_time, day_name
+                 FROM operating_hours
+                 WHERE business_unit_id = ? AND day_of_week = ?
+                 LIMIT 1'
+            );
+            $ohStmt->execute([$businessUnitId, $dayOfWeek]);
+            $oh = $ohStmt->fetch(PDO::FETCH_ASSOC);
+        } catch (Throwable) {
+            return [
+                'valid' => false,
+                'business_date' => $businessDate,
+                'timezone_name' => $tzName,
+                'local_now' => $localNowStr,
+                'utc_now' => $utcNowStr,
+                'day_name' => $dayName,
+                'is_open' => false,
+                'open_time' => null,
+                'close_time' => null,
+                'error' => "Unable to load operating hours for {$dayName}. Attendance actions are blocked until operating hours are configured.",
+                'rule' => 'operating_hours_config',
+            ];
+        }
+
+        if (!$oh) {
+            return [
+                'valid' => false,
+                'business_date' => $businessDate,
+                'timezone_name' => $tzName,
+                'local_now' => $localNowStr,
+                'utc_now' => $utcNowStr,
+                'day_name' => $dayName,
+                'is_open' => false,
+                'open_time' => null,
+                'close_time' => null,
+                'error' => "Operating hours are not configured for {$dayName}. Attendance actions are blocked until a Business Manager configures weekly operating hours.",
+                'rule' => 'operating_hours_config',
+            ];
+        }
+
+        if (empty($oh['is_open'])) {
+            return [
+                'valid' => false,
+                'business_date' => $businessDate,
+                'timezone_name' => $tzName,
+                'local_now' => $localNowStr,
+                'utc_now' => $utcNowStr,
+                'day_name' => $dayName,
+                'is_open' => false,
+                'open_time' => null,
+                'close_time' => null,
+                'error' => "This business unit is closed on {$dayName}s. Attendance check-in and approvals are not permitted on closed days.",
+                'rule' => 'closed_day',
+            ];
+        }
+
+        $openTime = AppointmentScheduleValidator::normalizeTimeString(isset($oh['open_time']) ? (string)$oh['open_time'] : null);
+        $closeTime = AppointmentScheduleValidator::normalizeTimeString(isset($oh['close_time']) ? (string)$oh['close_time'] : null);
+        if ($openTime === null || $closeTime === null) {
+            return [
+                'valid' => false,
+                'business_date' => $businessDate,
+                'timezone_name' => $tzName,
+                'local_now' => $localNowStr,
+                'utc_now' => $utcNowStr,
+                'day_name' => $dayName,
+                'is_open' => false,
+                'open_time' => $openTime,
+                'close_time' => $closeTime,
+                'error' => "Operating hours for {$dayName} are incomplete or invalid. Please contact a Business Manager.",
+                'rule' => 'operating_hours_config',
+            ];
+        }
+
+        $openDt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', "{$businessDate} {$openTime}", $tz);
+        $closeDt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', "{$businessDate} {$closeTime}", $tz);
+        if (!$openDt || !$closeDt || $closeDt <= $openDt) {
+            return [
+                'valid' => false,
+                'business_date' => $businessDate,
+                'timezone_name' => $tzName,
+                'local_now' => $localNowStr,
+                'utc_now' => $utcNowStr,
+                'day_name' => $dayName,
+                'is_open' => false,
+                'open_time' => $openTime,
+                'close_time' => $closeTime,
+                'error' => "Operating hours for {$dayName} have an invalid open/close range. Please contact a Business Manager.",
+                'rule' => 'operating_hours_config',
+            ];
+        }
+
+        if ($localNow < $openDt || $localNow > $closeDt) {
+            $openLabel = $openDt->format('g:i A');
+            $closeLabel = $closeDt->format('g:i A');
+            return [
+                'valid' => false,
+                'business_date' => $businessDate,
+                'timezone_name' => $tzName,
+                'local_now' => $localNowStr,
+                'utc_now' => $utcNowStr,
+                'day_name' => $dayName,
+                'is_open' => true,
+                'open_time' => $openTime,
+                'close_time' => $closeTime,
+                'error' => "Attendance actions are only permitted during {$dayName} operating hours ({$openLabel} – {$closeLabel}, {$tzName}).",
+                'rule' => 'outside_operating_hours',
+            ];
+        }
+
+        return [
+            'valid' => true,
+            'business_date' => $businessDate,
+            'timezone_name' => $tzName,
+            'local_now' => $localNowStr,
+            'utc_now' => $utcNowStr,
+            'day_name' => $dayName,
+            'is_open' => true,
+            'open_time' => $openTime,
+            'close_time' => $closeTime,
+            'error' => null,
+            'rule' => null,
+        ];
+    }
+
+    /**
+     * Submit an employee's attendance check-in request for the current business day.
+     *
+     * - Fails closed on missing/invalid timezone or operating hours, closed days, or outside operating hours.
+     * - Does NOT create an `employee_attendance` row (employee remains `Not Checked-in` while pending).
+     * - Prevents duplicate pending requests and blocks same-day re-submission after approval or rejection.
+     *
+     * @return array{
+     *   request_id:int,
+     *   employee_id:int,
+     *   business_unit_id:int,
+     *   attendance_date:string,
+     *   request_status:string,
+     *   requested_at:string,
+     *   attendance_status:string
+     * }
+     */
+    public function submitCheckInRequest(
+        int $employeeId,
+        int $actorUserId,
+        int $businessUnitId,
+        ?string $requestNote = null,
+        ?DateTimeImmutable $now = null
+    ): array {
+        $cleanNote = self::normalizeOptionalNote($requestNote, 'Check-in request note');
+        $this->assertTopLevelTransaction('Attendance check-in request submission');
+
+        $this->db->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+        $this->db->beginTransaction();
+        try {
+            $this->assertEligibleEmployeeRequesterInTransaction($employeeId, $actorUserId, $businessUnitId);
+
+            $window = self::resolveBusinessUnitWindow($this->db, $businessUnitId, $now);
+            if (!$window['valid'] || $window['business_date'] === null) {
+                throw new RuntimeException((string)$window['error'], self::ERR_UNPROCESSABLE);
+            }
+            $businessDate = $window['business_date'];
+            $utcNow = $window['utc_now'];
+
+            // Lock employee row to serialize concurrent submissions for the same employee/day.
+            $lockEmp = $this->db->prepare(
+                'SELECT employee_id FROM employee WHERE employee_id = ? AND business_unit_id = ? FOR UPDATE'
+            );
+            $lockEmp->execute([$employeeId, $businessUnitId]);
+            if ($lockEmp->fetchColumn() === false) {
+                throw new RuntimeException('Active employee record not found for this business unit.', self::ERR_FORBIDDEN);
+            }
+
+            // Reject if already checked in for this business date.
+            $attChk = $this->db->prepare(
+                'SELECT attendance_id, attendance_status FROM employee_attendance WHERE employee_id = ? AND attendance_date = ? FOR UPDATE'
+            );
+            $attChk->execute([$employeeId, $businessDate]);
+            if ($attChk->fetch(PDO::FETCH_ASSOC)) {
+                throw new RuntimeException(
+                    "Your attendance for {$businessDate} is already confirmed.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            // Reject duplicate pending requests and block same-day re-submission after rejection/approval.
+            $reqChk = $this->db->prepare(
+                'SELECT request_id, request_status FROM employee_attendance_request WHERE employee_id = ? AND attendance_date = ? FOR UPDATE'
+            );
+            $reqChk->execute([$employeeId, $businessDate]);
+            $existingReq = $reqChk->fetch(PDO::FETCH_ASSOC);
+            if ($existingReq) {
+                $st = (string)$existingReq['request_status'];
+                if ($st === self::REQ_PENDING) {
+                    throw new RuntimeException(
+                        "You already have a pending check-in request for {$businessDate}.",
+                        self::ERR_CONFLICT
+                    );
+                }
+                if ($st === self::REQ_REJECTED) {
+                    throw new RuntimeException(
+                        "Your check-in request for {$businessDate} was rejected; re-submission is not permitted for the remainder of the business day.",
+                        self::ERR_CONFLICT
+                    );
+                }
+                throw new RuntimeException(
+                    "Your attendance request for {$businessDate} has already been approved.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            $ins = $this->db->prepare(
+                "INSERT INTO employee_attendance_request (
+                    employee_id, business_unit_id, attendance_date, request_status,
+                    requested_by_user_id, requested_at, request_note
+                 ) VALUES (?, ?, ?, 'pending', ?, ?, ?)"
+            );
+            try {
+                $ins->execute([$employeeId, $businessUnitId, $businessDate, $actorUserId, $utcNow, $cleanNote]);
+            } catch (PDOException $e) {
+                if (self::isDuplicateKeyException($e)) {
+                    throw new RuntimeException(
+                        "A check-in request for {$businessDate} already exists.",
+                        self::ERR_CONFLICT,
+                        $e
+                    );
+                }
+                throw $e;
+            }
+            $requestId = (int)$this->db->lastInsertId();
+
+            Audit::record(
+                $this->db,
+                'attendance.request_submitted',
+                "Employee #{$employeeId} submitted attendance check-in request #{$requestId} for {$businessDate} (status remains Not Checked-in pending manager approval).",
+                $businessUnitId,
+                $actorUserId,
+                $employeeId,
+                'attendance:not_checked_in',
+                "request:{$requestId}; status:pending; date:{$businessDate}",
+                'employee_attendance_request',
+                $requestId <= 4294967295 ? $requestId : null
+            );
+
+            $this->db->commit();
+
+            return [
+                'request_id' => $requestId,
+                'employee_id' => $employeeId,
+                'business_unit_id' => $businessUnitId,
+                'attendance_date' => $businessDate,
+                'request_status' => self::REQ_PENDING,
+                'requested_at' => $utcNow,
+                'attendance_status' => self::STATUS_NOT_CHECKED_IN,
+            ];
+        } catch (Throwable $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Approve a pending employee attendance check-in request and create the daily `Free` attendance record.
+     *
+     * @return array<string,mixed>
+     */
+    public function approveRequest(
+        int $requestId,
+        int $businessUnitId,
+        int $actorUserId,
+        ?string $decisionNote = null,
+        ?DateTimeImmutable $now = null
+    ): array {
+        return $this->decideCheckInRequest(
+            $requestId,
+            $businessUnitId,
+            $actorUserId,
+            self::REQ_APPROVED,
+            $decisionNote,
+            $now
+        );
+    }
+
+    /**
+     * Reject a pending employee attendance check-in request without creating daily attendance.
+     *
+     * @return array<string,mixed>
+     */
+    public function rejectRequest(
+        int $requestId,
+        int $businessUnitId,
+        int $actorUserId,
+        ?string $decisionNote = null,
+        ?DateTimeImmutable $now = null
+    ): array {
+        return $this->decideCheckInRequest(
+            $requestId,
+            $businessUnitId,
+            $actorUserId,
+            self::REQ_REJECTED,
+            $decisionNote,
+            $now
+        );
+    }
+
+    /**
+     * Atomically approve or reject a pending check-in request.
+     *
+     * Enforces:
+     * - Same-unit active BUSINESS_MANAGER or DB-verified active Super Administrator.
+     * - No self-approval or self-rejection through the ordinary approval workflow.
+     * - Same business day as the request (in unit timezone) and within configured operating hours.
+     * - Target employee remains active in the same unit with an active account.
+     * - Exclusive row locking and conditional status-guarded UPDATE to prevent concurrent decisions.
+     *
+     * @return array{
+     *   request_id:int,
+     *   employee_id:int,
+     *   business_unit_id:int,
+     *   attendance_date:string,
+     *   request_status:string,
+     *   decided_at:string,
+     *   attendance_id:?int,
+     *   attendance_status:string
+     * }
+     */
+    public function decideCheckInRequest(
+        int $requestId,
+        int $businessUnitId,
+        int $actorUserId,
+        string $decision,
+        ?string $decisionNote = null,
+        ?DateTimeImmutable $now = null
+    ): array {
+        if (!in_array($decision, [self::REQ_APPROVED, self::REQ_REJECTED], true)) {
+            throw new RuntimeException('Invalid attendance decision.', self::ERR_UNPROCESSABLE);
+        }
+        $cleanNote = self::normalizeOptionalNote($decisionNote, 'Decision note');
+        $this->assertTopLevelTransaction('Attendance request decision');
+
+        $this->db->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+        $this->db->beginTransaction();
+        try {
+            // 1. Verify actor is active same-unit BUSINESS_MANAGER or DB-verified active Super Admin.
+            $deciderEmpId = $this->assertAuthorizedAttendanceDeciderInTransaction($actorUserId, $businessUnitId);
+
+            // 2. Lock request row exclusively and verify business-unit ownership.
+            $reqStmt = $this->db->prepare(
+                'SELECT request_id, employee_id, business_unit_id, attendance_date, request_status, requested_by_user_id, requested_at
+                 FROM employee_attendance_request
+                 WHERE request_id = ?
+                 FOR UPDATE'
+            );
+            $reqStmt->execute([$requestId]);
+            $req = $reqStmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$req) {
+                throw new RuntimeException("Attendance request #{$requestId} was not found.", self::ERR_NOT_FOUND);
+            }
+            if ((int)$req['business_unit_id'] !== $businessUnitId) {
+                throw new RuntimeException(
+                    'Access denied: you cannot decide attendance requests belonging to another business unit.',
+                    self::ERR_FORBIDDEN
+                );
+            }
+
+            $targetEmpId = (int)$req['employee_id'];
+            $requestedByUid = (int)$req['requested_by_user_id'];
+
+            // 3. Strictly block self-approval/self-rejection through the ordinary approval workflow.
+            if ($requestedByUid === $actorUserId || ($deciderEmpId !== null && $deciderEmpId === $targetEmpId)) {
+                throw new RuntimeException(
+                    'You cannot approve or reject your own attendance request through the employee approval endpoint.',
+                    self::ERR_FORBIDDEN
+                );
+            }
+
+            // 4. Verify target employee & account remain active and belong to this business unit.
+            $empStmt = $this->db->prepare(
+                "SELECT e.employee_id, e.business_unit_id, e.employee_status, ua.account_status
+                 FROM employee e
+                 JOIN user_account ua ON ua.user_account_id = e.user_account_id
+                 WHERE e.employee_id = ?
+                 FOR UPDATE"
+            );
+            $empStmt->execute([$targetEmpId]);
+            $targetEmp = $empStmt->fetch(PDO::FETCH_ASSOC);
+            if (
+                !$targetEmp
+                || (int)$targetEmp['business_unit_id'] !== $businessUnitId
+                || (string)$targetEmp['employee_status'] !== 'active'
+                || (string)$targetEmp['account_status'] !== 'active'
+            ) {
+                throw new RuntimeException(
+                    'This employee is inactive, disabled, or no longer belongs to this business unit.',
+                    self::ERR_CONFLICT
+                );
+            }
+
+            // 5. Enforce business-unit timezone, open day, and operating-hours window (fail closed).
+            $window = self::resolveBusinessUnitWindow($this->db, $businessUnitId, $now);
+            if (!$window['valid'] || $window['business_date'] === null) {
+                throw new RuntimeException((string)$window['error'], self::ERR_UNPROCESSABLE);
+            }
+            $todayBusinessDate = $window['business_date'];
+            $utcNow = $window['utc_now'];
+            $reqDate = (string)$req['attendance_date'];
+
+            // 6. Enforce same-business-day decision rule.
+            if ($reqDate !== $todayBusinessDate) {
+                throw new RuntimeException(
+                    "Attendance request #{$requestId} is for {$reqDate} and can no longer be decided on {$todayBusinessDate}. Decisions must occur on the same business day.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            // 7. Reject already-decided requests.
+            $currentReqStatus = (string)$req['request_status'];
+            if ($currentReqStatus !== self::REQ_PENDING) {
+                throw new RuntimeException(
+                    "Attendance request #{$requestId} has already been {$currentReqStatus}.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            // 8. Conditional status-guarded UPDATE on the request.
+            $updReq = $this->db->prepare(
+                "UPDATE employee_attendance_request
+                 SET request_status = ?,
+                     decided_by_user_id = ?,
+                     decided_by_employee_id = ?,
+                     decided_at = ?,
+                     decision_note = ?,
+                     updated_at = NOW()
+                 WHERE request_id = ?
+                   AND business_unit_id = ?
+                   AND request_status = 'pending'"
+            );
+            $updReq->execute([
+                $decision,
+                $actorUserId,
+                $deciderEmpId,
+                $utcNow,
+                $cleanNote,
+                $requestId,
+                $businessUnitId,
+            ]);
+            if ($updReq->rowCount() !== 1) {
+                throw new RuntimeException(
+                    "Attendance request #{$requestId} was already decided concurrently.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            $attendanceId = null;
+            $resultingStatus = self::STATUS_NOT_CHECKED_IN;
+
+            if ($decision === self::REQ_APPROVED) {
+                // Guard against duplicate daily attendance record.
+                $attChk = $this->db->prepare(
+                    'SELECT attendance_id FROM employee_attendance WHERE employee_id = ? AND attendance_date = ? FOR UPDATE'
+                );
+                $attChk->execute([$targetEmpId, $reqDate]);
+                if ($attChk->fetchColumn() !== false) {
+                    throw new RuntimeException(
+                        "Employee #{$targetEmpId} already has an approved attendance record for {$reqDate}.",
+                        self::ERR_CONFLICT
+                    );
+                }
+
+                $insAtt = $this->db->prepare(
+                    "INSERT INTO employee_attendance (
+                        employee_id, business_unit_id, attendance_date, attendance_status,
+                        source, request_id, checked_in_at, approved_by_user_id, approved_by_employee_id
+                     ) VALUES (?, ?, ?, 'free', 'manager_approved', ?, ?, ?, ?)"
+                );
+                try {
+                    $insAtt->execute([
+                        $targetEmpId,
+                        $businessUnitId,
+                        $reqDate,
+                        $requestId,
+                        $utcNow,
+                        $actorUserId,
+                        $deciderEmpId,
+                    ]);
+                } catch (PDOException $e) {
+                    if (self::isDuplicateKeyException($e)) {
+                        throw new RuntimeException(
+                            "Attendance for Employee #{$targetEmpId} on {$reqDate} was already recorded concurrently.",
+                            self::ERR_CONFLICT,
+                            $e
+                        );
+                    }
+                    throw $e;
+                }
+                $attendanceId = (int)$this->db->lastInsertId();
+                $resultingStatus = self::STATUS_FREE;
+
+                Audit::record(
+                    $this->db,
+                    'attendance.request_approved',
+                    "Approved attendance check-in request #{$requestId} for employee #{$targetEmpId} on {$reqDate}; daily status set to Free.",
+                    $businessUnitId,
+                    $actorUserId,
+                    $targetEmpId,
+                    "request:{$requestId}; status:pending",
+                    "request:{$requestId}; status:approved; attendance:free",
+                    'employee_attendance_request',
+                    $requestId <= 4294967295 ? $requestId : null
+                );
+            } else {
+                Audit::record(
+                    $this->db,
+                    'attendance.request_rejected',
+                    "Rejected attendance check-in request #{$requestId} for employee #{$targetEmpId} on {$reqDate}; status remains Not Checked-in."
+                    . ($cleanNote !== null ? " Note: {$cleanNote}" : ''),
+                    $businessUnitId,
+                    $actorUserId,
+                    $targetEmpId,
+                    "request:{$requestId}; status:pending",
+                    "request:{$requestId}; status:rejected; attendance:not_checked_in",
+                    'employee_attendance_request',
+                    $requestId <= 4294967295 ? $requestId : null
+                );
+            }
+
+            $this->db->commit();
+
+            return [
+                'request_id' => $requestId,
+                'employee_id' => $targetEmpId,
+                'business_unit_id' => $businessUnitId,
+                'attendance_date' => $reqDate,
+                'request_status' => $decision,
+                'decided_at' => $utcNow,
+                'attendance_id' => $attendanceId,
+                'attendance_status' => $resultingStatus,
+            ];
+        } catch (Throwable $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Dedicated Business Manager self-confirmation for their own daily attendance.
+     *
+     * Applies exclusively to an active BUSINESS_MANAGER belonging to `$businessUnitId`.
+     * Does NOT permit confirming attendance for another business unit, does NOT bypass
+     * operating hours / closed days, and does NOT bypass a same-day request decision.
+     *
+     * @return array{
+     *   attendance_id:int,
+     *   employee_id:int,
+     *   business_unit_id:int,
+     *   attendance_date:string,
+     *   attendance_status:string,
+     *   source:string,
+     *   checked_in_at:string
+     * }
+     */
+    public function confirmManagerOwnAttendance(
+        int $businessUnitId,
+        int $actorUserId,
+        ?DateTimeImmutable $now = null
+    ): array {
+        $this->assertTopLevelTransaction('Business Manager self-attendance confirmation');
+
+        $this->db->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+        $this->db->beginTransaction();
+        try {
+            $managerEmpId = $this->assertActiveUnitBusinessManagerForSelfConfirmInTransaction($actorUserId, $businessUnitId);
+
+            $window = self::resolveBusinessUnitWindow($this->db, $businessUnitId, $now);
+            if (!$window['valid'] || $window['business_date'] === null) {
+                throw new RuntimeException((string)$window['error'], self::ERR_UNPROCESSABLE);
+            }
+            $businessDate = $window['business_date'];
+            $utcNow = $window['utc_now'];
+
+            // Lock manager employee row to serialize concurrent self-confirmations.
+            $lockEmp = $this->db->prepare('SELECT employee_id FROM employee WHERE employee_id = ? FOR UPDATE');
+            $lockEmp->execute([$managerEmpId]);
+            if ($lockEmp->fetchColumn() === false) {
+                throw new RuntimeException('Active Business Manager employee record not found.', self::ERR_FORBIDDEN);
+            }
+
+            // Reject if already checked in today.
+            $attChk = $this->db->prepare(
+                'SELECT attendance_id FROM employee_attendance WHERE employee_id = ? AND attendance_date = ? FOR UPDATE'
+            );
+            $attChk->execute([$managerEmpId, $businessDate]);
+            if ($attChk->fetchColumn() !== false) {
+                throw new RuntimeException(
+                    "Your attendance for {$businessDate} is already confirmed.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            // Reject if a request already exists for today (cannot bypass a pending or rejected request).
+            $reqChk = $this->db->prepare(
+                'SELECT request_id, request_status FROM employee_attendance_request WHERE employee_id = ? AND attendance_date = ? FOR UPDATE'
+            );
+            $reqChk->execute([$managerEmpId, $businessDate]);
+            $existingReq = $reqChk->fetch(PDO::FETCH_ASSOC);
+            if ($existingReq) {
+                throw new RuntimeException(
+                    "A check-in request already exists for {$businessDate} ({$existingReq['request_status']}); self-confirmation cannot override an existing request.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            $ins = $this->db->prepare(
+                "INSERT INTO employee_attendance (
+                    employee_id, business_unit_id, attendance_date, attendance_status,
+                    source, request_id, checked_in_at, approved_by_user_id, approved_by_employee_id
+                 ) VALUES (?, ?, ?, 'free', 'manager_self_confirm', NULL, ?, ?, ?)"
+            );
+            try {
+                $ins->execute([$managerEmpId, $businessUnitId, $businessDate, $utcNow, $actorUserId, $managerEmpId]);
+            } catch (PDOException $e) {
+                if (self::isDuplicateKeyException($e)) {
+                    throw new RuntimeException(
+                        "Your attendance for {$businessDate} was already confirmed concurrently.",
+                        self::ERR_CONFLICT,
+                        $e
+                    );
+                }
+                throw $e;
+            }
+            $attendanceId = (int)$this->db->lastInsertId();
+
+            Audit::record(
+                $this->db,
+                'attendance.manager_self_confirmed',
+                "Business Manager employee #{$managerEmpId} self-confirmed attendance for {$businessDate}; daily status set to Free.",
+                $businessUnitId,
+                $actorUserId,
+                $managerEmpId,
+                'attendance:not_checked_in',
+                "attendance:{$attendanceId}; status:free; source:manager_self_confirm",
+                'employee_attendance',
+                $attendanceId <= 4294967295 ? $attendanceId : null
+            );
+
+            $this->db->commit();
+
+            return [
+                'attendance_id' => $attendanceId,
+                'employee_id' => $managerEmpId,
+                'business_unit_id' => $businessUnitId,
+                'attendance_date' => $businessDate,
+                'attendance_status' => self::STATUS_FREE,
+                'source' => self::SOURCE_MANAGER_SELF_CONFIRM,
+                'checked_in_at' => $utcNow,
+            ];
+        } catch (Throwable $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Check whether `$userId` holds an active BUSINESS_MANAGER role and active employee assignment
+     * strictly for `$businessUnitId` (used to gate Business Manager self-confirmation UI).
+     */
+    public function userHasActiveBusinessManagerAssignment(int $userId, int $businessUnitId): bool
+    {
+        if ($userId <= 0 || $businessUnitId <= 0) {
+            return false;
+        }
+        $stmt = $this->db->prepare(
+            "SELECT e.employee_id
+             FROM user_account ua
+             JOIN employee e ON e.user_account_id = ua.user_account_id
+                              AND e.employee_status = 'active'
+             JOIN account_role ar ON ar.user_account_id = ua.user_account_id
+                                  AND ar.business_unit_id = ?
+             JOIN role r ON r.role_id = ar.role_id
+                         AND r.role_name = 'BUSINESS_MANAGER'
+             JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id
+                                   AND bu.business_unit_status = 'active'
+             WHERE ua.user_account_id = ?
+               AND ua.account_status = 'active'
+               AND (e.business_unit_id IS NULL OR e.business_unit_id = ?)
+             LIMIT 1"
+        );
+        $stmt->execute([$businessUnitId, $userId, $businessUnitId]);
+        return $stmt->fetchColumn() !== false;
+    }
+
+    /**
+     * Load an employee's current attendance status, today's request, operating-hours window,
+     * and recent request/attendance history.
+     *
+     * @return array<string,mixed>
+     */
+    public function getEmployeeAttendanceSnapshot(
+        int $employeeId,
+        int $businessUnitId,
+        ?DateTimeImmutable $now = null
+    ): array {
+        $window = self::resolveBusinessUnitWindow($this->db, $businessUnitId, $now);
+        $businessDate = $window['business_date'];
+
+        $todayAttendance = null;
+        $todayRequest = null;
+        if ($businessDate !== null) {
+            $attStmt = $this->db->prepare(
+                "SELECT ea.*,
+                        COALESCE(CONCAT(ae.first_name, ' ', ae.last_name), aua.email) AS approved_by_name
+                 FROM employee_attendance ea
+                 LEFT JOIN employee ae ON ae.employee_id = ea.approved_by_employee_id
+                 LEFT JOIN user_account aua ON aua.user_account_id = ea.approved_by_user_id
+                 WHERE ea.employee_id = ? AND ea.business_unit_id = ? AND ea.attendance_date = ?
+                 LIMIT 1"
+            );
+            $attStmt->execute([$employeeId, $businessUnitId, $businessDate]);
+            $todayAttendance = $attStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+
+            $reqStmt = $this->db->prepare(
+                "SELECT ear.*,
+                        COALESCE(CONCAT(de.first_name, ' ', de.last_name), dua.email) AS decided_by_name
+                 FROM employee_attendance_request ear
+                 LEFT JOIN employee de ON de.employee_id = ear.decided_by_employee_id
+                 LEFT JOIN user_account dua ON dua.user_account_id = ear.decided_by_user_id
+                 WHERE ear.employee_id = ? AND ear.business_unit_id = ? AND ear.attendance_date = ?
+                 LIMIT 1"
+            );
+            $reqStmt->execute([$employeeId, $businessUnitId, $businessDate]);
+            $todayRequest = $reqStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+        }
+
+        $histReqStmt = $this->db->prepare(
+            "SELECT ear.*,
+                    COALESCE(CONCAT(de.first_name, ' ', de.last_name), dua.email) AS decided_by_name
+             FROM employee_attendance_request ear
+             LEFT JOIN employee de ON de.employee_id = ear.decided_by_employee_id
+             LEFT JOIN user_account dua ON dua.user_account_id = ear.decided_by_user_id
+             WHERE ear.employee_id = ? AND ear.business_unit_id = ?
+             ORDER BY ear.attendance_date DESC, ear.request_id DESC
+             LIMIT 14"
+        );
+        $histReqStmt->execute([$employeeId, $businessUnitId]);
+        $recentRequests = $histReqStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+        $histAttStmt = $this->db->prepare(
+            "SELECT ea.*,
+                    COALESCE(CONCAT(ae.first_name, ' ', ae.last_name), aua.email) AS approved_by_name
+             FROM employee_attendance ea
+             LEFT JOIN employee ae ON ae.employee_id = ea.approved_by_employee_id
+             LEFT JOIN user_account aua ON aua.user_account_id = ea.approved_by_user_id
+             WHERE ea.employee_id = ? AND ea.business_unit_id = ?
+             ORDER BY ea.attendance_date DESC, ea.attendance_id DESC
+             LIMIT 14"
+        );
+        $histAttStmt->execute([$employeeId, $businessUnitId]);
+        $recentAttendances = $histAttStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+        $currentStatus = $todayAttendance !== null
+            ? (string)$todayAttendance['attendance_status']
+            : self::STATUS_NOT_CHECKED_IN;
+
+        $canSubmitToday = $window['valid']
+            && $todayAttendance === null
+            && $todayRequest === null;
+
+        return [
+            'window' => $window,
+            'business_date' => $businessDate,
+            'current_status' => $currentStatus,
+            'current_status_label' => self::statusLabel($currentStatus),
+            'today_attendance' => $todayAttendance,
+            'today_request' => $todayRequest,
+            'can_submit_today' => $canSubmitToday,
+            'recent_requests' => $recentRequests,
+            'recent_attendances' => $recentAttendances,
+        ];
+    }
+
+    /**
+     * Load a business unit's attendance overview for the Business Manager / Super Admin page.
+     *
+     * @return array<string,mixed>
+     */
+    public function getUnitAttendanceOverview(
+        int $businessUnitId,
+        ?DateTimeImmutable $now = null
+    ): array {
+        $window = self::resolveBusinessUnitWindow($this->db, $businessUnitId, $now);
+        $businessDate = $window['business_date'];
+
+        $pendingStmt = $this->db->prepare(
+            "SELECT ear.*,
+                    e.first_name, e.last_name, e.position, e.employee_status,
+                    ua.email AS employee_email
+             FROM employee_attendance_request ear
+             JOIN employee e ON e.employee_id = ear.employee_id
+             JOIN user_account ua ON ua.user_account_id = e.user_account_id
+             WHERE ear.business_unit_id = ?
+               AND ear.request_status = 'pending'
+             ORDER BY ear.attendance_date DESC, ear.requested_at ASC, ear.request_id ASC"
+        );
+        $pendingStmt->execute([$businessUnitId]);
+        $allPending = $pendingStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+        $pendingToday = [];
+        $stalePending = [];
+        foreach ($allPending as $p) {
+            if ($businessDate !== null && (string)$p['attendance_date'] === $businessDate) {
+                $pendingToday[] = $p;
+            } else {
+                $stalePending[] = $p;
+            }
+        }
+
+        $recentDecidedStmt = $this->db->prepare(
+            "SELECT ear.*,
+                    e.first_name, e.last_name, e.position,
+                    ua.email AS employee_email,
+                    COALESCE(CONCAT(de.first_name, ' ', de.last_name), dua.email) AS decided_by_name
+             FROM employee_attendance_request ear
+             JOIN employee e ON e.employee_id = ear.employee_id
+             JOIN user_account ua ON ua.user_account_id = e.user_account_id
+             LEFT JOIN employee de ON de.employee_id = ear.decided_by_employee_id
+             LEFT JOIN user_account dua ON dua.user_account_id = ear.decided_by_user_id
+             WHERE ear.business_unit_id = ?
+               AND ear.request_status IN ('approved', 'rejected')
+             ORDER BY ear.decided_at DESC, ear.request_id DESC
+             LIMIT 25"
+        );
+        $recentDecidedStmt->execute([$businessUnitId]);
+        $recentDecided = $recentDecidedStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+        // Active employees belonging to this business unit with today's derived attendance status
+        // (employees with no attendance history cleanly show as Not Checked-in).
+        $rosterStmt = $this->db->prepare(
+            "SELECT e.employee_id, e.user_account_id, e.first_name, e.last_name, e.position,
+                    ua.email AS employee_email,
+                    ea.attendance_id, ea.attendance_status, ea.source, ea.checked_in_at,
+                    ear.request_id AS today_request_id, ear.request_status AS today_request_status
+             FROM employee e
+             JOIN user_account ua ON ua.user_account_id = e.user_account_id
+             LEFT JOIN employee_attendance ea
+                    ON ea.employee_id = e.employee_id
+                   AND ea.business_unit_id = e.business_unit_id
+                   AND ea.attendance_date = ?
+             LEFT JOIN employee_attendance_request ear
+                    ON ear.employee_id = e.employee_id
+                   AND ear.business_unit_id = e.business_unit_id
+                   AND ear.attendance_date = ?
+             WHERE e.business_unit_id = ?
+               AND e.employee_status = 'active'
+               AND ua.account_status = 'active'
+               AND ua.is_super_admin = 0
+             ORDER BY e.last_name ASC, e.first_name ASC"
+        );
+        $rosterDateParam = $businessDate ?? '1970-01-01';
+        $rosterStmt->execute([$rosterDateParam, $rosterDateParam, $businessUnitId]);
+        $roster = $rosterStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+        foreach ($roster as &$r) {
+            $st = ($businessDate !== null && !empty($r['attendance_status']))
+                ? (string)$r['attendance_status']
+                : self::STATUS_NOT_CHECKED_IN;
+            $r['effective_status'] = $st;
+            $r['effective_status_label'] = self::statusLabel($st);
+        }
+        unset($r);
+
+        return [
+            'window' => $window,
+            'business_date' => $businessDate,
+            'pending_today' => $pendingToday,
+            'stale_pending' => $stalePending,
+            'recent_decided' => $recentDecided,
+            'roster' => $roster,
+        ];
+    }
+
+    private function assertEligibleEmployeeRequesterInTransaction(
+        int $employeeId,
+        int $actorUserId,
+        int $businessUnitId
+    ): void {
+        if ($employeeId <= 0 || $actorUserId <= 0 || $businessUnitId <= 0) {
+            throw new RuntimeException('An active employee profile belonging to this business unit is required.', self::ERR_FORBIDDEN);
+        }
+
+        $stmt = $this->db->prepare(
+            "SELECT e.employee_id
+             FROM user_account ua
+             JOIN employee e ON e.user_account_id = ua.user_account_id
+                              AND e.employee_id = ?
+                              AND e.business_unit_id = ?
+                              AND e.employee_status = 'active'
+             JOIN business_unit bu ON bu.business_unit_id = e.business_unit_id
+                                   AND bu.business_unit_status = 'active'
+             WHERE ua.user_account_id = ?
+               AND ua.account_status = 'active'
+             LIMIT 1"
+        );
+        $stmt->execute([$employeeId, $businessUnitId, $actorUserId]);
+        if ($stmt->fetchColumn() === false) {
+            throw new RuntimeException(
+                'Attendance check-in requires an active account and active employee assignment in this business unit.',
+                self::ERR_FORBIDDEN
+            );
+        }
+    }
+
+    /**
+     * Verify actor is an active same-unit BUSINESS_MANAGER or DB-verified active Super Admin.
+     *
+     * @return ?int Deciding employee_id if available (may be null for a Super Admin without an employee row).
+     */
+    private function assertAuthorizedAttendanceDeciderInTransaction(
+        int $actorUserId,
+        int $businessUnitId
+    ): ?int {
+        if ($actorUserId <= 0 || $businessUnitId <= 0) {
+            throw new RuntimeException(
+                'Only an authorized Business Manager for this business unit or a Super Administrator may decide attendance requests.',
+                self::ERR_FORBIDDEN
+            );
+        }
+
+        $bmStmt = $this->db->prepare(
+            "SELECT e.employee_id
+             FROM user_account ua
+             JOIN employee e ON e.user_account_id = ua.user_account_id
+                              AND e.employee_status = 'active'
+             JOIN account_role ar ON ar.user_account_id = ua.user_account_id
+                                  AND ar.business_unit_id = ?
+             JOIN role r ON r.role_id = ar.role_id
+                         AND r.role_name = 'BUSINESS_MANAGER'
+             JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id
+                                   AND bu.business_unit_status = 'active'
+             WHERE ua.user_account_id = ?
+               AND ua.account_status = 'active'
+               AND (e.business_unit_id IS NULL OR e.business_unit_id = ?)
+             LIMIT 1"
+        );
+        $bmStmt->execute([$businessUnitId, $actorUserId, $businessUnitId]);
+        $bmEmpId = $bmStmt->fetchColumn();
+        if ($bmEmpId !== false && (int)$bmEmpId > 0) {
+            return (int)$bmEmpId;
+        }
+
+        $supStmt = $this->db->prepare(
+            "SELECT e.employee_id
+             FROM user_account ua
+             JOIN business_unit bu ON bu.business_unit_id = ? AND bu.business_unit_status = 'active'
+             LEFT JOIN employee e ON e.user_account_id = ua.user_account_id AND e.employee_status = 'active'
+             WHERE ua.user_account_id = ?
+               AND ua.account_status = 'active'
+               AND ua.is_super_admin = 1
+             LIMIT 1"
+        );
+        $supStmt->execute([$businessUnitId, $actorUserId]);
+        $supRow = $supStmt->fetch(PDO::FETCH_ASSOC);
+        if ($supRow !== false) {
+            return ($supRow['employee_id'] !== null && (int)$supRow['employee_id'] > 0)
+                ? (int)$supRow['employee_id']
+                : null;
+        }
+
+        throw new RuntimeException(
+            'Only an authorized Business Manager for this business unit or a Super Administrator may decide attendance requests.',
+            self::ERR_FORBIDDEN
+        );
+    }
+
+    /**
+     * Strictly verify an active BUSINESS_MANAGER employee belonging to `$businessUnitId`
+     * for the dedicated Business Manager self-confirmation action.
+     */
+    private function assertActiveUnitBusinessManagerForSelfConfirmInTransaction(
+        int $actorUserId,
+        int $businessUnitId
+    ): int {
+        if ($actorUserId <= 0 || $businessUnitId <= 0) {
+            throw new RuntimeException(
+                'Self-confirmation is available exclusively to an active Business Manager for their own business unit.',
+                self::ERR_FORBIDDEN
+            );
+        }
+
+        $stmt = $this->db->prepare(
+            "SELECT e.employee_id
+             FROM user_account ua
+             JOIN employee e ON e.user_account_id = ua.user_account_id
+                              AND e.employee_status = 'active'
+             JOIN account_role ar ON ar.user_account_id = ua.user_account_id
+                                  AND ar.business_unit_id = ?
+             JOIN role r ON r.role_id = ar.role_id
+                         AND r.role_name = 'BUSINESS_MANAGER'
+             JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id
+                                   AND bu.business_unit_status = 'active'
+             WHERE ua.user_account_id = ?
+               AND ua.account_status = 'active'
+               AND (e.business_unit_id IS NULL OR e.business_unit_id = ?)
+             LIMIT 1"
+        );
+        $stmt->execute([$businessUnitId, $actorUserId, $businessUnitId]);
+        $empId = $stmt->fetchColumn();
+        if ($empId !== false && (int)$empId > 0) {
+            return (int)$empId;
+        }
+
+        throw new RuntimeException(
+            'Self-confirmation is available exclusively to an active Business Manager for their own business unit.',
+            self::ERR_FORBIDDEN
+        );
+    }
+
+    private static function normalizeOptionalNote(?string $raw, string $label): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $clean = trim($raw);
+        if ($clean === '') {
+            return null;
+        }
+        if (mb_strlen($clean) > 255) {
+            throw new RuntimeException("{$label} cannot exceed 255 characters.", self::ERR_UNPROCESSABLE);
+        }
+        return $clean;
+    }
+
+    private function assertTopLevelTransaction(string $operation): void
+    {
+        if ($this->db->inTransaction()) {
+            throw new RuntimeException("{$operation} must start its own top-level transaction.", self::ERR_CONFLICT);
+        }
+    }
+
+    private static function isDuplicateKeyException(PDOException $e): bool
+    {
+        $sqlState = (string)($e->errorInfo[0] ?? $e->getCode());
+        $driverCode = (int)($e->errorInfo[1] ?? 0);
+        return $sqlState === '23000' && ($driverCode === 1062 || $driverCode === 0);
+    }
+}

@@ -40,11 +40,12 @@ $canViewGroomingAppts = $viewingGroomingUnit && (
       <?php endif; ?>
     </p>
   </div>
-  <?php if ($canViewGroomingAppts): ?>
-    <div class="row" style="gap: 0.5rem;">
+  <div class="row" style="gap: 0.5rem;">
+    <a href="/staff/attendance" class="btn secondary btn-sm">My Attendance &rarr;</a>
+    <?php if ($canViewGroomingAppts): ?>
       <a href="/staff/appointments" class="btn primary btn-sm">Grooming Appointments &rarr;</a>
-    </div>
-  <?php endif; ?>
+    <?php endif; ?>
+  </div>
 </div>
 
 <?php if (!empty($supportsTempInventoryKey)): ?>
