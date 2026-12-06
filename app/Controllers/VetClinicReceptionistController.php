@@ -342,14 +342,12 @@ final class VetClinicReceptionistController extends Controller
         $hydrated = $this->hydrateAppointmentDetails($appt);
         $targetDate = $appt['preferred_date'];
         $targetTime = $appt['preferred_time'] ?: '09:00:00';
-
-        // Check availability and auto-qualify clinical employee
-        $assignedEmpId = $this->findQualifiedClinicianForServices($unitId, $hydrated['service_ids'] ?? [], $targetDate, $targetTime, (int)$hydrated['duration_minutes'], $id);
+        $durationMinutes = (int)($hydrated['duration_minutes'] ?: 30);
 
         $confirmedId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Confirmed'")->fetchColumn();
 
         $beginDt = date('Y-m-d H:i:s', strtotime("$targetDate $targetTime"));
-        $endDt = date('Y-m-d H:i:s', strtotime("$targetDate $targetTime + {$hydrated['duration_minutes']} minutes"));
+        $endDt = date('Y-m-d H:i:s', strtotime("$targetDate $targetTime + {$durationMinutes} minutes"));
 
         $this->db->beginTransaction();
         try {
@@ -359,7 +357,7 @@ final class VetClinicReceptionistController extends Controller
                 $unitId,
                 $targetDate,
                 $targetTime,
-                (int)$hydrated['duration_minutes'],
+                $durationMinutes,
                 $id,
                 null,
                 true
@@ -372,6 +370,18 @@ final class VetClinicReceptionistController extends Controller
                 return;
             }
 
+            // Select highest-priority available qualified clinician inside the locked transaction (returns null => Unassigned)
+            $serviceNames = \App\Services\VeterinarianClinicalService::loadAppointmentServiceNamesForQualification($this->db, $id);
+            $assignedEmpId = \App\Services\VeterinarianClinicalService::findAvailableQualifiedClinician(
+                $this->db,
+                $unitId,
+                $serviceNames,
+                $targetDate,
+                $targetTime,
+                $durationMinutes,
+                $id
+            );
+
             $up = $this->db->prepare(
                 "UPDATE appointment
                  SET appointment_status_id = ?, appointment_begin = ?, appointment_end = ?, updated_at = NOW()
@@ -379,26 +389,13 @@ final class VetClinicReceptionistController extends Controller
             );
             $up->execute([$confirmedId, $beginDt, $endDt, $id]);
 
-            // Seed performed_service rows if not existing
-            $checkPs = $this->db->prepare("SELECT COUNT(*) FROM performed_service ps JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id WHERE ap.appointment_id = ?");
-            $checkPs->execute([$id]);
-            if ((int)$checkPs->fetchColumn() === 0) {
-                $seedPs = $this->db->prepare(
-                    "INSERT INTO performed_service (requested_pet_service_id, appointment_pet_id, service_id, performed_price, quantity, performed_status, performer_employee_id)
-                     SELECT rps.requested_pet_service_id, rps.appointment_pet_id, rps.service_id, rps.requested_price, 1, 'pending', ?
-                     FROM requested_pet_service rps
-                     JOIN appointment_pet ap ON ap.appointment_pet_id = rps.appointment_pet_id
-                     WHERE ap.appointment_id = ?"
-                );
-                $seedPs->execute([$assignedEmpId, $id]);
-            } else if ($assignedEmpId) {
-                $upPs = $this->db->prepare("UPDATE performed_service ps JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id SET ps.performer_employee_id = ? WHERE ap.appointment_id = ?");
-                $upPs->execute([$assignedEmpId, $id]);
-            }
+            // Idempotently seed missing non-declined performed_service rows and assign active rows (NULL when Unassigned)
+            \App\Services\VeterinarianClinicalService::seedAndAssignVetPerformedServices($this->db, $id, $assignedEmpId);
 
             Audit::log('vetclinic.appointment.accept', "Accepted Veterinary Clinic appointment request #$id for $targetDate $targetTime.", $unitId, 'appointment', $id, $uid);
             $this->db->commit();
-            $this->flash('success', "Appointment request #$id accepted and confirmed for $targetDate at " . date('g:i A', strtotime($targetTime)) . ".");
+            $assignNote = $assignedEmpId === null ? ' (currently Unassigned — no qualified clinician was available).' : '.';
+            $this->flash('success', "Appointment request #$id accepted and confirmed for $targetDate at " . date('g:i A', strtotime($targetTime)) . $assignNote);
         } catch (\Throwable $e) {
             $this->db->rollBack();
             $this->flash('error', 'Failed to accept appointment request: ' . $e->getMessage());
@@ -744,9 +741,6 @@ final class VetClinicReceptionistController extends Controller
             }
         }
 
-        // Automatic clinical employee availability check
-        $assignedClinicianId = $this->findQualifiedClinicianForServices($unitId, $allUniqueServiceIds, $apptDate, $timeFormatted, $totalAppointmentDuration);
-
         $confirmedStatusId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Confirmed'")->fetchColumn();
         $beginDt = date('Y-m-d H:i:s', strtotime("$apptDate $timeFormatted"));
         $endDt = date('Y-m-d H:i:s', strtotime("$apptDate $timeFormatted + {$totalAppointmentDuration} minutes"));
@@ -786,6 +780,18 @@ final class VetClinicReceptionistController extends Controller
                 $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
                 return;
             }
+
+            // Select highest-priority available qualified clinician inside the locked transaction (returns null => Unassigned)
+            $walkInServiceNames = \App\Services\VeterinarianClinicalService::loadServiceNamesByIds($this->db, $allUniqueServiceIds);
+            $assignedClinicianId = \App\Services\VeterinarianClinicalService::findAvailableQualifiedClinician(
+                $this->db,
+                $unitId,
+                $walkInServiceNames,
+                $apptDate,
+                $timeFormatted,
+                $totalAppointmentDuration,
+                0
+            );
 
             // Insert into appointment table
             $insAppt = $this->db->prepare(
@@ -1690,7 +1696,10 @@ final class VetClinicReceptionistController extends Controller
         $appt['color_class'] = $colorClass;
         $appt['status_color_name'] = $statusColorName;
         $appt['badge_class'] = $badgeClass;
-        $appt['assigned_employee'] = $assignedEmployees ? implode(', ', $assignedEmployees) : 'Automatic Allocation';
+        $isUnconfirmedRequest = in_array($rawStatus, ['Pending', 'Awaiting Customer Response'], true);
+        $appt['assigned_employee'] = $assignedEmployees
+            ? implode(', ', $assignedEmployees)
+            : ($isUnconfirmedRequest ? 'Automatic Allocation' : 'Unassigned');
         $appt['assigned_employee_display'] = $appt['assigned_employee'];
         $appt['performer_employee_id'] = $primaryPerformerId;
         $appt['total_service_cost'] = $totalPrice;
@@ -1754,94 +1763,16 @@ final class VetClinicReceptionistController extends Controller
      */
     private function findQualifiedClinicianForServices(int $unitId, array $serviceIds, string $date, string $time, int $durationMinutes, int $excludeApptId = 0): ?int
     {
-        $servicesStmt = $this->db->prepare("SELECT service_id, service_name FROM service WHERE service_id IN (" . implode(',', array_fill(0, count($serviceIds) ?: 1, '?')) . ")");
-        $servicesStmt->execute($serviceIds ?: [0]);
-        $services = $servicesStmt->fetchAll();
-
-        $needsDoctor = false;
-        foreach ($services as $s) {
-            $name = (string)$s['service_name'];
-            if (stripos($name, 'Exam') !== false || stripos($name, 'Dental') !== false || stripos($name, 'Panel') !== false) {
-                $needsDoctor = true;
-                break;
-            }
-        }
-
-        // Active clinicians in unit 2
-        $cliniciansStmt = $this->db->prepare(
-            "SELECT e.employee_id, e.first_name, e.last_name, e.position,
-                    GROUP_CONCAT(r.role_name) AS roles
-             FROM employee e
-             JOIN user_account ua ON ua.user_account_id = e.user_account_id
-             LEFT JOIN account_role ar ON ar.user_account_id = ua.user_account_id AND ar.business_unit_id = ?
-             LEFT JOIN role r ON r.role_id = ar.role_id
-             WHERE e.business_unit_id = ? AND e.employee_status = 'active'
-               AND ua.account_status = 'active' AND ua.is_super_admin = 0
-               AND e.position IN ('Lead Veterinarian', 'Lead Vet', 'Associate Veterinarian', 'Associate Vet', 'Veterinary Nurse', 'Vet Nurse', 'Veterinary Assistant', 'Vet Assistant')
-             GROUP BY e.employee_id, e.first_name, e.last_name, e.position
-             ORDER BY FIELD(e.position, 'Lead Veterinarian', 'Lead Vet', 'Associate Veterinarian', 'Associate Vet', 'Veterinary Nurse', 'Vet Nurse', 'Veterinary Assistant', 'Vet Assistant'), e.employee_id ASC"
+        $serviceNames = \App\Services\VeterinarianClinicalService::loadServiceNamesByIds($this->db, $serviceIds);
+        return \App\Services\VeterinarianClinicalService::findAvailableQualifiedClinician(
+            $this->db,
+            $unitId,
+            $serviceNames,
+            $date,
+            $time,
+            $durationMinutes,
+            $excludeApptId
         );
-        $cliniciansStmt->execute([$unitId, $unitId]);
-        $candidates = $cliniciansStmt->fetchAll();
-
-        if (empty($candidates)) {
-            return null;
-        }
-
-        $newStart = strtotime("$date $time");
-        $newEnd = $newStart + ($durationMinutes * 60);
-
-        foreach ($candidates as $cand) {
-            $pos = (string)$cand['position'];
-
-            // Qualification Check: if service needs a doctor, Nurse/Assistant cannot perform primary
-            if ($needsDoctor && (stripos($pos, 'Vet') !== false && stripos($pos, 'Nurse') !== false)) {
-                continue;
-            }
-            if ($needsDoctor && stripos($pos, 'Assistant') !== false) {
-                continue;
-            }
-
-            // Check if candidate already occupied during overlapping appointment interval on that date
-            $empId = (int)$cand['employee_id'];
-            $conflictStmt = $this->db->prepare(
-                "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.appointment_end
-                 FROM performed_service ps
-                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                 JOIN appointment a ON a.appointment_id = ap.appointment_id
-                 JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-                 WHERE ps.performer_employee_id = ?
-                   AND a.preferred_date = ?
-                   AND a.appointment_id != ?
-                   AND st.status_name IN ('Confirmed', 'In Progress')"
-            );
-            $conflictStmt->execute([$empId, $date, $excludeApptId]);
-            $existing = $conflictStmt->fetchAll();
-
-            $hasConflict = false;
-            foreach ($existing as $ex) {
-                $eStart = !empty($ex['appointment_begin']) ? strtotime((string)$ex['appointment_begin']) : strtotime($ex['preferred_date'] . ' ' . ($ex['preferred_time'] ?: '09:00:00'));
-                $eEnd = !empty($ex['appointment_end']) ? strtotime((string)$ex['appointment_end']) : ($eStart + 1800);
-
-                if ($newStart < $eEnd && $eStart < $newEnd) {
-                    $hasConflict = true;
-                    break;
-                }
-            }
-
-            if (!$hasConflict) {
-                return $empId;
-            }
-        }
-
-        // Fallback to highest ranked clinical employee if all occupied
-        foreach ($candidates as $cand) {
-            if ($needsDoctor && (stripos($cand['position'], 'Lead') !== false || stripos($cand['position'], 'Associate') !== false || stripos($cand['position'], 'Veterinarian') !== false)) {
-                return (int)$cand['employee_id'];
-            }
-        }
-
-        return (int)$candidates[0]['employee_id'];
     }
 
     /**

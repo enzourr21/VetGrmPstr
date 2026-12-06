@@ -1366,7 +1366,8 @@ final class ManagerController extends Controller
             $allVisibleAppointments,
         ] = $this->layoutAppointmentsForWeek($hydratedAppts, $calCtx['weekDays'], $calCtx['dateIndexMap']);
 
-        // Active clinicians available for assignment
+        // Active clinical staff available for assignment (strictly clinical positions; excludes Receptionist/Managers/Admins)
+        $clinPosPh = implode(', ', array_fill(0, count(\App\Services\VeterinarianClinicalService::CLINICAL_POSITIONS), '?'));
         $cliniciansStmt = $this->db->prepare(
             "SELECT e.employee_id, e.first_name, e.last_name, e.position
              FROM employee e
@@ -1375,10 +1376,14 @@ final class ManagerController extends Controller
                AND e.employee_status = 'active'
                AND ua.account_status = 'active'
                AND ua.is_super_admin = 0
-               AND e.position IN ('Lead Veterinarian', 'Lead Vet', 'Associate Veterinarian', 'Associate Vet', 'Veterinary Nurse', 'Vet Nurse', 'Veterinary Assistant', 'Vet Assistant', 'Receptionist')
-             ORDER BY e.last_name ASC, e.first_name ASC"
+               AND e.position IN ({$clinPosPh})
+             ORDER BY FIELD(e.position, {$clinPosPh}), e.last_name ASC, e.first_name ASC"
         );
-        $cliniciansStmt->execute([$unitId]);
+        $cliniciansStmt->execute(array_merge(
+            [$unitId],
+            \App\Services\VeterinarianClinicalService::CLINICAL_POSITIONS,
+            \App\Services\VeterinarianClinicalService::CLINICAL_POSITIONS
+        ));
         $vetClinicians = $cliniciansStmt->fetchAll();
 
         $selectedApptId = isset($_GET['select']) && ctype_digit((string)$_GET['select'])
@@ -2178,75 +2183,46 @@ final class ManagerController extends Controller
             $this->redirect($redirectUrl);
         }
 
-        $empStmt = $this->db->prepare(
-            "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.employee_status, ua.account_status
-             FROM employee e
-             JOIN user_account ua ON ua.user_account_id = e.user_account_id
-             WHERE e.employee_id = ? AND e.business_unit_id = ?"
-        );
-        $empStmt->execute([$targetEmpId, $unitId]);
-        $targetEmp = $empStmt->fetch();
-
-        if (!$targetEmp || $targetEmp['employee_status'] !== 'active' || $targetEmp['account_status'] !== 'active') {
-            $this->flash('error', 'Selected employee is not an active Veterinary Clinic staff member.');
+        $targetEmp = \App\Services\VeterinarianClinicalService::validateActiveVetClinician($this->db, $targetEmpId, $unitId);
+        if (!$targetEmp) {
+            $this->flash('error', 'Selected employee is not an active, eligible Veterinary Clinic clinician.');
             $this->redirect($redirectUrl);
         }
 
-        $allowedPositions = ['Lead Veterinarian', 'Lead Vet', 'Associate Veterinarian', 'Associate Vet', 'Veterinary Nurse', 'Vet Nurse', 'Veterinary Assistant', 'Vet Assistant', 'Receptionist'];
-        if (!in_array($targetEmp['position'], $allowedPositions, true)) {
-            $this->flash('error', 'Appointments can only be assigned to active veterinary clinicians or staff.');
+        $serviceNames = \App\Services\VeterinarianClinicalService::loadAppointmentServiceNamesForQualification($this->db, $id);
+        if (!\App\Services\VeterinarianClinicalService::isPositionQualifiedForServiceNames((string)$targetEmp['position'], $serviceNames)) {
+            $this->flash('error', "Qualification mismatch: {$targetEmp['first_name']} {$targetEmp['last_name']} ({$targetEmp['position']}) is not qualified for the medical services on appointment #$id.");
             $this->redirect($redirectUrl);
         }
 
-        // Check employee scheduling conflict on the same date & overlapping time range
-        $otherStmt = $this->db->prepare(
-            "SELECT DISTINCT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.appointment_end, st.status_name
-             FROM appointment a
-             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-             JOIN appointment_pet ap ON ap.appointment_id = a.appointment_id
-             JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-             WHERE a.business_unit_id = ?
-               AND a.preferred_date = ?
-               AND a.appointment_id <> ?
-               AND ps.performer_employee_id = ?
-               AND st.status_name IN ('Confirmed', 'In Progress')"
-        );
-        $otherStmt->execute([$unitId, $appt['preferred_date'], $id, $targetEmpId]);
-        foreach ($otherStmt->fetchAll() as $otherRow) {
-            $otherHydrated = $this->hydrateVetAppointmentDetails($otherRow);
-            if ($appt['start_minutes'] < $otherHydrated['end_minutes'] && $otherHydrated['start_minutes'] < $appt['end_minutes']) {
-                $this->flash('error', "Scheduling conflict: {$targetEmp['first_name']} {$targetEmp['last_name']} is already assigned to appointment #{$otherHydrated['appointment_id']} ({$otherHydrated['time_coverage']}) on {$appt['formatted_date']}.");
-                $this->redirect($redirectUrl);
-            }
-        }
+        $targetDate = (string)$appt['preferred_date'];
+        $targetTime = !empty($appt['appointment_begin'])
+            ? date('H:i:s', strtotime((string)$appt['appointment_begin']))
+            : ((string)($appt['preferred_time'] ?: '09:00:00'));
+        $durationMinutes = (int)($appt['duration_minutes'] ?: \App\Models\AppointmentScheduleValidator::calculateAppointmentDuration($this->db, $id, 30));
 
         $this->db->beginTransaction();
         try {
-            // Ensure performed_service rows exist for the confirmed appointment
-            $psCountStmt = $this->db->prepare(
-                "SELECT COUNT(*) FROM performed_service ps
-                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                 WHERE ap.appointment_id = ?"
+            // Acquire the same business_settings scheduling lock used by other Veterinary scheduling paths
+            $lockStmt = $this->db->prepare("SELECT setting_id FROM business_settings WHERE business_unit_id = ? FOR UPDATE");
+            $lockStmt->execute([$unitId]);
+
+            $conflict = \App\Services\VeterinarianClinicalService::findClinicianConflict(
+                $this->db,
+                $unitId,
+                $targetEmpId,
+                $targetDate,
+                $targetTime,
+                $durationMinutes,
+                $id
             );
-            $psCountStmt->execute([$id]);
-            if ((int)$psCountStmt->fetchColumn() === 0) {
-                $seedPs = $this->db->prepare(
-                    "INSERT INTO performed_service (requested_pet_service_id, appointment_pet_id, service_id, performed_price, quantity, performed_status, performer_employee_id)
-                     SELECT rps.requested_pet_service_id, rps.appointment_pet_id, rps.service_id, rps.requested_price, 1, 'pending', ?
-                     FROM requested_pet_service rps
-                     JOIN appointment_pet ap ON ap.appointment_pet_id = rps.appointment_pet_id
-                     WHERE ap.appointment_id = ?"
-                );
-                $seedPs->execute([$targetEmpId, $id]);
-            } else {
-                $upd = $this->db->prepare(
-                    "UPDATE performed_service ps
-                     JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                     SET ps.performer_employee_id = ?
-                     WHERE ap.appointment_id = ?"
-                );
-                $upd->execute([$targetEmpId, $id]);
+            if ($conflict !== null) {
+                $this->db->rollBack();
+                $this->flash('error', "Scheduling conflict: {$targetEmp['first_name']} {$targetEmp['last_name']} is already assigned to appointment #{$conflict['appointment_id']} ({$conflict['time_coverage']}) on {$appt['formatted_date']}.");
+                $this->redirect($redirectUrl);
             }
+
+            \App\Services\VeterinarianClinicalService::seedAndAssignVetPerformedServices($this->db, $id, $targetEmpId);
 
             $empName = $targetEmp['first_name'] . ' ' . $targetEmp['last_name'];
             Audit::log('appointment.reassign', "Appointment #$id reassigned to $empName (employee #$targetEmpId) by Business Manager", $unitId, 'appointment', $id, $uid);
@@ -2254,7 +2230,9 @@ final class ManagerController extends Controller
             $this->db->commit();
             $this->flash('success', "Appointment #$id assigned to $empName.");
         } catch (\Throwable $e) {
-            $this->db->rollBack();
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
             $this->flash('error', 'Failed to reassign appointment: ' . $e->getMessage());
         }
 
@@ -2415,33 +2393,48 @@ final class ManagerController extends Controller
                 $upd->execute([$newStatus, $id, $unitId]);
             }
 
-            // If confirming a veterinary appointment and an employee was optionally assigned
+            // If confirming a veterinary appointment, validate optional clinician and idempotently seed performed_service rows
             $optEmpId = (int)($_POST['employee_id'] ?? 0);
-            if ($isVet && $newStatus === 'Confirmed' && $optEmpId > 0) {
-                $psCountStmt = $this->db->prepare(
-                    "SELECT COUNT(*) FROM performed_service ps
-                     JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                     WHERE ap.appointment_id = ?"
-                );
-                $psCountStmt->execute([$id]);
-                if ((int)$psCountStmt->fetchColumn() === 0) {
-                    $seedPs = $this->db->prepare(
-                        "INSERT INTO performed_service (requested_pet_service_id, appointment_pet_id, service_id, performed_price, quantity, performed_status, performer_employee_id)
-                         SELECT rps.requested_pet_service_id, rps.appointment_pet_id, rps.service_id, rps.requested_price, 1, 'pending', ?
-                         FROM requested_pet_service rps
-                         JOIN appointment_pet ap ON ap.appointment_pet_id = rps.appointment_pet_id
-                         WHERE ap.appointment_id = ?"
+            if ($isVet && $newStatus === 'Confirmed') {
+                $assignedClinicianId = null;
+                if ($optEmpId > 0) {
+                    $targetEmp = \App\Services\VeterinarianClinicalService::validateActiveVetClinician($this->db, $optEmpId, $unitId);
+                    if (!$targetEmp) {
+                        $this->db->rollBack();
+                        $this->flash('error', 'Selected employee is not an active, eligible Veterinary Clinic clinician.');
+                        $this->redirect($redirectUrl);
+                        return;
+                    }
+
+                    $serviceNames = \App\Services\VeterinarianClinicalService::loadAppointmentServiceNamesForQualification($this->db, $id);
+                    if (!\App\Services\VeterinarianClinicalService::isPositionQualifiedForServiceNames((string)$targetEmp['position'], $serviceNames)) {
+                        $this->db->rollBack();
+                        $this->flash('error', "Qualification mismatch: {$targetEmp['first_name']} {$targetEmp['last_name']} ({$targetEmp['position']}) is not qualified for the medical services on appointment #$id.");
+                        $this->redirect($redirectUrl);
+                        return;
+                    }
+
+                    $conflict = \App\Services\VeterinarianClinicalService::findClinicianConflict(
+                        $this->db,
+                        $unitId,
+                        $optEmpId,
+                        $targetDate,
+                        $targetTime,
+                        $durationMinutes,
+                        $id
                     );
-                    $seedPs->execute([$optEmpId, $id]);
-                } else {
-                    $updPs = $this->db->prepare(
-                        "UPDATE performed_service ps
-                         JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                         SET ps.performer_employee_id = ?
-                         WHERE ap.appointment_id = ?"
-                    );
-                    $updPs->execute([$optEmpId, $id]);
+                    if ($conflict !== null) {
+                        $this->db->rollBack();
+                        $this->flash('error', "Scheduling conflict: {$targetEmp['first_name']} {$targetEmp['last_name']} is already assigned to appointment #{$conflict['appointment_id']} ({$conflict['time_coverage']}).");
+                        $this->redirect($redirectUrl);
+                        return;
+                    }
+
+                    $assignedClinicianId = $optEmpId;
                 }
+
+                // Always seed eligible non-declined performed_service rows (with performer_employee_id = NULL when Leave Unassigned)
+                \App\Services\VeterinarianClinicalService::seedAndAssignVetPerformedServices($this->db, $id, $assignedClinicianId);
             }
 
             Audit::log('appointment.status', "Appointment #$id status updated from $currentStatus to $newStatus by Business Manager", $unitId, 'appointment', $id, $uid);

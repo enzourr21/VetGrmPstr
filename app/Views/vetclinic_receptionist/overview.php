@@ -101,7 +101,7 @@ $totalSvcPages = $totalServicePages ?? 1;
         <div>
           <span class="caption muted" style="font-weight: 600; text-transform: uppercase;">Assigned Clinician</span>
           <div style="font-size: 0.95rem; font-weight: 600; color: var(--color-text, #111827); margin-top: 0.25rem;">
-            <?= e($curAppt['assigned_employee_display'] ?? 'Automatic Allocation') ?>
+            <?= e($curAppt['assigned_employee_display'] ?: 'Unassigned') ?>
           </div>
         </div>
         <div style="margin-top: 1rem;">

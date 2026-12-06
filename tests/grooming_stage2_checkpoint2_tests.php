@@ -670,8 +670,8 @@ check(
     $mgrReassignBody !== ''
         && str_contains($mgrReassignBody, 'if (!$isVet)')
         && str_contains($mgrReassignBody, 'no longer use per-employee assignment or reassignment')
-        && str_contains($mgrReassignBody, "Lead Veterinarian")
-        && str_contains($mgrReassignBody, 'SET ps.performer_employee_id = ?')
+        && str_contains($mgrReassignBody, 'VeterinarianClinicalService::validateActiveVetClinician(')
+        && str_contains($mgrReassignBody, 'VeterinarianClinicalService::seedAndAssignVetPerformedServices(')
 );
 
 echo "\n=== 3. Decoupled Billing & Appointment Completion (Vet Preserved) ===\n";

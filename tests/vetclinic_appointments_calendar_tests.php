@@ -181,19 +181,19 @@ try {
     assertCheck("Speech-bubble displays Attending Clinician (Dr. Elena Vance)", str_contains($viewBody, 'Dr. Elena Vance'));
     assertCheck("Speech-bubble displays Intake Notes", str_contains($viewBody, 'Test consultation intake note'));
 
-    // 7. Test Permitted BM Actions: Reassignment
-    echo "\n--- Part 4: Clinician Reassignment & Conflict Prevention ---\n";
+    // 7. Test Permitted BM Actions: Qualification Enforcement on Reassignment
+    echo "\n--- Part 4: Clinician Qualification & Reassignment ---\n";
     $csrf = $vetClient->csrf($viewBody);
-    $reassignRes = $vetClient->post("/manager/appointments/$testApptId/reassign", [
+    $rejectNurseOnExam = $vetClient->post("/manager/appointments/$testApptId/reassign", [
         'csrf_token' => $csrf,
-        'employee_id' => 5, // Hannah Kim (Veterinary Nurse)
+        'employee_id' => 5, // Hannah Kim (Veterinary Nurse) - not qualified for Comprehensive Wellness Exam
         'return_start' => $weekStart->format('Y-m-d'),
     ]);
-    assertCheck("BM can reassign clinician to Hannah Kim (302 redirect)", $reassignRes['status'] === 302);
+    assertCheck("BM reassignment of Comprehensive Wellness Exam to Veterinary Nurse is rejected (302 flash redirect)", $rejectNurseOnExam['status'] === 302);
 
-    // Verify reassignment took effect in database
-    $newPerformer = (int)$pdo->query("SELECT performer_employee_id FROM performed_service WHERE appointment_pet_id = $testApPetId")->fetchColumn();
-    assertCheck("Performer in database updated to Hannah Kim (employee #5)", $newPerformer === 5);
+    // Verify performer remained Dr. Elena Vance (employee #1)
+    $keptPerformer = (int)$pdo->query("SELECT performer_employee_id FROM performed_service WHERE appointment_pet_id = $testApPetId")->fetchColumn();
+    assertCheck("Performer in database remains Dr. Elena Vance (employee #1) after unqualified nurse attempt", $keptPerformer === 1);
 
     // 8. Test Status Progression: Confirmed -> In Progress
     echo "\n--- Part 5: Consultation Status Progression ---\n";
@@ -252,9 +252,21 @@ try {
     $confStatus = (string)$pdo->query("SELECT st.status_name FROM appointment a JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id WHERE a.appointment_id = $pendingApptId")->fetchColumn();
     assertCheck("Status in database is now 'Confirmed'", $confStatus === 'Confirmed');
 
-    // Cancel the appointment with mandatory reason
+    // Reassign nurse-eligible Core Vaccination Visit (#9) to Hannah Kim (Veterinary Nurse, employee #5)
     $viewConf = $vetClient->get('/manager/appointments?start=' . $weekStart->format('Y-m-d'));
-    $csrfConf = $vetClient->csrf($viewConf['body']);
+    $csrfReassignVacc = $vetClient->csrf($viewConf['body']);
+    $reassignVaccRes = $vetClient->post("/manager/appointments/$pendingApptId/reassign", [
+        'csrf_token' => $csrfReassignVacc,
+        'employee_id' => 5, // Hannah Kim (Veterinary Nurse) - qualified for Core Vaccination Visit
+        'return_start' => $weekStart->format('Y-m-d'),
+    ]);
+    assertCheck("BM can reassign nurse-eligible Core Vaccination Visit to Hannah Kim (302 redirect)", $reassignVaccRes['status'] === 302);
+    $vaccPerformer = (int)$pdo->query("SELECT performer_employee_id FROM performed_service WHERE appointment_pet_id = $pendingApPetId")->fetchColumn();
+    assertCheck("Core Vaccination Visit performer in database updated to Hannah Kim (employee #5)", $vaccPerformer === 5);
+
+    // Cancel the appointment with mandatory reason
+    $viewConf2 = $vetClient->get('/manager/appointments?start=' . $weekStart->format('Y-m-d'));
+    $csrfConf = $vetClient->csrf($viewConf2['body']);
     $cancelRes = $vetClient->post("/manager/appointments/$pendingApptId/cancel", [
         'csrf_token' => $csrfConf,
         'cancellation_reason' => 'Patient owner requested reschedule to next week',

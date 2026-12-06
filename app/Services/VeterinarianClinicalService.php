@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Models\AppointmentScheduleValidator;
 use App\Models\Audit;
 use App\Services\EmployeeInvitationService;
 use PDO;
@@ -22,6 +23,57 @@ use RuntimeException;
 final class VeterinarianClinicalService
 {
     public const UNIT_ID = 2;
+
+    /**
+     * Doctor-level Veterinary Clinic positions qualified for all medical services.
+     */
+    public const DOCTOR_POSITIONS = [
+        'Lead Veterinarian',
+        'Lead Vet',
+        'Associate Veterinarian',
+        'Associate Vet',
+    ];
+
+    /**
+     * Nursing/assistant Veterinary Clinic positions qualified for routine non-doctor services.
+     */
+    public const SUPPORT_CLINICAL_POSITIONS = [
+        'Veterinary Nurse',
+        'Vet Nurse',
+        'Veterinary Assistant',
+        'Vet Assistant',
+        'Assistant Nurse',
+    ];
+
+    /**
+     * All eligible Veterinary Clinic clinical positions in rank order.
+     * Strictly excludes Receptionist, Business Manager, Inventory Manager, and System Administrator.
+     */
+    public const CLINICAL_POSITIONS = [
+        'Lead Veterinarian',
+        'Lead Vet',
+        'Associate Veterinarian',
+        'Associate Vet',
+        'Veterinary Nurse',
+        'Vet Nurse',
+        'Veterinary Assistant',
+        'Vet Assistant',
+        'Assistant Nurse',
+    ];
+
+    /**
+     * Service-name indicators requiring a licensed Doctor of Veterinary Medicine (Lead/Associate Vet).
+     */
+    public const DOCTOR_REQUIRED_SERVICE_KEYWORDS = [
+        'Exam',
+        'Dental',
+        'Panel',
+        'Surgery',
+        'Consult',
+        'Diagnostic',
+        'X-Ray',
+        'Ultrasound',
+    ];
 
     public const RECORD_STATUSES = [
         'IN_PROGRESS',
@@ -558,6 +610,7 @@ final class VeterinarianClinicalService
                         JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
                         WHERE ap.appointment_id = a.appointment_id
                           AND ps.performer_employee_id = ?
+                          AND ps.performed_status <> 'cancelled'
                       )";
             $params[] = $vetEmpId;
         }
@@ -660,7 +713,10 @@ final class VeterinarianClinicalService
             $chk = $db->prepare(
                 "SELECT 1 FROM appointment_pet ap
                  JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-                 WHERE ap.appointment_id = ? AND ps.performer_employee_id = ? LIMIT 1"
+                 WHERE ap.appointment_id = ?
+                   AND ps.performer_employee_id = ?
+                   AND ps.performed_status <> 'cancelled'
+                 LIMIT 1"
             );
             $chk->execute([$appointmentId, $vetEmpId]);
             if (!$chk->fetchColumn()) {
@@ -866,6 +922,293 @@ final class VeterinarianClinicalService
         $row['formatted_time'] = date('g:i A', strtotime($startTimeRaw));
 
         return $row;
+    }
+
+    // =========================================================================
+    // 2B. CLINICIAN QUALIFICATION, AVAILABILITY & ASSIGNMENT (UNIT 2)
+    // =========================================================================
+
+    public static function isClinicalPosition(string $position): bool
+    {
+        return in_array(trim($position), self::CLINICAL_POSITIONS, true);
+    }
+
+    public static function isDoctorPosition(string $position): bool
+    {
+        return in_array(trim($position), self::DOCTOR_POSITIONS, true);
+    }
+
+    public static function serviceRequiresDoctor(string $serviceName): bool
+    {
+        foreach (self::DOCTOR_REQUIRED_SERVICE_KEYWORDS as $kw) {
+            if (stripos($serviceName, $kw) !== false) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Authoritative service-to-position qualification rule shared across automatic allocation,
+     * Manager reassignment, and Manager confirmation.
+     *
+     * - Doctor positions (Lead/Associate Veterinarian) are qualified for all Veterinary medical services.
+     * - Support clinical positions (Veterinary Nurse / Assistant) are qualified only when no active
+     *   service on the appointment requires a doctor.
+     * - Non-clinical positions (Receptionist, Manager, Inventory, SysAdmin) are never qualified.
+     *
+     * @param array<int, string> $serviceNames
+     */
+    public static function isPositionQualifiedForServiceNames(string $position, array $serviceNames): bool
+    {
+        if (!self::isClinicalPosition($position)) {
+            return false;
+        }
+        if (self::isDoctorPosition($position)) {
+            return true;
+        }
+        foreach ($serviceNames as $name) {
+            if (self::serviceRequiresDoctor((string)$name)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Load active (non-cancelled, non-declined) service names for an appointment.
+     *
+     * @return array<int, string>
+     */
+    public static function loadAppointmentServiceNamesForQualification(PDO $db, int $appointmentId): array
+    {
+        $occurrences = AppointmentScheduleValidator::loadActiveServiceOccurrences($db, $appointmentId, false);
+        $names = [];
+        foreach ($occurrences as $occ) {
+            $n = trim((string)($occ['service_name'] ?? ''));
+            if ($n !== '' && !in_array($n, $names, true)) {
+                $names[] = $n;
+            }
+        }
+        return $names;
+    }
+
+    /**
+     * Load service names for a list of service IDs (used prior to appointment creation, e.g. walk-ins).
+     *
+     * @param array<int, int|string> $serviceIds
+     * @return array<int, string>
+     */
+    public static function loadServiceNamesByIds(PDO $db, array $serviceIds): array
+    {
+        $cleanIds = array_values(array_unique(array_filter(array_map('intval', $serviceIds), static fn(int $id): bool => $id > 0)));
+        if ($cleanIds === []) {
+            return [];
+        }
+        $ph = implode(',', array_fill(0, count($cleanIds), '?'));
+        $stmt = $db->prepare("SELECT service_name FROM service WHERE service_id IN ({$ph})");
+        $stmt->execute($cleanIds);
+        return array_values(array_filter(array_map('strval', $stmt->fetchAll(PDO::FETCH_COLUMN))));
+    }
+
+    /**
+     * Validate that an employee ID belongs to an active Veterinary Clinic clinical employee
+     * with an active, non-super-admin user account.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function validateActiveVetClinician(PDO $db, int $employeeId, int $unitId = self::UNIT_ID): ?array
+    {
+        if ($employeeId <= 0 || $unitId !== self::UNIT_ID) {
+            return null;
+        }
+
+        $stmt = $db->prepare(
+            "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.employee_status,
+                    ua.account_status, ua.is_super_admin
+             FROM employee e
+             JOIN user_account ua ON ua.user_account_id = e.user_account_id
+             WHERE e.employee_id = ?
+               AND e.business_unit_id = ?
+             LIMIT 1"
+        );
+        $stmt->execute([$employeeId, $unitId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$row) {
+            return null;
+        }
+        if (
+            (string)($row['employee_status'] ?? '') !== 'active'
+            || (string)($row['account_status'] ?? '') !== 'active'
+            || !empty($row['is_super_admin'])
+            || !self::isClinicalPosition((string)($row['position'] ?? ''))
+        ) {
+            return null;
+        }
+
+        return $row;
+    }
+
+    /**
+     * Check whether a clinician already has an overlapping Confirmed or In Progress Veterinary Clinic
+     * appointment on the given date/interval. Uses AppointmentScheduleValidator::calculateAppointmentDuration()
+     * whenever an existing appointment has appointment_end IS NULL, and excludes cancelled performed_service rows.
+     *
+     * @return array{appointment_id: int, preferred_date: string, time_coverage: string}|null
+     */
+    public static function findClinicianConflict(
+        PDO $db,
+        int $unitId,
+        int $employeeId,
+        string $date,
+        string $startTime,
+        int $durationMinutes,
+        int $excludeApptId = 0
+    ): ?array {
+        $cleanTime = preg_match('/^\d{1,2}:\d{2}$/', $startTime) ? ($startTime . ':00') : $startTime;
+        $newStart = strtotime("{$date} {$cleanTime}");
+        if ($newStart === false) {
+            return null;
+        }
+        $newEnd = $newStart + (max(15, $durationMinutes) * 60);
+
+        $conflictStmt = $db->prepare(
+            "SELECT DISTINCT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.appointment_end
+             FROM performed_service ps
+             JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+             JOIN appointment a ON a.appointment_id = ap.appointment_id
+             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+             WHERE a.business_unit_id = ?
+               AND ps.performer_employee_id = ?
+               AND ps.performed_status <> 'cancelled'
+               AND a.preferred_date = ?
+               AND a.appointment_id <> ?
+               AND st.status_name IN ('Confirmed', 'In Progress')"
+        );
+        $conflictStmt->execute([$unitId, $employeeId, $date, $excludeApptId]);
+        $existing = $conflictStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        foreach ($existing as $ex) {
+            $eStart = !empty($ex['appointment_begin'])
+                ? strtotime((string)$ex['appointment_begin'])
+                : strtotime((string)$ex['preferred_date'] . ' ' . ((string)($ex['preferred_time'] ?: '09:00:00')));
+            if ($eStart === false) {
+                continue;
+            }
+
+            if (!empty($ex['appointment_end'])) {
+                $eEnd = strtotime((string)$ex['appointment_end']);
+            } else {
+                $eDur = AppointmentScheduleValidator::calculateAppointmentDuration($db, (int)$ex['appointment_id'], 30);
+                $eEnd = $eStart + ($eDur * 60);
+            }
+
+            if ($newStart < $eEnd && $eStart < $newEnd) {
+                return [
+                    'appointment_id' => (int)$ex['appointment_id'],
+                    'preferred_date' => (string)$ex['preferred_date'],
+                    'time_coverage' => date('g:i A', $eStart) . ' - ' . date('g:i A', $eEnd),
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Select the highest-priority active, qualified, and conflict-free Veterinary Clinic clinician
+     * for the requested services and time interval.
+     *
+     * Returns null when no qualified clinician is available (never falls back to a conflicted or
+     * unqualified employee). Call inside a transaction after acquiring the business_settings lock.
+     *
+     * @param array<int, string> $serviceNames
+     */
+    public static function findAvailableQualifiedClinician(
+        PDO $db,
+        int $unitId,
+        array $serviceNames,
+        string $date,
+        string $startTime,
+        int $durationMinutes,
+        int $excludeApptId = 0
+    ): ?int {
+        if ($unitId !== self::UNIT_ID) {
+            return null;
+        }
+
+        $placeholders = implode(', ', array_fill(0, count(self::CLINICAL_POSITIONS), '?'));
+        $cliniciansStmt = $db->prepare(
+            "SELECT e.employee_id, e.first_name, e.last_name, e.position
+             FROM employee e
+             JOIN user_account ua ON ua.user_account_id = e.user_account_id
+             WHERE e.business_unit_id = ?
+               AND e.employee_status = 'active'
+               AND ua.account_status = 'active'
+               AND ua.is_super_admin = 0
+               AND e.position IN ({$placeholders})
+             ORDER BY FIELD(e.position, {$placeholders}), e.employee_id ASC"
+        );
+        $cliniciansStmt->execute(array_merge([$unitId], self::CLINICAL_POSITIONS, self::CLINICAL_POSITIONS));
+        $candidates = $cliniciansStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        foreach ($candidates as $cand) {
+            $pos = (string)($cand['position'] ?? '');
+            if (!self::isPositionQualifiedForServiceNames($pos, $serviceNames)) {
+                continue;
+            }
+            $empId = (int)$cand['employee_id'];
+            if (self::findClinicianConflict($db, $unitId, $empId, $date, $startTime, $durationMinutes, $excludeApptId) === null) {
+                return $empId;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Idempotently seed missing non-declined requested_pet_service rows into performed_service
+     * (leaving existing performed_service rows intact) and assign the clinician only to active
+     * (non-completed, non-cancelled) performed_service rows.
+     *
+     * When $employeeId is null, missing rows are still seeded with performer_employee_id = NULL.
+     */
+    public static function seedAndAssignVetPerformedServices(PDO $db, int $appointmentId, ?int $employeeId): void
+    {
+        $seedStmt = $db->prepare(
+            "INSERT INTO performed_service (
+                 requested_pet_service_id, appointment_pet_id, service_id,
+                 performed_price, quantity, performed_status, performer_employee_id
+             )
+             SELECT rps.requested_pet_service_id, rps.appointment_pet_id, rps.service_id,
+                    rps.requested_price, 1, 'pending', ?
+             FROM requested_pet_service rps
+             JOIN appointment_pet ap ON ap.appointment_pet_id = rps.appointment_pet_id
+             WHERE ap.appointment_id = ?
+               AND rps.request_status <> 'declined'
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM performed_service ps
+                   WHERE ps.appointment_pet_id = rps.appointment_pet_id
+                     AND (
+                         ps.requested_pet_service_id = rps.requested_pet_service_id
+                         OR (ps.requested_pet_service_id IS NULL AND ps.service_id = rps.service_id)
+                     )
+               )"
+        );
+        $seedStmt->execute([$employeeId, $appointmentId]);
+
+        if ($employeeId !== null) {
+            $updStmt = $db->prepare(
+                "UPDATE performed_service ps
+                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+                 SET ps.performer_employee_id = ?, ps.updated_at = NOW()
+                 WHERE ap.appointment_id = ?
+                   AND ps.performed_status NOT IN ('completed', 'cancelled')"
+            );
+            $updStmt->execute([$employeeId, $appointmentId]);
+        }
     }
 
     // =========================================================================
