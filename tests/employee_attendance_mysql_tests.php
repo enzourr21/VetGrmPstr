@@ -40,7 +40,7 @@ function check(string $label, bool $cond, string $detail = ''): void
 }
 
 $svc = new EmployeeAttendanceService($pdo);
-$cleanup = ['units' => [], 'users' => [], 'employees' => []];
+$cleanup = ['units' => [], 'users' => [], 'employees' => [], 'roles' => []];
 
 try {
     $pdo->exec("INSERT INTO business_unit (business_unit_name, business_unit_status) VALUES ('AttTest Unit A', 'active')");
@@ -51,8 +51,8 @@ try {
     $unitB = (int)$pdo->lastInsertId();
     $cleanup['units'][] = $unitB;
 
-    $pdo->prepare("INSERT INTO business_settings (business_unit_id, business_name, timezone) VALUES (?, 'AttTest A', 'Asia/Manila')")->execute([$unitA]);
-    $pdo->prepare("INSERT INTO business_settings (business_unit_id, business_name, timezone) VALUES (?, 'AttTest B', 'Asia/Manila')")->execute([$unitB]);
+    $pdo->prepare("INSERT INTO business_settings (business_unit_id, business_name, business_email, contact_number, timezone) VALUES (?, 'AttTest A', 'atttest-a@test.invalid', '09170000001', 'Asia/Manila')")->execute([$unitA]);
+    $pdo->prepare("INSERT INTO business_settings (business_unit_id, business_name, business_email, contact_number, timezone) VALUES (?, 'AttTest B', 'atttest-b@test.invalid', '09170000002', 'Asia/Manila')")->execute([$unitB]);
 
     $ohIns = $pdo->prepare("INSERT INTO operating_hours (business_unit_id, day_of_week, day_name, is_open, open_time, close_time) VALUES (?, ?, ?, ?, ?, ?)");
     $days = [1 => 'Monday', 2 => 'Tuesday', 3 => 'Wednesday', 4 => 'Thursday', 5 => 'Friday', 6 => 'Saturday', 7 => 'Sunday'];
@@ -63,6 +63,11 @@ try {
     }
 
     $bmRoleId = (int)$pdo->query("SELECT role_id FROM role WHERE role_name = 'BUSINESS_MANAGER' LIMIT 1")->fetchColumn();
+    if ($bmRoleId <= 0) {
+        $pdo->exec("INSERT INTO role (role_name, description) VALUES ('BUSINESS_MANAGER', 'Test-seeded Business Manager role')");
+        $bmRoleId = (int)$pdo->lastInsertId();
+        $cleanup['roles'][] = $bmRoleId;
+    }
 
     $createEmp = static function (string $email, int $buId, string $pos, bool $isBm = false) use ($pdo, $bmRoleId, &$cleanup): array {
         $pdo->prepare("INSERT INTO user_account (email, password_hash, account_status) VALUES (?, 'hash', 'active')")->execute([$email]);
@@ -178,6 +183,9 @@ try {
     }
     if ($cleanup['units']) {
         $pdo->exec('DELETE FROM business_unit WHERE business_unit_id IN (' . implode(',', $cleanup['units']) . ')');
+    }
+    if ($cleanup['roles']) {
+        $pdo->exec('DELETE FROM role WHERE role_id IN (' . implode(',', $cleanup['roles']) . ')');
     }
 }
 
