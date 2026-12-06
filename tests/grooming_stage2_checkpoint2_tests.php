@@ -25,6 +25,7 @@ require_once APP_ROOT . '/app/Services/GroomingWorkflowService.php';
 require_once APP_ROOT . '/app/Controllers/StaffController.php';
 
 use App\Controllers\StaffController;
+use App\Services\GroomingWorkflowService;
 
 $passed = 0;
 $failed = 0;
@@ -43,6 +44,21 @@ function check(string $label, bool $ok, string $detail = ''): void
 
 final class Checkpoint2FakePdo extends PDO
 {
+    public bool $txActive = false;
+    public int $commits = 0;
+    public int $rollbacks = 0;
+    /** @var array<int, string> */
+    public array $statuses = [
+        1 => 'Pending',
+        2 => 'Awaiting Customer Response',
+        3 => 'Confirmed',
+        4 => 'In Progress',
+        5 => 'Completed',
+        6 => 'Cancelled',
+        7 => 'Rejected',
+    ];
+    public array $users = [];
+    public array $appointments = [];
     public array $pets = [];
     public array $services = [];
     public array $appointmentPets = [];
@@ -51,11 +67,25 @@ final class Checkpoint2FakePdo extends PDO
     public array $employees = [];
     public array $participants = [];
     public array $progressLogs = [];
+    public array $auditLogs = [];
     public array $executedSql = [];
     public int $nextPsId = 500;
     public int $nextLogId = 900;
 
     public function __construct() {}
+
+    public function inTransaction(): bool { return $this->txActive; }
+    public function beginTransaction(): bool { $this->txActive = true; return true; }
+    public function commit(): bool { $this->txActive = false; $this->commits++; return true; }
+    public function rollBack(): bool { $this->txActive = false; $this->rollbacks++; return true; }
+    public function exec(string $statement): int|false { return 0; }
+
+    public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
+    {
+        $stmt = $this->prepare($query);
+        $stmt->execute([]);
+        return $stmt;
+    }
 
     public function prepare(string $query, array $options = []): PDOStatement|false
     {
@@ -329,6 +359,148 @@ final class Checkpoint2FakePdo extends PDO
                         ];
                     }
                     usort($this->rows, fn($a, $b) => [$a['pet_name'], $a['service_name'], $a['performed_service_id']] <=> [$b['pet_name'], $b['service_name'], $b['performed_service_id']]);
+                    return true;
+                }
+
+                // 7. GroomingWorkflowService::hasAppointmentWorkflowColumns() check
+                if (stripos($this->sql, 'FROM information_schema.COLUMNS') !== false && stripos($this->sql, 'confirmed_at') !== false) {
+                    $this->rows[] = ['cnt' => 4];
+                    return true;
+                }
+
+                // 8. assertAuthorizedSalonWorker() primary unit-3 SALON_WORKER lookup
+                if (stripos($this->sql, 'FROM user_account ua') !== false && stripos($this->sql, 'e.business_unit_id = ?') !== false && stripos($this->sql, 'bu.business_unit_status') !== false) {
+                    $unitId = (int)$params[0];
+                    $uid = (int)$params[1];
+                    $u = $this->pdo->users[$uid] ?? null;
+                    if ($u && ($u['account_status'] ?? 'active') === 'active' && in_array('SALON_WORKER', $u['roles'] ?? [], true)) {
+                        foreach ($this->pdo->employees as $emp) {
+                            if ((int)$emp['user_account_id'] === $uid && (int)$emp['business_unit_id'] === $unitId && ($emp['employee_status'] ?? 'active') === 'active') {
+                                $this->rows[] = [
+                                    'user_account_id' => $uid,
+                                    'employee_id' => (int)$emp['employee_id'],
+                                    'position' => (string)$emp['position'],
+                                    'role_name' => 'SALON_WORKER',
+                                ];
+                                break;
+                            }
+                        }
+                    }
+                    return true;
+                }
+
+                // 9. assertAuthorizedSalonWorker() Super Administrator fallback lookup
+                if (stripos($this->sql, 'FROM user_account ua') !== false && stripos($this->sql, 'employee_business_unit_id') !== false) {
+                    $uid = (int)$params[0];
+                    $u = $this->pdo->users[$uid] ?? null;
+                    if ($u && ($u['account_status'] ?? 'active') === 'active' && (!empty($u['is_super_admin']) || in_array('SUPER_ADMINISTRATOR', $u['roles'] ?? [], true))) {
+                        $empMatch = null;
+                        foreach ($this->pdo->employees as $emp) {
+                            if ((int)$emp['user_account_id'] === $uid && ($emp['employee_status'] ?? 'active') === 'active') {
+                                $empMatch = $emp;
+                                break;
+                            }
+                        }
+                        $this->rows[] = [
+                            'user_account_id' => $uid,
+                            'is_super_admin' => !empty($u['is_super_admin']) ? 1 : 0,
+                            'employee_id' => $empMatch ? (int)$empMatch['employee_id'] : null,
+                            'employee_business_unit_id' => $empMatch ? (int)$empMatch['business_unit_id'] : null,
+                            'role_name' => in_array('SUPER_ADMINISTRATOR', $u['roles'] ?? [], true) ? 'SUPER_ADMINISTRATOR' : null,
+                        ];
+                    }
+                    return true;
+                }
+
+                // 10. assertAuthorizedGroomingCanceller() Receptionist / Business Manager / Super Admin lookup
+                if (stripos($this->sql, 'FROM user_account ua') !== false && stripos($this->sql, "IN ('RECEPTIONIST', 'BUSINESS_MANAGER')") !== false) {
+                    $unitId = (int)$params[0];
+                    $uid = (int)$params[2];
+                    $u = $this->pdo->users[$uid] ?? null;
+                    if ($u && ($u['account_status'] ?? 'active') === 'active') {
+                        $empMatch = null;
+                        foreach ($this->pdo->employees as $emp) {
+                            if ((int)$emp['user_account_id'] === $uid && (int)$emp['business_unit_id'] === $unitId && ($emp['employee_status'] ?? 'active') === 'active') {
+                                $empMatch = $emp;
+                                break;
+                            }
+                        }
+                        $roles = $u['roles'] ?? [];
+                        $isSuper = !empty($u['is_super_admin']) || in_array('SUPER_ADMINISTRATOR', $roles, true);
+                        $matchedRole = null;
+                        if ($isSuper) {
+                            $matchedRole = 'SUPER_ADMINISTRATOR';
+                        } elseif ($empMatch !== null && in_array('BUSINESS_MANAGER', $roles, true)) {
+                            $matchedRole = 'BUSINESS_MANAGER';
+                        } elseif ($empMatch !== null && in_array('RECEPTIONIST', $roles, true)) {
+                            $matchedRole = 'RECEPTIONIST';
+                        }
+                        if ($matchedRole !== null) {
+                            $this->rows[] = [
+                                'user_account_id' => $uid,
+                                'is_super_admin' => !empty($u['is_super_admin']) ? 1 : 0,
+                                'employee_id' => $empMatch ? (int)$empMatch['employee_id'] : null,
+                                'position' => $empMatch ? (string)$empMatch['position'] : null,
+                                'role_name' => $matchedRole,
+                            ];
+                        }
+                    }
+                    return true;
+                }
+
+                // 11. Lock appointment FOR UPDATE in cancelGroomingAppointment()
+                if (stripos($this->sql, 'FROM appointment a') !== false && stripos($this->sql, 'JOIN appointment_status st') !== false && stripos($this->sql, 'FOR UPDATE') !== false) {
+                    $aid = (int)$params[0];
+                    $uid = (int)$params[1];
+                    $a = $this->pdo->appointments[$aid] ?? null;
+                    if ($a && (int)$a['business_unit_id'] === $uid) {
+                        $a['status_name'] = $this->pdo->statuses[(int)$a['appointment_status_id']] ?? '';
+                        $this->rows[] = $a;
+                    }
+                    return true;
+                }
+
+                // 12. Lookup Cancelled appointment_status_id
+                if (stripos($this->sql, 'FROM appointment_status') !== false && stripos($this->sql, "'Cancelled'") !== false) {
+                    $this->rows[] = ['appointment_status_id' => 6];
+                    return true;
+                }
+
+                // 13. Optimistic UPDATE appointment to Cancelled
+                if (stripos($this->sql, 'UPDATE appointment') !== false && stripos($this->sql, 'cancellation_reason = ?') !== false) {
+                    $newStId = (int)$params[0];
+                    $reason = (string)$params[1];
+                    $actorUid = (int)$params[2];
+                    $actorEmpId = $params[3] !== null ? (int)$params[3] : null;
+                    $cancelAt = (string)$params[4];
+                    $notes = (string)$params[5];
+                    $aid = (int)$params[6];
+                    $unitId = (int)$params[7];
+                    $curStId = (int)$params[8];
+                    $a = $this->pdo->appointments[$aid] ?? null;
+                    if ($a && (int)$a['business_unit_id'] === $unitId && (int)$a['appointment_status_id'] === $curStId) {
+                        $this->pdo->appointments[$aid]['appointment_status_id'] = $newStId;
+                        $this->pdo->appointments[$aid]['cancellation_reason'] = $reason;
+                        $this->pdo->appointments[$aid]['cancelled_by_user_id'] = $actorUid;
+                        $this->pdo->appointments[$aid]['cancelled_by_employee_id'] = $actorEmpId;
+                        $this->pdo->appointments[$aid]['cancelled_at'] = $cancelAt;
+                        $this->pdo->appointments[$aid]['notes'] = $notes;
+                        $this->affected = 1;
+                    }
+                    return true;
+                }
+
+                // 14. Insert audit_log
+                if (stripos($this->sql, 'INSERT INTO audit_log') !== false) {
+                    $this->pdo->auditLogs[] = $params;
+                    $this->affected = 1;
+                    return true;
+                }
+
+                // 15. Track any accidental appointment_grooming_participant write
+                if (stripos($this->sql, 'INSERT INTO appointment_grooming_participant') !== false) {
+                    $this->pdo->participants[] = $params;
+                    $this->affected = 1;
                     return true;
                 }
 
@@ -785,7 +957,146 @@ check(
         && !str_contains($mgrSrc, 'Hydrate pet, service, assigned employee, and time coverage details for a Grooming appointment.')
 );
 
-echo "\n=== 5. Grooming Cancellation Consistency & Progress-Log Attribution ===\n";
+echo "\n=== 5A. Service-Level Grooming Cancellation (GroomingWorkflowService::cancelGroomingAppointment) ===\n";
+
+$svcCancelPdo = new Checkpoint2FakePdo();
+$svcCancelPdo->users = [
+    1  => ['user_account_id' => 1,  'is_super_admin' => 1, 'account_status' => 'active', 'roles' => ['SUPER_ADMINISTRATOR']],
+    70 => ['user_account_id' => 70, 'is_super_admin' => 0, 'account_status' => 'active', 'roles' => ['RECEPTIONIST']],
+    75 => ['user_account_id' => 75, 'is_super_admin' => 0, 'account_status' => 'active', 'roles' => ['BUSINESS_MANAGER']],
+    80 => ['user_account_id' => 80, 'is_super_admin' => 0, 'account_status' => 'active', 'roles' => ['SALON_WORKER']],
+    81 => ['user_account_id' => 81, 'is_super_admin' => 0, 'account_status' => 'active', 'roles' => ['SALON_WORKER']],
+    99 => ['user_account_id' => 99, 'is_super_admin' => 0, 'account_status' => 'active', 'roles' => ['CUSTOMER']],
+];
+$svcCancelPdo->employees = [
+    ['employee_id' => 12, 'user_account_id' => 70, 'business_unit_id' => 3, 'employee_status' => 'active', 'position' => 'Receptionist'],
+    ['employee_id' => 15, 'user_account_id' => 75, 'business_unit_id' => 3, 'employee_status' => 'active', 'position' => 'Business Manager — Grooming Services'],
+    ['employee_id' => 20, 'user_account_id' => 80, 'business_unit_id' => 3, 'employee_status' => 'active', 'position' => 'Bather'],
+    ['employee_id' => 21, 'user_account_id' => 81, 'business_unit_id' => 3, 'employee_status' => 'active', 'position' => 'Master Stylist'],
+];
+$svcCancelPdo->services = [
+    1 => ['service_id' => 1, 'service_name' => 'Basic Bath & Dry', 'service_category' => 'grooming', 'grooming_category' => 'Bathing & Brushing', 'estimated_duration_minutes' => 45],
+    2 => ['service_id' => 2, 'service_name' => 'Full Grooming', 'service_category' => 'grooming', 'grooming_category' => 'Styling', 'estimated_duration_minutes' => 90],
+    3 => ['service_id' => 3, 'service_name' => 'Nail Trim', 'service_category' => 'grooming', 'grooming_category' => 'Specialized', 'estimated_duration_minutes' => 15],
+    4 => ['service_id' => 4, 'service_name' => 'Teeth Brushing', 'service_category' => 'grooming', 'grooming_category' => 'Wellness', 'estimated_duration_minutes' => 15],
+];
+$svcCancelPdo->pets = [
+    1 => ['pet_id' => 1, 'pet_name' => 'Milo', 'species' => 'Dog', 'breed' => 'Poodle', 'sex' => 'male', 'weight_kg' => 6.5, 'notes' => null],
+];
+$svcCancelPdo->appointments = [
+    // Appt 880: Confirmed Grooming appointment cancelled by Receptionist (user 70, emp 12)
+    880 => ['appointment_id' => 880, 'business_unit_id' => 3, 'appointment_status_id' => 3, 'preferred_date' => '2026-12-10', 'appointment_begin' => '2026-12-10 09:00:00', 'confirmed_at' => '2026-12-06 01:00:00', 'notes' => '', 'cancellation_reason' => null],
+    // Appt 881: Scheduled Pending Grooming appointment cancelled by Business Manager (user 75, emp 15)
+    881 => ['appointment_id' => 881, 'business_unit_id' => 3, 'appointment_status_id' => 1, 'preferred_date' => '2026-12-06', 'appointment_begin' => '2026-12-06 10:00:00', 'confirmed_at' => '2026-12-05 01:00:00', 'notes' => '', 'cancellation_reason' => null],
+    // Appt 882: Confirmed Grooming appointment cancelled by Super Admin without unit-3 employee record (user 1)
+    882 => ['appointment_id' => 882, 'business_unit_id' => 3, 'appointment_status_id' => 3, 'preferred_date' => '2026-12-11', 'appointment_begin' => '2026-12-11 11:00:00', 'confirmed_at' => '2026-12-06 01:00:00', 'notes' => '', 'cancellation_reason' => null],
+    // Appt 883: In Progress appointment -> cannot be cancelled (422)
+    883 => ['appointment_id' => 883, 'business_unit_id' => 3, 'appointment_status_id' => 4, 'preferred_date' => '2026-12-06', 'appointment_begin' => '2026-12-06 09:00:00', 'confirmed_at' => '2026-12-05 01:00:00', 'notes' => '', 'cancellation_reason' => null],
+    // Appt 884: Unaccepted Pending request (appointment_begin = NULL, confirmed_at = NULL) -> Salon Worker cannot cancel (422)
+    884 => ['appointment_id' => 884, 'business_unit_id' => 3, 'appointment_status_id' => 1, 'preferred_date' => '2026-12-12', 'appointment_begin' => null, 'confirmed_at' => null, 'notes' => '', 'cancellation_reason' => null],
+    // Appt 885: Scheduled Pending with Full Grooming ID 2 -> Bather (user 80) denied (403)
+    885 => ['appointment_id' => 885, 'business_unit_id' => 3, 'appointment_status_id' => 1, 'preferred_date' => '2026-12-06', 'appointment_begin' => '2026-12-06 14:00:00', 'confirmed_at' => '2026-12-05 01:00:00', 'notes' => '', 'cancellation_reason' => null],
+];
+$svcCancelPdo->appointmentPets = [
+    ['appointment_pet_id' => 8801, 'appointment_id' => 880, 'pet_id' => 1],
+    ['appointment_pet_id' => 8811, 'appointment_id' => 881, 'pet_id' => 1],
+    ['appointment_pet_id' => 8821, 'appointment_id' => 882, 'pet_id' => 1],
+    ['appointment_pet_id' => 8851, 'appointment_id' => 885, 'pet_id' => 1],
+];
+$svcCancelPdo->performedServices = [
+    // Appt 880: pending (8001), in_progress (8002), completed (8003), already cancelled (8004)
+    8001 => ['performed_service_id' => 8001, 'requested_pet_service_id' => 1, 'appointment_pet_id' => 8801, 'service_id' => 1, 'performed_price' => 25.00, 'quantity' => 1, 'performed_status' => 'pending', 'performer_employee_id' => null],
+    8002 => ['performed_service_id' => 8002, 'requested_pet_service_id' => 2, 'appointment_pet_id' => 8801, 'service_id' => 2, 'performed_price' => 55.00, 'quantity' => 1, 'performed_status' => 'in_progress', 'performer_employee_id' => null],
+    8003 => ['performed_service_id' => 8003, 'requested_pet_service_id' => 3, 'appointment_pet_id' => 8801, 'service_id' => 3, 'performed_price' => 8.00, 'quantity' => 1, 'performed_status' => 'completed', 'performer_employee_id' => null],
+    8004 => ['performed_service_id' => 8004, 'requested_pet_service_id' => 4, 'appointment_pet_id' => 8801, 'service_id' => 4, 'performed_price' => 10.00, 'quantity' => 1, 'performed_status' => 'cancelled', 'performer_employee_id' => null],
+    // Appt 881: in_progress (8005) + completed (8006)
+    8005 => ['performed_service_id' => 8005, 'requested_pet_service_id' => 5, 'appointment_pet_id' => 8811, 'service_id' => 1, 'performed_price' => 25.00, 'quantity' => 1, 'performed_status' => 'in_progress', 'performer_employee_id' => null],
+    8006 => ['performed_service_id' => 8006, 'requested_pet_service_id' => 6, 'appointment_pet_id' => 8811, 'service_id' => 2, 'performed_price' => 55.00, 'quantity' => 1, 'performed_status' => 'completed', 'performer_employee_id' => null],
+    // Appt 882: pending (8007)
+    8007 => ['performed_service_id' => 8007, 'requested_pet_service_id' => 7, 'appointment_pet_id' => 8821, 'service_id' => 3, 'performed_price' => 8.00, 'quantity' => 1, 'performed_status' => 'pending', 'performer_employee_id' => null],
+    // Appt 885: Full Grooming ID 2 (ineligible for Bather)
+    8008 => ['performed_service_id' => 8008, 'requested_pet_service_id' => 8, 'appointment_pet_id' => 8851, 'service_id' => 2, 'performed_price' => 55.00, 'quantity' => 1, 'performed_status' => 'pending', 'performer_employee_id' => null],
+];
+
+// Authorization & status restriction checks on cancelGroomingAppointment()
+$resUnauth = GroomingWorkflowService::cancelGroomingAppointment($svcCancelPdo, 880, 'Rescheduled', 99, null, true);
+check('cancelGroomingAppointment() denies unauthorized user (403)', $resUnauth['ok'] === false && (int)$resUnauth['code'] === 403);
+
+$resInProg = GroomingWorkflowService::cancelGroomingAppointment($svcCancelPdo, 883, 'Rescheduled', 70, 12, true);
+check('cancelGroomingAppointment() rejects In Progress appointment (422)', $resInProg['ok'] === false && (int)$resInProg['code'] === 422);
+
+$resUnschedWorker = GroomingWorkflowService::cancelGroomingAppointment($svcCancelPdo, 884, 'Rescheduled', 81, 21, false);
+check('cancelGroomingAppointment() rejects Salon Worker cancelling unaccepted Pending booking request (422)', $resUnschedWorker['ok'] === false && (int)$resUnschedWorker['code'] === 422);
+
+$resIneligWorker = GroomingWorkflowService::cancelGroomingAppointment($svcCancelPdo, 885, 'Rescheduled', 80, 20, false);
+check('cancelGroomingAppointment() rejects ineligible Salon Worker (Bather on Full Grooming ID 2) (403)', $resIneligWorker['ok'] === false && (int)$resIneligWorker['code'] === 403);
+
+// Receptionist cancels Confirmed appt #880 via actual service
+$resRec = GroomingWorkflowService::cancelGroomingAppointment($svcCancelPdo, 880, 'Rescheduled', 70, 12, true);
+check(
+    'Service cancelGroomingAppointment() transitions appt #880 to Cancelled with Receptionist metadata',
+    $resRec['ok'] === true
+        && $svcCancelPdo->appointments[880]['appointment_status_id'] === 6
+        && $svcCancelPdo->appointments[880]['cancellation_reason'] === 'Rescheduled'
+        && $svcCancelPdo->appointments[880]['cancelled_by_user_id'] === 70
+        && $svcCancelPdo->appointments[880]['cancelled_by_employee_id'] === 12
+);
+check(
+    'Service cancelGroomingAppointment() cancels ONLY pending (8001) & in_progress (8002) performed_service rows while preserving completed (8003) & already-cancelled (8004)',
+    $svcCancelPdo->performedServices[8001]['performed_status'] === 'cancelled'
+        && $svcCancelPdo->performedServices[8002]['performed_status'] === 'cancelled'
+        && $svcCancelPdo->performedServices[8003]['performed_status'] === 'completed'
+        && $svcCancelPdo->performedServices[8004]['performed_status'] === 'cancelled',
+    'Statuses: 8001=' . $svcCancelPdo->performedServices[8001]['performed_status']
+        . ', 8002=' . $svcCancelPdo->performedServices[8002]['performed_status']
+        . ', 8003=' . $svcCancelPdo->performedServices[8003]['performed_status']
+        . ', 8004=' . $svcCancelPdo->performedServices[8004]['performed_status']
+);
+check(
+    'Service cancelGroomingAppointment() logs exact 2 actual performed_service transitions with Receptionist actor_user_id, actor_employee_id, and position snapshot',
+    count($svcCancelPdo->progressLogs) === 2
+        && ($svcCancelPdo->progressLogs[0]['performed_service_id'] ?? null) === 8001
+        && ($svcCancelPdo->progressLogs[0]['previous_status'] ?? null) === 'pending'
+        && ($svcCancelPdo->progressLogs[0]['new_status'] ?? null) === 'cancelled'
+        && ($svcCancelPdo->progressLogs[0]['actor_user_id'] ?? null) === 70
+        && ($svcCancelPdo->progressLogs[0]['actor_employee_id'] ?? null) === 12
+        && ($svcCancelPdo->progressLogs[0]['actor_position_snapshot'] ?? null) === 'Receptionist'
+        && ($svcCancelPdo->progressLogs[1]['performed_service_id'] ?? null) === 8002
+        && ($svcCancelPdo->progressLogs[1]['previous_status'] ?? null) === 'in_progress'
+        && ($svcCancelPdo->progressLogs[1]['new_status'] ?? null) === 'cancelled',
+    'Actual progressLogs count: ' . count($svcCancelPdo->progressLogs)
+);
+
+// Business Manager cancels scheduled Pending appt #881 via actual service
+$resBm = GroomingWorkflowService::cancelGroomingAppointment($svcCancelPdo, 881, 'Customer cancelled appointment', 75, 15, true);
+check(
+    'Service cancelGroomingAppointment() by Business Manager cancels in_progress (8005), preserves completed (8006), and attributes Business Manager log',
+    $resBm['ok'] === true
+        && $svcCancelPdo->performedServices[8005]['performed_status'] === 'cancelled'
+        && $svcCancelPdo->performedServices[8006]['performed_status'] === 'completed'
+        && count($svcCancelPdo->progressLogs) === 3
+        && ($svcCancelPdo->progressLogs[2]['performed_service_id'] ?? null) === 8005
+        && ($svcCancelPdo->progressLogs[2]['actor_user_id'] ?? null) === 75
+        && ($svcCancelPdo->progressLogs[2]['actor_employee_id'] ?? null) === 15
+        && ($svcCancelPdo->progressLogs[2]['actor_position_snapshot'] ?? null) === 'Business Manager — Grooming Services',
+    '8005=' . $svcCancelPdo->performedServices[8005]['performed_status'] . ', progressLogs=' . count($svcCancelPdo->progressLogs)
+);
+
+// Super Admin without unit-3 employee record cancels appt #882 via actual service
+$resSuper = GroomingWorkflowService::cancelGroomingAppointment($svcCancelPdo, 882, 'Customer did not show up', 1, null, true);
+check(
+    'Service cancelGroomingAppointment() by Super Admin cancels pending (8007) and logs actor_employee_id = NULL with Super Administrator snapshot',
+    $resSuper['ok'] === true
+        && $svcCancelPdo->performedServices[8007]['performed_status'] === 'cancelled'
+        && count($svcCancelPdo->progressLogs) === 4
+        && ($svcCancelPdo->progressLogs[3]['actor_user_id'] ?? null) === 1
+        && ($svcCancelPdo->progressLogs[3]['actor_employee_id'] ?? 'missing') === null
+        && ($svcCancelPdo->progressLogs[3]['actor_position_snapshot'] ?? null) === 'Super Administrator',
+    '8007=' . $svcCancelPdo->performedServices[8007]['performed_status'] . ', progressLogs=' . count($svcCancelPdo->progressLogs)
+);
+check('Service cancelGroomingAppointment() creates ZERO rows in appointment_grooming_participant', count($svcCancelPdo->participants) === 0);
+
+echo "\n=== 5B. Legacy Helper-Specific Tests (StaffController::cancelGroomingPerformedServices) ===\n";
 
 $cancelPdo = new Checkpoint2FakePdo();
 $cancelPdo->employees = [
@@ -858,8 +1169,16 @@ check(
 );
 check('Cancellation creates ZERO rows in appointment_grooming_participant', count($cancelPdo->participants) === 0);
 
+echo "\n=== 5C. Controller Cancellation Delegation ===\n";
+
+$grCancelBody = $extractMethod($groomRecSrc, 'cancelAppointment');
 $staffCancelBody = $extractMethod($staffSrc, 'cancelAppointment');
 $mgrCancelBody = $extractMethod($mgrSrc, 'cancelAppointment');
+check(
+    'GroomingReceptionistController::cancelAppointment() delegates to GroomingWorkflowService::cancelGroomingAppointment()',
+    $grCancelBody !== ''
+        && str_contains($grCancelBody, 'GroomingWorkflowService::cancelGroomingAppointment(')
+);
 check(
     'StaffController::cancelAppointment() and setStatus(Cancelled) both delegate to GroomingWorkflowService::cancelGroomingAppointment()',
     str_contains($staffCancelBody, 'GroomingWorkflowService::cancelGroomingAppointment(')
