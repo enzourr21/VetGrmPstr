@@ -359,6 +359,7 @@ final class VeterinarianClinicalService
                             JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
                             WHERE ap.appointment_id = a.appointment_id
                               AND ps.performer_employee_id = ?
+                              AND ps.performed_status <> 'cancelled'
                           )";
             $apptParams[] = $vetEmpId;
         }
@@ -1169,10 +1170,8 @@ final class VeterinarianClinicalService
 
     /**
      * Idempotently seed missing non-declined requested_pet_service rows into performed_service
-     * (leaving existing performed_service rows intact) and assign the clinician only to active
-     * (non-completed, non-cancelled) performed_service rows.
-     *
-     * When $employeeId is null, missing rows are still seeded with performer_employee_id = NULL.
+     * (leaving existing performed_service rows intact) and assign (or clear when $employeeId is null)
+     * performer_employee_id only on active (non-completed, non-cancelled) performed_service rows.
      */
     public static function seedAndAssignVetPerformedServices(PDO $db, int $appointmentId, ?int $employeeId): void
     {
@@ -1199,16 +1198,14 @@ final class VeterinarianClinicalService
         );
         $seedStmt->execute([$employeeId, $appointmentId]);
 
-        if ($employeeId !== null) {
-            $updStmt = $db->prepare(
-                "UPDATE performed_service ps
-                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                 SET ps.performer_employee_id = ?, ps.updated_at = NOW()
-                 WHERE ap.appointment_id = ?
-                   AND ps.performed_status NOT IN ('completed', 'cancelled')"
-            );
-            $updStmt->execute([$employeeId, $appointmentId]);
-        }
+        $updStmt = $db->prepare(
+            "UPDATE performed_service ps
+             JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+             SET ps.performer_employee_id = ?, ps.updated_at = NOW()
+             WHERE ap.appointment_id = ?
+               AND ps.performed_status NOT IN ('completed', 'cancelled')"
+        );
+        $updStmt->execute([$employeeId, $appointmentId]);
     }
 
     // =========================================================================

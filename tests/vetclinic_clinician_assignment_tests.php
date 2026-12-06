@@ -346,9 +346,9 @@ final class VetAssignFakePdo extends PDO
             return ['affected' => $inserted];
         }
 
-        // 7. seedAndAssignVetPerformedServices UPDATE active rows only
+        // 7. seedAndAssignVetPerformedServices UPDATE active rows only (supports int or null to clear)
         if (str_starts_with($norm, 'UPDATE performed_service ps') && str_contains($norm, "NOT IN ('completed', 'cancelled')")) {
-            $empId = (int)$params[0];
+            $empId = $params[0] !== null ? (int)$params[0] : null;
             $aid = (int)$params[1];
             $updated = 0;
             foreach ($this->performedServices as &$ps) {
@@ -405,14 +405,25 @@ final class VetAssignFakePdo extends PDO
             return ['rows' => []];
         }
 
-        // 10. VeterinarianClinicalService::listAppointments()
+        // 10. VeterinarianClinicalService::getOverviewData() & listAppointments()
         if (str_contains($norm, "WHERE a.business_unit_id = ? AND a.appointment_type = 'medical'")) {
             $unitId = (int)$params[0];
-            $vetEmpId = isset($params[1]) ? (int)$params[1] : null;
+            $isOverviewToday = str_contains($norm, 'AND a.preferred_date = ?');
+            $targetDate = $isOverviewToday ? (string)$params[1] : null;
+            $vetEmpId = $isOverviewToday
+                ? (isset($params[2]) ? (int)$params[2] : null)
+                : (isset($params[1]) ? (int)$params[1] : null);
             $excludeCancelled = str_contains($norm, "ps.performed_status <> 'cancelled'");
             $out = [];
             foreach ($this->appointments as $a) {
                 if ((int)$a['business_unit_id'] !== $unitId) {
+                    continue;
+                }
+                if ($targetDate !== null && (string)$a['preferred_date'] !== $targetDate) {
+                    continue;
+                }
+                $stName = $this->statuses[(int)$a['appointment_status_id']] ?? 'Confirmed';
+                if ($isOverviewToday && in_array($stName, ['Cancelled', 'Rejected'], true)) {
                     continue;
                 }
                 if ($vetEmpId !== null) {
@@ -435,7 +446,7 @@ final class VetAssignFakePdo extends PDO
                         continue;
                     }
                 }
-                $a['status_name'] = $this->statuses[(int)$a['appointment_status_id']] ?? 'Confirmed';
+                $a['status_name'] = $stName;
                 $a['customer_name'] = 'Jane Doe';
                 $a['customer_phone'] = '09171234567';
                 $a['customer_email'] = 'jane@example.com';
@@ -589,8 +600,35 @@ $appt201Rows = array_values(array_filter($pdo->performedServices, static fn(arra
 assertSame(1, count($appt201Rows), 'Unassigned confirmation seeds eligible approved service (#711) and skips declined (#712)');
 assertSame(null, $appt201Rows[0]['performer_employee_id'], 'Unassigned confirmation seeds performed_service with performer_employee_id = NULL');
 
+// 9b. Explicit Leave Unassigned clears previously assigned active rows across multiple pets while preserving completed/cancelled & other appointments
+$pdo->appointments[202] = ['appointment_id' => 202, 'business_unit_id' => 2, 'appointment_status_id' => 3, 'preferred_date' => '2026-12-13', 'preferred_time' => '09:00:00', 'appointment_begin' => '2026-12-13 09:00:00', 'appointment_end' => '2026-12-13 10:00:00', 'notes' => ''];
+$pdo->appointmentPets[2021] = ['appointment_pet_id' => 2021, 'appointment_id' => 202, 'pet_id' => 1];
+$pdo->appointmentPets[2022] = ['appointment_pet_id' => 2022, 'appointment_id' => 202, 'pet_id' => 2];
+$pdo->requestedServices[721] = ['requested_pet_service_id' => 721, 'appointment_pet_id' => 2021, 'service_id' => 8, 'requested_price' => 48.00, 'request_status' => 'approved'];
+$pdo->requestedServices[722] = ['requested_pet_service_id' => 722, 'appointment_pet_id' => 2022, 'service_id' => 9, 'requested_price' => 38.00, 'request_status' => 'approved']; // unseeded!
+$pdo->performedServices[6101] = ['performed_service_id' => 6101, 'requested_pet_service_id' => 721, 'appointment_pet_id' => 2021, 'service_id' => 8, 'performed_price' => 48.00, 'performed_status' => 'pending', 'performer_employee_id' => 1];
+$pdo->performedServices[6102] = ['performed_service_id' => 6102, 'requested_pet_service_id' => null, 'appointment_pet_id' => 2022, 'service_id' => 11, 'performed_price' => 32.00, 'performed_status' => 'in_progress', 'performer_employee_id' => 1];
+$pdo->performedServices[6103] = ['performed_service_id' => 6103, 'requested_pet_service_id' => null, 'appointment_pet_id' => 2021, 'service_id' => 10, 'performed_price' => 140.00, 'performed_status' => 'completed', 'performer_employee_id' => 1];
+$pdo->performedServices[6104] = ['performed_service_id' => 6104, 'requested_pet_service_id' => null, 'appointment_pet_id' => 2022, 'service_id' => 8, 'performed_price' => 48.00, 'performed_status' => 'cancelled', 'performer_employee_id' => 1];
+
+// Separate appointment #203 assigned to Lead Vet #1 must NOT be affected
+$pdo->appointments[203] = ['appointment_id' => 203, 'business_unit_id' => 2, 'appointment_status_id' => 3, 'preferred_date' => '2026-12-13', 'preferred_time' => '11:00:00', 'appointment_begin' => '2026-12-13 11:00:00', 'appointment_end' => '2026-12-13 11:30:00', 'notes' => ''];
+$pdo->appointmentPets[2031] = ['appointment_pet_id' => 2031, 'appointment_id' => 203, 'pet_id' => 1];
+$pdo->performedServices[6105] = ['performed_service_id' => 6105, 'requested_pet_service_id' => null, 'appointment_pet_id' => 2031, 'service_id' => 8, 'performed_price' => 48.00, 'performed_status' => 'pending', 'performer_employee_id' => 1];
+
+VeterinarianClinicalService::seedAndAssignVetPerformedServices($pdo, 202, null);
+
+assertSame(null, $pdo->performedServices[6101]['performer_employee_id'], 'Explicit Unassigned clears pre-existing pending row (6101) to NULL');
+assertSame(null, $pdo->performedServices[6102]['performer_employee_id'], 'Explicit Unassigned clears pre-existing in_progress row (6102) to NULL');
+assertSame(1, $pdo->performedServices[6103]['performer_employee_id'], 'Explicit Unassigned preserves completed row (6103) historical assignment');
+assertSame(1, $pdo->performedServices[6104]['performer_employee_id'], 'Explicit Unassigned preserves cancelled row (6104) historical assignment');
+assertSame(1, $pdo->performedServices[6105]['performer_employee_id'], 'Explicit Unassigned on appt #202 does not alter unrelated appt #203');
+$seeded722 = array_values(array_filter($pdo->performedServices, static fn(array $r): bool => (int)($r['requested_pet_service_id'] ?? 0) === 722));
+assertSame(1, count($seeded722), 'Explicit Unassigned still seeds missing approved requested service (#722)');
+assertSame(null, $seeded722[0]['performer_employee_id'], 'Newly seeded missing row (#722) has performer_employee_id = NULL');
+
 // =========================================================================
-// 10. Cancelled assignment rows do NOT grant clinician visibility
+// 10. Cancelled assignment rows do NOT grant clinician visibility (detail, list & overview dashboard)
 // =========================================================================
 // Appt 101 only has a cancelled row for Associate Vet #2
 $detailCancelledOnly = VeterinarianClinicalService::getAppointmentDetail($pdo, 101, 2, false);
@@ -601,6 +639,30 @@ $listForVet2 = VeterinarianClinicalService::listAppointments($pdo, 2, false, ['v
 $vet2ApptIds = array_column($listForVet2['appointments'], 'appointment_id');
 assertSame(false, in_array(101, $vet2ApptIds, true), 'listAppointments excludes appt #101 where Vet #2 only has a cancelled row');
 assertTrue(in_array(102, $vet2ApptIds, true), 'listAppointments includes appt #102 where Vet #2 has an active row');
+
+// 10b. getOverviewData() dashboard visibility for today's appointments
+$todayStr = date('Y-m-d');
+// Appt #301: active assignment to Vet #2 -> visible
+$pdo->appointments[301] = ['appointment_id' => 301, 'business_unit_id' => 2, 'appointment_status_id' => 3, 'preferred_date' => $todayStr, 'preferred_time' => '09:00:00', 'appointment_begin' => "{$todayStr} 09:00:00", 'appointment_end' => "{$todayStr} 09:30:00", 'notes' => ''];
+$pdo->appointmentPets[3011] = ['appointment_pet_id' => 3011, 'appointment_id' => 301, 'pet_id' => 1];
+$pdo->performedServices[6201] = ['performed_service_id' => 6201, 'requested_pet_service_id' => null, 'appointment_pet_id' => 3011, 'service_id' => 8, 'performed_price' => 48.00, 'performed_status' => 'pending', 'performer_employee_id' => 2];
+
+// Appt #302: ONLY cancelled assignment row to Vet #2 -> NOT visible
+$pdo->appointments[302] = ['appointment_id' => 302, 'business_unit_id' => 2, 'appointment_status_id' => 3, 'preferred_date' => $todayStr, 'preferred_time' => '10:00:00', 'appointment_begin' => "{$todayStr} 10:00:00", 'appointment_end' => "{$todayStr} 10:30:00", 'notes' => ''];
+$pdo->appointmentPets[3021] = ['appointment_pet_id' => 3021, 'appointment_id' => 302, 'pet_id' => 1];
+$pdo->performedServices[6202] = ['performed_service_id' => 6202, 'requested_pet_service_id' => null, 'appointment_pet_id' => 3021, 'service_id' => 8, 'performed_price' => 48.00, 'performed_status' => 'cancelled', 'performer_employee_id' => 2];
+
+// Appt #303: BOTH cancelled and active assignment rows to Vet #2 -> visible
+$pdo->appointments[303] = ['appointment_id' => 303, 'business_unit_id' => 2, 'appointment_status_id' => 4, 'preferred_date' => $todayStr, 'preferred_time' => '11:00:00', 'appointment_begin' => "{$todayStr} 11:00:00", 'appointment_end' => "{$todayStr} 11:30:00", 'notes' => ''];
+$pdo->appointmentPets[3031] = ['appointment_pet_id' => 3031, 'appointment_id' => 303, 'pet_id' => 1];
+$pdo->performedServices[6203] = ['performed_service_id' => 6203, 'requested_pet_service_id' => null, 'appointment_pet_id' => 3031, 'service_id' => 8, 'performed_price' => 48.00, 'performed_status' => 'cancelled', 'performer_employee_id' => 2];
+$pdo->performedServices[6204] = ['performed_service_id' => 6204, 'requested_pet_service_id' => null, 'appointment_pet_id' => 3031, 'service_id' => 9, 'performed_price' => 38.00, 'performed_status' => 'pending', 'performer_employee_id' => 2];
+
+$overviewVet2 = VeterinarianClinicalService::getOverviewData($pdo, 2, false);
+$overviewApptIds = array_column($overviewVet2['today_appointments'], 'appointment_id');
+assertTrue(in_array(301, $overviewApptIds, true), 'getOverviewData includes appt #301 with active assignment for Vet #2');
+assertSame(false, in_array(302, $overviewApptIds, true), 'getOverviewData excludes appt #302 where Vet #2 only has cancelled assignment row');
+assertTrue(in_array(303, $overviewApptIds, true), 'getOverviewData includes appt #303 when Vet #2 has both cancelled and active assignment rows');
 
 // =========================================================================
 // 11. Receptionist hydration displays Unassigned vs Automatic Allocation accurately
