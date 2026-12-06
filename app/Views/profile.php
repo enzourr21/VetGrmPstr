@@ -73,10 +73,10 @@
       <div style="margin-top:1.25rem"><button class="btn" type="submit">Save changes</button></div>
     </form>
   <?php else: ?>
-    <section class="card" aria-labelledby="superadmin-profile-note-title">
-      <h2 id="superadmin-profile-note-title" style="margin-top:0">Super Administrator Account</h2>
+    <section class="card" aria-labelledby="systemadmin-profile-note-title">
+      <h2 id="systemadmin-profile-note-title" style="margin-top:0">System Administrator Account</h2>
       <p class="muted" style="margin-bottom:0">
-        This Super Administrator account does not have an assigned employee roster record, so employee contact details are not editable here.
+        This global System Administrator account does not have an assigned employee roster record, so employee contact details are not editable here.
         You can switch to the Customer Interface from your profile menu if you want to manage personal customer details.
       </p>
     </section>

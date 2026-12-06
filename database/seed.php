@@ -13,14 +13,9 @@ foreach (['roles', 'permissions', 'sample_data'] as $name) {
 }
 
 require_once dirname(__DIR__) . '/scripts/create_super_admin.php';
-require_once dirname(__DIR__) . '/scripts/create_system_admins.php';
 
-$sa = provisionSuperAdmin($pdo, 'superadmin@vetgrpet.local', 'Evelyn', 'Sterling', 'superadmin', getenv('SUPER_ADMIN_PASSWORD') ?: 'SuperAdmin!2026');
+$sa = provisionSuperAdmin($pdo, 'superadmin@vetgrpet.local', 'Evelyn', 'Sterling', 'superadmin', getenv('SYSTEM_ADMIN_PASSWORD') ?: (getenv('SUPER_ADMIN_PASSWORD') ?: 'SuperAdmin!2026'));
 echo 'ADMIN ' . $sa['message'] . "\n";
-
-foreach (provisionUnitSystemAdmins($pdo) as $line) {
-    echo 'ADMIN ' . $line . "\n";
-}
 
 require_once __DIR__ . '/seed_vet_appointments.php';
 seedVetSampleAppointments($pdo);

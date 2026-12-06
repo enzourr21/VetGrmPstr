@@ -6,7 +6,7 @@
     <h1>Employee Accounts</h1>
     <p class="muted">View and create employee and administrator accounts across Pet Store, Veterinary Clinic, and Grooming Services.</p>
   </div>
-  <form method="get" action="/super-admin/employees" class="row">
+  <form method="get" action="/system-admin/employees" class="row">
     <label for="filter_unit" style="margin:0">Business Unit</label>
     <select id="filter_unit" name="unit_id" style="width:auto">
       <option value="">All Business Units</option>
@@ -52,7 +52,7 @@
               <?php endif; ?>
             </td>
             <td><?= e($emp['position']) ?></td>
-            <td><code><?= e(str_replace('_', ' ', (string)($emp['roles'] ?: ((bool)$emp['is_super_admin'] ? 'SUPER_ADMINISTRATOR' : 'None')))) ?></code></td>
+            <td><code><?= e(str_replace('_', ' ', (string)($emp['roles'] ?: ((bool)$emp['is_super_admin'] ? 'SYSTEM_ADMINISTRATOR (Global)' : 'None')))) ?></code></td>
             <td>
               <span class="status <?= $emp['account_status'] === 'active' ? 'ok' : ($emp['account_status'] === 'suspended' ? 'err' : 'warn') ?>">
                 <?= e(ucfirst($emp['account_status'])) ?>
@@ -60,11 +60,11 @@
             </td>
             <td>
               <?php if ((bool)$emp['is_super_admin']): ?>
-                <span class="caption">Permanent Account</span>
+                <span class="caption">Global System Admin</span>
               <?php else: ?>
-                <form method="post" action="/super-admin/accounts/<?= (int)$emp['user_account_id'] ?>/status" class="inline" data-confirm-action="Change account status for <?= e($emp['email']) ?>?">
+                <form method="post" action="/system-admin/accounts/<?= (int)$emp['user_account_id'] ?>/status" class="inline" data-confirm-action="Change account status for <?= e($emp['email']) ?>?">
                   <?= \App\Core\CSRF::field() ?>
-                  <input type="hidden" name="return_to" value="/super-admin/employees">
+                  <input type="hidden" name="return_to" value="/system-admin/employees">
                   <input type="hidden" name="account_status" value="<?= $emp['account_status'] === 'active' ? 'suspended' : 'active' ?>">
                   <button type="submit" class="btn <?= $emp['account_status'] === 'active' ? 'ghost' : 'secondary' ?> btn-sm">
                     <?= $emp['account_status'] === 'active' ? 'Suspend' : 'Activate' ?>
@@ -79,11 +79,11 @@
   <?php endif; ?>
 </section>
 
-<!-- Super Administrator Account Creation Form (Priority 1.5) -->
+<!-- System Administrator Employee Account Creation Form -->
 <section id="create-employee-form">
   <div class="card">
     <span class="section-kicker">Direct Account Creation</span>
-    <h2 style="margin-top: 0.15rem;">Create Employee or System Administrator Account</h2>
+    <h2 style="margin-top: 0.15rem;">Create Business-Unit Employee Account</h2>
     <p class="muted" style="margin-bottom: 1.25rem;">
       Collects the employee's full name, email address, assigned business unit, default position, system role(s), and initial password. Passwords are hashed immediately and never stored or displayed in recoverable form.
     </p>
@@ -104,7 +104,7 @@
     }
     $visibleRoleNames = array_column($assignableRoles, 'role_name');
     ?>
-    <form method="post" action="/super-admin/employees" novalidate data-unit-position-form>
+    <form method="post" action="/system-admin/employees" novalidate data-unit-position-form>
       <?= \App\Core\CSRF::field() ?>
 
       <div class="form-grid-2">

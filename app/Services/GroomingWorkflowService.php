@@ -527,18 +527,15 @@ final class GroomingWorkflowService
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
 
         if (!$row) {
-            // Super Administrator operating in the Salon Worker interface may also progress Grooming appointments
+            // Global System Administrator operating in the Salon Worker interface may also progress Grooming appointments
             $saStmt = $db->prepare(
-                "SELECT ua.user_account_id, ua.is_super_admin, e.employee_id, e.business_unit_id AS employee_business_unit_id, r.role_name
+                "SELECT ua.user_account_id, ua.is_super_admin, e.employee_id, e.business_unit_id AS employee_business_unit_id
                  FROM user_account ua
                  LEFT JOIN employee e ON e.user_account_id = ua.user_account_id
                                       AND e.employee_status = 'active'
-                 LEFT JOIN account_role ar ON ar.user_account_id = ua.user_account_id
-                 LEFT JOIN role r ON r.role_id = ar.role_id
-                                 AND r.role_name = 'SUPER_ADMINISTRATOR'
                  WHERE ua.user_account_id = ?
                    AND ua.account_status = 'active'
-                   AND (ua.is_super_admin = 1 OR r.role_name = 'SUPER_ADMINISTRATOR')
+                   AND ua.is_super_admin = 1
                  LIMIT 1"
             );
             $saStmt->execute([$userId]);
@@ -628,7 +625,7 @@ final class GroomingWorkflowService
                 'code' => 200,
                 'user_id' => $userId,
                 'employee_id' => $resolvedEmp,
-                'position' => !empty($workerAuth['is_super_admin']) ? 'Super Administrator' : (string)$workerAuth['position'],
+                'position' => !empty($workerAuth['is_super_admin']) ? 'System Administrator' : (string)$workerAuth['position'],
                 'role_scope' => 'SALON_WORKER',
             ];
         }
@@ -645,13 +642,12 @@ final class GroomingWorkflowService
                                   AND e.business_unit_id = ?
                                   AND e.employee_status = 'active'
              LEFT JOIN account_role ar ON ar.user_account_id = ua.user_account_id
-                                       AND (ar.business_unit_id = ? OR ar.role_id IN (SELECT role_id FROM role WHERE role_name = 'SUPER_ADMINISTRATOR'))
+                                       AND ar.business_unit_id = ?
              LEFT JOIN role r ON r.role_id = ar.role_id
              WHERE ua.user_account_id = ?
                AND ua.account_status = 'active'
                AND (
                    ua.is_super_admin = 1
-                   OR r.role_name = 'SUPER_ADMINISTRATOR'
                    OR (e.employee_id IS NOT NULL AND r.role_name IN ('RECEPTIONIST', 'BUSINESS_MANAGER'))
                )
              LIMIT 1"
@@ -676,10 +672,10 @@ final class GroomingWorkflowService
             ];
         }
 
-        $isSuper = !empty($row['is_super_admin']) || ((string)($row['role_name'] ?? '') === 'SUPER_ADMINISTRATOR');
+        $isSuper = !empty($row['is_super_admin']);
         $pos = trim((string)($row['position'] ?? ''));
         if ($pos === '') {
-            $pos = $isSuper ? 'Super Administrator' : ((string)($row['role_name'] ?? '') === 'BUSINESS_MANAGER' ? 'Business Manager' : 'Receptionist');
+            $pos = $isSuper ? 'System Administrator' : ((string)($row['role_name'] ?? '') === 'BUSINESS_MANAGER' ? 'Business Manager' : 'Receptionist');
         }
 
         return [
@@ -807,7 +803,7 @@ final class GroomingWorkflowService
             ? (int)$auth['employee_unit_id']
             : null;
         $positionSnapshot = (string)$auth['position'];
-        $actorLabel = !empty($auth['is_super_admin']) ? 'Super Administrator' : $positionSnapshot;
+        $actorLabel = !empty($auth['is_super_admin']) ? 'System Administrator' : $positionSnapshot;
         $tzRes = AppointmentScheduleValidator::resolveUnitTimezoneStrict($db, self::UNIT_ID);
         if (!$tzRes['valid'] || !$tzRes['timezone'] instanceof DateTimeZone) {
             return ['ok' => false, 'code' => 422, 'error' => (string)$tzRes['error']];

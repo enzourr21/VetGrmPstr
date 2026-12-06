@@ -190,7 +190,7 @@ $unitInvitations = $unitInvitations ?? [];
               </div>
             <?php elseif ($actionState === 'suspended'): ?>
               <div class="roster-actions">
-                <span class="caption muted">Account globally suspended by Super Administrator.</span>
+                <span class="caption muted">Account globally suspended by System Administrator.</span>
               </div>
             <?php elseif (in_array($actionState, ['pending_invitation', 'expired_invitation', 'revoked_invitation'], true)): ?>
               <div class="roster-actions">
@@ -237,7 +237,7 @@ if (!is_array($selectedRoles)) {
   <div>
     <p class="eyebrow"><?= e($unitName) ?> · Employee Directory</p>
     <h1><?= e($unitName) ?> Employees</h1>
-    <p class="muted">Create and view employee accounts within <strong><?= e($unitName) ?></strong>. You may also grant <code>SYSTEM_ADMINISTRATOR</code> within this unit.</p>
+    <p class="muted">Create and view employee accounts within <strong><?= e($unitName) ?></strong>.</p>
   </div>
 </div>
 

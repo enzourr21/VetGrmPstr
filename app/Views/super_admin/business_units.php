@@ -22,7 +22,6 @@
         <dl class="meta-list">
           <div><dt>Operational Status</dt><dd><?= e(ucfirst($u['business_unit_status'])) ?></dd></div>
           <div><dt>Active Branches</dt><dd class="tabular"><?= (int)$u['branch_count'] ?></dd></div>
-          <div><dt>System Administrator</dt><dd><strong><?= e($u['sysadmin_names'] ?: 'Unassigned') ?></strong></dd></div>
           <div><dt>Business Manager</dt><dd><?= e($u['manager_names'] ?: 'Unassigned') ?></dd></div>
           <div><dt>Assigned Employees</dt><dd class="tabular"><?= (int)$u['employee_count'] ?></dd></div>
           <div><dt>Catalog Products</dt><dd class="tabular"><?= (int)$u['product_count'] ?></dd></div>
@@ -31,8 +30,8 @@
         </dl>
       </div>
       <div class="overview-card-footer">
-        <a class="btn secondary btn-sm" href="/sysadmin/units/<?= $uid ?>">Open System Admin</a>
-        <a class="btn ghost btn-sm" href="/super-admin/employees?unit_id=<?= $uid ?>">View Unit Staff</a>
+        <a class="btn secondary btn-sm" href="/sysadmin/units/<?= $uid ?>">Open Unit Admin</a>
+        <a class="btn ghost btn-sm" href="/system-admin/employees?unit_id=<?= $uid ?>">View Unit Staff</a>
       </div>
     </article>
   <?php endforeach; ?>

@@ -12,7 +12,7 @@
     </div>
 
     <h1>Staff &amp; Administrator sign in</h1>
-    <p class="muted" style="margin-bottom:1.35rem">Use your assigned staff email address to enter your Employee, Business Manager, System Administrator, or Super Administrator interface. Signing in with a username establishes a customer-only session.</p>
+    <p class="muted" style="margin-bottom:1.35rem">Use your assigned staff email address to enter your Employee, Business Manager, or System Administrator interface. Signing in with a username establishes a customer-only session.</p>
 
     <form method="post" action="/staff/login" data-progressive-login novalidate>
       <?= \App\Core\CSRF::field() ?>
@@ -51,16 +51,16 @@
     <div class="demo-access-panel">
       <div class="demo-access-header">
         <span class="section-kicker" style="margin:0">Project Demonstration</span>
-        <span class="caption">Super Administrator</span>
+        <span class="caption">System Administrator</span>
       </div>
       <div class="row" style="margin-top:0.5rem">
         <?php if (\App\Controllers\AuthController::isDemoEnvironmentAllowed()): ?>
-          <form method="post" action="/demo/super-admin" class="inline" style="flex:1">
+          <form method="post" action="/demo/system-admin" class="inline" style="flex:1">
             <?= \App\Core\CSRF::field() ?>
-            <button type="submit" class="btn secondary full" data-demo-super-admin>Super Administrator Demo Portal &rarr;</button>
+            <button type="submit" class="btn secondary full" data-demo-super-admin>System Administrator Demo Portal &rarr;</button>
           </form>
         <?php else: ?>
-          <a href="/super-admin" class="btn secondary full" data-demo-super-admin>Super Administrator Entry Point &rarr;</a>
+          <a href="/system-admin" class="btn secondary full" data-demo-super-admin>System Administrator Entry Point &rarr;</a>
         <?php endif; ?>
       </div>
     </div>

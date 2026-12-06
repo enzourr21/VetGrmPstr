@@ -140,19 +140,6 @@ final class ManagerController extends Controller
             }
         }
 
-        // System Administrators without operational roles are administrative-only
-        $roleChk = $this->db->prepare(
-            "SELECT r.role_name
-             FROM account_role ar
-             JOIN role r ON r.role_id = ar.role_id
-             WHERE ar.user_account_id = ? AND ar.business_unit_id = ?"
-        );
-        $roleChk->execute([(int)$uid, $empUnitId]);
-        $empRoles = $roleChk->fetchAll(PDO::FETCH_COLUMN);
-        if (!empty($empRoles) && count(array_diff($empRoles, ['SYSTEM_ADMINISTRATOR'])) === 0) {
-            $this->forbidden('System Administrators do not have operational inventory access.');
-        }
-
         $tempMap = Session::get('temp_inventory_access', []);
         $grant = is_array($tempMap) ? ($tempMap[$empUnitId] ?? null) : null;
         if (
@@ -3856,7 +3843,7 @@ final class ManagerController extends Controller
             $empNameStmt->execute([(int)$employeeId]);
             $currentEmployeeName = (string)($empNameStmt->fetchColumn() ?: 'Staff Member');
         } elseif ($isSuper) {
-            $currentEmployeeName = 'Super Administrator';
+            $currentEmployeeName = 'System Administrator';
         }
 
         $this->render('manager/inventory', [

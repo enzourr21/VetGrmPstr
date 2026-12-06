@@ -38,7 +38,7 @@ final class SysAdminController extends Controller
             $this->notFound();
         }
         if ((bool)$emp['is_super_admin']) {
-            $this->forbidden('System Administrators cannot modify the Super Administrator account.');
+            $this->forbidden('Global System Administrator accounts cannot be modified through business-unit employee endpoints.');
         }
 
         $roleInUnit = $this->db->prepare(
@@ -411,11 +411,20 @@ final class SysAdminController extends Controller
 
         $resolvedIds = [];
         $resolvedNames = [];
+        $forbiddenRoleIds = $this->db->query(
+            "SELECT role_id FROM role WHERE role_name IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR')"
+        )->fetchAll(\PDO::FETCH_COLUMN);
+        $forbiddenRoleIdStrings = array_map('strval', $forbiddenRoleIds ?: []);
+
         foreach ($rawRoles as $rv) {
-            if (strtoupper($rv) === 'SUPER_ADMINISTRATOR') {
-                $this->forbidden('System Administrators cannot grant Super Administrator access.');
-            }
             $norm = AdminAccountService::normalizeRoleName($rv);
+            if (
+                in_array($norm, AdminAccountService::NON_ASSIGNABLE_ADMIN_ROLES, true)
+                || in_array(strtoupper($rv), AdminAccountService::NON_ASSIGNABLE_ADMIN_ROLES, true)
+                || (ctype_digit($rv) && in_array($rv, $forbiddenRoleIdStrings, true))
+            ) {
+                $this->forbidden('Global System Administrator authority cannot be assigned as a business-unit role.');
+            }
             $rObj = ctype_digit($rv) ? ($allowedById[$rv] ?? null) : ($allowedByName[$norm] ?? ($allowedByName[strtoupper($rv)] ?? null));
             if (!$rObj) {
                 http_response_code(422);
@@ -501,7 +510,7 @@ final class SysAdminController extends Controller
 
         if ((string)$emp['account_status'] === 'suspended') {
             http_response_code(409);
-            Session::flash('error', 'This account is globally suspended by a Super Administrator and cannot be changed here.');
+            Session::flash('error', 'This account is globally suspended by a System Administrator and cannot be changed here.');
             $this->renderEmployeesPage($unitId, $unitName, $isSuper);
             return;
         }
@@ -543,7 +552,7 @@ final class SysAdminController extends Controller
             if ($lockedAccountStatus === 'suspended') {
                 $this->db->rollBack();
                 http_response_code(409);
-                Session::flash('error', 'This account is globally suspended by a Super Administrator and cannot be changed here.');
+                Session::flash('error', 'This account is globally suspended by a System Administrator and cannot be changed here.');
                 $this->renderEmployeesPage($unitId, $unitName, $isSuper);
                 return;
             }

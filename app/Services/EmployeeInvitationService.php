@@ -561,7 +561,7 @@ final class EmployeeInvitationService
                     'error' => (string)$rolesMeta['error'],
                 ];
             }
-            if ($posId === null && !in_array('SYSTEM_ADMINISTRATOR', $rolesMeta['role_names'], true)) {
+            if ($posId === null) {
                 $this->db->rollBack();
                 return [
                     'ok' => false,
@@ -912,7 +912,7 @@ final class EmployeeInvitationService
             return ['ok' => false, 'status' => 409, 'error' => (string)$rolesMeta['error']];
         }
         $posId = $this->resolveActivePositionId($businessUnitId, $positionName, $row['position_id'] !== null ? (int)$row['position_id'] : null);
-        if ($posId === null && !in_array('SYSTEM_ADMINISTRATOR', $rolesMeta['role_names'], true)) {
+        if ($posId === null) {
             return [
                 'ok' => false,
                 'status' => 409,
@@ -1034,14 +1034,7 @@ final class EmployeeInvitationService
 
             // 1. Canonical lock order: user_account -> employee_invitation
             $uaStmt = $this->db->prepare(
-                "SELECT ua.user_account_id, ua.email, ua.username, ua.account_status, ua.is_super_admin, ua.email_verified_at,
-                        EXISTS (
-                            SELECT 1
-                            FROM account_role ar_sa
-                            JOIN role r_sa ON r_sa.role_id = ar_sa.role_id
-                            WHERE ar_sa.user_account_id = ua.user_account_id
-                              AND r_sa.role_name = 'SUPER_ADMINISTRATOR'
-                        ) AS has_super_role
+                "SELECT ua.user_account_id, ua.email, ua.username, ua.account_status, ua.is_super_admin, ua.email_verified_at
                  FROM user_account ua
                  WHERE ua.email = ?
                  FOR UPDATE"
@@ -1126,7 +1119,7 @@ final class EmployeeInvitationService
                 $positionName,
                 $targetInv['position_id'] !== null ? (int)$targetInv['position_id'] : null
             );
-            if ($posId === null && !in_array('SYSTEM_ADMINISTRATOR', $rolesMeta['role_names'], true)) {
+            if ($posId === null) {
                 $this->db->rollBack();
                 return [
                     'ok' => false,
@@ -1147,7 +1140,7 @@ final class EmployeeInvitationService
             $roleIds = $rolesMeta['role_ids'];
             $roleNames = $rolesMeta['role_names'];
             $roleListStr = implode(', ', $roleNames);
-            $empActionCode = in_array('SYSTEM_ADMINISTRATOR', $roleNames, true) ? 'sysadmin.created' : 'employee.created';
+            $empActionCode = 'employee.created';
 
             // Existing accounts cannot use employee invitation links; fail closed with HTTP 409
             // without provisioning an employee, modifying the account, or granting roles.
@@ -1930,10 +1923,6 @@ final class EmployeeInvitationService
 
             if ($isAccountActive && $isEmployeeActive) {
                 $active++;
-                $unitRoles = array_map('trim', explode(',', (string)($e['unit_roles'] ?? '')));
-                if (in_array('SYSTEM_ADMINISTRATOR', $unitRoles, true)) {
-                    $activeSysAdmins++;
-                }
             }
         }
 
@@ -2084,14 +2073,7 @@ final class EmployeeInvitationService
     ): array {
         $lockClause = $forUpdate ? ' FOR UPDATE' : '';
         $uaStmt = $this->db->prepare(
-            "SELECT ua.user_account_id, ua.email, ua.username, ua.account_status, ua.is_super_admin,
-                    EXISTS (
-                        SELECT 1
-                        FROM account_role ar_sa
-                        JOIN role r_sa ON r_sa.role_id = ar_sa.role_id
-                        WHERE ar_sa.user_account_id = ua.user_account_id
-                          AND r_sa.role_name = 'SUPER_ADMINISTRATOR'
-                    ) AS has_super_role
+            "SELECT ua.user_account_id, ua.email, ua.username, ua.account_status, ua.is_super_admin
              FROM user_account ua
              WHERE ua.email = ?
              LIMIT 1{$lockClause}"
@@ -2119,11 +2101,11 @@ final class EmployeeInvitationService
         }
 
         $uid = (int)$ua['user_account_id'];
-        if (!empty($ua['is_super_admin']) || !empty($ua['has_super_role'])) {
+        if (!empty($ua['is_super_admin'])) {
             return [
                 'ok' => false,
                 'status' => 422,
-                'errors' => ['email' => 'Super Administrator accounts cannot be invited as business-unit employees.'],
+                'errors' => ['email' => 'System Administrator accounts cannot be invited as business-unit employees.'],
             ];
         }
 
@@ -2147,7 +2129,8 @@ final class EmployeeInvitationService
     }
 
     /**
-     * Verify that $actorUserId is authorized to manage employee invitations for $businessUnitId.
+     * Verify that $actorUserId is an active global System Administrator authorized to manage
+     * employee invitations for active $businessUnitId. Does not require an employee row or unit roles.
      *
      * @return array{ok:false,status:int,error:string}|null
      */
@@ -2157,32 +2140,15 @@ final class EmployeeInvitationService
             return [
                 'ok' => false,
                 'status' => 403,
-                'error' => 'Only an active Super Administrator or a System Administrator assigned to this business unit may manage employee invitations.',
+                'error' => 'Only an active System Administrator may manage employee invitations.',
             ];
         }
 
         $stmt = $this->db->prepare(
             "SELECT ua.user_account_id, ua.account_status, ua.is_super_admin,
-                    e.employee_id, e.employee_status,
-                    bu.business_unit_id, bu.business_unit_status,
-                    EXISTS (
-                        SELECT 1
-                        FROM account_role ar_sa
-                        JOIN role r_sa ON r_sa.role_id = ar_sa.role_id
-                        WHERE ar_sa.user_account_id = ua.user_account_id
-                          AND r_sa.role_name = 'SUPER_ADMINISTRATOR'
-                    ) AS has_super_role,
-                    EXISTS (
-                        SELECT 1
-                        FROM account_role ar_sys
-                        JOIN role r_sys ON r_sys.role_id = ar_sys.role_id
-                        WHERE ar_sys.user_account_id = ua.user_account_id
-                          AND ar_sys.business_unit_id = bu.business_unit_id
-                          AND r_sys.role_name = 'SYSTEM_ADMINISTRATOR'
-                    ) AS has_unit_sysadmin_role
+                    bu.business_unit_id, bu.business_unit_status
              FROM user_account ua
              JOIN business_unit bu ON bu.business_unit_id = ?
-             LEFT JOIN employee e ON e.user_account_id = ua.user_account_id
              WHERE ua.user_account_id = ?
              LIMIT 1"
         );
@@ -2190,27 +2156,15 @@ final class EmployeeInvitationService
         $actor = $stmt->fetch(PDO::FETCH_ASSOC);
 
         if (
-            !$actor ||
-            (string)$actor['account_status'] !== 'active' ||
-            (string)$actor['business_unit_status'] !== 'active'
+            !$actor
+            || (string)$actor['account_status'] !== 'active'
+            || (string)$actor['business_unit_status'] !== 'active'
+            || empty($actor['is_super_admin'])
         ) {
             return [
                 'ok' => false,
                 'status' => 403,
-                'error' => 'Only an active Super Administrator or a System Administrator assigned to this business unit may manage employee invitations.',
-            ];
-        }
-
-        $isSuperAdmin = (bool)$actor['is_super_admin'] || (bool)$actor['has_super_role'];
-        $isUnitSystemAdmin = $actor['employee_id'] !== null
-            && (string)$actor['employee_status'] === 'active'
-            && (bool)$actor['has_unit_sysadmin_role'];
-
-        if (!$isSuperAdmin && !$isUnitSystemAdmin) {
-            return [
-                'ok' => false,
-                'status' => 403,
-                'error' => 'Only an active Super Administrator or a System Administrator assigned to this business unit may manage employee invitations.',
+                'error' => 'Only an active System Administrator may manage employee invitations.',
             ];
         }
 

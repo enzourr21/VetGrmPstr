@@ -10,7 +10,8 @@ $isEmployeeProfileRoute = ($curPath === '/profile')
     && $baseContext === 'employee'
     && $activeContext === 'employee'
     && $authMethod !== 'username';
-$isWorkspaceRoute = str_starts_with($curPath, '/super-admin')
+$isWorkspaceRoute = str_starts_with($curPath, '/system-admin')
+    || str_starts_with($curPath, '/super-admin')
     || str_starts_with($curPath, '/sysadmin')
     || str_starts_with($curPath, '/manager')
     || str_starts_with($curPath, '/petstore/receptionist')
@@ -36,8 +37,8 @@ if ($isSignedIn && $baseContext === 'employee') {
     $db = \App\Core\Database::pdo();
     $switcherCtx = \App\Services\InterfaceSwitcherService::loadContext($db, $uid);
 
-    $isSuperAdmin = !empty($switcherCtx['is_super_admin']);
-    $isSysAdmin = !empty($switcherCtx['sysadmin_units']);
+    $isSuperAdmin = !empty($switcherCtx['is_system_admin']) || !empty($switcherCtx['is_super_admin']);
+    $isSysAdmin = $isSuperAdmin;
     $hasBmRole = !empty($switcherCtx['bm_units']);
     $hasImRole = !empty($switcherCtx['im_units']);
 
@@ -46,7 +47,7 @@ if ($isSignedIn && $baseContext === 'employee') {
     if ($first !== '' || $last !== '') {
         $adminInitials = strtoupper(substr($first, 0, 1) . substr($last, 0, 1));
     } else {
-        $adminInitials = $isSuperAdmin ? 'ES' : 'AM';
+        $adminInitials = $isSuperAdmin ? 'SA' : 'EM';
     }
 } elseif ($isSignedIn) {
     try {
@@ -382,13 +383,13 @@ if ($isVetWorkspace) {
     </div>
     <nav id="main-nav" aria-label="Main">
 <?php if ($inStaffWorkspace): ?>
-  <?php if (str_starts_with($curPath, '/super-admin')): ?>
-      <a href="/super-admin" class="<?= $curPath === '/super-admin' ? 'is-current' : '' ?>">Dashboard</a>
-      <a href="/super-admin/business-units" class="<?= str_starts_with($curPath, '/super-admin/business-units') ? 'is-current' : '' ?>">Business Units</a>
-      <a href="/super-admin/system-admins" class="<?= str_starts_with($curPath, '/super-admin/system-admins') ? 'is-current' : '' ?>">System Administrators</a>
-      <a href="/super-admin/employees" class="<?= str_starts_with($curPath, '/super-admin/employees') ? 'is-current' : '' ?>">Employee Accounts</a>
-      <a href="/super-admin/roles" class="<?= str_starts_with($curPath, '/super-admin/roles') ? 'is-current' : '' ?>">Roles &amp; Permissions</a>
-      <a href="/super-admin/activity" class="<?= str_starts_with($curPath, '/super-admin/activity') ? 'is-current' : '' ?>">System Activity</a>
+  <?php if (str_starts_with($curPath, '/system-admin') || str_starts_with($curPath, '/super-admin')): ?>
+      <a href="/system-admin" class="<?= ($curPath === '/system-admin' || $curPath === '/super-admin') ? 'is-current' : '' ?>">Dashboard</a>
+      <a href="/system-admin/business-units" class="<?= (str_starts_with($curPath, '/system-admin/business-units') || str_starts_with($curPath, '/super-admin/business-units')) ? 'is-current' : '' ?>">Business Units</a>
+      <a href="/system-admin/administrators" class="<?= (str_starts_with($curPath, '/system-admin/administrators') || str_starts_with($curPath, '/system-admin/system-admins') || str_starts_with($curPath, '/super-admin/system-admins')) ? 'is-current' : '' ?>">System Administrators</a>
+      <a href="/system-admin/employees" class="<?= (str_starts_with($curPath, '/system-admin/employees') || str_starts_with($curPath, '/super-admin/employees')) ? 'is-current' : '' ?>">Employee Accounts</a>
+      <a href="/system-admin/roles" class="<?= (str_starts_with($curPath, '/system-admin/roles') || str_starts_with($curPath, '/super-admin/roles')) ? 'is-current' : '' ?>">Roles &amp; Permissions</a>
+      <a href="/system-admin/activity" class="<?= (str_starts_with($curPath, '/system-admin/activity') || str_starts_with($curPath, '/super-admin/activity')) ? 'is-current' : '' ?>">System Activity</a>
 
   <?php elseif (str_starts_with($curPath, '/sysadmin')): ?>
       <a href="/sysadmin<?= $unitQuery ?>" class="<?= ($curPath === '/sysadmin' || preg_match('#^/sysadmin/units/\d+$#', $curPath)) ? 'is-current' : '' ?>">Overview</a>

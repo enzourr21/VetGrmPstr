@@ -4,7 +4,7 @@
   <div>
     <span class="section-kicker">Access Control Architecture</span>
     <h1>Roles &amp; Permissions</h1>
-    <p class="muted">System-wide RBAC visibility showing global Super Administrator authority versus business-unit-scoped roles and permissions.</p>
+    <p class="muted">System-wide RBAC visibility showing global System Administrator authority versus business-unit-scoped employee roles and permissions.</p>
   </div>
 </div>
 
@@ -12,16 +12,16 @@
 <div class="grid-2" style="margin-bottom: 2rem;">
   <article class="card">
     <span class="meta-label">Global Scope</span>
-    <h3 style="margin-top: 0.5rem;">Super Administrator</h3>
+    <h3 style="margin-top: 0.5rem;">System Administrator</h3>
     <p class="muted">
-      Permanent system-wide administrative authority. Can access the Super Administrator interface, all three System Administrator interfaces, all Business Manager interfaces, Employee interfaces, and the Customer interface without requiring extra role assignments.
+      Global system-wide administrative identity (not assigned through business-unit <code>account_role</code> records). Retains unrestricted access across all Business Units, administrative dashboards, employee/role management, attendance approvals, and interface switching without requiring an employee or unit assignment.
     </p>
   </article>
   <article class="card">
     <span class="meta-label">Business-Unit Scope</span>
-    <h3 style="margin-top: 0.5rem;">Business-Unit System Administrators</h3>
+    <h3 style="margin-top: 0.5rem;">Business Managers &amp; Operational Staff</h3>
     <p class="muted">
-      Assigned through <code>account_role</code> scoped to a single <code>business_unit_id</code> (Pet Store, Veterinary Clinic, or Grooming Services). Can manage employees, positions, and roles only within their assigned unit and cannot elevate accounts to Super Administrator.
+      Assigned through <code>account_role</code> scoped to a specific <code>business_unit_id</code> (Pet Store, Veterinary Clinic, or Grooming Services). Business Managers and operational staff are strictly isolated to their assigned unit(s) and cannot assume global System Administrator authority.
     </p>
   </article>
 </div>
@@ -49,11 +49,7 @@
         <tr>
           <td><strong><code><?= e($r['role_name']) ?></code></strong></td>
           <td>
-            <?php if ($r['role_name'] === 'SUPER_ADMINISTRATOR'): ?>
-              <span class="meta-label">System-Wide</span>
-            <?php else: ?>
-              <span class="meta-label">Per Business Unit</span>
-            <?php endif; ?>
+            <span class="meta-label">Per Business Unit</span>
           </td>
           <td><?= e($r['description']) ?></td>
           <td class="caption"><code><?= e($r['permissions'] ?: 'None') ?></code></td>

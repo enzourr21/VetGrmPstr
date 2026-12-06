@@ -180,6 +180,7 @@ final class HomeController extends Controller
                       bu_emp.business_unit_name
                     ) AS units
              FROM employee e
+             JOIN user_account ua ON ua.user_account_id = e.user_account_id AND ua.is_super_admin = 0
              LEFT JOIN business_unit bu_emp ON bu_emp.business_unit_id = e.business_unit_id
              LEFT JOIN account_role ar ON ar.user_account_id = e.user_account_id
              LEFT JOIN role r ON r.role_id = ar.role_id

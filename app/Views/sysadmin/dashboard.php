@@ -155,9 +155,9 @@ foreach ($positions as $pos) {
     <p class="caption">Staff accounts assigned to <?= e($unitName) ?></p>
   </article>
   <article class="card stat-card">
-    <span class="eyebrow">Unit System Admins</span>
-    <strong class="stat-value"><?= (int)$sysAdminCount ?></strong>
-    <p class="caption">Active <code>SYSTEM_ADMINISTRATOR</code> holders in unit</p>
+    <span class="eyebrow">Assignable Roles</span>
+    <strong class="stat-value"><?= (int)($totalRoles ?? 0) ?></strong>
+    <p class="caption">Operational roles configured for <?= e($unitName) ?></p>
   </article>
   <article class="card stat-card">
     <span class="eyebrow">Unit Positions</span>

@@ -19,20 +19,10 @@ final class SuperAdminController extends Controller
                     (SELECT COUNT(*) FROM branch b WHERE b.business_unit_id = bu.business_unit_id AND b.branch_status = 'active') AS branch_count,
                     (SELECT COUNT(DISTINCT e.employee_id)
                      FROM employee e
+                     JOIN user_account ua_emp ON ua_emp.user_account_id = e.user_account_id AND ua_emp.is_super_admin = 0
                      LEFT JOIN account_role ar ON ar.user_account_id = e.user_account_id
                      WHERE (e.business_unit_id = bu.business_unit_id OR ar.business_unit_id = bu.business_unit_id)
-                       AND e.employee_status = 'active'
-                       AND e.position <> 'Super Administrator') AS employee_count,
-                    (SELECT COUNT(DISTINCT ar.user_account_id)
-                     FROM account_role ar
-                     JOIN role r ON r.role_id = ar.role_id AND r.role_name = 'SYSTEM_ADMINISTRATOR'
-                     JOIN user_account ua ON ua.user_account_id = ar.user_account_id AND ua.account_status = 'active'
-                     WHERE ar.business_unit_id = bu.business_unit_id) AS sysadmin_count,
-                    (SELECT GROUP_CONCAT(DISTINCT CONCAT(e.first_name, ' ', e.last_name) ORDER BY e.last_name SEPARATOR ', ')
-                     FROM account_role ar
-                     JOIN role r ON r.role_id = ar.role_id AND r.role_name = 'SYSTEM_ADMINISTRATOR'
-                     JOIN employee e ON e.user_account_id = ar.user_account_id
-                     WHERE ar.business_unit_id = bu.business_unit_id) AS sysadmin_names,
+                       AND e.employee_status = 'active') AS employee_count,
                     (SELECT GROUP_CONCAT(DISTINCT CONCAT(e.first_name, ' ', e.last_name) ORDER BY e.last_name SEPARATOR ', ')
                      FROM account_role ar
                      JOIN role r ON r.role_id = ar.role_id AND r.role_name = 'BUSINESS_MANAGER'
@@ -51,14 +41,16 @@ final class SuperAdminController extends Controller
     {
         return $this->db->query(
             "SELECT ua.user_account_id, ua.email, ua.username, ua.account_status, ua.created_at,
-                    e.employee_id, e.first_name, e.last_name, e.position, e.employee_status,
-                    bu.business_unit_id, bu.business_unit_name
-             FROM account_role ar
-             JOIN role r ON r.role_id = ar.role_id AND r.role_name = 'SYSTEM_ADMINISTRATOR'
-             JOIN user_account ua ON ua.user_account_id = ar.user_account_id
-             JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id
+                    e.employee_id,
+                    COALESCE(e.first_name, c.first_name, 'System') AS first_name,
+                    COALESCE(e.last_name, c.last_name, 'Administrator') AS last_name,
+                    COALESCE(e.position, 'System Administrator') AS position,
+                    e.employee_status
+             FROM user_account ua
              LEFT JOIN employee e ON e.user_account_id = ua.user_account_id
-             ORDER BY bu.business_unit_id, ua.user_account_id"
+             LEFT JOIN customer c ON c.user_account_id = ua.user_account_id
+             WHERE ua.is_super_admin = 1
+             ORDER BY ua.user_account_id ASC"
         )->fetchAll();
     }
 
@@ -88,16 +80,17 @@ final class SuperAdminController extends Controller
 
     public function dashboard(): void
     {
-        $this->requireSuperAdmin();
+        $this->requireGlobalSystemAdmin();
 
         $stats = [
             'customers' => (int)$this->db->query("SELECT COUNT(*) FROM customer WHERE customer_status = 'active'")->fetchColumn(),
-            'employees' => (int)$this->db->query("SELECT COUNT(*) FROM employee WHERE employee_status = 'active'")->fetchColumn(),
+            'employees' => (int)$this->db->query(
+                "SELECT COUNT(*) FROM employee e
+                 JOIN user_account ua ON ua.user_account_id = e.user_account_id
+                 WHERE e.employee_status = 'active' AND ua.is_super_admin = 0"
+            )->fetchColumn(),
             'sysadmins' => (int)$this->db->query(
-                "SELECT COUNT(DISTINCT ar.user_account_id)
-                 FROM account_role ar
-                 JOIN role r ON r.role_id = ar.role_id AND r.role_name = 'SYSTEM_ADMINISTRATOR'
-                 JOIN user_account ua ON ua.user_account_id = ar.user_account_id AND ua.account_status = 'active'"
+                "SELECT COUNT(*) FROM user_account WHERE is_super_admin = 1 AND account_status = 'active'"
             )->fetchColumn(),
             'managers' => (int)$this->db->query(
                 "SELECT COUNT(DISTINCT ar.user_account_id)
@@ -115,7 +108,7 @@ final class SuperAdminController extends Controller
         ];
 
         $this->render('super_admin/dashboard', [
-            'title' => 'Super Administrator Dashboard',
+            'title' => 'System Administrator Dashboard',
             'activeTab' => 'dashboard',
             'stats' => $stats,
             'units' => $this->unitOverviews(),
@@ -126,7 +119,7 @@ final class SuperAdminController extends Controller
 
     public function businessUnits(): void
     {
-        $this->requireSuperAdmin();
+        $this->requireGlobalSystemAdmin();
         $branches = $this->db->query(
             "SELECT b.*, bu.business_unit_name
              FROM branch b
@@ -135,7 +128,7 @@ final class SuperAdminController extends Controller
         )->fetchAll();
 
         $this->render('super_admin/business_units', [
-            'title' => 'Business Units · Super Administrator',
+            'title' => 'Business Units · System Administrator',
             'activeTab' => 'business-units',
             'units' => $this->unitOverviews(),
             'branches' => $branches,
@@ -144,9 +137,9 @@ final class SuperAdminController extends Controller
 
     public function systemAdmins(): void
     {
-        $this->requireSuperAdmin();
+        $this->requireGlobalSystemAdmin();
         $this->render('super_admin/system_admins', [
-            'title' => 'System Administrators · Super Administrator',
+            'title' => 'System Administrators',
             'activeTab' => 'system-admins',
             'sysadmins' => $this->fetchSystemAdmins(),
             'units' => Units::all(),
@@ -157,7 +150,7 @@ final class SuperAdminController extends Controller
 
     public function storeSystemAdmin(): void
     {
-        $actorId = $this->requireSuperAdmin();
+        $actorId = $this->requireGlobalSystemAdmin();
         CSRF::check();
 
         $input = [
@@ -166,19 +159,16 @@ final class SuperAdminController extends Controller
             'last_name' => $this->post('last_name'),
             'email' => $this->post('email'),
             'username' => $this->post('username'),
-            'business_unit_id' => (int)$this->post('business_unit_id'),
-            'roles' => ['SYSTEM_ADMINISTRATOR'],
-            'is_system_admin_provisioning' => true,
             'password' => $_POST['password'] ?? '',
             'phone' => $this->post('phone'),
         ];
 
-        $res = AdminAccountService::createEmployeeAccount($input, null, $actorId);
+        $res = AdminAccountService::createGlobalSystemAdminAccount($input, $actorId, $this->db);
         if (!$res['ok']) {
             http_response_code(422);
             Session::flash('error', 'Please review the highlighted fields below.');
             $this->render('super_admin/system_admins', [
-                'title' => 'System Administrators · Super Administrator',
+                'title' => 'System Administrators',
                 'activeTab' => 'system-admins',
                 'sysadmins' => $this->fetchSystemAdmins(),
                 'units' => Units::all(),
@@ -188,18 +178,18 @@ final class SuperAdminController extends Controller
             return;
         }
 
-        Session::flash('success', 'System Administrator account created and assigned to business unit.');
-        $this->redirect('/super-admin/system-admins');
+        Session::flash('success', 'Global System Administrator account created with system-wide authority.');
+        $this->redirect('/system-admin/administrators');
     }
 
     public function employees(): void
     {
-        $this->requireSuperAdmin();
+        $this->requireGlobalSystemAdmin();
         $filterUnit = isset($_GET['unit_id']) && ctype_digit((string)$_GET['unit_id']) ? (int)$_GET['unit_id'] : null;
         $roles = $this->fetchAssignableEmployeeRoles();
 
         $this->render('super_admin/employees', [
-            'title' => 'Employee Accounts · Super Administrator',
+            'title' => 'Employee Accounts · System Administrator',
             'activeTab' => 'employees',
             'employees' => $this->fetchAllEmployees($filterUnit),
             'units' => Units::all(),
@@ -213,7 +203,7 @@ final class SuperAdminController extends Controller
 
     public function storeEmployee(): void
     {
-        $actorId = $this->requireSuperAdmin();
+        $actorId = $this->requireGlobalSystemAdmin();
         CSRF::check();
 
         $rawRoles = $_POST['roles'] ?? ($_POST['role_ids'] ?? []);
@@ -240,7 +230,7 @@ final class SuperAdminController extends Controller
             $roles = $this->fetchAssignableEmployeeRoles();
             Session::flash('error', 'Could not create employee account. Please fix the errors below.');
             $this->render('super_admin/employees', [
-                'title' => 'Employee Accounts · Super Administrator',
+                'title' => 'Employee Accounts · System Administrator',
                 'activeTab' => 'employees',
                 'employees' => $this->fetchAllEmployees(null),
                 'units' => Units::all(),
@@ -254,7 +244,7 @@ final class SuperAdminController extends Controller
         }
 
         Session::flash('success', 'Employee account created and assigned.');
-        $this->redirect('/super-admin/employees');
+        $this->redirect('/system-admin/employees');
     }
 
     private function fetchAssignableEmployeeRoles(): array
@@ -262,14 +252,14 @@ final class SuperAdminController extends Controller
         return $this->db->query(
             "SELECT role_id, role_name, description
              FROM role
-             WHERE role_name NOT IN ('SUPER_ADMINISTRATOR', 'VETERINARY_TECHNICIAN_WORKSPACE', 'VETERINARIAN', 'NURSE', 'TECHNICIAN')
+             WHERE role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR', 'VETERINARY_TECHNICIAN_WORKSPACE', 'VETERINARIAN', 'NURSE', 'TECHNICIAN', 'STYLIST_WORKSPACE', 'BATHER_WORKSPACE')
              ORDER BY role_id"
         )->fetchAll();
     }
 
     public function updateAccountStatus(int $userId): void
     {
-        $actorId = $this->requireSuperAdmin();
+        $actorId = $this->requireGlobalSystemAdmin();
         CSRF::check();
 
         $acctStmt = $this->db->prepare('SELECT user_account_id, email, account_status, is_super_admin FROM user_account WHERE user_account_id = ?');
@@ -278,15 +268,15 @@ final class SuperAdminController extends Controller
 
         if ((bool)$acct['is_super_admin']) {
             http_response_code(422);
-            Session::flash('error', 'The permanent Super Administrator account cannot be deactivated or suspended.');
-            $this->redirect('/super-admin/employees');
+            Session::flash('error', 'Global System Administrator accounts cannot be deactivated or suspended from this screen.');
+            $this->redirect('/system-admin/employees');
         }
 
         $targetStatus = $this->post('account_status');
         if (!in_array($targetStatus, ['active', 'inactive', 'suspended'], true)) {
             http_response_code(422);
             Session::flash('error', 'Invalid account status.');
-            $this->redirect('/super-admin/employees');
+            $this->redirect('/system-admin/employees');
         }
 
         $empStatus = $targetStatus === 'active' ? 'active' : 'inactive';
@@ -313,13 +303,14 @@ final class SuperAdminController extends Controller
         }
 
         Session::flash('success', "Account {$acct['email']} status updated to $targetStatus.");
-        $returnTo = $this->post('return_to', '/super-admin/employees');
-        $this->redirect(str_starts_with($returnTo, '/super-admin') ? $returnTo : '/super-admin/employees');
+        $returnTo = $this->post('return_to', '/system-admin/employees');
+        $validReturn = str_starts_with($returnTo, '/system-admin') || str_starts_with($returnTo, '/super-admin');
+        $this->redirect($validReturn ? $returnTo : '/system-admin/employees');
     }
 
     public function roles(): void
     {
-        $this->requireSuperAdmin();
+        $this->requireGlobalSystemAdmin();
         $roles = $this->db->query(
             "SELECT r.role_id, r.role_name, r.description,
                     GROUP_CONCAT(DISTINCT p.permission_code ORDER BY p.permission_code SEPARATOR ', ') AS permissions,
@@ -327,8 +318,9 @@ final class SuperAdminController extends Controller
              FROM role r
              LEFT JOIN role_permission rp ON rp.role_id = r.role_id
              LEFT JOIN permission p ON p.permission_id = rp.permission_id
+             WHERE r.role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR')
              GROUP BY r.role_id, r.role_name, r.description
-             ORDER BY FIELD(r.role_name, 'SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR', 'BUSINESS_MANAGER', 'INVENTORY_MANAGER', 'DELIVERY_PERSONNEL', 'VETERINARIAN_WORKSPACE', 'VETERINARY_NURSE_WORKSPACE', 'VETERINARY_TECHNICIAN_WORKSPACE', 'VETERINARIAN', 'NURSE', 'TECHNICIAN', 'RECEPTIONIST'), r.role_name"
+             ORDER BY FIELD(r.role_name, 'BUSINESS_MANAGER', 'INVENTORY_MANAGER', 'DELIVERY_PERSONNEL', 'VETERINARIAN_WORKSPACE', 'VETERINARY_NURSE_WORKSPACE', 'VETERINARY_TECHNICIAN_WORKSPACE', 'SALON_WORKER', 'RECEPTIONIST'), r.role_name"
         )->fetchAll();
 
         $permissions = $this->db->query(
@@ -336,7 +328,7 @@ final class SuperAdminController extends Controller
                     GROUP_CONCAT(DISTINCT r.role_name ORDER BY r.role_name SEPARATOR ', ') AS granted_to_roles
              FROM permission p
              LEFT JOIN role_permission rp ON rp.permission_id = p.permission_id
-             LEFT JOIN role r ON r.role_id = rp.role_id
+             LEFT JOIN role r ON r.role_id = rp.role_id AND r.role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR')
              GROUP BY p.permission_id, p.permission_code, p.description
              ORDER BY p.permission_code"
         )->fetchAll();
@@ -346,13 +338,13 @@ final class SuperAdminController extends Controller
              FROM business_unit bu
              CROSS JOIN role r
              LEFT JOIN account_role ar ON ar.business_unit_id = bu.business_unit_id AND ar.role_id = r.role_id
-             WHERE r.role_name <> 'SUPER_ADMINISTRATOR'
+             WHERE r.role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR')
              GROUP BY bu.business_unit_id, bu.business_unit_name, r.role_id, r.role_name
              ORDER BY bu.business_unit_id, r.role_id"
         )->fetchAll();
 
         $this->render('super_admin/roles', [
-            'title' => 'Roles & Permissions · Super Administrator',
+            'title' => 'Roles & Permissions · System Administrator',
             'activeTab' => 'roles',
             'roles' => $roles,
             'permissions' => $permissions,
@@ -362,10 +354,10 @@ final class SuperAdminController extends Controller
 
     public function activity(): void
     {
-        $this->requireSuperAdmin();
+        $this->requireGlobalSystemAdmin();
         $filterUnit = isset($_GET['unit_id']) && ctype_digit((string)$_GET['unit_id']) ? (int)$_GET['unit_id'] : null;
         $this->render('super_admin/activity', [
-            'title' => 'System Activity · Super Administrator',
+            'title' => 'System Activity · System Administrator',
             'activeTab' => 'activity',
             'logs' => Audit::recent(100, $filterUnit),
             'units' => Units::all(),

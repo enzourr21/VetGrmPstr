@@ -3,12 +3,12 @@
 <div class="page-header">
   <div>
     <span class="section-kicker">Executive Governance</span>
-    <h1>Super Administrator Dashboard</h1>
+    <h1>System Administrator Dashboard</h1>
     <p class="muted">Real-time operational summary across Pet Store, Veterinary Clinic, and Grooming Services.</p>
   </div>
   <div class="row">
-    <a href="/super-admin/system-admins#create-sysadmin-form" class="btn secondary">New System Admin</a>
-    <a href="/super-admin/employees#create-employee-form" class="btn">New Employee Account</a>
+    <a href="/system-admin/administrators#create-sysadmin-form" class="btn secondary">New System Admin</a>
+    <a href="/system-admin/employees#create-employee-form" class="btn">New Employee Account</a>
   </div>
 </div>
 
@@ -27,7 +27,7 @@
   <article class="card stat-card">
     <span class="caption">System Administrators</span>
     <p class="stat-value tabular"><?= (int)$stats['sysadmins'] ?></p>
-    <span class="caption"><a href="/super-admin/system-admins">Manage unit administrators &rarr;</a></span>
+    <span class="caption"><a href="/system-admin/administrators">Manage global administrators &rarr;</a></span>
   </article>
   <article class="card stat-card">
     <span class="caption">Business Managers</span>
@@ -51,9 +51,9 @@
   <div class="section-header" style="margin-top: 0;">
     <div>
       <h2>Business Units Overview</h2>
-      <p class="muted">Inspect unit status, assigned System Administrators, and enter unit-specific interfaces.</p>
+      <p class="muted">Inspect unit status, assigned Business Managers, and enter unit-specific interfaces.</p>
     </div>
-    <a class="action-link" href="/super-admin/business-units">Detailed unit breakdown <span class="arrow" aria-hidden="true">&rarr;</span></a>
+    <a class="action-link" href="/system-admin/business-units">Detailed unit breakdown <span class="arrow" aria-hidden="true">&rarr;</span></a>
   </div>
 
   <div class="grid-3">
@@ -68,7 +68,6 @@
           </div>
           <h3><?= e($u['business_unit_name']) ?></h3>
           <dl class="meta-list">
-            <div><dt>System Admin(s)</dt><dd><?= e($u['sysadmin_names'] ?: 'None assigned') ?></dd></div>
             <div><dt>Business Manager</dt><dd><?= e($u['manager_names'] ?: 'None assigned') ?></dd></div>
             <div><dt>Active Staff</dt><dd class="tabular"><?= (int)$u['employee_count'] ?> employees</dd></div>
             <div><dt>Active Products</dt><dd class="tabular"><?= (int)$u['product_count'] ?> listed</dd></div>
@@ -76,7 +75,7 @@
           </dl>
         </div>
         <div class="overview-card-footer">
-          <a class="action-link" href="/sysadmin/units/<?= $uid ?>">System Admin <span class="arrow" aria-hidden="true">&rarr;</span></a>
+          <a class="action-link" href="/sysadmin/units/<?= $uid ?>">Unit Admin <span class="arrow" aria-hidden="true">&rarr;</span></a>
           <a class="action-link" href="/manager/units/<?= $uid ?>">Manager <span class="arrow" aria-hidden="true">&rarr;</span></a>
         </div>
       </article>
@@ -91,7 +90,7 @@
       <h2>Recent System Activity</h2>
       <p class="muted">Latest recorded administrative and authentication events across VETGRPET.</p>
     </div>
-    <a class="action-link" href="/super-admin/activity">View full audit log <span class="arrow" aria-hidden="true">&rarr;</span></a>
+    <a class="action-link" href="/system-admin/activity">View full audit log <span class="arrow" aria-hidden="true">&rarr;</span></a>
   </div>
 
   <?php if (!$recentActivity): ?>

@@ -433,7 +433,7 @@ test('summarizeUnitEmployeeCounts counts real active employees and decoupled pen
     // 5 employees in fixture (#1 active sysadmin, #7 active inv mgr, #8 active rec, #9 inactive emp_status, #10 suspended)
     assertTrue($counts['total_employees'] === 5, 'Expected 5 actual employees');
     assertTrue($counts['active_employees'] === 3, 'Expected 3 active employees (#1, #7, #8)');
-    assertTrue($counts['active_sysadmin_count'] === 1, 'Expected 1 active sysadmin (#1; #9 is inactive employee_status)');
+    assertTrue($counts['active_sysadmin_count'] === 0, 'Unit-scoped SYSTEM_ADMINISTRATOR count is retired (0)');
     assertTrue($counts['pending_invitation_count'] === 3, 'Expected 3 active pending invitations (#101, #102, #106)');
 });
 

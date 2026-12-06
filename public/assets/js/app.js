@@ -2133,11 +2133,11 @@
           if (!linkPath || linkPath.startsWith('#') || linkPath.startsWith('javascript:')) return false;
           linkPath = linkPath.split('?')[0].replace(/\/+$/, '') || '/';
           var cleanCurrent = pathname.split('?')[0].replace(/\/+$/, '') || '/';
-          if (linkPath === '/workspace' && (cleanCurrent.startsWith('/sysadmin') || cleanCurrent.startsWith('/manager') || cleanCurrent.startsWith('/super-admin') || cleanCurrent.startsWith('/workspace'))) {
+          if (linkPath === '/workspace' && (cleanCurrent.startsWith('/sysadmin') || cleanCurrent.startsWith('/manager') || cleanCurrent.startsWith('/system-admin') || cleanCurrent.startsWith('/super-admin') || cleanCurrent.startsWith('/workspace'))) {
             return true;
           }
           if (linkPath === cleanCurrent) return true;
-          if (linkPath === '/' || linkPath === '/super-admin' || linkPath === '/sysadmin' || linkPath === '/workspace' || linkPath === '/manager') {
+          if (linkPath === '/' || linkPath === '/system-admin' || linkPath === '/super-admin' || linkPath === '/sysadmin' || linkPath === '/workspace' || linkPath === '/manager') {
             return false;
           }
           if (cleanCurrent.startsWith(linkPath + '/')) return true;
@@ -2209,7 +2209,7 @@
             var href = links[i].getAttribute('href');
             if (!href || href.startsWith('#') || href.startsWith('javascript:')) continue;
             var cleanHref = href.split('?')[0].replace(/\/+$/, '') || '/';
-            if (cleanHref === '/' || cleanHref === '/super-admin' || cleanHref === '/sysadmin' || cleanHref === '/workspace') {
+            if (cleanHref === '/' || cleanHref === '/system-admin' || cleanHref === '/super-admin' || cleanHref === '/sysadmin' || cleanHref === '/workspace') {
               continue;
             }
             if ((cleanCurrent === cleanHref || cleanCurrent.startsWith(cleanHref + '/')) && cleanHref.length > bestLen) {

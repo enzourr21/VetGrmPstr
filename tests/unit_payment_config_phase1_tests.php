@@ -208,8 +208,8 @@ final class Phase1FakePdo extends PDO
             return [['has_any_invitation' => 0, 'has_accepted_invitation' => 0]];
         }
 
-        // isSuperAdmin()
-        if (str_contains($sql, 'ua.is_super_admin = 1 OR r.role_name = \'SUPER_ADMINISTRATOR\'')) {
+        // isSystemAdmin() / isSuperAdmin()
+        if (str_contains($sql, 'ua.is_super_admin = 1')) {
             $uid = (int)$params[0];
             $u = $this->users[$uid] ?? null;
             return ($u && (int)$u['is_super_admin'] === 1 && $u['account_status'] === 'active') ? [['1' => 1]] : [];
@@ -494,7 +494,7 @@ final class ChildPdo extends PDO {
         }
         if (str_contains($sql, 'FROM business_unit')) return array_values($this->units);
         if (str_contains($sql, 'AS has_any_invitation')) return [['has_any_invitation' => 0, 'has_accepted_invitation' => 0]];
-        if (str_contains($sql, "SUPER_ADMINISTRATOR")) return ((int)$p[0] === 1) ? [['1' => 1]] : [];
+        if (str_contains($sql, 'ua.is_super_admin = 1') || str_contains($sql, "SUPER_ADMINISTRATOR")) return ((int)$p[0] === 1) ? [['1' => 1]] : [];
         if (str_contains($sql, "BUSINESS_MANAGER")) {
             $map = [10 => 1, 20 => 2, 30 => 3];
             $uid = (int)$p[0];

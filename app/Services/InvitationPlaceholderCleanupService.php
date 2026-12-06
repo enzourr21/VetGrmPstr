@@ -231,14 +231,7 @@ final class InvitationPlaceholderCleanupService
                     ua.is_super_admin, ua.email_verified_at,
                     e.employee_id, e.business_unit_id, e.first_name, e.last_name, e.position, e.employee_status,
                     c.customer_id, c.middle_name AS cust_middle_name, c.address_line1, c.address_line2,
-                    c.city, c.province, c.postal_code,
-                    EXISTS (
-                        SELECT 1
-                        FROM account_role ar_sa
-                        JOIN role r_sa ON r_sa.role_id = ar_sa.role_id
-                        WHERE ar_sa.user_account_id = ua.user_account_id
-                          AND r_sa.role_name = 'SUPER_ADMINISTRATOR'
-                    ) AS has_super_role
+                    c.city, c.province, c.postal_code
              FROM user_account ua
              JOIN employee_invitation ei_any ON ei_any.user_account_id = ua.user_account_id
              LEFT JOIN employee e ON e.user_account_id = ua.user_account_id
@@ -337,14 +330,7 @@ final class InvitationPlaceholderCleanupService
                             ua.is_super_admin, ua.email_verified_at,
                             e.employee_id, e.business_unit_id, e.first_name, e.last_name, e.position, e.phone,
                             c.customer_id, c.middle_name AS cust_middle_name, c.address_line1, c.address_line2,
-                            c.city, c.province, c.postal_code,
-                            EXISTS (
-                                SELECT 1
-                                FROM account_role ar_sa
-                                JOIN role r_sa ON r_sa.role_id = ar_sa.role_id
-                                WHERE ar_sa.user_account_id = ua.user_account_id
-                                  AND r_sa.role_name = 'SUPER_ADMINISTRATOR'
-                            ) AS has_super_role
+                            c.city, c.province, c.postal_code
                      FROM user_account ua
                      LEFT JOIN employee e ON e.user_account_id = ua.user_account_id
                      LEFT JOIN customer c ON c.user_account_id = ua.user_account_id
@@ -394,7 +380,7 @@ final class InvitationPlaceholderCleanupService
                      JOIN role r ON r.role_id = ar.role_id
                      WHERE ar.user_account_id = ?
                        AND ar.business_unit_id = ?
-                       AND r.role_name <> 'SUPER_ADMINISTRATOR'"
+                       AND r.role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR')"
                 );
                 foreach ($invRows as $ir) {
                     $insInvRole->execute([(int)$ir['invitation_id'], $uid, (int)$ir['business_unit_id']]);
@@ -663,8 +649,8 @@ final class InvitationPlaceholderCleanupService
         if ($acceptedCount > 0) {
             $protectionReasons[] = 'has_accepted_invitation';
         }
-        if (!empty($acct['is_super_admin']) || !empty($acct['has_super_role'])) {
-            $protectionReasons[] = 'super_administrator';
+        if (!empty($acct['is_super_admin'])) {
+            $protectionReasons[] = 'system_administrator';
         }
         if ($acct['email_verified_at'] !== null) {
             $protectionReasons[] = 'email_verified_at_present';

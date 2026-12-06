@@ -466,13 +466,13 @@ final class FakeAcceptancePdo extends PDO
                 'emp_unit_status' => $bu['business_unit_status'] ?? null,
             ]];
         }
-        if (str_contains($sql, 'FROM user_account ua') && str_contains($sql, "ua.is_super_admin = 1 OR r.role_name = 'SUPER_ADMINISTRATOR'")) {
+        if (str_contains($sql, 'FROM user_account ua') && str_contains($sql, 'ua.user_account_id = ?') && str_contains($sql, 'ua.is_super_admin = 1')) {
             $uid = (int)$params[0];
             $ua = $this->users[$uid] ?? null;
             if (!$ua || $ua['account_status'] !== 'active') {
                 return [];
             }
-            return ((int)$ua['is_super_admin'] === 1 || $this->hasSuperRole($uid)) ? [['1' => 1]] : [];
+            return ((int)$ua['is_super_admin'] === 1) ? [['1' => 1]] : [];
         }
         if (str_contains($sql, 'FROM business_unit') && (str_contains($sql, "business_unit_status = 'active'") || str_contains($sql, 'business_unit_status="active"')) && !str_contains($sql, 'business_unit_id=?') && !str_contains($sql, 'business_unit_name=?')) {
             return array_values(array_filter($this->businessUnits, fn($bu) => $bu['business_unit_status'] === 'active'));
@@ -664,10 +664,10 @@ final class GuardHarnessController extends Controller
         $this->db = $db;
     }
 
-    protected function isSuperAdmin(): bool
+    protected function isSystemAdmin(): bool
     {
         $this->isSuperAdminCalls++;
-        return parent::isSuperAdmin();
+        return parent::isSystemAdmin();
     }
 
     protected function forbidden(string $message = 'You do not have access to this page.'): never
@@ -1493,11 +1493,10 @@ test('Priority 3 Core::requireStaff enforces HTTP 403 for customer-only and user
         ];
         assertForbidden(fn() => $ctrl->callRequireStaff('appointment.view', 1), 'Employee in customer active_context must receive HTTP 403 from requireStaff()');
 
-        // 5. Email-authenticated non-Super-Admin with missing, oversized, nonnumeric, or unsupported employee_id receives 403 Forbidden
+        // 5. Email-authenticated non-System-Admin with malformed/oversized employee_id receives 403 before isSystemAdmin(); null fails 403
         $oversizedBeyondMax = (string)PHP_INT_MAX . '0'; // strictly more digits than PHP_INT_MAX
         $maxPlusOne = substr((string)PHP_INT_MAX, 0, -1) . ((int)substr((string)PHP_INT_MAX, -1) + 1); // PHP_INT_MAX + 1 (same digit count)
         $invalidEids = [
-            null,
             0,
             -3,
             '',
@@ -1526,9 +1525,18 @@ test('Priority 3 Core::requireStaff enforces HTTP 403 for customer-only and user
                 'is_super_admin' => false,
             ];
             $ctrl->isSuperAdminCalls = 0;
-            assertForbidden(fn() => $ctrl->callRequireStaff('appointment.view', 1), 'Authenticated non-Super-Admin with invalid/oversized employee_id must receive HTTP 403 from requireStaff()');
-            assertTrue($ctrl->isSuperAdminCalls === 0, 'Invalid/oversized employee_id must fail before reaching isSuperAdmin() for non-Super-Admin');
+            assertForbidden(fn() => $ctrl->callRequireStaff('appointment.view', 1), 'Authenticated non-System-Admin with malformed/oversized employee_id must receive HTTP 403 from requireStaff()');
+            assertTrue($ctrl->isSuperAdminCalls === 0, 'Malformed/oversized employee_id must fail before reaching isSystemAdmin() for non-System-Admin');
         }
+        $_SESSION = [
+            'user_id' => 13,
+            'employee_id' => null,
+            'base_context' => 'employee',
+            'active_context' => 'employee',
+            'auth_method' => 'email',
+            'is_super_admin' => false,
+        ];
+        assertForbidden(fn() => $ctrl->callRequireStaff('appointment.view', 1), 'Non-System-Admin with null employee_id must receive HTTP 403 from requireStaff()');
 
         // 6. Email-authenticated ordinary employee with valid positive int and numeric string IDs passes
         foreach ([13, '13'] as $validEmpEid) {
@@ -1543,7 +1551,8 @@ test('Priority 3 Core::requireStaff enforces HTTP 403 for customer-only and user
             assertTrue($ctrl->callRequireStaff('appointment.view', 1) === 13, 'Ordinary active employee with valid positive integer or numeric string employee_id must pass requireStaff()');
         }
 
-        // 7. Email-authenticated Super Admin with missing, invalid, or oversized employee_id receives 403 Forbidden and never reaches isSuperAdmin()
+        // 7. Email-authenticated Global System Admin with malformed or oversized non-null employee_id receives 403 Forbidden;
+        //    Global System Admin WITHOUT an employee record (null) passes requireStaff() returning 0
         foreach ($invalidEids as $badSuperEid) {
             $_SESSION = [
                 'user_id' => 1,
@@ -1554,9 +1563,19 @@ test('Priority 3 Core::requireStaff enforces HTTP 403 for customer-only and user
                 'is_super_admin' => true,
             ];
             $ctrl->isSuperAdminCalls = 0;
-            assertForbidden(fn() => $ctrl->callRequireStaff('appointment.view', 1), 'Super Admin with invalid/oversized employee_id must receive HTTP 403 from requireStaff()');
-            assertTrue($ctrl->isSuperAdminCalls === 0, 'Super Admin with invalid/oversized employee_id must be rejected before isSuperAdmin() bypass');
+            assertForbidden(fn() => $ctrl->callRequireStaff('appointment.view', 1), 'System Admin with malformed/oversized employee_id must receive HTTP 403 from requireStaff()');
+            assertTrue($ctrl->isSuperAdminCalls === 0, 'System Admin with malformed/oversized employee_id must be rejected before isSystemAdmin() bypass');
         }
+        $_SESSION = [
+            'user_id' => 1,
+            'employee_id' => null,
+            'base_context' => 'employee',
+            'active_context' => 'employee',
+            'auth_method' => 'email',
+            'is_super_admin' => true,
+        ];
+        $ctrl->isSuperAdminCalls = 0;
+        assertTrue($ctrl->callRequireStaff('appointment.view', 1) === 0 && $ctrl->isSuperAdminCalls === 1, 'Global System Admin without employee record (null) must pass requireStaff() returning 0');
 
         // 8. Email-authenticated Super Admin with valid positive int and numeric string employee_id in employee context passes
         foreach ([1, '1'] as $validSuperEid) {

@@ -470,7 +470,7 @@ final class ExistingCustomerEmployeeAssignmentService
                     'ok' => false,
                     'status' => 422,
                     'errors' => [
-                        'user_account_id' => 'Super Administrator and privileged system accounts cannot be assigned through existing-customer onboarding.',
+                        'user_account_id' => 'System Administrator and privileged accounts cannot be assigned through existing-customer onboarding.',
                     ],
                 ];
             }
@@ -672,7 +672,8 @@ final class ExistingCustomerEmployeeAssignmentService
     }
 
     /**
-     * Verify that $actorUserId is authorized to manage employees for $businessUnitId.
+     * Verify that $actorUserId is an active global System Administrator authorized to assign
+     * employee access for active $businessUnitId. Does not require an employee row or unit roles.
      *
      * @return array{ok:false,status:int,error:string}|null
      */
@@ -682,32 +683,15 @@ final class ExistingCustomerEmployeeAssignmentService
             return [
                 'ok' => false,
                 'status' => 403,
-                'error' => 'Only an active Super Administrator or a System Administrator assigned to this business unit may assign employee access.',
+                'error' => 'Only an active System Administrator may assign employee access.',
             ];
         }
 
         $stmt = $this->db->prepare(
             "SELECT ua.user_account_id, ua.account_status, ua.is_super_admin,
-                    e.employee_id, e.employee_status,
-                    bu.business_unit_id, bu.business_unit_status,
-                    EXISTS (
-                        SELECT 1
-                        FROM account_role ar_sa
-                        JOIN role r_sa ON r_sa.role_id = ar_sa.role_id
-                        WHERE ar_sa.user_account_id = ua.user_account_id
-                          AND r_sa.role_name = 'SUPER_ADMINISTRATOR'
-                    ) AS has_super_role,
-                    EXISTS (
-                        SELECT 1
-                        FROM account_role ar_sys
-                        JOIN role r_sys ON r_sys.role_id = ar_sys.role_id
-                        WHERE ar_sys.user_account_id = ua.user_account_id
-                          AND ar_sys.business_unit_id = bu.business_unit_id
-                          AND r_sys.role_name = 'SYSTEM_ADMINISTRATOR'
-                    ) AS has_unit_sysadmin_role
+                    bu.business_unit_id, bu.business_unit_status
              FROM user_account ua
              JOIN business_unit bu ON bu.business_unit_id = ?
-             LEFT JOIN employee e ON e.user_account_id = ua.user_account_id
              WHERE ua.user_account_id = ?
              LIMIT 1"
         );
@@ -715,27 +699,15 @@ final class ExistingCustomerEmployeeAssignmentService
         $actor = $stmt->fetch(PDO::FETCH_ASSOC);
 
         if (
-            !$actor ||
-            (string)$actor['account_status'] !== 'active' ||
-            (string)$actor['business_unit_status'] !== 'active'
+            !$actor
+            || (string)$actor['account_status'] !== 'active'
+            || (string)$actor['business_unit_status'] !== 'active'
+            || empty($actor['is_super_admin'])
         ) {
             return [
                 'ok' => false,
                 'status' => 403,
-                'error' => 'Only an active Super Administrator or a System Administrator assigned to this business unit may assign employee access.',
-            ];
-        }
-
-        $isSuperAdmin = (bool)$actor['is_super_admin'] || (bool)$actor['has_super_role'];
-        $isUnitSystemAdmin = $actor['employee_id'] !== null
-            && (string)$actor['employee_status'] === 'active'
-            && (bool)$actor['has_unit_sysadmin_role'];
-
-        if (!$isSuperAdmin && !$isUnitSystemAdmin) {
-            return [
-                'ok' => false,
-                'status' => 403,
-                'error' => 'Only an active Super Administrator or a System Administrator assigned to this business unit may assign employee access.',
+                'error' => 'Only an active System Administrator may assign employee access.',
             ];
         }
 

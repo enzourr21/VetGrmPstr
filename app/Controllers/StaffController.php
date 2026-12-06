@@ -200,9 +200,7 @@ final class StaffController extends Controller
         $hasPermanentInventoryAccess = $isSuper
             || in_array('BUSINESS_MANAGER', $roleNames, true)
             || in_array('INVENTORY_MANAGER', $roleNames, true);
-        $isSysAdminOnly = !empty($roleNames) && count(array_diff($roleNames, ['SYSTEM_ADMINISTRATOR'])) === 0;
         $supportsTempInventoryKey = !$hasPermanentInventoryAccess
-            && !$isSysAdminOnly
             && $empUnitId > 0
             && InventoryAccessKey::isUnitSupported($empUnitId);
 
@@ -278,11 +276,6 @@ final class StaffController extends Controller
             if ($chkUnit !== null && $chkUnit !== $empUnitId) {
                 $this->forbidden('Access denied: you cannot redeem an Inventory Access Key for another business unit.');
             }
-        }
-
-        $empRoles = $this->getStaffRoles((int)$uid, $empUnitId);
-        if (!empty($empRoles) && count(array_diff($empRoles, ['SYSTEM_ADMINISTRATOR'])) === 0) {
-            $this->forbidden('System Administrators do not have operational inventory access.');
         }
 
         $keyInput = $this->post('inventory_key');

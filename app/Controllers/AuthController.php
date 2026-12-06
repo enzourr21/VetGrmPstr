@@ -70,10 +70,10 @@ final class AuthController extends Controller
     /**
      * Determine the authorized landing URL for an email-authenticated employee/admin session.
      */
-    public static function resolveEmployeeLandingFor(PDO $db, int $userId, bool $isSuperAdmin): string
+    public static function resolveEmployeeLandingFor(PDO $db, int $userId, bool $isSystemAdmin): string
     {
-        if ($isSuperAdmin) {
-            return '/super-admin';
+        if ($isSystemAdmin) {
+            return '/system-admin';
         }
 
         $stmt = $db->prepare(
@@ -90,12 +90,6 @@ final class AuthController extends Controller
         $roles = $stmt->fetchAll();
 
         $roleNames = array_column($roles, 'role_name');
-        if (in_array('SUPER_ADMINISTRATOR', $roleNames, true)) {
-            return '/super-admin';
-        }
-        if (in_array('SYSTEM_ADMINISTRATOR', $roleNames, true)) {
-            return '/sysadmin';
-        }
         if (in_array('BUSINESS_MANAGER', $roleNames, true)) {
             return '/manager';
         }
@@ -409,7 +403,7 @@ final class AuthController extends Controller
             return [
                 'ok' => false,
                 'reason' => 'not_provisioned',
-                'error' => 'Super Administrator account has not been provisioned yet. Run php database/seed.php first.',
+                'error' => 'System Administrator account has not been provisioned yet. Run php database/seed.php first.',
             ];
         }
 
@@ -418,7 +412,7 @@ final class AuthController extends Controller
             return [
                 'ok' => false,
                 'reason' => 'invitation_blocked',
-                'error' => 'Super Administrator demonstration sign-in is currently unavailable.',
+                'error' => 'System Administrator demonstration sign-in is currently unavailable.',
             ];
         }
 
@@ -429,9 +423,14 @@ final class AuthController extends Controller
     }
 
     /**
-     * Controlled Demo Navigation Shortcut (Priority 1.6):
-     * Routes directly to the Super Administrator entry point in local development/demo environments.
+     * Controlled Demo Navigation Shortcut:
+     * Routes directly to the global System Administrator entry point in local development/demo environments.
      */
+    public function demoSystemAdmin(): void
+    {
+        $this->demoSuperAdmin();
+    }
+
     public function demoSuperAdmin(): void
     {
         CSRF::check();
@@ -460,9 +459,9 @@ final class AuthController extends Controller
             'fails' => 0,
         ]);
         Session::forget('inventory_manager_mode');
-        Audit::log('super_admin.demo_access', 'Accessed Super Administrator portal via local demo navigation button.', null, 'user_account', $uid, $uid);
-        Session::flash('info', 'Signed in to the Super Administrator demonstration session.');
-        $this->redirect('/super-admin');
+        Audit::log('system_admin.demo_access', 'Accessed System Administrator portal via local demo navigation button.', null, 'user_account', $uid, $uid);
+        Session::flash('info', 'Signed in to the System Administrator demonstration session.');
+        $this->redirect('/system-admin');
     }
 
     /**
@@ -580,27 +579,22 @@ final class AuthController extends Controller
             $this->forbidden('Access denied: target business unit is inactive or invalid.');
         }
 
-        // 2. Super Administrator Interface
-        if ($target === 'super-admin' || $target === 'super_admin') {
+        // 2. Global System Administrator Portal
+        if (in_array($target, ['system-admin', 'system_admin', 'super-admin', 'super_admin'], true)) {
             if (!$isSuper) {
-                $this->forbidden('Super Administrator authorization is required.');
+                $this->forbidden('System Administrator authorization is required.');
             }
             Session::set('active_context', 'employee');
             Session::forget('inventory_manager_mode');
             Session::forget('active_workspace_interface');
-            $this->redirect('/super-admin');
+            $this->redirect('/system-admin');
             return;
         }
 
-        // 3. System Administrator Interface
-        if ($target === 'sysadmin' || $target === 'system_admin') {
+        // 3. System Administrator Business-Unit Administration Interface (global System Administrator only)
+        if ($target === 'sysadmin') {
             if (!$isSuper) {
-                $authorized = $unitId !== null
-                    ? InterfaceSwitcherService::hasAnyRoleInUnit($ctx, $unitId, ['SYSTEM_ADMINISTRATOR'])
-                    : !empty($ctx['sysadmin_units']);
-                if (!$authorized) {
-                    $this->forbidden('System Administrator authorization is required.');
-                }
+                $this->forbidden('System Administrator authorization is required.');
             }
             Session::set('active_context', 'employee');
             Session::forget('inventory_manager_mode');

@@ -155,7 +155,7 @@ final class FakeProvisioningPdo extends PDO
             return [['1']];
         }
 
-        if (str_contains($sql, 'has_super_role') && str_contains($sql, 'WHERE ua.email = ?')) {
+        if (str_contains($sql, 'ua.is_super_admin') && str_contains($sql, 'WHERE ua.email = ?')) {
             $targetEmail = strtolower(trim((string)$params[0]));
             foreach ($this->users as $uid => $u) {
                 if (strtolower(trim((string)$u['email'])) === $targetEmail) {
@@ -166,7 +166,6 @@ final class FakeProvisioningPdo extends PDO
                         'account_status' => $u['account_status'],
                         'is_super_admin' => $u['is_super_admin'],
                         'email_verified_at' => $u['email_verified_at'],
-                        'has_super_role' => $this->hasSuperRole((int)$uid) ? 1 : 0,
                     ]];
                 }
             }
@@ -408,36 +407,19 @@ final class FakeProvisioningPdo extends PDO
             }
             return [['has_any_invitation' => $any ? 1 : 0, 'has_accepted_invitation' => $acc ? 1 : 0]];
         }
-        if (str_contains($sql, 'has_super_role') && str_contains($sql, 'has_unit_sysadmin_role') && str_contains($sql, 'JOIN business_unit bu')) {
+        if (str_contains($sql, 'ua.is_super_admin') && str_contains($sql, 'JOIN business_unit bu')) {
             [$unitId, $actorUid] = [(int)$params[0], (int)$params[1]];
             $ua = $this->users[$actorUid] ?? null;
             $bu = $this->businessUnits[$unitId] ?? null;
             if (!$ua || !$bu) {
                 return [];
             }
-            $emp = null;
-            foreach ($this->employees as $e) {
-                if ((int)$e['user_account_id'] === $actorUid) {
-                    $emp = $e;
-                    break;
-                }
-            }
-            $hasUnitSys = false;
-            foreach ($this->accountRoles as $ar) {
-                if ((int)$ar['user_account_id'] === $actorUid && (int)$ar['business_unit_id'] === $unitId && ($this->roles[(int)$ar['role_id']]['role_name'] ?? '') === 'SYSTEM_ADMINISTRATOR') {
-                    $hasUnitSys = true;
-                }
-            }
             return [[
                 'user_account_id' => $ua['user_account_id'],
                 'account_status' => $ua['account_status'],
                 'is_super_admin' => $ua['is_super_admin'],
-                'employee_id' => $emp['employee_id'] ?? null,
-                'employee_status' => $emp['employee_status'] ?? null,
                 'business_unit_id' => $bu['business_unit_id'],
                 'business_unit_status' => $bu['business_unit_status'],
-                'has_super_role' => $this->hasSuperRole($actorUid) ? 1 : 0,
-                'has_unit_sysadmin_role' => $hasUnitSys ? 1 : 0,
             ]];
         }
         if (str_contains($sql, 'FROM employee_invitation') && str_contains($sql, 'WHERE invited_email = ?')) {
@@ -653,7 +635,7 @@ function makeProvisioningFixture(): FakeProvisioningPdo
     ];
     $pdo->users = [
         1 => ['user_account_id' => 1, 'email' => 'super@pawcarino.test', 'username' => 'superadmin', 'password_hash' => 'x', 'account_status' => 'active', 'is_super_admin' => 1, 'email_verified_at' => '2026-01-01 00:00:00'],
-        2 => ['user_account_id' => 2, 'email' => 'sysadmin.pet@pawcarino.test', 'username' => 'sysadmin_pet', 'password_hash' => 'x', 'account_status' => 'active', 'is_super_admin' => 0, 'email_verified_at' => '2026-01-01 00:00:00'],
+        2 => ['user_account_id' => 2, 'email' => 'sysadmin.pet@pawcarino.test', 'username' => 'sysadmin_pet', 'password_hash' => 'x', 'account_status' => 'active', 'is_super_admin' => 1, 'email_verified_at' => '2026-01-01 00:00:00'],
         3 => ['user_account_id' => 3, 'email' => 'sysadmin.vet@pawcarino.test', 'username' => 'sysadmin_vet', 'password_hash' => 'x', 'account_status' => 'active', 'is_super_admin' => 0, 'email_verified_at' => '2026-01-01 00:00:00'],
         4 => ['user_account_id' => 4, 'email' => 'receptionist.pet@pawcarino.test', 'username' => 'receptionist_pet', 'password_hash' => 'x', 'account_status' => 'active', 'is_super_admin' => 0, 'email_verified_at' => '2026-01-01 00:00:00'],
     ];

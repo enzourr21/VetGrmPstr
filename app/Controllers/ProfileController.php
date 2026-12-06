@@ -124,13 +124,6 @@ final class ProfileController extends Controller
                     ua.email_verified_at,
                     ua.account_status,
                     ua.is_super_admin,
-                    EXISTS (
-                        SELECT 1
-                        FROM account_role ar
-                        JOIN role r ON r.role_id = ar.role_id
-                        WHERE ar.user_account_id = ua.user_account_id
-                          AND r.role_name = 'SUPER_ADMINISTRATOR'
-                    ) AS has_super_admin_role,
                     e.employee_id,
                     e.first_name,
                     e.last_name,
@@ -157,7 +150,7 @@ final class ProfileController extends Controller
             ];
         }
 
-        $isSuperAdmin = !empty($row['is_super_admin']) || !empty($row['has_super_admin_role']);
+        $isSuperAdmin = !empty($row['is_super_admin']);
         $employeeId = isset($row['employee_id']) && $row['employee_id'] !== null ? (int)$row['employee_id'] : 0;
         $hasActiveEmployeeRow = $employeeId > 0 && ($row['employee_status'] ?? '') === 'active';
 
@@ -176,16 +169,17 @@ final class ProfileController extends Controller
                 'ok' => true,
                 'code' => 200,
                 'has_employee_record' => false,
+                'is_system_admin' => true,
                 'is_super_admin' => true,
                 'profile' => [
                     'employee_id' => null,
                     'user_account_id' => (int)$row['user_account_id'],
-                    'first_name' => 'Super',
+                    'first_name' => 'System',
                     'last_name' => 'Administrator',
                     'phone' => null,
                     'email' => (string)($row['email'] ?? ''),
                     'email_verified_at' => $row['email_verified_at'] ?? null,
-                    'position' => 'Super Administrator',
+                    'position' => 'System Administrator',
                     'business_unit_id' => null,
                     'business_unit_name' => 'System-Wide',
                 ],
@@ -256,9 +250,10 @@ final class ProfileController extends Controller
             return [
                 'ok' => false,
                 'code' => 422,
-                'error' => 'This Super Administrator account does not have an editable employee record.',
+                'error' => 'This System Administrator account does not have an editable employee record.',
                 'errors' => [],
                 'has_employee_record' => false,
+                'is_system_admin' => !empty($loaded['is_super_admin']),
                 'is_super_admin' => !empty($loaded['is_super_admin']),
                 'profile' => $profile,
             ];

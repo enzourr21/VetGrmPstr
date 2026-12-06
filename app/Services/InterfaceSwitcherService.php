@@ -57,7 +57,7 @@ final class InterfaceSwitcherService
         if ($accountActive && EmployeeInvitationService::isAccountBlockedByUnacceptedInvitation($db, $uid)) {
             $accountActive = false;
         }
-        $isSuperAdmin = $accountActive && self::hasSuperAdminGrant($db, $uid);
+        $isSystemAdmin = $accountActive && self::hasGlobalSystemAdminGrant($db, $uid);
         $employeeActive = $accountActive
             && !empty($uRow['employee_id'])
             && (($uRow['employee_status'] ?? '') === 'active');
@@ -99,10 +99,12 @@ final class InterfaceSwitcherService
             foreach ($roleRows as $r) {
                 $bId = (int)$r['business_unit_id'];
                 $rName = (string)$r['role_name'];
+                // Ignore obsolete admin role rows if any remain prior to migration
+                if ($rName === 'SUPER_ADMINISTRATOR' || $rName === 'SYSTEM_ADMINISTRATOR') {
+                    continue;
+                }
                 $rolesByUnit[$bId][$rName] = true;
-                if ($rName === 'SYSTEM_ADMINISTRATOR' && !in_array($bId, $sysadminUnits, true)) {
-                    $sysadminUnits[] = $bId;
-                } elseif ($rName === 'BUSINESS_MANAGER' && !in_array($bId, $bmUnits, true)) {
+                if ($rName === 'BUSINESS_MANAGER' && !in_array($bId, $bmUnits, true)) {
                     $bmUnits[] = $bId;
                 } elseif ($rName === 'INVENTORY_MANAGER' && !in_array($bId, $imUnits, true)) {
                     $imUnits[] = $bId;
@@ -113,7 +115,8 @@ final class InterfaceSwitcherService
         return [
             'uid' => $uid,
             'account_active' => $accountActive,
-            'is_super_admin' => $isSuperAdmin,
+            'is_system_admin' => $isSystemAdmin,
+            'is_super_admin' => $isSystemAdmin,
             'employee_active' => $employeeActive,
             'employee_id' => (int)($uRow['employee_id'] ?? 0),
             'emp_unit_id' => (int)($uRow['emp_unit_id'] ?? 0),
@@ -130,24 +133,32 @@ final class InterfaceSwitcherService
         ];
     }
 
-    public static function isSuperAdminAccount(PDO $db, int $uid): bool
+    /**
+     * Centralized DB verification of global System Administrator authority.
+     * Derived strictly from active user_account.is_super_admin = 1 (never from account_role).
+     */
+    public static function isGlobalSystemAdminAccount(PDO $db, int $uid): bool
     {
-        if (EmployeeInvitationService::isAccountBlockedByUnacceptedInvitation($db, $uid)) {
+        if ($uid <= 0 || EmployeeInvitationService::isAccountBlockedByUnacceptedInvitation($db, $uid)) {
             return false;
         }
-        return self::hasSuperAdminGrant($db, $uid);
+        return self::hasGlobalSystemAdminGrant($db, $uid);
     }
 
-    private static function hasSuperAdminGrant(PDO $db, int $uid): bool
+    /** Backwards-compatible alias for isGlobalSystemAdminAccount(). */
+    public static function isSuperAdminAccount(PDO $db, int $uid): bool
+    {
+        return self::isGlobalSystemAdminAccount($db, $uid);
+    }
+
+    private static function hasGlobalSystemAdminGrant(PDO $db, int $uid): bool
     {
         $stmt = $db->prepare(
             "SELECT 1
              FROM user_account ua
-             LEFT JOIN account_role ar ON ar.user_account_id = ua.user_account_id
-             LEFT JOIN role r ON r.role_id = ar.role_id
              WHERE ua.user_account_id = ?
                AND ua.account_status = 'active'
-               AND (ua.is_super_admin = 1 OR r.role_name = 'SUPER_ADMINISTRATOR')
+               AND ua.is_super_admin = 1
              LIMIT 1"
         );
         $stmt->execute([$uid]);
@@ -197,7 +208,7 @@ final class InterfaceSwitcherService
         bool $isInvMode,
         string $activeWorkspaceInterface
     ): array {
-        $isSuper = !empty($ctx['is_super_admin']);
+        $isSuper = !empty($ctx['is_system_admin']) || !empty($ctx['is_super_admin']);
         $activeUnits = $ctx['active_units'];
         $position = (string)($ctx['position'] ?? '');
         $isLeadVet = self::isLeadVetPosition($position);
@@ -207,13 +218,33 @@ final class InterfaceSwitcherService
         $menu = [];
 
         if ($isSuper) {
-            $menu[] = [
-                'id' => 'super-admin',
-                'label' => 'Super Administrator',
-                'hasUnits' => false,
-                'url' => '/switch-interface?target=super-admin',
-                'active' => str_starts_with($curPath, '/super-admin') && $activeContext !== 'customer',
+            $sysAdminItems = [
+                [
+                    'id' => 0,
+                    'key' => 'system-admin-global',
+                    'name' => 'Global Dashboard',
+                    'url' => '/switch-interface?target=system-admin',
+                    'active' => (str_starts_with($curPath, '/system-admin') || str_starts_with($curPath, '/super-admin')) && $activeContext !== 'customer',
+                ],
             ];
+            $sysAdminDisplayUnits = [
+                self::UNIT_PET_STORE => 'Pet Store',
+                self::UNIT_VET_CLINIC => 'Veterinary Clinic',
+                self::UNIT_GROOMING => 'Grooming Services',
+            ];
+            foreach ($sysAdminDisplayUnits as $uId => $uLabel) {
+                if (!isset($activeUnits[$uId])) {
+                    continue;
+                }
+                $sysAdminItems[] = [
+                    'id' => $uId,
+                    'key' => 'sysadmin-' . $uId,
+                    'name' => $uLabel,
+                    'url' => '/switch-interface?target=sysadmin&unit_id=' . $uId,
+                    'active' => str_starts_with($curPath, '/sysadmin') && $activeContext !== 'customer' && $currentUnitId === $uId,
+                ];
+            }
+            $menu[] = self::buildGroup('system-admin', 'System Administrator', $sysAdminItems);
         }
 
         // 1. Pet Store (business_unit_id = 1)
@@ -399,32 +430,7 @@ final class InterfaceSwitcherService
             }
         }
 
-        // 4. System Administrator
-        $sysAdminDisplayUnits = [
-            self::UNIT_PET_STORE => 'Pet Store',
-            self::UNIT_VET_CLINIC => 'Veterinary Clinic',
-            self::UNIT_GROOMING => 'Pet Groom Service',
-        ];
-        $sysUnits = [];
-        foreach ($sysAdminDisplayUnits as $uId => $uLabel) {
-            if (!isset($activeUnits[$uId])) {
-                continue;
-            }
-            if ($isSuper || self::hasAnyRoleInUnit($ctx, $uId, ['SYSTEM_ADMINISTRATOR'])) {
-                $sysUnits[] = [
-                    'id' => $uId,
-                    'key' => 'sysadmin-' . $uId,
-                    'name' => $uLabel,
-                    'url' => '/switch-interface?target=sysadmin&unit_id=' . $uId,
-                    'active' => str_starts_with($curPath, '/sysadmin') && $activeContext !== 'customer' && $currentUnitId === $uId,
-                ];
-            }
-        }
-        if ($sysUnits !== []) {
-            $menu[] = self::buildGroup('sysadmin', 'System Administrator', $sysUnits);
-        }
-
-        // 5. Customer Interface
+        // 4. Customer Interface
         $menu[] = [
             'id' => 'customer',
             'label' => 'Customer Interface',

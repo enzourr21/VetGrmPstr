@@ -204,8 +204,8 @@ final class FakeDirectAssignmentPdo extends PDO
             return ['rows' => [['has_any_invitation' => $hasAny, 'has_accepted_invitation' => $hasAcc]], 'rowCount' => 1];
         }
 
-        // Actor authorization check
-        if (str_contains($norm, 'AS has_super_role') && str_contains($norm, 'AS has_unit_sysadmin_role')) {
+        // Actor authorization check (consolidated global System Administrator)
+        if (str_contains($norm, 'ua.is_super_admin') && str_contains($norm, 'JOIN business_unit bu ON bu.business_unit_id = ?')) {
             $unitId = (int)$params[0];
             $actorUid = (int)$params[1];
             $bu = $this->businessUnits[$unitId] ?? null;
@@ -213,37 +213,12 @@ final class FakeDirectAssignmentPdo extends PDO
             if (!$bu || !$ua) {
                 return ['rows' => [], 'rowCount' => 0];
             }
-            $emp = null;
-            foreach ($this->employees as $e) {
-                if ((int)$e['user_account_id'] === $actorUid) {
-                    $emp = $e;
-                    break;
-                }
-            }
-            $hasSuper = 0;
-            $hasUnitSys = 0;
-            foreach ($this->accountRoles as $ar) {
-                if ((int)$ar['user_account_id'] !== $actorUid) {
-                    continue;
-                }
-                $rName = $this->roles[(int)$ar['role_id']]['role_name'] ?? '';
-                if ($rName === 'SUPER_ADMINISTRATOR') {
-                    $hasSuper = 1;
-                }
-                if ($rName === 'SYSTEM_ADMINISTRATOR' && (int)$ar['business_unit_id'] === $unitId) {
-                    $hasUnitSys = 1;
-                }
-            }
             return ['rows' => [[
                 'user_account_id' => $actorUid,
                 'account_status' => $ua['account_status'],
                 'is_super_admin' => $ua['is_super_admin'],
-                'employee_id' => $emp['employee_id'] ?? null,
-                'employee_status' => $emp['employee_status'] ?? null,
                 'business_unit_id' => $unitId,
                 'business_unit_status' => $bu['business_unit_status'],
-                'has_super_role' => $hasSuper,
-                'has_unit_sysadmin_role' => $hasUnitSys,
             ]], 'rowCount' => 1];
         }
 
@@ -614,7 +589,7 @@ function makeDirectAssignmentFixture(): FakeDirectAssignmentPdo
         // #1 Super Admin
         1 => ['user_account_id' => 1, 'email' => 'super@pawcarino.test', 'username' => 'super', 'password_hash' => '$2y$10$superhash', 'account_status' => 'active', 'is_super_admin' => 1, 'email_verified_at' => '2026-01-01 00:00:00'],
         // #2 Pet Store SysAdmin (unit 1)
-        2 => ['user_account_id' => 2, 'email' => 'sysadmin.pet@pawcarino.test', 'username' => 'sys_pet', 'password_hash' => '$2y$10$pethash', 'account_status' => 'active', 'is_super_admin' => 0, 'email_verified_at' => '2026-01-01 00:00:00'],
+        2 => ['user_account_id' => 2, 'email' => 'sysadmin.pet@pawcarino.test', 'username' => 'sys_pet', 'password_hash' => '$2y$10$pethash', 'account_status' => 'active', 'is_super_admin' => 1, 'email_verified_at' => '2026-01-01 00:00:00'],
         // #3 Vet Clinic SysAdmin (unit 2)
         3 => ['user_account_id' => 3, 'email' => 'sysadmin.vet@pawcarino.test', 'username' => 'sys_vet', 'password_hash' => '$2y$10$vethash', 'account_status' => 'active', 'is_super_admin' => 0, 'email_verified_at' => '2026-01-01 00:00:00'],
         // #4 Pet Store Business Manager (not SysAdmin)
@@ -1181,15 +1156,21 @@ final class ThrottleStubStmt extends PDOStatement {
 }
 final class ThrottleStubPdo extends PDO {
     public function __construct() {}
+    public function query(string $sql, ?int $mode = null, mixed ...$args): PDOStatement|false {
+        if (str_contains($sql, 'FROM business_unit')) {
+            return new ThrottleStubStmt([['business_unit_id' => 1, 'business_unit_name' => 'Pet Store', 'business_unit_status' => 'active']]);
+        }
+        return new ThrottleStubStmt([]);
+    }
     public function prepare(string $sql, array $opts = []): PDOStatement|false {
         if (str_contains($sql, 'AS has_any_invitation')) {
             return new ThrottleStubStmt([['has_any_invitation' => 0, 'has_accepted_invitation' => 0]]);
         }
         if (str_contains($sql, 'is_super_admin = 1')) {
-            return new ThrottleStubStmt([]);
+            return new ThrottleStubStmt([['1' => 1]]);
         }
-        if (str_contains($sql, "r.role_name = 'SYSTEM_ADMINISTRATOR'")) {
-            return new ThrottleStubStmt([['employee_id' => 2, 'business_unit_id' => 1, 'business_unit_name' => 'Pet Store']]);
+        if (str_contains($sql, 'FROM business_unit')) {
+            return new ThrottleStubStmt([['business_unit_id' => 1, 'business_unit_name' => 'Pet Store', 'business_unit_status' => 'active']]);
         }
         return new ThrottleStubStmt([]);
     }
@@ -1199,12 +1180,12 @@ $ref->setAccessible(true);
 $ref->setValue(null, new ThrottleStubPdo());
 $_SERVER['REQUEST_METHOD'] = 'GET';
 $_SESSION = [
-    'user_id' => 2,
-    'employee_id' => 2,
+    'user_id' => 1,
+    'employee_id' => null,
     'base_context' => 'employee',
     'active_context' => 'employee',
     'auth_method' => 'email',
-    'is_super_admin' => false,
+    'is_super_admin' => true,
     '_eligible_customer_lookup_ts' => array_fill(0, 30, time()),
 ];
 $_GET = ['q' => 'Maria'];

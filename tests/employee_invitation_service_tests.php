@@ -169,40 +169,20 @@ final class FakeInvitationPdo extends PDO
             ]];
         }
 
-        // Actor authorization check
-        if (str_contains($sql, 'has_super_role') && str_contains($sql, 'has_unit_sysadmin_role') && str_contains($sql, 'JOIN business_unit bu')) {
+        // Actor authorization check (consolidated global System Administrator)
+        if (str_contains($sql, 'ua.is_super_admin') && str_contains($sql, 'JOIN business_unit bu')) {
             [$unitId, $actorUid] = [(int)$params[0], (int)$params[1]];
             $ua = $this->users[$actorUid] ?? null;
             $bu = $this->businessUnits[$unitId] ?? null;
             if (!$ua || !$bu) {
                 return [];
             }
-            $emp = null;
-            foreach ($this->employees as $e) {
-                if ((int)$e['user_account_id'] === $actorUid) {
-                    $emp = $e;
-                    break;
-                }
-            }
-            $hasUnitSys = false;
-            foreach ($this->accountRoles as $ar) {
-                if ((int)$ar['user_account_id'] === $actorUid
-                    && (int)$ar['business_unit_id'] === $unitId
-                    && ($this->roles[(int)$ar['role_id']] ?? '') === 'SYSTEM_ADMINISTRATOR') {
-                    $hasUnitSys = true;
-                    break;
-                }
-            }
             return [[
                 'user_account_id' => $ua['user_account_id'],
                 'account_status' => $ua['account_status'],
                 'is_super_admin' => $ua['is_super_admin'],
-                'employee_id' => $emp['employee_id'] ?? null,
-                'employee_status' => $emp['employee_status'] ?? null,
                 'business_unit_id' => $bu['business_unit_id'],
                 'business_unit_status' => $bu['business_unit_status'],
-                'has_super_role' => $this->userHasSuperRole($actorUid) ? 1 : 0,
-                'has_unit_sysadmin_role' => $hasUnitSys ? 1 : 0,
             ]];
         }
 
@@ -244,6 +224,9 @@ final class FakeInvitationPdo extends PDO
         if (str_contains($sql, 'FROM role') && !str_contains($sql, 'account_role') && !str_contains($sql, 'employee_invitation_role')) {
             $rows = [];
             foreach ($this->roles as $id => $rName) {
+                if (str_contains($sql, "NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR')") && in_array($rName, ['SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR'], true)) {
+                    continue;
+                }
                 if (str_contains($sql, "<> 'SUPER_ADMINISTRATOR'") && $rName === 'SUPER_ADMINISTRATOR') {
                     continue;
                 }
@@ -253,7 +236,7 @@ final class FakeInvitationPdo extends PDO
         }
 
         // evaluateEmailEligibility queries
-        if (str_contains($sql, 'has_super_role') && str_contains($sql, 'FROM user_account ua') && str_contains($sql, 'WHERE ua.email = ?')) {
+        if (str_contains($sql, 'ua.is_super_admin') && str_contains($sql, 'FROM user_account ua') && str_contains($sql, 'WHERE ua.email = ?')) {
             $targetEmail = strtolower(trim((string)$params[0]));
             foreach ($this->users as $uid => $ua) {
                 if (strtolower(trim((string)$ua['email'])) === $targetEmail) {
@@ -264,7 +247,6 @@ final class FakeInvitationPdo extends PDO
                         'account_status' => $ua['account_status'],
                         'is_super_admin' => $ua['is_super_admin'],
                         'email_verified_at' => $ua['email_verified_at'],
-                        'has_super_role' => $this->userHasSuperRole((int)$uid) ? 1 : 0,
                     ]];
                 }
             }
@@ -602,7 +584,7 @@ function makeFixturePdo(): FakeInvitationPdo
     ];
     $pdo->users = [
         1 => ['user_account_id' => 1, 'email' => 'super@pawcarino.test', 'username' => 'super1', 'account_status' => 'active', 'is_super_admin' => 1, 'email_verified_at' => '2026-01-01 00:00:00'],
-        2 => ['user_account_id' => 2, 'email' => 'sysadmin.pet@pawcarino.test', 'username' => 'syspet', 'account_status' => 'active', 'is_super_admin' => 0, 'email_verified_at' => '2026-01-01 00:00:00'],
+        2 => ['user_account_id' => 2, 'email' => 'sysadmin.pet@pawcarino.test', 'username' => 'syspet', 'account_status' => 'active', 'is_super_admin' => 1, 'email_verified_at' => '2026-01-01 00:00:00'],
         3 => ['user_account_id' => 3, 'email' => 'sysadmin.vet@pawcarino.test', 'username' => 'sysvet', 'account_status' => 'active', 'is_super_admin' => 0, 'email_verified_at' => '2026-01-01 00:00:00'],
         4 => ['user_account_id' => 4, 'email' => 'manager.pet@pawcarino.test', 'username' => 'mgrpet', 'account_status' => 'active', 'is_super_admin' => 0, 'email_verified_at' => '2026-01-01 00:00:00'],
         5 => ['user_account_id' => 5, 'email' => 'super.role@pawcarino.test', 'username' => 'superrole', 'account_status' => 'active', 'is_super_admin' => 0, 'email_verified_at' => '2026-01-01 00:00:00'],
@@ -733,8 +715,8 @@ try {
         assertTrue(str_starts_with($getLocks[0], 'GET:pc_em_') && str_starts_with($getLocks[1], 'GET:pc_un_'), 'Must acquire pc_em_ before pc_un_');
     });
 
-    test('Super Administrators (flag, role-only, no employee row) succeed across active units; unauthorized actors get 403', function () {
-        foreach ([1, 5, 6] as $saId) {
+    test('Global System Administrators (with or without employee row) succeed across active units; legacy role-only and unauthorized actors get 403', function () {
+        foreach ([1, 6] as $saId) {
             $pdo = makeFixturePdo();
             $svc = new EmployeeInvitationService($pdo, fn() => ['submitted' => true, 'driver' => 'smtp', 'error' => null, 'status_code' => 200]);
             $res = $svc->createInvitationForUnit($saId, 2, [
@@ -744,13 +726,13 @@ try {
                 'position' => 'Veterinary Assistant',
                 'roles' => ['RECEPTIONIST'],
             ]);
-            assertTrue($res['ok'] === true && $res['status'] === 201, "Super Admin #{$saId} should succeed in unit 2");
+            assertTrue($res['ok'] === true && $res['status'] === 201, "Global System Admin #{$saId} should succeed in unit 2");
         }
 
-        // Denied: inactive Super Admin (#7), inactive unit (3), cross-unit SysAdmin (#3->1), manager (#4->1)
+        // Denied: legacy SUPER_ADMINISTRATOR role-only without flag (#5), inactive global admin (#7), inactive unit (3), legacy unit SYSTEM_ADMINISTRATOR (#3->1), manager (#4->1)
         $pdo = makeFixturePdo();
         $svc = new EmployeeInvitationService($pdo, fn() => ['submitted' => true, 'driver' => 'smtp', 'error' => null, 'status_code' => 200]);
-        foreach ([[7, 1], [1, 3], [3, 1], [4, 1]] as [$actor, $unit]) {
+        foreach ([[5, 1], [7, 1], [1, 3], [3, 1], [4, 1]] as [$actor, $unit]) {
             $den = $svc->createInvitationForUnit($actor, $unit, [
                 'business_unit_id' => $unit,
                 'full_name' => 'Denied Target',

@@ -6,7 +6,7 @@
     <h1>System Activity</h1>
     <p class="muted">Chronological audit log of account creation, role updates, authentication sessions, and operational actions.</p>
   </div>
-  <form method="get" action="/super-admin/activity" class="row">
+  <form method="get" action="/system-admin/activity" class="row">
     <label for="act_unit" style="margin:0">Business Unit</label>
     <select id="act_unit" name="unit_id" style="width:auto">
       <option value="">All Units &amp; System-Wide</option>

@@ -76,7 +76,7 @@ final class AttendanceController extends Controller
     }
 
     /**
-     * Authorize a Business Manager (or Super Administrator) for attendance management.
+     * Authorize a Business Manager (or global System Administrator) for attendance management.
      *
      * @return array{0:int, 1:int, 2:int, 3:string, 4:bool}
      */

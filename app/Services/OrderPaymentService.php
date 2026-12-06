@@ -1802,7 +1802,7 @@ final class OrderPaymentService
             return;
         }
 
-        $isSuper = !empty($emp['is_super_admin']) || $this->userHasAnyRole($actorUserId, 'SUPER_ADMINISTRATOR');
+        $isSuper = !empty($emp['is_super_admin']);
         if ($isSuper) {
             if (!$this->isBusinessUnitActive($businessUnitId)) {
                 throw new RuntimeException("Business unit #{$businessUnitId} is inactive.", self::ERR_FORBIDDEN);

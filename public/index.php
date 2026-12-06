@@ -40,6 +40,7 @@ $r->post('/register/otp/verify', 'AuthController', 'registerVerifyOtp');
 $r->post('/logout', 'AuthController', 'logout');
 $r->get('/invitations/accept', 'InvitationController', 'showAcceptForm');
 $r->post('/invitations/accept', 'InvitationController', 'accept');
+$r->post('/demo/system-admin', 'AuthController', 'demoSystemAdmin');
 $r->post('/demo/super-admin', 'AuthController', 'demoSuperAdmin');
 $r->get('/customer-interface', 'AuthController', 'enterCustomerInterface');
 $r->get('/workspace', 'AuthController', 'returnToWorkspace');
@@ -316,7 +317,20 @@ $r->post('/sysadmin/positions/{id}/toggle', 'SysAdminController', 'togglePositio
 $r->get('/sysadmin/roles', 'SysAdminController', 'roles');
 $r->get('/sysadmin/units/{id}/roles', 'SysAdminController', 'roles');
 
-// Super Administrator Interface (System-Wide)
+// Global System Administrator Interface (System-Wide)
+$r->get('/system-admin', 'SuperAdminController', 'dashboard');
+$r->get('/system-admin/business-units', 'SuperAdminController', 'businessUnits');
+$r->get('/system-admin/administrators', 'SuperAdminController', 'systemAdmins');
+$r->post('/system-admin/administrators', 'SuperAdminController', 'storeSystemAdmin');
+$r->get('/system-admin/system-admins', 'SuperAdminController', 'systemAdmins');
+$r->post('/system-admin/system-admins', 'SuperAdminController', 'storeSystemAdmin');
+$r->get('/system-admin/employees', 'SuperAdminController', 'employees');
+$r->post('/system-admin/employees', 'SuperAdminController', 'storeEmployee');
+$r->post('/system-admin/accounts/{id}/status', 'SuperAdminController', 'updateAccountStatus');
+$r->get('/system-admin/roles', 'SuperAdminController', 'roles');
+$r->get('/system-admin/activity', 'SuperAdminController', 'activity');
+
+// Legacy route aliases for Global System Administrator Portal
 $r->get('/super-admin', 'SuperAdminController', 'dashboard');
 $r->get('/super-admin/business-units', 'SuperAdminController', 'businessUnits');
 $r->get('/super-admin/system-admins', 'SuperAdminController', 'systemAdmins');

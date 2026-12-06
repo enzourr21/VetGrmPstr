@@ -1122,14 +1122,14 @@ check(
 // Super Admin without unit-3 employee record cancels appt #882 via actual service
 $resSuper = GroomingWorkflowService::cancelGroomingAppointment($svcCancelPdo, 882, 'Customer did not show up', 1, null, true);
 check(
-    'Service cancelGroomingAppointment() by Super Admin cancels pending (8007) and logs actor_employee_id = NULL with Super Administrator snapshot',
+    'Service cancelGroomingAppointment() by System Administrator cancels pending (8007) and logs actor_employee_id = NULL with System Administrator snapshot',
     $resSuper['ok'] === true
         && $svcCancelPdo->performedServices[8007]['performed_status'] === 'cancelled'
         && count($svcCancelPdo->progressLogs) === 4
         && ($svcCancelPdo->progressLogs[3]['actor_user_id'] ?? null) === 1
         && array_key_exists('actor_employee_id', $svcCancelPdo->progressLogs[3])
         && $svcCancelPdo->progressLogs[3]['actor_employee_id'] === null
-        && ($svcCancelPdo->progressLogs[3]['actor_position_snapshot'] ?? null) === 'Super Administrator',
+        && ($svcCancelPdo->progressLogs[3]['actor_position_snapshot'] ?? null) === 'System Administrator',
     '8007=' . $svcCancelPdo->performedServices[8007]['performed_status'] . ', progressLogs=' . count($svcCancelPdo->progressLogs)
 );
 check('Service cancelGroomingAppointment() creates ZERO rows in appointment_grooming_participant', count($svcCancelPdo->participants) === 0);

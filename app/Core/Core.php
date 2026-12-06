@@ -227,17 +227,19 @@ abstract class Controller
     }
 
     /**
-     * Backend verification of Super Administrator status in an active email-authenticated employee session.
-     * Never trusts client parameters or customer/username sessions, and never bypasses unresolved invitation history.
+     * Centralized backend verification of global System Administrator status in an active
+     * email-authenticated session. Authority is derived strictly from user_account.is_super_admin = 1
+     * (never from business-unit account_role assignments, employee rows, or customer/username sessions)
+     * and never bypasses unresolved invitation history.
      */
-    protected function isSuperAdmin(): bool
+    protected function isSystemAdmin(): bool
     {
         $uid = Session::get('user_id');
         if (!$uid) {
             return false;
         }
         // Must be an email-authenticated employee/admin session, not a customer-only or username session
-        $baseContext = Session::get('base_context', Session::get('employee_id') ? 'employee' : 'customer');
+        $baseContext = Session::get('base_context', (Session::get('employee_id') || Session::get('is_super_admin')) ? 'employee' : 'customer');
         $activeContext = Session::get('active_context', $baseContext);
         $authMethod = Session::get('auth_method', 'email');
         if ($baseContext !== 'employee' || $activeContext === 'customer' || $authMethod === 'username') {
@@ -247,11 +249,11 @@ abstract class Controller
             return false;
         }
         $s = $this->db->prepare(
-            "SELECT 1 FROM user_account ua
-             LEFT JOIN account_role ar ON ar.user_account_id = ua.user_account_id
-             LEFT JOIN role r ON r.role_id = ar.role_id
-             WHERE ua.user_account_id = ? AND ua.account_status = 'active'
-               AND (ua.is_super_admin = 1 OR r.role_name = 'SUPER_ADMINISTRATOR')
+            "SELECT 1
+             FROM user_account ua
+             WHERE ua.user_account_id = ?
+               AND ua.account_status = 'active'
+               AND ua.is_super_admin = 1
              LIMIT 1"
         );
         $s->execute([(int)$uid]);
@@ -259,30 +261,46 @@ abstract class Controller
     }
 
     /**
-     * Require Super Administrator authority.
+     * Backwards-compatible alias for the consolidated global System Administrator check.
      */
-    protected function requireSuperAdmin(): int
+    protected function isSuperAdmin(): bool
+    {
+        return $this->isSystemAdmin();
+    }
+
+    /**
+     * Require global System Administrator authority (system-wide, no employee or business-unit role required).
+     */
+    protected function requireGlobalSystemAdmin(): int
     {
         $uid = Session::get('user_id');
         if (!$uid) {
-            Session::set('return_to', $_SERVER['REQUEST_URI'] ?? '/super-admin');
+            Session::set('return_to', $_SERVER['REQUEST_URI'] ?? '/system-admin');
             $this->redirect('/login');
         }
         $this->requireInvitationAcceptedForSession(
             (int)$uid,
-            'Your employee account must complete invitation activation before accessing administrative workspaces.'
+            'Your account must complete invitation activation before accessing administrative workspaces.'
         );
-        if (!$this->isSuperAdmin()) {
-            $this->forbidden('Super Administrator authorization is required to access this area.');
+        if (!$this->isSystemAdmin()) {
+            $this->forbidden('System Administrator authorization is required to access this area.');
         }
         return (int)$uid;
     }
 
     /**
-     * Require System Administrator authority for a specific business unit (or Super Administrator).
-     * Enforces strict business-unit isolation on the backend.
+     * Backwards-compatible alias for requireGlobalSystemAdmin().
+     */
+    protected function requireSuperAdmin(): int
+    {
+        return $this->requireGlobalSystemAdmin();
+    }
+
+    /**
+     * Require global System Administrator authority scoped to an active business unit view.
+     * Obsolete unit-scoped SYSTEM_ADMINISTRATOR account_role assignments are no longer honored.
      *
-     * @return array{0:int, 1:int, 2:int, 3:string, 4:bool} [user_id, employee_id, business_unit_id, business_unit_name, is_super_admin]
+     * @return array{0:int, 1:int, 2:int, 3:string, 4:bool} [user_id, employee_id, business_unit_id, business_unit_name, is_system_admin]
      */
     protected function requireSystemAdmin(?int $requestedUnitId = null): array
     {
@@ -292,7 +310,7 @@ abstract class Controller
             $this->redirect('/login');
         }
 
-        $baseContext = Session::get('base_context', Session::get('employee_id') ? 'employee' : 'customer');
+        $baseContext = Session::get('base_context', (Session::get('employee_id') || Session::get('is_super_admin')) ? 'employee' : 'customer');
         $activeContext = Session::get('active_context', $baseContext);
         $authMethod = Session::get('auth_method', 'email');
         if ($baseContext !== 'employee' || $activeContext === 'customer' || $authMethod === 'username') {
@@ -301,7 +319,7 @@ abstract class Controller
 
         $this->requireInvitationAcceptedForSession(
             (int)$uid,
-            'Your employee account must complete invitation activation before accessing administrative workspaces.'
+            'Your account must complete invitation activation before accessing administrative workspaces.'
         );
 
         // Check if query or POST explicitly targets a business unit
@@ -311,59 +329,33 @@ abstract class Controller
             : null;
         $targetUnitId = $requestedUnitId ?? $postUnitId ?? $queryUnitId;
 
-        if ($this->isSuperAdmin()) {
-            if ($targetUnitId !== null) {
-                $u = Units::find($targetUnitId) ?: $this->notFound();
-            } else {
-                $u = Units::find(Units::petStoreId()) ?: Units::all()[0];
-            }
-            $eid = (int)Session::get('employee_id', 0);
-            return [(int)$uid, $eid, (int)$u['business_unit_id'], (string)$u['business_unit_name'], true];
-        }
-
-        $s = $this->db->prepare(
-            "SELECT e.employee_id, bu.business_unit_id, bu.business_unit_name
-             FROM user_account ua
-             JOIN employee e ON e.user_account_id = ua.user_account_id AND e.employee_status = 'active'
-             JOIN account_role ar ON ar.user_account_id = ua.user_account_id
-             JOIN role r ON r.role_id = ar.role_id AND r.role_name = 'SYSTEM_ADMINISTRATOR'
-             JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id AND bu.business_unit_status = 'active'
-             WHERE ua.user_account_id = ? AND ua.account_status = 'active'
-             ORDER BY bu.business_unit_id"
-        );
-        $s->execute([(int)$uid]);
-        $authorizedUnits = $s->fetchAll();
-
-        if (!$authorizedUnits) {
+        if (!$this->isSystemAdmin()) {
             $this->forbidden('System Administrator privileges are required.');
         }
 
-        $byUnitId = [];
-        foreach ($authorizedUnits as $au) {
-            $byUnitId[(int)$au['business_unit_id']] = $au;
-        }
-
-        // Strict Business-Unit Isolation: deny if requested/posted/queried unit is outside assigned unit(s)
-        foreach ([$requestedUnitId, $queryUnitId, $postUnitId] as $checkUnit) {
-            if ($checkUnit !== null && !isset($byUnitId[$checkUnit])) {
-                $this->forbidden('Access denied: you cannot access or manage another business unit.');
+        if ($targetUnitId !== null) {
+            $u = Units::find($targetUnitId) ?: $this->notFound();
+        } else {
+            $defaultUnit = null;
+            try {
+                $defaultUnit = Units::find(Units::petStoreId());
+            } catch (\Throwable $e) {
+                $defaultUnit = null;
             }
+            if (!$defaultUnit) {
+                $allActive = Units::all();
+                $defaultUnit = $allActive[0] ?? null;
+            }
+            $u = $defaultUnit ?: $this->notFound();
         }
-
-        $chosen = $targetUnitId !== null ? $byUnitId[$targetUnitId] : $authorizedUnits[0];
-        return [
-            (int)$uid,
-            (int)$chosen['employee_id'],
-            (int)$chosen['business_unit_id'],
-            (string)$chosen['business_unit_name'],
-            false,
-        ];
+        $eid = (int)Session::get('employee_id', 0);
+        return [(int)$uid, $eid, (int)$u['business_unit_id'], (string)$u['business_unit_name'], true];
     }
 
     /**
-     * Require Business Manager authority for a business unit (or Super Administrator).
+     * Require Business Manager authority for a business unit (or global System Administrator).
      *
-     * @return array{0:int, 1:int, 2:int, 3:string, 4:bool} [user_id, employee_id, business_unit_id, business_unit_name, is_super_admin]
+     * @return array{0:int, 1:int, 2:int, 3:string, 4:bool} [user_id, employee_id, business_unit_id, business_unit_name, is_system_admin]
      */
     protected function requireBusinessManager(?int $requestedUnitId = null): array
     {
@@ -373,7 +365,7 @@ abstract class Controller
             $this->redirect('/login');
         }
 
-        $baseContext = Session::get('base_context', Session::get('employee_id') ? 'employee' : 'customer');
+        $baseContext = Session::get('base_context', (Session::get('employee_id') || Session::get('is_super_admin')) ? 'employee' : 'customer');
         $activeContext = Session::get('active_context', $baseContext);
         $authMethod = Session::get('auth_method', 'email');
         if ($baseContext !== 'employee' || $activeContext === 'customer' || $authMethod === 'username') {
@@ -388,8 +380,10 @@ abstract class Controller
             'Your employee account must complete invitation activation before accessing manager workspaces.'
         );
 
-        if ($this->isSuperAdmin()) {
-            $u = $targetUnitId !== null ? (Units::find($targetUnitId) ?: $this->notFound()) : (Units::find(Units::petStoreId()) ?: Units::all()[0]);
+        if ($this->isSystemAdmin()) {
+            $u = $targetUnitId !== null
+                ? (Units::find($targetUnitId) ?: $this->notFound())
+                : (Units::find(Units::petStoreId()) ?: (Units::all()[0] ?? $this->notFound()));
             return [(int)$uid, (int)Session::get('employee_id', 0), (int)$u['business_unit_id'], (string)$u['business_unit_name'], true];
         }
 
@@ -457,6 +451,19 @@ abstract class Controller
                     )->execute([(int)$uid, $emp['first_name'], $emp['last_name'], $emp['phone']]);
                     $find->execute([(int)$uid]);
                     $cid = (int)$find->fetchColumn();
+                } else {
+                    $adminStmt = $this->db->prepare(
+                        'SELECT 1 FROM user_account WHERE user_account_id = ? AND account_status = "active" AND is_super_admin = 1 LIMIT 1'
+                    );
+                    $adminStmt->execute([(int)$uid]);
+                    if ($adminStmt->fetchColumn()) {
+                        $this->db->prepare(
+                            'INSERT IGNORE INTO customer (user_account_id, first_name, last_name, phone, customer_status)
+                             VALUES (?, "System", "Administrator", NULL, "active")'
+                        )->execute([(int)$uid]);
+                        $find->execute([(int)$uid]);
+                        $cid = (int)$find->fetchColumn();
+                    }
                 }
             }
             if ($cid) {
@@ -506,7 +513,7 @@ abstract class Controller
             }
         }
 
-        $baseContext = Session::get('base_context', $eid > 0 ? 'employee' : 'customer');
+        $baseContext = Session::get('base_context', ($eid > 0 || Session::get('is_super_admin')) ? 'employee' : 'customer');
         $activeContext = Session::get('active_context', $baseContext);
         $authMethod = Session::get('auth_method', 'email');
         if ($baseContext !== 'employee' || $activeContext === 'customer' || $authMethod === 'username') {
@@ -518,13 +525,18 @@ abstract class Controller
             'Your employee account must complete invitation activation before accessing staff workspaces.'
         );
 
-        if ($eid <= 0) {
+        // Reject malformed/tampered non-null employee_id values fail-closed before any DB lookup
+        if ($rawEid !== null && $eid <= 0) {
             $this->forbidden('An active employee session is required to access staff endpoints.');
         }
 
-        // Super Administrator has unrestricted access without requiring additional roles
-        if ($this->isSuperAdmin()) {
+        // Global System Administrator has unrestricted access even without an employee record ($rawEid === null)
+        if ($this->isSystemAdmin()) {
             return $eid;
+        }
+
+        if ($eid <= 0) {
+            $this->forbidden('An active employee session is required to access staff endpoints.');
         }
 
         $s = $this->db->prepare('SELECT 1 FROM user_account ua

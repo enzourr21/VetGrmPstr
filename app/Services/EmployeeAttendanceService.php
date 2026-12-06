@@ -26,7 +26,7 @@ use Throwable;
  * - Fail-closed business-unit timezone and operating-hours enforcement using existing
  *   `business_settings.timezone` and `operating_hours` tables (never PHP server date or UTC date).
  * - Transactional row-locked submission, manager approval/rejection (same-unit BUSINESS_MANAGER
- *   or DB-verified active Super Admin; strictly blocks self-approval), and dedicated
+ *   or DB-verified active global System Administrator; strictly blocks self-approval), and dedicated
  *   Business Manager self-confirmation for their own unit.
  */
 final class EmployeeAttendanceService
@@ -430,7 +430,7 @@ final class EmployeeAttendanceService
      * Atomically approve or reject a pending check-in request.
      *
      * Enforces:
-     * - Same-unit active BUSINESS_MANAGER or DB-verified active Super Administrator.
+     * - Same-unit active BUSINESS_MANAGER or DB-verified active global System Administrator.
      * - No self-approval or self-rejection through the ordinary approval workflow.
      * - Same business day as the request (in unit timezone) and within configured operating hours.
      * - Target employee remains active in the same unit with an active account.
@@ -464,7 +464,7 @@ final class EmployeeAttendanceService
         $this->db->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
         $this->db->beginTransaction();
         try {
-            // 1. Verify actor is active same-unit BUSINESS_MANAGER or DB-verified active Super Admin.
+            // 1. Verify actor is active same-unit BUSINESS_MANAGER or DB-verified active global System Administrator.
             $deciderEmpId = $this->assertAuthorizedAttendanceDeciderInTransaction($actorUserId, $businessUnitId);
 
             // 2. Lock request row exclusively and verify business-unit ownership.
@@ -907,7 +907,7 @@ final class EmployeeAttendanceService
     }
 
     /**
-     * Load a business unit's attendance overview for the Business Manager / Super Admin page.
+     * Load a business unit's attendance overview for the Business Manager / System Administrator page.
      *
      * @return array<string,mixed>
      */
@@ -1038,9 +1038,9 @@ final class EmployeeAttendanceService
     }
 
     /**
-     * Verify actor is an active same-unit BUSINESS_MANAGER or DB-verified active Super Admin.
+     * Verify actor is an active same-unit BUSINESS_MANAGER or DB-verified active global System Administrator.
      *
-     * @return ?int Deciding employee_id if available (may be null for a Super Admin without an employee row).
+     * @return ?int Deciding employee_id if available (may be null for a global System Administrator without an employee row).
      */
     private function assertAuthorizedAttendanceDeciderInTransaction(
         int $actorUserId,
@@ -1048,7 +1048,7 @@ final class EmployeeAttendanceService
     ): ?int {
         if ($actorUserId <= 0 || $businessUnitId <= 0) {
             throw new RuntimeException(
-                'Only an authorized Business Manager for this business unit or a Super Administrator may decide attendance requests.',
+                'Only an authorized Business Manager for this business unit or a System Administrator may decide attendance requests.',
                 self::ERR_FORBIDDEN
             );
         }
@@ -1094,7 +1094,7 @@ final class EmployeeAttendanceService
         }
 
         throw new RuntimeException(
-            'Only an authorized Business Manager for this business unit or a Super Administrator may decide attendance requests.',
+            'Only an authorized Business Manager for this business unit or a System Administrator may decide attendance requests.',
             self::ERR_FORBIDDEN
         );
     }

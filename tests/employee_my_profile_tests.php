@@ -470,7 +470,7 @@ assertSame(200, $saLoad['code'], 'Super Admin without employee record returns 20
 assertSame(false, $saLoad['has_employee_record'], 'Super Admin without employee record reports has_employee_record = false');
 assertSame(true, $saLoad['is_super_admin'], 'Super Admin flag preserved');
 assertSame('superadmin@vetgrpet.local', $saLoad['profile']['email'], 'Super Admin email displayed from user_account');
-assertSame('Super Administrator', $saLoad['profile']['position'], 'Super Admin displays Super Administrator position label');
+assertSame('System Administrator', $saLoad['profile']['position'], 'System Admin displays System Administrator position label');
 assertSame('System-Wide', $saLoad['profile']['business_unit_name'], 'Super Admin displays System-Wide business unit label');
 assertSame(0, $db->employeeInsertCount, 'Loading Super Admin profile NEVER fabricates an employee row');
 
@@ -537,7 +537,7 @@ $saHtml = $renderView([
     'errors' => [],
 ]);
 assertTrue(str_contains($saHtml, 'superadmin@vetgrpet.local'), 'Super Admin view displays email');
-assertTrue(str_contains($saHtml, 'Super Administrator'), 'Super Admin view displays role label');
+assertTrue(str_contains($saHtml, 'System Administrator'), 'System Admin view displays role label');
 assertTrue(str_contains($saHtml, 'System-Wide'), 'Super Admin view displays System-Wide business unit');
 assertTrue(!str_contains($saHtml, '<form method="post" action="/profile"'), 'Super Admin without employee record does NOT render employee edit form');
 assertTrue(!str_contains($saHtml, 'Linked Payment Accounts'), 'Super Admin view does NOT render customer wallets');

@@ -118,7 +118,9 @@ final class InMemoryRbacPdo extends PDO
     {
         if (stripos($query, 'FROM role') !== false) {
             $rows = $this->roles;
-            if (stripos($query, "role_name <> 'SUPER_ADMINISTRATOR'") !== false) {
+            if (stripos($query, "role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR')") !== false) {
+                $rows = array_values(array_filter($rows, fn(array $r): bool => !in_array($r['role_name'], ['SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR'], true)));
+            } elseif (stripos($query, "role_name <> 'SUPER_ADMINISTRATOR'") !== false) {
                 $rows = array_values(array_filter($rows, fn(array $r): bool => $r['role_name'] !== 'SUPER_ADMINISTRATOR'));
             }
             return new InMemoryRbacStmt($rows);
@@ -369,24 +371,24 @@ $fakePdo = new InMemoryRbacPdo();
 $groomAssignable = array_column(AdminAccountService::assignableRolesForUnit(Units::GROOMING, $fakePdo), 'role_name');
 sort($groomAssignable);
 check(
-    'Grooming assignableRolesForUnit() exposes exact 5 roles including SALON_WORKER (no legacy workspace roles)',
-    $groomAssignable === ['BUSINESS_MANAGER', 'INVENTORY_MANAGER', 'RECEPTIONIST', 'SALON_WORKER', 'SYSTEM_ADMINISTRATOR'],
+    'Grooming assignableRolesForUnit() exposes exact 4 operational roles including SALON_WORKER (no legacy workspace or admin roles)',
+    $groomAssignable === ['BUSINESS_MANAGER', 'INVENTORY_MANAGER', 'RECEPTIONIST', 'SALON_WORKER'],
     implode(', ', $groomAssignable)
 );
 
 $vetAssignable = array_column(AdminAccountService::assignableRolesForUnit(Units::VET_CLINIC, $fakePdo), 'role_name');
 sort($vetAssignable);
 check(
-    'Veterinary Clinic assignableRolesForUnit() remains unchanged (7 roles)',
-    $vetAssignable === ['BUSINESS_MANAGER', 'INVENTORY_MANAGER', 'RECEPTIONIST', 'SYSTEM_ADMINISTRATOR', 'VETERINARIAN_WORKSPACE', 'VETERINARY_NURSE_WORKSPACE', 'VETERINARY_TECHNICIAN_WORKSPACE'],
+    'Veterinary Clinic assignableRolesForUnit() exposes exact 6 operational roles (no obsolete admin roles)',
+    $vetAssignable === ['BUSINESS_MANAGER', 'INVENTORY_MANAGER', 'RECEPTIONIST', 'VETERINARIAN_WORKSPACE', 'VETERINARY_NURSE_WORKSPACE', 'VETERINARY_TECHNICIAN_WORKSPACE'],
     implode(', ', $vetAssignable)
 );
 
 $psAssignable = array_column(AdminAccountService::assignableRolesForUnit(Units::PET_STORE, $fakePdo), 'role_name');
 sort($psAssignable);
 check(
-    'Pet Store assignableRolesForUnit() remains unchanged (5 roles)',
-    $psAssignable === ['BUSINESS_MANAGER', 'DELIVERY_PERSONNEL', 'INVENTORY_MANAGER', 'RECEPTIONIST', 'SYSTEM_ADMINISTRATOR'],
+    'Pet Store assignableRolesForUnit() exposes exact 4 operational roles (no obsolete admin roles)',
+    $psAssignable === ['BUSINESS_MANAGER', 'DELIVERY_PERSONNEL', 'INVENTORY_MANAGER', 'RECEPTIONIST'],
     implode(', ', $psAssignable)
 );
 

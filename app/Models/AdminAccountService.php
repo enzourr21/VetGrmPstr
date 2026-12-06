@@ -37,13 +37,15 @@ final class AdminAccountService
         'BATHER_WORKSPACE',
     ];
 
+    /** Roles that cannot be assigned through business-unit employee provisioning or role management. */
+    public const NON_ASSIGNABLE_ADMIN_ROLES = [
+        'SUPER_ADMINISTRATOR',
+        'SYSTEM_ADMINISTRATOR',
+    ];
+
     /** Explicit mapping of default position title to designated initial system role name(s). */
     public const POSITION_INITIAL_ROLE_MAP = [
         // Pet Store
-        'System Administrator' => 'SYSTEM_ADMINISTRATOR',
-        'Pet Store System Administrator' => 'SYSTEM_ADMINISTRATOR',
-        'Veterinary Clinic System Administrator' => 'SYSTEM_ADMINISTRATOR',
-        'Grooming Services System Administrator' => 'SYSTEM_ADMINISTRATOR',
         'Business Manager — Pet Store' => 'BUSINESS_MANAGER',
         'Inventory Manager' => 'INVENTORY_MANAGER',
         'Receptionist' => 'RECEPTIONIST',
@@ -61,8 +63,6 @@ final class AdminAccountService
         'Business Manager — Veterinary Clinic' => 'BUSINESS_MANAGER',
         // Grooming Services
         'Business Manager — Grooming Services' => 'BUSINESS_MANAGER',
-        'Inventory Manager' => 'INVENTORY_MANAGER',
-        'Receptionist' => 'RECEPTIONIST',
         'Stylist' => 'SALON_WORKER',
         'Bather' => 'SALON_WORKER',
         'Master Stylist' => 'SALON_WORKER',
@@ -128,9 +128,8 @@ final class AdminAccountService
         return $roles[0] ?? null;
     }
 
-    /** Assignable roles for employee / System Administrator creation (never SUPER_ADMINISTRATOR). */
+    /** Assignable business-unit employee roles (never SUPER_ADMINISTRATOR or SYSTEM_ADMINISTRATOR). */
     public const ASSIGNABLE_ROLES = [
-        'SYSTEM_ADMINISTRATOR',
         'BUSINESS_MANAGER',
         'INVENTORY_MANAGER',
         'RECEPTIONIST',
@@ -150,9 +149,8 @@ final class AdminAccountService
         $rows = $db->query(
             "SELECT role_id, role_name, description
              FROM role
-             WHERE role_name <> 'SUPER_ADMINISTRATOR'
+             WHERE role_name NOT IN ('SUPER_ADMINISTRATOR', 'SYSTEM_ADMINISTRATOR')
              ORDER BY FIELD(role_name,
-                'SYSTEM_ADMINISTRATOR',
                 'BUSINESS_MANAGER',
                 'INVENTORY_MANAGER',
                 'RECEPTIONIST',
@@ -168,12 +166,10 @@ final class AdminAccountService
         )->fetchAll();
 
         if ($unitName === Units::VET_CLINIC) {
-            // Veterinary Clinic: retain applicable shared roles (SYSTEM_ADMINISTRATOR, BUSINESS_MANAGER, INVENTORY_MANAGER, RECEPTIONIST)
-            // and the three veterinary-specific workspace roles; exclude DELIVERY_PERSONNEL and legacy unaliased roles
+            // Veterinary Clinic: retain applicable shared operational roles and the three veterinary-specific workspace roles
             $rows = array_values(array_filter(
                 $rows,
                 fn(array $r): bool => in_array($r['role_name'], [
-                    'SYSTEM_ADMINISTRATOR',
                     'BUSINESS_MANAGER',
                     'INVENTORY_MANAGER',
                     'RECEPTIONIST',
@@ -186,7 +182,6 @@ final class AdminAccountService
             $rows = array_values(array_filter(
                 $rows,
                 fn(array $r): bool => in_array($r['role_name'], [
-                    'SYSTEM_ADMINISTRATOR',
                     'BUSINESS_MANAGER',
                     'INVENTORY_MANAGER',
                     'RECEPTIONIST',
@@ -197,7 +192,6 @@ final class AdminAccountService
             $rows = array_values(array_filter(
                 $rows,
                 fn(array $r): bool => in_array($r['role_name'], [
-                    'SYSTEM_ADMINISTRATOR',
                     'BUSINESS_MANAGER',
                     'INVENTORY_MANAGER',
                     'RECEPTIONIST',
@@ -208,7 +202,6 @@ final class AdminAccountService
             $rows = array_values(array_filter(
                 $rows,
                 fn(array $r): bool => in_array($r['role_name'], [
-                    'SYSTEM_ADMINISTRATOR',
                     'BUSINESS_MANAGER',
                     'RECEPTIONIST',
                 ], true)
@@ -330,8 +323,8 @@ final class AdminAccountService
         $isSysAdminProvisioning = !empty($input['is_system_admin_provisioning']);
         $positionId = null;
         if ($isSysAdminProvisioning) {
-            // Authoritatively derive position from the validated business unit (never trust client-submitted position)
-            $position = $unit ? self::systemAdminPositionForUnit((string)$unit['business_unit_name']) : '';
+            $errors['roles'] = 'System Administrator authority is a global account designation and cannot be assigned as a business-unit employee role.';
+            $position = '';
         } else {
             $position = trim((string)($input['position'] ?? ''));
             if ($position === '' || mb_strlen($position) > 100) {
@@ -351,9 +344,9 @@ final class AdminAccountService
             }
         }
 
-        // 6. System roles validation against business unit & non-Super-Admin rule
+        // 6. System roles validation against business unit & global System Administrator exclusion
         if ($isSysAdminProvisioning) {
-            $rawRoles = ['SYSTEM_ADMINISTRATOR'];
+            $rawRoles = [];
         } else {
             $rawRoles = $input['roles'] ?? ($input['role_ids'] ?? []);
             if (!is_array($rawRoles)) {
@@ -444,12 +437,16 @@ final class AdminAccountService
     }
 
     /**
-     * Validate a single role name against Super Administrator exclusion and unit compatibility rules.
+     * Validate a single role name against global administrator role exclusion and unit compatibility rules.
      */
     public static function validateRoleCompatibility(string $roleName, ?string $unitName): ?string
     {
-        if ($roleName === 'SUPER_ADMINISTRATOR') {
-            return 'Cannot assign the Super Administrator role through employee account creation.';
+        $normalized = self::normalizeRoleName($roleName);
+        if (
+            in_array($normalized, self::NON_ASSIGNABLE_ADMIN_ROLES, true)
+            || in_array(strtoupper(trim($roleName)), self::NON_ASSIGNABLE_ADMIN_ROLES, true)
+        ) {
+            return 'System Administrator authority is a global account designation and cannot be assigned as a business-unit role.';
         }
         if ($unitName === null || $unitName === '') {
             return null;
@@ -506,7 +503,7 @@ final class AdminAccountService
                     'ok' => false,
                     'status' => 422,
                     'errors' => [
-                        'general' => 'An authorized Super Administrator or System Administrator actor is required to create an employee invitation.',
+                        'general' => 'An authorized System Administrator actor is required to create an employee invitation.',
                     ],
                 ];
             }
@@ -594,7 +591,7 @@ final class AdminAccountService
             }
 
             $roleListStr = implode(', ', $resolvedRoleNames);
-            $actionCode = in_array('SYSTEM_ADMINISTRATOR', $resolvedRoleNames, true) ? 'sysadmin.created' : 'employee.created';
+            $actionCode = 'employee.created';
             $summary = "Created employee account $firstName $lastName ($email) in $unitName as '$position' with role(s): $roleListStr.";
 
             $db->prepare(
@@ -629,6 +626,133 @@ final class AdminAccountService
             'user_id' => $uid,
             'employee_id' => $eid,
             'is_invitation' => false,
+        ];
+    }
+
+    /**
+     * Provision a global System Administrator account (user_account.is_super_admin = 1).
+     * Global System Administrators are system-wide identities and do NOT receive an employee
+     * record or business-unit account_role assignments.
+     *
+     * @param array<string, mixed> $input [full_name|first_name+last_name, email, username?, password, phone?]
+     * @return array<string, mixed>
+     */
+    public static function createGlobalSystemAdminAccount(
+        array $input,
+        ?int $actorUserId = null,
+        ?PDO $db = null
+    ): array {
+        $db = $db ?? Database::pdo();
+        $errors = [];
+
+        $fullName = trim((string)($input['full_name'] ?? ''));
+        $firstName = trim((string)($input['first_name'] ?? ''));
+        $lastName = trim((string)($input['last_name'] ?? ''));
+
+        if ($fullName !== '' && ($firstName === '' || $lastName === '')) {
+            $parts = preg_split('/\s+/u', $fullName, 2);
+            $firstName = trim($parts[0] ?? '');
+            $lastName = trim($parts[1] ?? '');
+        }
+        if ($firstName === '' || $lastName === '') {
+            $errors['full_name'] = 'Enter the System Administrator\'s full name (both first and last name).';
+        } elseif (mb_strlen($firstName) > 100 || mb_strlen($lastName) > 100) {
+            $errors['full_name'] = 'First and last name must each be at most 100 characters.';
+        }
+
+        $email = strtolower(trim((string)($input['email'] ?? '')));
+        if (!self::isValidEmail($email)) {
+            $errors['email'] = 'Enter a valid email address (for example, admin@vetgrpet.local).';
+        } else {
+            $chk = $db->prepare('SELECT user_account_id FROM user_account WHERE email = ?');
+            $chk->execute([$email]);
+            if ($chk->fetchColumn()) {
+                $errors['email'] = 'An account with this email address already exists.';
+            }
+        }
+
+        $usernameRaw = trim((string)($input['username'] ?? ''));
+        $username = $usernameRaw !== '' ? strtolower($usernameRaw) : null;
+        if ($username !== null) {
+            if (!preg_match('/^[a-z0-9_.]{3,60}$/', $username)) {
+                $errors['username'] = 'Username must be 3–60 characters using only letters, numbers, underscores, or dots.';
+            } else {
+                $uChk = $db->prepare('SELECT user_account_id FROM user_account WHERE username = ?');
+                $uChk->execute([$username]);
+                if ($uChk->fetchColumn()) {
+                    $errors['username'] = 'This username is already taken.';
+                }
+            }
+        }
+
+        $password = is_string($input['password'] ?? null) ? $input['password'] : '';
+        if (strlen($password) < 10) {
+            $errors['password'] = 'Password must be at least 10 characters long.';
+        } elseif (strlen($password) > 200) {
+            $errors['password'] = 'Password must be at most 200 characters long.';
+        }
+
+        $phoneRaw = trim((string)($input['phone'] ?? ''));
+        if ($phoneRaw !== '' && !preg_match('/^[0-9+()\-\s]{6,30}$/', $phoneRaw)) {
+            $errors['phone'] = 'Enter a valid phone number.';
+        }
+
+        if ($errors) {
+            return ['ok' => false, 'status' => 422, 'errors' => $errors];
+        }
+
+        try {
+            $db->beginTransaction();
+
+            $hash = password_hash($password, PASSWORD_DEFAULT);
+            $emailVerified = gmdate('Y-m-d H:i:s');
+
+            $insUa = $db->prepare(
+                "INSERT INTO user_account (email, username, password_hash, account_status, is_super_admin, email_verified_at)
+                 VALUES (?, ?, ?, 'active', 1, ?)"
+            );
+            $insUa->execute([$email, $username, $hash, $emailVerified]);
+            $uid = (int)$db->lastInsertId();
+
+            // Linked customer profile so Customer Interface switching works seamlessly
+            $insCust = $db->prepare(
+                "INSERT INTO customer (user_account_id, first_name, last_name, phone, customer_status)
+                 VALUES (?, ?, ?, ?, 'active')"
+            );
+            $insCust->execute([$uid, $firstName, $lastName, $phoneRaw !== '' ? $phoneRaw : null]);
+
+            $summary = "Created global System Administrator account $firstName $lastName ($email) with unrestricted system-wide authority.";
+            $db->prepare(
+                'INSERT INTO audit_log (actor_user_id, business_unit_id, action_code, target_type, target_id, affected_employee_id, summary, new_value, ip_address)
+                 VALUES (?, NULL, ?, ?, ?, NULL, ?, ?, ?)'
+            )->execute([
+                $actorUserId,
+                'system_admin.created',
+                'user_account',
+                $uid,
+                mb_substr($summary, 0, 500),
+                'Global System Administrator (is_super_admin=1)',
+                substr((string)($_SERVER['REMOTE_ADDR'] ?? ''), 0, 45) ?: null,
+            ]);
+
+            $db->commit();
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            return [
+                'ok' => false,
+                'status' => 500,
+                'errors' => ['general' => 'Could not save the System Administrator account. No partial records were written.'],
+            ];
+        }
+
+        return [
+            'ok' => true,
+            'status' => 201,
+            'errors' => [],
+            'user_id' => $uid,
+            'employee_id' => null,
         ];
     }
 }

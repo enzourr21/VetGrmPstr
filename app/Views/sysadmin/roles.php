@@ -7,7 +7,7 @@ $unitQuery = !empty($isSuper) ? '?unit_id=' . (int)$unitId : '';
   <div>
     <p class="eyebrow"><?= e($unitName) ?> · Role &amp; Permission Administration</p>
     <h1>Roles &amp; Permissions in <?= e($unitName) ?></h1>
-    <p class="muted">Assign unit-scoped roles—including <code>SYSTEM_ADMINISTRATOR</code>—to employees within <strong><?= e($unitName) ?></strong>.</p>
+    <p class="muted">Assign business-unit operational roles to employees within <strong><?= e($unitName) ?></strong>.</p>
   </div>
 </div>
 
