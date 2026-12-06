@@ -671,7 +671,7 @@ final class FailedDeliveryFakePdo extends PDO
             return ['rows' => [], 'affected' => 0];
         }
 
-        if (str_starts_with($norm, 'UPDATE delivery_attempt da SET da.dispatched_at = NULL')) {
+        if (str_starts_with($norm, 'UPDATE delivery_attempt AS da SET dispatched_at = NULL')) {
             $mig038AppliedAt = $this->state['schema_migrations']['038_failed_delivery_attempt_lifecycle.sql'] ?? null;
             $updated = 0;
             foreach ($this->state['delivery_attempt'] as &$da) {
@@ -2073,7 +2073,7 @@ $mig040 = (string)file_get_contents(dirname(__DIR__) . '/database/migrations/040
 $mig040Down = (string)file_get_contents(dirname(__DIR__) . '/database/migrations/down/040_correct_legacy_failed_attempt_dispatched_at.down.sql');
 
 // Extract the exact UPDATE statement from Migration 040 and execute it against seeded provenance scenarios
-$upd040Pos = strpos($mig040, 'UPDATE delivery_attempt da');
+$upd040Pos = strpos($mig040, 'UPDATE delivery_attempt AS da');
 $upd040Sql = $upd040Pos !== false ? trim(substr($mig040, $upd040Pos)) : '';
 $upd040Sql = rtrim($upd040Sql, ';');
 
@@ -2198,7 +2198,9 @@ try {
 check(
     'Mig040-3: Retry attempts (#2-#4) cannot be inserted without a dispatch timestamp and Migration 040 rollback does not fabricate timestamps',
     $retryNullBlocked
-        && str_contains($mig040, 'SET da.dispatched_at = NULL')
+        && str_contains($mig040, 'UPDATE delivery_attempt AS da')
+        && str_contains($mig040, 'SET dispatched_at = NULL')
+        && !str_contains($mig040, 'SET da.')
         && str_contains($mig040, "al.new_value LIKE '%; attempt:1'")
         && str_contains($mig040, '038_failed_delivery_attempt_lifecycle.sql')
         && !str_contains($mig040Down, 'UPDATE delivery_attempt')

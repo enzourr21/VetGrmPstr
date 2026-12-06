@@ -82,9 +82,8 @@ EXECUTE s_sm_040;
 DEALLOCATE PREPARE s_sm_040;
 
 -- 3. Null out demonstrably fabricated Migration-038 backfilled dispatched_at on legacy failed Attempt #1 rows
-UPDATE delivery_attempt da
-SET da.dispatched_at = NULL,
-    da.updated_at = da.updated_at
+UPDATE delivery_attempt AS da
+SET dispatched_at = NULL
 WHERE da.attempt_number = 1
   AND da.outcome = 'failed'
   AND da.dispatched_at IS NOT NULL
