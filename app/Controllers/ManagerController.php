@@ -3011,7 +3011,7 @@ final class ManagerController extends Controller
 
     /**
      * Fetch successful Pet Store online orders by fulfillment method (inclusion based on successful
-     * customer payment status only, independent of order_status and courier remittance status).
+     * customer payment status, excluding voided orders, independent of courier remittance status).
      *
      * @return array<int, array<string, mixed>>
      */
@@ -3032,6 +3032,7 @@ final class ManagerController extends Controller
                   LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
                   WHERE co.business_unit_id = ?
                     AND co.fulfillment_method = ?
+                    AND co.order_status <> 'void'
                     AND EXISTS (
                         SELECT 1 FROM payment p_ok
                         WHERE p_ok.order_id = co.order_id
@@ -4906,11 +4907,15 @@ final class ManagerController extends Controller
         }
         unset($order);
 
-        // Authorized Pet Store Business Manager (or Super Admin) view of unremoved voided deliveries.
-        // Strictly excluded from ordinary $orders list and never exposed to Inventory Manager-only sessions.
-        $canManageVoidedOrders = !$isInventoryManagerOnly && (int)$unitId === Units::petStoreId();
+        // Authorized Pet Store Business Manager (and Super Admin in read-only oversight) view of
+        // unremoved voided deliveries. Strictly excluded from ordinary $orders list and never exposed
+        // to Inventory Manager-only sessions. Soft-removal mutation is restricted strictly to active
+        // Pet Store BUSINESS_MANAGER role holders (never Super Admin alone).
+        $canViewVoidedOrders = !$isInventoryManagerOnly && (int)$unitId === Units::petStoreId();
+        $canRemoveVoidedOrders = $canViewVoidedOrders
+            && $attemptService->userHasBusinessManagerRole((int)$uid, Units::petStoreId());
         $voidedOrders = [];
-        if ($canManageVoidedOrders) {
+        if ($canViewVoidedOrders) {
             $voidStmt = $this->db->prepare(
                 "SELECT co.*, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
                         ua.email AS customer_email, c.phone AS customer_phone,
@@ -4961,7 +4966,9 @@ final class ManagerController extends Controller
             'isSuper' => $isSuper,
             'isInventoryManagerOnly' => $isInventoryManagerOnly,
             'orders' => $orders,
-            'canManageVoidedOrders' => $canManageVoidedOrders,
+            'canViewVoidedOrders' => $canViewVoidedOrders,
+            'canRemoveVoidedOrders' => $canRemoveVoidedOrders,
+            'canManageVoidedOrders' => $canRemoveVoidedOrders,
             'voidedOrders' => $voidedOrders,
             'typeFilter' => $typeFilter,
             'statusFilter' => $statusFilter,
@@ -4983,7 +4990,8 @@ final class ManagerController extends Controller
 
     /**
      * Soft-remove a voided Pet Store delivery order from staff UI without deleting the order,
-     * attempt history, payment record, or audit log. Restricted strictly to Pet Store Business Manager.
+     * attempt history, payment record, or audit log. Restricted strictly to active Pet Store
+     * Business Managers (Super Admin read-only oversight is explicitly rejected).
      */
     private function handleRemoveVoidedOrder(int $orderId, ?int $routeUnitId = null): void
     {
@@ -4994,6 +5002,11 @@ final class ManagerController extends Controller
             $this->forbidden('Voided delivery order removal is restricted to Pet Store Business Managers.');
         }
 
+        $attemptService = new DeliveryAttemptService($this->db);
+        if (!$attemptService->userHasBusinessManagerRole((int)$uid, Units::petStoreId())) {
+            $this->forbidden('Voided delivery order removal is restricted strictly to active Pet Store Business Managers.');
+        }
+
         $returnTo = trim((string)($_POST['return_to'] ?? ''));
         $unitQuery = ($isSuper && $routeUnitId !== null) ? '?unit_id=' . (int)$unitId : '';
         $redirectUrl = $returnTo === 'receptionist'
@@ -5001,8 +5014,7 @@ final class ManagerController extends Controller
             : '/manager/orders' . $unitQuery;
 
         try {
-            $attemptService = new DeliveryAttemptService($this->db);
-            $attemptService->removeVoidedOrderFromInterface($orderId, (int)$unitId, (int)$uid, $isSuper);
+            $attemptService->removeVoidedOrderFromInterface($orderId, Units::petStoreId(), (int)$uid);
             $this->flash(
                 'success',
                 "Voided Order #ORD-{$orderId} has been removed from the interface. Database order, attempt history, and audit records remain preserved."

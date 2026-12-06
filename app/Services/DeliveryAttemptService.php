@@ -232,7 +232,29 @@ final class DeliveryAttemptService
     }
 
     /**
+     * Validate that a UTC DATETIME string is non-empty and a real calendar timestamp.
+     */
+    private static function assertValidUtcDatetime(string $timestamp, string $fieldLabel): void
+    {
+        $clean = trim($timestamp);
+        if (!preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $clean)) {
+            throw new RuntimeException(
+                "A valid UTC {$fieldLabel} timestamp (YYYY-MM-DD HH:MM:SS) is required for newly created delivery attempts.",
+                self::ERR_UNPROCESSABLE
+            );
+        }
+        $parsed = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $clean, new DateTimeZone('UTC'));
+        if (!$parsed || $parsed->format('Y-m-d H:i:s') !== $clean) {
+            throw new RuntimeException(
+                "Invalid UTC {$fieldLabel} timestamp value.",
+                self::ERR_UNPROCESSABLE
+            );
+        }
+    }
+
+    /**
      * Insert Attempt #1 inside the same transaction as first dispatch (`processing -> out_for_delivery`).
+     * Newly created attempts strictly require a valid non-null UTC `dispatched_at` timestamp.
      *
      * @return array{attempt_id:int, attempt_number:int, dispatched_at:string}
      */
@@ -249,6 +271,7 @@ final class DeliveryAttemptService
         }
 
         $dispatchedAt = self::utcNowString($now);
+        self::assertValidUtcDatetime($dispatchedAt, 'dispatched_at');
         $stmt = $db->prepare(
             "INSERT INTO delivery_attempt (
                 order_id, business_unit_id, attempt_number, courier_employee_id,
@@ -280,8 +303,9 @@ final class DeliveryAttemptService
 
     /**
      * Lock and validate the single active (`in_progress`) delivery attempt inside an open transaction.
+     * Legacy attempts may carry `dispatched_at = null` when the historical dispatch time is unknown.
      *
-     * @return array{attempt_id:int, attempt_number:int, courier_employee_id:int, dispatched_at:string}
+     * @return array{attempt_id:int, attempt_number:int, courier_employee_id:int, dispatched_at:?string}
      */
     public static function lockActiveAttemptInTransaction(
         PDO $db,
@@ -336,7 +360,7 @@ final class DeliveryAttemptService
             'attempt_id' => (int)$row['attempt_id'],
             'attempt_number' => $attemptNumber,
             'courier_employee_id' => (int)$row['courier_employee_id'],
-            'dispatched_at' => (string)$row['dispatched_at'],
+            'dispatched_at' => $row['dispatched_at'] !== null ? (string)$row['dispatched_at'] : null,
         ];
     }
 
@@ -509,6 +533,7 @@ final class DeliveryAttemptService
 
             $nextAttempt = $maxAttempt + 1;
             $nowUtc = self::utcNowString($now);
+            self::assertValidUtcDatetime($nowUtc, 'dispatched_at');
             $previousCourierLabel = $order['delivery_employee_id'] !== null
                 ? (string)(int)$order['delivery_employee_id']
                 : 'none';
@@ -952,23 +977,23 @@ final class DeliveryAttemptService
      * Soft-remove a voided delivery order from staff management interfaces without deleting
      * the order, delivery_attempt history, payment records, or audit log.
      *
-     * Strictly verifies server-side that the acting user holds an active BUSINESS_MANAGER role
-     * for `$businessUnitId` (or, only when `$allowSuperAdmin` is true, is a DB-verified active
-     * Super Administrator). Sends NO notifications.
+     * Strictly verifies server-side that the acting user holds an active Pet Store BUSINESS_MANAGER
+     * role for `PET_STORE_UNIT_ID` (unit 1). Rejects Super Administrators without that role,
+     * Receptionists, Delivery Personnel, Inventory Managers, and users from other business units.
+     * Sends NO notifications.
      *
      * @return array{
      *   order_id:int,
      *   order_status:string,
      *   void_removed_at:string,
      *   void_removed_by_user_id:int,
-     *   void_removed_by_employee_id:?int
+     *   void_removed_by_employee_id:int
      * }
      */
     public function removeVoidedOrderFromInterface(
         int $orderId,
         int $businessUnitId,
         int $actorUserId,
-        bool $allowSuperAdmin = false,
         ?DateTimeImmutable $now = null
     ): array {
         $this->assertTopLevelTransaction('Voided order interface removal');
@@ -978,8 +1003,7 @@ final class DeliveryAttemptService
         try {
             $removerEmployeeId = $this->assertAuthorizedVoidRemoverInTransaction(
                 $actorUserId,
-                $businessUnitId,
-                $allowSuperAdmin
+                $businessUnitId
             );
 
             $order = $this->lockOrderForUpdate($orderId, $businessUnitId);
@@ -1277,19 +1301,19 @@ final class DeliveryAttemptService
     }
 
     /**
-     * Verify server-side that `$actorUserId` is an active BUSINESS_MANAGER for `$businessUnitId`
-     * (or, when explicitly allowed by caller, a DB-verified active Super Administrator).
+     * Verify server-side that `$actorUserId` is an active Pet Store BUSINESS_MANAGER
+     * (`business_unit_id = PET_STORE_UNIT_ID`). Super Admin status alone never grants
+     * permission to remove voided orders.
      *
-     * @return ?int Removing employee_id if the actor has an active employee record.
+     * @return int Removing employee_id of the authorized Pet Store Business Manager.
      */
     private function assertAuthorizedVoidRemoverInTransaction(
         int $actorUserId,
-        int $businessUnitId,
-        bool $allowSuperAdmin
-    ): ?int {
-        if ($actorUserId <= 0 || $businessUnitId <= 0) {
+        int $businessUnitId
+    ): int {
+        if ($actorUserId <= 0 || $businessUnitId !== self::PET_STORE_UNIT_ID) {
             throw new RuntimeException(
-                'Only an authorized Business Manager for this business unit may remove a voided order from the interface.',
+                'Only an authorized Pet Store Business Manager may remove a voided order from the interface.',
                 self::ERR_FORBIDDEN
             );
         }
@@ -1310,34 +1334,14 @@ final class DeliveryAttemptService
                AND (e.business_unit_id IS NULL OR e.business_unit_id = ?)
              LIMIT 1"
         );
-        $stmt->execute([$businessUnitId, $actorUserId, $businessUnitId]);
+        $stmt->execute([self::PET_STORE_UNIT_ID, $actorUserId, self::PET_STORE_UNIT_ID]);
         $empId = $stmt->fetchColumn();
         if ($empId !== false && (int)$empId > 0) {
             return (int)$empId;
         }
 
-        if ($allowSuperAdmin) {
-            $supStmt = $this->db->prepare(
-                "SELECT e.employee_id
-                 FROM user_account ua
-                 JOIN business_unit bu ON bu.business_unit_id = ? AND bu.business_unit_status = 'active'
-                 LEFT JOIN employee e ON e.user_account_id = ua.user_account_id AND e.employee_status = 'active'
-                 WHERE ua.user_account_id = ?
-                   AND ua.account_status = 'active'
-                   AND ua.is_super_admin = 1
-                 LIMIT 1"
-            );
-            $supStmt->execute([$businessUnitId, $actorUserId]);
-            $supRow = $supStmt->fetch(PDO::FETCH_ASSOC);
-            if ($supRow !== false) {
-                return $supRow['employee_id'] !== null && (int)$supRow['employee_id'] > 0
-                    ? (int)$supRow['employee_id']
-                    : null;
-            }
-        }
-
         throw new RuntimeException(
-            'Only an authorized Business Manager for this business unit may remove a voided order from the interface.',
+            'Only an authorized Pet Store Business Manager may remove a voided order from the interface.',
             self::ERR_FORBIDDEN
         );
     }

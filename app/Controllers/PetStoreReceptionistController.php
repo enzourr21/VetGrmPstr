@@ -658,12 +658,13 @@ final class PetStoreReceptionistController extends Controller
             }
         }
 
-        // Only users holding an authorized Pet Store Business Manager role (or Super Admin) may view
-        // unremoved voided delivery orders and trigger soft interface removal. Ordinary receptionists
-        // never receive voided orders in the payload.
-        $canManageVoidedOrders = $isSuper || $attemptService->userHasBusinessManagerRole($uid, $unitId);
+        // Authorized Pet Store Business Managers (and Super Admin in read-only oversight) may view
+        // unremoved voided delivery orders; only active Pet Store BUSINESS_MANAGER role holders may
+        // trigger soft interface removal. Ordinary receptionists never receive voided orders.
+        $canRemoveVoidedOrders = $attemptService->userHasBusinessManagerRole($uid, $unitId);
+        $canViewVoidedOrders = $isSuper || $canRemoveVoidedOrders;
         $voidedOrders = [];
-        if ($canManageVoidedOrders) {
+        if ($canViewVoidedOrders) {
             $voidStmt = $this->db->prepare(
                 "SELECT co.*, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
                         c.phone AS customer_phone, ua.email AS customer_email,
@@ -706,7 +707,9 @@ final class PetStoreReceptionistController extends Controller
             'searchQuery' => $q,
             'selectedOrder' => $selectedOrder,
             'todayDate' => $todayPh,
-            'canManageVoidedOrders' => $canManageVoidedOrders,
+            'canViewVoidedOrders' => $canViewVoidedOrders,
+            'canRemoveVoidedOrders' => $canRemoveVoidedOrders,
+            'canManageVoidedOrders' => $canRemoveVoidedOrders,
             'voidedOrders' => $voidedOrders,
         ]);
     }

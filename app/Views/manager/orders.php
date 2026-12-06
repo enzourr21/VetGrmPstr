@@ -172,10 +172,14 @@ $totalOrders = count($ordersList);
   <?php endif; ?>
 </section>
 
-<?php if (!empty($canManageVoidedOrders)): ?>
+<?php
+$showVoidedSection = !empty($canViewVoidedOrders) || !empty($canManageVoidedOrders);
+$allowVoidRemoval = !empty($canRemoveVoidedOrders) || (!isset($canRemoveVoidedOrders) && !empty($canManageVoidedOrders));
+?>
+<?php if ($showVoidedSection): ?>
   <?php
   $voidedList = $voidedOrders ?? [];
-  $voidRemoveBase = !empty($isSuper) ? ('/manager/units/' . (int)$unitId . '/orders') : '/manager/orders';
+  $voidRemoveBase = '/manager/orders';
   ?>
   <section class="card" style="margin-top: 1.5rem; border-color: #fecaca;">
     <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.75rem;">
@@ -234,12 +238,16 @@ $totalOrders = count($ordersList);
                     <button type="button" class="btn secondary btn-sm" data-modal-open="void-order-modal-<?= $vid ?>">
                       History
                     </button>
-                    <form method="post" action="<?= e($voidRemoveBase . '/' . $vid . '/remove-void') ?>" style="margin: 0;">
-                      <?= \App\Core\CSRF::field() ?>
-                      <button type="submit" class="btn danger btn-sm" onclick="return confirm('Remove voided Order #ORD-<?= $vid ?> from the interface? Database order, attempt history, and audit records will remain preserved.');">
-                        Remove from Interface
-                      </button>
-                    </form>
+                    <?php if ($allowVoidRemoval): ?>
+                      <form method="post" action="<?= e($voidRemoveBase . '/' . $vid . '/remove-void') ?>" style="margin: 0;">
+                        <?= \App\Core\CSRF::field() ?>
+                        <button type="submit" class="btn danger btn-sm" onclick="return confirm('Remove voided Order #ORD-<?= $vid ?> from the interface? Database order, attempt history, and audit records will remain preserved.');">
+                          Remove from Interface
+                        </button>
+                      </form>
+                    <?php else: ?>
+                      <span class="caption muted">Read-only</span>
+                    <?php endif; ?>
                   </div>
                 </td>
               </tr>
@@ -290,7 +298,7 @@ $totalOrders = count($ordersList);
                 <tr>
                   <td><strong>Attempt <?= $attNum ?> of 4</strong></td>
                   <td><?= e((string)($att['courier_name'] ?? ('Employee #' . (int)$att['courier_employee_id']))) ?></td>
-                  <td class="caption"><?= e((string)($att['dispatched_at'] ?? '—')) ?></td>
+                  <td class="caption"><?= !empty($att['dispatched_at']) ? e((string)$att['dispatched_at']) : 'Unknown (legacy)' ?></td>
                   <td>
                     <span class="status err"><?= e(ucwords(str_replace('_', ' ', (string)$att['outcome']))) ?></span>
                     <?php if (!empty($att['failed_at'])): ?>
@@ -336,13 +344,19 @@ $totalOrders = count($ordersList);
         </div>
       </div>
       <div class="modal-foot">
-        <span class="caption" style="margin-right: auto;">Soft removal preserves order, attempt history, payment, and audit records.</span>
-        <form method="post" action="<?= e($voidRemoveBase . '/' . $vid . '/remove-void') ?>" style="margin: 0;">
-          <?= \App\Core\CSRF::field() ?>
-          <button type="submit" class="btn danger btn-sm" onclick="return confirm('Remove voided Order #ORD-<?= $vid ?> from the interface?');">
-            Remove from Interface
-          </button>
-        </form>
+        <span class="caption" style="margin-right: auto;">
+          <?= $allowVoidRemoval
+              ? 'Soft removal preserves order, attempt history, payment, and audit records.'
+              : 'Read-only oversight — only an active Pet Store Business Manager may remove voided orders.' ?>
+        </span>
+        <?php if ($allowVoidRemoval): ?>
+          <form method="post" action="<?= e($voidRemoveBase . '/' . $vid . '/remove-void') ?>" style="margin: 0;">
+            <?= \App\Core\CSRF::field() ?>
+            <button type="submit" class="btn danger btn-sm" onclick="return confirm('Remove voided Order #ORD-<?= $vid ?> from the interface?');">
+              Remove from Interface
+            </button>
+          </form>
+        <?php endif; ?>
         <button type="button" class="btn ghost btn-sm" data-modal-close>Close</button>
       </div>
     </dialog>
@@ -458,7 +472,7 @@ $totalOrders = count($ordersList);
                 <tr>
                   <td><strong>Attempt <?= $attNum ?> of <?= (int)($o['max_attempts'] ?? 4) ?></strong></td>
                   <td><?= e((string)($att['courier_name'] ?? ('Employee #' . (int)$att['courier_employee_id']))) ?></td>
-                  <td class="caption"><?= e((string)($att['dispatched_at'] ?? '—')) ?></td>
+                  <td class="caption"><?= !empty($att['dispatched_at']) ? e((string)$att['dispatched_at']) : 'Unknown (legacy)' ?></td>
                   <td>
                     <span class="status <?= $attCls ?>"><?= e(ucwords(str_replace('_', ' ', $attOut))) ?></span>
                   </td>

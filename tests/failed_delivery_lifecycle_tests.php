@@ -270,6 +270,81 @@ final class FailedDeliveryFakePdo extends PDO
             return ['rows' => [], 'affected' => 0];
         }
 
+        // ---- MANAGER SALES (fetchSuccessfulOnlineOrders) SELECT ----
+        if (str_starts_with($norm, 'SELECT ') && str_contains($norm, 'FROM customer_order co') && str_contains($norm, 'payment p_ok')) {
+            [$unitId, $method] = [(int)$params[0], (string)$params[1]];
+            $excludesVoid = str_contains($norm, "co.order_status <> 'void'");
+            $out = [];
+            foreach ($this->state['customer_order'] as $ord) {
+                if ((int)$ord['business_unit_id'] !== $unitId) {
+                    continue;
+                }
+                if ((string)$ord['fulfillment_method'] !== $method) {
+                    continue;
+                }
+                if ($excludesVoid && (string)$ord['order_status'] === 'void') {
+                    continue;
+                }
+                $hasOkPayment = false;
+                $hasRefunded = 0;
+                $paidAmount = 0.0;
+                $refundedAmount = 0.0;
+                $latestPay = null;
+                foreach ($this->state['payment'] as $p) {
+                    if ((int)$p['order_id'] !== (int)$ord['order_id']) {
+                        continue;
+                    }
+                    if ($p['payment_type'] === 'payment' && in_array($p['payment_status'], ['completed', 'refunded'], true)) {
+                        $hasOkPayment = true;
+                        $paidAmount += (float)$p['amount'];
+                        $latestPay = $p;
+                    }
+                    if (($p['payment_type'] === 'refund' && $p['payment_status'] === 'completed') || $p['payment_status'] === 'refunded') {
+                        $hasRefunded = 1;
+                        if ($p['payment_type'] === 'refund') {
+                            $refundedAmount += (float)$p['amount'];
+                        }
+                    }
+                }
+                if (!$hasOkPayment) {
+                    continue;
+                }
+                $row = $ord;
+                $row['customer_name'] = 'Test Customer';
+                $row['customer_email'] = 'cust@test.local';
+                $row['customer_phone'] = '09170000000';
+                $row['payment_method'] = $latestPay['payment_method'] ?? 'gcash';
+                $row['has_refunded'] = $hasRefunded;
+                $row['paid_amount'] = $paidAmount;
+                $row['refunded_amount'] = $refundedAmount;
+                $row['payment_status'] = $hasRefunded ? 'refunded' : ($latestPay['payment_status'] ?? 'completed');
+                $row['delivery_employee_name'] = null;
+                $out[] = $row;
+            }
+            usort($out, static fn(array $a, array $b): int => (int)$b['order_id'] <=> (int)$a['order_id']);
+            return ['rows' => $out, 'affected' => 0];
+        }
+
+        if (str_starts_with($norm, 'SELECT oi.order_item_id, oi.quantity, oi.unit_price, p.product_name, p.sku FROM order_item oi')) {
+            $orderId = (int)$params[0];
+            $out = [];
+            foreach ($this->state['order_item'] as $oi) {
+                if ((int)$oi['order_id'] !== $orderId) {
+                    continue;
+                }
+                $bp = $this->state['business_product'][(int)$oi['business_product_id']] ?? null;
+                $prod = $bp ? ($this->state['product'][(int)$bp['product_id']] ?? ['product_name' => 'Item', 'sku' => 'SKU']) : ['product_name' => 'Item', 'sku' => 'SKU'];
+                $out[] = [
+                    'order_item_id' => (int)$oi['order_item_id'],
+                    'quantity' => (int)$oi['quantity'],
+                    'unit_price' => $oi['unit_price'] ?? 400.00,
+                    'product_name' => $prod['product_name'],
+                    'sku' => $prod['sku'] ?? 'SKU',
+                ];
+            }
+            return ['rows' => $out, 'affected' => 0];
+        }
+
         // ---- CUSTOMER ORDER LOCK SELECT ----
         if (str_starts_with($norm, 'SELECT ') && str_contains($norm, 'FROM customer_order WHERE order_id = ? AND business_unit_id = ? FOR UPDATE')) {
             [$orderId, $unitId] = [(int)$params[0], (int)$params[1]];
@@ -1161,19 +1236,19 @@ check(
 // 18, 19, 20. Business Manager soft UI removal vs unauthorized/cross-unit users
 // =========================================================================
 check(
-    'AC-19: Unauthorized roles (Receptionist, Courier, Inventory Manager, Customer, Super Admin without flag) & Unit 2 BM cannot remove voided order',
-    expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 1, 4, false, $t8), DeliveryAttemptService::ERR_FORBIDDEN)
-        && expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 1, 1, false, $t8), DeliveryAttemptService::ERR_FORBIDDEN)
-        && expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 1, 6, false, $t8), DeliveryAttemptService::ERR_FORBIDDEN)
-        && expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 1, 12, false, $t8), DeliveryAttemptService::ERR_FORBIDDEN)
-        && expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 1, 7, false, $t8), DeliveryAttemptService::ERR_FORBIDDEN)
-        && expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 1, 8, false, $t8), DeliveryAttemptService::ERR_FORBIDDEN)
-        && expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 2, 8, false, $t8), DeliveryAttemptService::ERR_NOT_FOUND)
+    'AC-19: Unauthorized roles (Receptionist, Courier, Inventory Manager, Customer, Super Admin) & Unit 2 BM cannot remove voided order',
+    expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 1, 4, $t8), DeliveryAttemptService::ERR_FORBIDDEN)
+        && expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 1, 1, $t8), DeliveryAttemptService::ERR_FORBIDDEN)
+        && expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 1, 6, $t8), DeliveryAttemptService::ERR_FORBIDDEN)
+        && expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 1, 12, $t8), DeliveryAttemptService::ERR_FORBIDDEN)
+        && expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 1, 7, $t8), DeliveryAttemptService::ERR_FORBIDDEN)
+        && expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 1, 8, $t8), DeliveryAttemptService::ERR_FORBIDDEN)
+        && expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 2, 8, $t8), DeliveryAttemptService::ERR_FORBIDDEN)
         && $db->state['customer_order'][500]['void_removed_at'] === null
 );
 
 $auditCountBeforeRemoval = count($db->state['audit_log']);
-$remRes = $attSvc->removeVoidedOrderFromInterface(500, 1, 5, false, $t8);
+$remRes = $attSvc->removeVoidedOrderFromInterface(500, 1, 5, $t8);
 check(
     'AC-18: Authorized Pet Store Business Manager soft-removes voided order and records removal metadata',
     $remRes['order_id'] === 500
@@ -1184,7 +1259,7 @@ check(
         && $db->state['customer_order'][500]['void_removed_at'] === '2026-06-18 06:00:00'
         && (int)$db->state['customer_order'][500]['void_removed_by_user_id'] === 5
         && (int)$db->state['customer_order'][500]['void_removed_by_employee_id'] === 105
-        && expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 1, 5, false, $t8), DeliveryAttemptService::ERR_CONFLICT)
+        && expectCode(fn() => $attSvc->removeVoidedOrderFromInterface(500, 1, 5, $t8), DeliveryAttemptService::ERR_CONFLICT)
 );
 
 $hadPhysicalDelete = false;
@@ -1218,24 +1293,168 @@ $dbNonVoid->state['customer_order'][501] = array_merge($dbNonVoid->state['custom
 ]);
 check(
     'AC-18b: Soft UI removal rejects non-void orders (ERR_CONFLICT) and pickup orders (ERR_FORBIDDEN)',
-    expectCode(fn() => $attNonVoid->removeVoidedOrderFromInterface(500, 1, 5, false, $t8), DeliveryAttemptService::ERR_CONFLICT)
-        && expectCode(fn() => $attNonVoid->removeVoidedOrderFromInterface(501, 1, 5, false, $t8), DeliveryAttemptService::ERR_FORBIDDEN)
+    expectCode(fn() => $attNonVoid->removeVoidedOrderFromInterface(500, 1, 5, $t8), DeliveryAttemptService::ERR_CONFLICT)
+        && expectCode(fn() => $attNonVoid->removeVoidedOrderFromInterface(501, 1, 5, $t8), DeliveryAttemptService::ERR_FORBIDDEN)
 );
 
-// Super Admin DB-verified removal records NULL void_removed_by_employee_id when Super Admin has no employee row,
-// while non-super-admin roles remain forbidden even when $allowSuperAdmin = true.
+// Super Admin (even with active employee record) is strictly rejected from removing voided orders
 $dbSup = buildSeededDb();
+$dbSup->state['employee'][107] = [
+    'employee_id' => 107,
+    'user_account_id' => 7,
+    'business_unit_id' => 1,
+    'first_name' => 'Super',
+    'last_name' => 'Admin',
+    'employee_status' => 'active',
+];
 $dbSup->state['customer_order'][500]['order_status'] = 'void';
 $dbSup->state['customer_order'][500]['voided_at'] = '2026-06-18 06:00:00';
 $attSup = new DeliveryAttemptService($dbSup);
-$nonSupBlocked = expectCode(fn() => $attSup->removeVoidedOrderFromInterface(500, 1, 4, true, $t8), DeliveryAttemptService::ERR_FORBIDDEN);
-$supRem = $attSup->removeVoidedOrderFromInterface(500, 1, 7, true, $t8);
+$supBlocked = expectCode(fn() => $attSup->removeVoidedOrderFromInterface(500, 1, 7, $t8), DeliveryAttemptService::ERR_FORBIDDEN);
+$bmStillWorks = $attSup->removeVoidedOrderFromInterface(500, 1, 5, $t8);
 check(
-    'AC-18c: DB-verified Super Admin flag allows nullable employee_id while still blocking non-BM/non-super users',
-    $nonSupBlocked
-        && $supRem['void_removed_by_user_id'] === 7
-        && $supRem['void_removed_by_employee_id'] === null
+    'AC-18c: Super Admin (even with active unit-1 employee record) is rejected from soft removal; Pet Store Business Manager succeeds',
+    $supBlocked
+        && $bmStillWorks['void_removed_by_user_id'] === 5
+        && $bmStillWorks['void_removed_by_employee_id'] === 105
         && $dbSup->state['customer_order'][500]['void_removed_at'] === '2026-06-18 06:00:00'
+);
+
+// =========================================================================
+// Corrective Pass #2: Manager Sales excludes voided delivery & pickup orders
+// =========================================================================
+$dbSales = buildSeededDb();
+// 500: paid delivery order that became void
+$dbSales->state['customer_order'][500]['order_status'] = 'void';
+$dbSales->state['customer_order'][500]['order_date'] = '2026-06-15 01:00:00';
+// 501: paid non-void delivery order (completed)
+$dbSales->state['customer_order'][501] = array_merge($dbSales->state['customer_order'][500], [
+    'order_id' => 501,
+    'fulfillment_method' => 'delivery',
+    'order_status' => 'completed',
+]);
+$dbSales->state['payment'][801] = array_merge($dbSales->state['payment'][800], ['payment_id' => 801, 'order_id' => 501]);
+// 502: paid pickup order marked void
+$dbSales->state['customer_order'][502] = array_merge($dbSales->state['customer_order'][500], [
+    'order_id' => 502,
+    'fulfillment_method' => 'pickup',
+    'order_status' => 'void',
+]);
+$dbSales->state['payment'][802] = array_merge($dbSales->state['payment'][800], ['payment_id' => 802, 'order_id' => 502]);
+// 503: paid non-void pickup order (completed)
+$dbSales->state['customer_order'][503] = array_merge($dbSales->state['customer_order'][500], [
+    'order_id' => 503,
+    'fulfillment_method' => 'pickup',
+    'order_status' => 'completed',
+]);
+$dbSales->state['payment'][803] = array_merge($dbSales->state['payment'][800], ['payment_id' => 803, 'order_id' => 503]);
+
+$mgrRefClass = new ReflectionClass(\App\Controllers\ManagerController::class);
+$mgrInstance = $mgrRefClass->newInstanceWithoutConstructor();
+$dbProp = $mgrRefClass->getProperty('db');
+$dbProp->setAccessible(true);
+$dbProp->setValue($mgrInstance, $dbSales);
+$fetchSalesMethod = $mgrRefClass->getMethod('fetchSuccessfulOnlineOrders');
+$fetchSalesMethod->setAccessible(true);
+
+$salesDeliveryRows = $fetchSalesMethod->invoke($mgrInstance, 1, 'delivery', '');
+$salesPickupRows = $fetchSalesMethod->invoke($mgrInstance, 1, 'pickup', '');
+$salesDeliveryIds = array_map(static fn(array $r): int => (int)$r['order_id'], $salesDeliveryRows);
+$salesPickupIds = array_map(static fn(array $r): int => (int)$r['order_id'], $salesPickupRows);
+
+check(
+    'Corrective-2a: Manager Sales excludes paid voided delivery orders while keeping eligible non-void paid delivery orders visible',
+    $salesDeliveryIds === [501]
+        && $salesDeliveryRows[0]['payment_status'] === 'completed'
+        && $salesDeliveryRows[0]['refund_scope'] === 'none'
+        && $dbSales->state['payment'][800]['payment_status'] === 'completed'
+);
+check(
+    'Corrective-2b: Manager Sales excludes paid voided pickup orders while keeping eligible non-void paid pickup orders visible',
+    $salesPickupIds === [503]
+        && $salesPickupRows[0]['payment_status'] === 'completed'
+        && $dbSales->state['payment'][802]['payment_status'] === 'completed'
+);
+
+// =========================================================================
+// Corrective Pass #3: Legacy NULL dispatched_at preserved; new attempts require valid dispatched_at
+// =========================================================================
+$dbLegacy = buildSeededDb();
+$dbLegacy->state['customer_order'][500]['order_status'] = 'delivery_failed';
+$dbLegacy->state['customer_order'][500]['delivery_employee_id'] = 101;
+$dbLegacy->state['customer_order'][500]['delivery_failure_reason'] = 'Legacy failure before attempt tracking';
+$dbLegacy->state['customer_order'][500]['delivery_failed_at'] = '2026-06-10 08:30:00';
+$dbLegacy->state['inventory'][20] = ['inventory_id' => 20, 'business_product_id' => 10, 'on_hand' => 7, 'committed' => 3, 'in_transit' => 3];
+$dbLegacy->state['inventory_batch'][30]['quantity'] = 7;
+$dbLegacy->state['inventory_reservation'][700]['reservation_status'] = 'in_transit';
+$dbLegacy->state['delivery_attempt'][1] = [
+    'attempt_id' => 1,
+    'order_id' => 500,
+    'business_unit_id' => 1,
+    'attempt_number' => 1,
+    'courier_employee_id' => 101,
+    'dispatched_by_user_id' => 1,
+    'dispatched_at' => null, // Unknown historical dispatch timestamp
+    'outcome' => 'failed',
+    'failure_reason' => 'Legacy failure before attempt tracking',
+    'failed_at' => '2026-06-10 08:30:00',
+    'completed_at' => null,
+    'confirmed_items_match' => 0,
+    'confirmed_quantities_match' => 0,
+    'confirmed_no_damage' => 0,
+    'confirmed_by_employee_id' => null,
+    'confirmed_at' => null,
+];
+$attLegacy = new DeliveryAttemptService($dbLegacy);
+$attLegacy->rescheduleFailedDelivery(500, 1, 4, 104, '2026-06-15', $t1);
+$legacyRetry2 = $attLegacy->redispatchFailedDeliveryOrder(500, 1, 102, 2, $validConfirms, null, $t2);
+$fetchedLegacy = $attLegacy->fetchAttemptsByOrderIds([500], 1)[500];
+
+// Legacy active in_progress attempt with NULL dispatched_at can also be failed without inventing dispatched_at
+$dbLegacyActive = buildSeededDb();
+$dbLegacyActive->state['customer_order'][500]['order_status'] = 'out_for_delivery';
+$dbLegacyActive->state['customer_order'][500]['delivery_employee_id'] = 101;
+$dbLegacyActive->state['delivery_attempt'][1] = [
+    'attempt_id' => 1,
+    'order_id' => 500,
+    'business_unit_id' => 1,
+    'attempt_number' => 1,
+    'courier_employee_id' => 101,
+    'dispatched_by_user_id' => 1,
+    'dispatched_at' => null,
+    'outcome' => 'in_progress',
+    'failure_reason' => null,
+    'failed_at' => null,
+    'completed_at' => null,
+    'confirmed_items_match' => 0,
+    'confirmed_quantities_match' => 0,
+    'confirmed_no_damage' => 0,
+    'confirmed_by_employee_id' => null,
+    'confirmed_at' => null,
+];
+$attLegacyActive = new DeliveryAttemptService($dbLegacyActive);
+$legacyActiveFail = $attLegacyActive->failDeliveryAttempt(500, 1, 101, 1, 'Legacy active failed', $t2);
+
+// Verify application-level UTC timestamp validator rejects empty/malformed values for newly created attempts
+$assertTsMethod = (new ReflectionClass(DeliveryAttemptService::class))->getMethod('assertValidUtcDatetime');
+$assertTsMethod->setAccessible(true);
+$emptyTsRejected = expectCode(fn() => $assertTsMethod->invoke(null, '', 'dispatched_at'), DeliveryAttemptService::ERR_UNPROCESSABLE);
+$badTsRejected = expectCode(fn() => $assertTsMethod->invoke(null, '2026-02-30 10:00:00', 'dispatched_at'), DeliveryAttemptService::ERR_UNPROCESSABLE);
+
+check(
+    'Corrective-3a: Legacy attempts retain NULL dispatched_at and preserve historical failed_at while new Attempt #2 records real UTC dispatched_at',
+    count($fetchedLegacy) === 2
+        && $fetchedLegacy[0]['dispatched_at'] === null
+        && $fetchedLegacy[0]['failed_at'] === '2026-06-10 08:30:00'
+        && $fetchedLegacy[0]['failure_reason'] === 'Legacy failure before attempt tracking'
+        && $fetchedLegacy[1]['attempt_number'] === 2
+        && $fetchedLegacy[1]['dispatched_at'] === '2026-06-15 04:00:00'
+        && $legacyRetry2['dispatched_at'] === '2026-06-15 04:00:00'
+        && $legacyActiveFail['order_status'] === 'delivery_failed'
+        && $dbLegacyActive->state['delivery_attempt'][1]['dispatched_at'] === null
+        && $dbLegacyActive->state['delivery_attempt'][1]['failed_at'] === '2026-06-15 04:00:00'
+        && $emptyTsRejected
+        && $badTsRejected
 );
 
 // Payment-ineligible (e.g. refunded) retry rejected cleanly with zero attempt or status change
@@ -1491,7 +1710,7 @@ $rbRemove = $runRollbackCheck(
         $fdb->state['customer_order'][500]['order_status'] = 'void';
         $fdb->state['customer_order'][500]['voided_at'] = '2026-06-18 06:00:00';
     },
-    static fn(FailedDeliveryFakePdo $fdb) => (new DeliveryAttemptService($fdb))->removeVoidedOrderFromInterface(500, 1, 5, false, $t8)
+    static fn(FailedDeliveryFakePdo $fdb) => (new DeliveryAttemptService($fdb))->removeVoidedOrderFromInterface(500, 1, 5, $t8)
 );
 
 check(
@@ -1689,18 +1908,48 @@ $mgrInvHtml = $renderView('manager/orders.php', array_merge($mgrNavBackup, [
 $mgrBmHtml = $renderView('manager/orders.php', array_merge($mgrNavBackup, [
     'isInventoryManagerOnly' => false,
     'orders' => [$deliveryOrderFixture],
-    'canManageVoidedOrders' => true,
+    'canViewVoidedOrders' => true,
+    'canRemoveVoidedOrders' => true,
+    'voidedOrders' => [$voidFixture],
+]));
+$mgrSuperHtml = $renderView('manager/orders.php', array_merge($mgrNavBackup, [
+    'isSuper' => true,
+    'isInventoryManagerOnly' => false,
+    'orders' => [$deliveryOrderFixture],
+    'canViewVoidedOrders' => true,
+    'canRemoveVoidedOrders' => false,
     'voidedOrders' => [$voidFixture],
 ]));
 check(
-    'AC-17d: Manager orders view hides voided section & failure reasons from Inventory Manager; renders them with CSRF removal for Pet Store BM',
+    'AC-17d: Manager orders view hides voided section from Inventory Manager, gives Super Admin read-only oversight without Remove form, and renders CSRF removal for Pet Store BM',
     !str_contains($mgrInvHtml, 'Voided Delivery Orders')
         && !str_contains($mgrInvHtml, 'Phone unreachable #3')
         && str_contains($mgrInvHtml, 'Attempt 3 of 4')
+        && str_contains($mgrSuperHtml, 'Voided Delivery Orders')
+        && str_contains($mgrSuperHtml, '#ORD-777')
+        && !str_contains($mgrSuperHtml, '/remove-void')
         && str_contains($mgrBmHtml, 'Voided Delivery Orders')
         && str_contains($mgrBmHtml, '#ORD-777')
         && str_contains($mgrBmHtml, 'action="/manager/orders/777/remove-void"')
         && str_contains($mgrBmHtml, 'name="csrf_token"')
+);
+
+// Verify legacy NULL dispatched_at renders honestly as Unknown (legacy) without fabricating a timestamp
+$legacyFixture = $deliveryOrderFixture;
+$legacyFixture['delivery_attempts'][0]['dispatched_at'] = null;
+$legacyDeliveryHtml = $renderView('delivery/orders.php', [
+    'activeTab' => 'queue',
+    'isCourier' => true,
+    'empId' => 102,
+    'orders' => [$legacyFixture],
+    'selectedOrder' => $legacyFixture,
+    'todayDate' => '2026-06-18',
+    'unremittedCodPayments' => [],
+    'courierRemittances' => [],
+]);
+check(
+    'Corrective-3b: Delivery history view renders Unknown (legacy) when legacy attempt dispatched_at is NULL',
+    str_contains($legacyDeliveryHtml, 'Unknown (legacy)')
 );
 
 // Controller SQL-level void suppression & 404 verification across all controllers
@@ -1742,6 +1991,18 @@ check(
         && str_contains($mig038, 'FOREIGN KEY (order_id, business_unit_id)')
         && str_contains($mig038, 'void_removed_by_employee_id')
         && str_contains($mig038Down, 'DROP TABLE IF EXISTS delivery_attempt')
+);
+
+// Verify forward migration 039 & rollback companion
+$mig039 = (string)file_get_contents(dirname(__DIR__) . '/database/migrations/039_delivery_attempt_nullable_legacy_dispatched_at.sql');
+$mig039Down = (string)file_get_contents(dirname(__DIR__) . '/database/migrations/down/039_delivery_attempt_nullable_legacy_dispatched_at.down.sql');
+check(
+    'Corrective-3c: Forward migration 039 makes dispatched_at nullable, adds retry CHECK constraint, avoids rewriting rows, and has safe rollback companion',
+    str_contains($mig039, 'MODIFY COLUMN dispatched_at DATETIME NULL DEFAULT NULL')
+        && str_contains($mig039, 'CHECK (attempt_number = 1 OR dispatched_at IS NOT NULL)')
+        && !str_contains($mig039, 'UPDATE delivery_attempt')
+        && str_contains($mig039Down, 'DROP CHECK chk_da_retry_dispatched_at')
+        && str_contains($mig039Down, 'WHERE dispatched_at IS NULL')
 );
 
 $routesSrc = (string)file_get_contents(dirname(__DIR__) . '/public/index.php');

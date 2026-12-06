@@ -183,14 +183,18 @@ $buildTabUrl = function(string $t) use ($statusFilter, $q): string {
   <?php endif; ?>
 </section>
 
-<?php if (!empty($canManageVoidedOrders)): ?>
+<?php
+$showVoidedSection = !empty($canViewVoidedOrders) || !empty($canManageVoidedOrders);
+$allowVoidRemoval = !empty($canRemoveVoidedOrders) || (!isset($canRemoveVoidedOrders) && !empty($canManageVoidedOrders));
+?>
+<?php if ($showVoidedSection): ?>
   <?php $voidedList = $voidedOrders ?? []; ?>
   <section class="card" style="margin-bottom: 2rem; border-color: #fecaca;">
     <div class="row" style="justify-content: space-between; align-items: baseline; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap;">
       <div>
         <h2 style="margin: 0; font-size: 1.15rem; color: #991b1b;">Voided Delivery Orders &mdash; Pending Removal (<?= count($voidedList) ?>)</h2>
         <p class="caption muted" style="margin: 0.25rem 0 0 0;">
-          Authorized Pet Store Business Manager view only. Orders listed here failed all 4 delivery attempts. Removing an order hides it from the interface while preserving database orders, attempt history, payments, and audit logs.
+          Orders listed here failed all 4 delivery attempts. Only an active Pet Store Business Manager may remove a voided order from the interface (hiding it while preserving database orders, attempt history, payments, and audit logs).
         </p>
       </div>
     </div>
@@ -226,13 +230,17 @@ $buildTabUrl = function(string $t) use ($statusFilter, $q): string {
                   <?= e(strtoupper((string)($vo['payment_method'] ?? 'COD'))) ?> (<?= e(ucfirst((string)($vo['payment_status'] ?? 'pending'))) ?>)
                 </td>
                 <td style="padding: 0.7rem 0.9rem; text-align: right; white-space: nowrap;">
-                  <form method="post" action="/manager/orders/<?= $vid ?>/remove-void" style="display: inline; margin: 0;">
-                    <?= \App\Core\CSRF::field() ?>
-                    <input type="hidden" name="return_to" value="receptionist">
-                    <button type="submit" class="btn danger btn-sm" onclick="return confirm('Remove voided Order #ORD-<?= $vid ?> from the interface? Database order, attempt history, and audit records will be preserved.');">
-                      Remove from Interface
-                    </button>
-                  </form>
+                  <?php if ($allowVoidRemoval): ?>
+                    <form method="post" action="/manager/orders/<?= $vid ?>/remove-void" style="display: inline; margin: 0;">
+                      <?= \App\Core\CSRF::field() ?>
+                      <input type="hidden" name="return_to" value="receptionist">
+                      <button type="submit" class="btn danger btn-sm" onclick="return confirm('Remove voided Order #ORD-<?= $vid ?> from the interface? Database order, attempt history, and audit records will be preserved.');">
+                        Remove from Interface
+                      </button>
+                    </form>
+                  <?php else: ?>
+                    <span class="caption muted">Read-only oversight (Pet Store Business Manager required)</span>
+                  <?php endif; ?>
                 </td>
               </tr>
             <?php endforeach; ?>
@@ -466,7 +474,7 @@ if (!empty($selectedOrder)) {
                   <tr style="border-bottom: 1px solid var(--color-border, #f3f4f6);">
                     <td style="padding: 0.55rem 0.75rem; font-weight: 600; white-space: nowrap;">Attempt <?= $attNum ?> of <?= $recMaxAtt ?></td>
                     <td style="padding: 0.55rem 0.75rem;"><?= e((string)($att['courier_name'] ?? ('Employee #' . (int)$att['courier_employee_id']))) ?></td>
-                    <td style="padding: 0.55rem 0.75rem;" class="caption muted"><?= e((string)($att['dispatched_at'] ?? '—')) ?></td>
+                    <td style="padding: 0.55rem 0.75rem;" class="caption muted"><?= !empty($att['dispatched_at']) ? e((string)$att['dispatched_at']) : 'Unknown (legacy)' ?></td>
                     <td style="padding: 0.55rem 0.75rem;">
                       <span class="status <?= $attBadge ?>"><?= e(ucwords(str_replace('_', ' ', $attOutcome))) ?></span>
                       <?php if ($attOutcome === 'failed' && !empty($att['failed_at'])): ?>

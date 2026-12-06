@@ -456,7 +456,7 @@ if (!empty($selectedOrder)) {
                     Attempt <?= $attNum ?> of <?= $maxAttempts ?>
                   </td>
                   <td style="padding: 0.55rem 0.75rem;"><?= e((string)($att['courier_name'] ?? ('Employee #' . (int)$att['courier_employee_id']))) ?></td>
-                  <td style="padding: 0.55rem 0.75rem;" class="caption muted"><?= e((string)($att['dispatched_at'] ?? '—')) ?></td>
+                  <td style="padding: 0.55rem 0.75rem;" class="caption muted"><?= !empty($att['dispatched_at']) ? e((string)$att['dispatched_at']) : 'Unknown (legacy)' ?></td>
                   <td style="padding: 0.55rem 0.75rem;">
                     <span class="status <?= $attBadge ?>"><?= e(ucwords(str_replace('_', ' ', $attOutcome))) ?></span>
                     <?php if ($attOutcome === 'failed' && !empty($att['failed_at'])): ?>
