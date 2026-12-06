@@ -677,69 +677,27 @@ final class ManagerController extends Controller
         $appt['pet_items'] = $petItems;
         $appt['pet_summary'] = $petLabels ? implode(', ', $petLabels) : 'No pet recorded';
 
-        // Services & assigned clinician (performer_employee_id)
-        $psStmt = $this->db->prepare(
-            "SELECT ps.performed_service_id, ps.service_id, ps.performed_price, ps.performed_status,
-                    ps.performer_employee_id,
-                    s.service_name, s.estimated_duration_minutes,
-                    CONCAT(e.first_name, ' ', e.last_name) AS performer_name,
-                    e.position AS performer_position
-             FROM performed_service ps
-             JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-             JOIN service s ON s.service_id = ps.service_id
-             LEFT JOIN employee e ON e.employee_id = ps.performer_employee_id
-             WHERE ap.appointment_id = ?
-             ORDER BY ps.performed_service_id ASC"
-        );
-        $psStmt->execute([$apptId]);
-        $performedServices = $psStmt->fetchAll();
+        // Services & assigned clinician (correlated per-pet occurrences, no cross-pet duration deduplication)
+        $serviceOccurrences = \App\Models\AppointmentScheduleValidator::loadActiveServiceOccurrences($this->db, $apptId, true);
 
         $serviceNames = [];
-        $totalDurationMinutes = 0;
         $assignedClinicians = [];
         $primaryPerformerId = null;
 
-        foreach ($performedServices as $ps) {
-            $name = trim((string)$ps['service_name']);
+        foreach ($serviceOccurrences as $occ) {
+            $name = trim((string)$occ['service_name']);
             if ($name !== '' && !in_array($name, $serviceNames, true)) {
                 $serviceNames[] = $name;
-                $dur = (int)($ps['estimated_duration_minutes'] ?? 0);
-                if ($dur > 0) {
-                    $totalDurationMinutes += $dur;
-                }
             }
-            if (!empty($ps['performer_name'])) {
-                $assignedClinicians[$ps['performer_name']] = $ps['performer_name'] . (!empty($ps['performer_position']) ? ' (' . $ps['performer_position'] . ')' : '');
+            if (!empty($occ['performer_name'])) {
+                $assignedClinicians[$occ['performer_name']] = $occ['performer_name'] . (!empty($occ['performer_position']) ? ' (' . $occ['performer_position'] . ')' : '');
             }
-            if ($primaryPerformerId === null && !empty($ps['performer_employee_id'])) {
-                $primaryPerformerId = (int)$ps['performer_employee_id'];
+            if ($primaryPerformerId === null && !empty($occ['performer_employee_id'])) {
+                $primaryPerformerId = (int)$occ['performer_employee_id'];
             }
         }
 
-        // Check requested_pet_service as well
-        $rpsStmt = $this->db->prepare(
-            "SELECT s.service_name, s.estimated_duration_minutes
-             FROM requested_pet_service rps
-             JOIN appointment_pet ap ON ap.appointment_pet_id = rps.appointment_pet_id
-             JOIN service s ON s.service_id = rps.service_id
-             WHERE ap.appointment_id = ? AND rps.request_status <> 'declined'
-             ORDER BY rps.requested_pet_service_id ASC"
-        );
-        $rpsStmt->execute([$apptId]);
-        foreach ($rpsStmt->fetchAll() as $rps) {
-            $name = trim((string)$rps['service_name']);
-            if ($name !== '' && !in_array($name, $serviceNames, true)) {
-                $serviceNames[] = $name;
-                $dur = (int)($rps['estimated_duration_minutes'] ?? 0);
-                if ($dur > 0) {
-                    $totalDurationMinutes += $dur;
-                }
-            }
-        }
-
-        if ($totalDurationMinutes <= 0) {
-            $totalDurationMinutes = 30; // standard medical consultation duration
-        }
+        $totalDurationMinutes = \App\Models\AppointmentScheduleValidator::sumOccurrenceDurationMinutes($serviceOccurrences, 30);
 
         // Start & End time calculation
         $startTimeStr = '09:00:00';
@@ -1124,31 +1082,18 @@ final class ManagerController extends Controller
         $appt['pet_items'] = $petItems;
         $appt['pet_summary'] = $petLabels ? implode(', ', $petLabels) : 'No pet recorded';
 
-        // Services (check performed_service first, fallback to requested_pet_service; no assignment-based performer lookup)
-        $psStmt = $this->db->prepare(
-            "SELECT ps.performed_service_id, ps.service_id, ps.performed_price, ps.performed_status,
-                    s.service_name, s.estimated_duration_minutes
-             FROM performed_service ps
-             JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-             JOIN service s ON s.service_id = ps.service_id
-             WHERE ap.appointment_id = ?
-             ORDER BY ps.performed_service_id ASC"
-        );
-        $psStmt->execute([$apptId]);
-        $performedServices = $psStmt->fetchAll();
+        // Services (correlated per-pet occurrences, no cross-pet duration deduplication; no assignment-based performer lookup)
+        $serviceOccurrences = \App\Models\AppointmentScheduleValidator::loadActiveServiceOccurrences($this->db, $apptId, false);
 
         $serviceNames = [];
-        $totalDurationMinutes = 0;
-
-        if (!empty($performedServices)) {
-            foreach ($performedServices as $ps) {
-                $name = trim((string)$ps['service_name']);
-                if ($name !== '' && !in_array($name, $serviceNames, true)) {
-                    $serviceNames[] = $name;
-                    $totalDurationMinutes += max(15, (int)($ps['estimated_duration_minutes'] ?? 30));
-                }
+        foreach ($serviceOccurrences as $occ) {
+            $name = trim((string)$occ['service_name']);
+            if ($name !== '' && !in_array($name, $serviceNames, true)) {
+                $serviceNames[] = $name;
             }
         }
+
+        $totalDurationMinutes = \App\Models\AppointmentScheduleValidator::sumOccurrenceDurationMinutes($serviceOccurrences, 60);
 
         // Read recorded Grooming participants from appointment_grooming_participant (read-only)
         $partStmt = $this->db->prepare(
@@ -1166,30 +1111,6 @@ final class ManagerController extends Controller
             if ($pName !== '') {
                 $participatingEmployees[$pName] = $pName . ' (' . ($pr['position_snapshot'] ?: 'Staff') . ')';
             }
-        }
-
-        // Also query requested_pet_service for any services not already in performed_service
-        $rpsStmt = $this->db->prepare(
-            "SELECT rps.requested_pet_service_id, rps.service_id, rps.requested_price, rps.request_status,
-                    s.service_name, s.estimated_duration_minutes
-             FROM requested_pet_service rps
-             JOIN appointment_pet ap ON ap.appointment_pet_id = rps.appointment_pet_id
-             JOIN service s ON s.service_id = rps.service_id
-             WHERE ap.appointment_id = ?
-               AND rps.request_status <> 'declined'
-             ORDER BY rps.requested_pet_service_id ASC"
-        );
-        $rpsStmt->execute([$apptId]);
-        foreach ($rpsStmt->fetchAll() as $rps) {
-            $name = trim((string)$rps['service_name']);
-            if ($name !== '' && !in_array($name, $serviceNames, true)) {
-                $serviceNames[] = $name;
-                $totalDurationMinutes += max(15, (int)($rps['estimated_duration_minutes'] ?? 30));
-            }
-        }
-
-        if ($totalDurationMinutes <= 0) {
-            $totalDurationMinutes = 60;
         }
 
         // Start & End time calculation

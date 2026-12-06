@@ -1496,44 +1496,11 @@ final class GroomingWorkflowService
 
     /**
      * Compute actual service duration (in minutes) for a Grooming appointment using its
-     * non-cancelled performed services (if already seeded) or non-declined requested services.
+     * correlated active pet-service occurrences (performed services plus any unseeded requested services).
      */
     public static function calculateAppointmentDurationMinutes(PDO $db, int $appointmentId): int
     {
-        $psStmt = $db->prepare(
-            "SELECT sv.estimated_duration_minutes
-             FROM appointment_pet ap
-             JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-             JOIN service sv ON sv.service_id = ps.service_id
-             WHERE ap.appointment_id = ?
-               AND ps.performed_status <> 'cancelled'"
-        );
-        $psStmt->execute([$appointmentId]);
-        $durations = $psStmt->fetchAll(PDO::FETCH_COLUMN);
-
-        if (empty($durations)) {
-            $rpsStmt = $db->prepare(
-                "SELECT sv.estimated_duration_minutes
-                 FROM appointment_pet ap
-                 JOIN requested_pet_service rps ON rps.appointment_pet_id = ap.appointment_pet_id
-                 JOIN service sv ON sv.service_id = rps.service_id
-                 WHERE ap.appointment_id = ?
-                   AND rps.request_status <> 'declined'"
-            );
-            $rpsStmt->execute([$appointmentId]);
-            $durations = $rpsStmt->fetchAll(PDO::FETCH_COLUMN);
-        }
-
-        if (empty($durations)) {
-            return 60;
-        }
-
-        $total = 0;
-        foreach ($durations as $d) {
-            $total += max(15, (int)($d ?: 30));
-        }
-
-        return max(15, $total);
+        return AppointmentScheduleValidator::calculateAppointmentDuration($db, $appointmentId, 60);
     }
 
     /**

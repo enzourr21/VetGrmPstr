@@ -223,29 +223,51 @@ final class ProposalFakePdo extends PDO
             return ['rows' => [$a]];
         }
 
-        // 5. Duration lookup via performed_service
-        if (str_contains($norm, 'SELECT sv.estimated_duration_minutes FROM appointment_pet ap JOIN performed_service ps')) {
+        // 5. Active service occurrences lookup via performed_service
+        if (str_contains($norm, 'FROM performed_service ps JOIN appointment_pet ap')) {
             $aid = (int)$params[0];
             $out = [];
-            foreach ($this->performedServices as $ps) {
+            foreach ($this->performedServices as $idx => $ps) {
                 $ap = $this->appointmentPets[(int)$ps['appointment_pet_id']] ?? null;
-                if ($ap && (int)$ap['appointment_id'] === $aid && ($ps['performed_status'] ?? '') !== 'cancelled') {
-                    $sv = $this->services[(int)$ps['service_id']] ?? ['estimated_duration_minutes' => 30];
-                    $out[] = ['estimated_duration_minutes' => $sv['estimated_duration_minutes']];
+                if ($ap && (int)$ap['appointment_id'] === $aid) {
+                    $sid = (int)$ps['service_id'];
+                    $sv = $this->services[$sid] ?? ['service_name' => 'Grooming Service', 'base_price' => 0.0, 'estimated_duration_minutes' => 30];
+                    $out[] = [
+                        'performed_service_id' => (int)($ps['performed_service_id'] ?? ($idx + 1)),
+                        'requested_pet_service_id' => $ps['requested_pet_service_id'] ?? null,
+                        'appointment_pet_id' => (int)$ps['appointment_pet_id'],
+                        'service_id' => $sid,
+                        'performed_price' => (float)($ps['performed_price'] ?? ($sv['base_price'] ?? 0.0)),
+                        'performed_status' => (string)($ps['performed_status'] ?? 'pending'),
+                        'performer_employee_id' => $ps['performer_employee_id'] ?? null,
+                        'service_name' => (string)($sv['service_name'] ?? 'Grooming Service'),
+                        'base_price' => (float)($sv['base_price'] ?? 0.0),
+                        'estimated_duration_minutes' => (int)($sv['estimated_duration_minutes'] ?? 30),
+                    ];
                 }
             }
             return ['rows' => $out];
         }
 
-        // 6. Duration lookup via requested_pet_service
-        if (str_contains($norm, 'SELECT sv.estimated_duration_minutes FROM appointment_pet ap JOIN requested_pet_service rps')) {
+        // 6. Active service occurrences lookup via requested_pet_service
+        if (str_contains($norm, 'FROM requested_pet_service rps JOIN appointment_pet ap')) {
             $aid = (int)$params[0];
             $out = [];
-            foreach ($this->requestedServices as $rps) {
+            foreach ($this->requestedServices as $idx => $rps) {
                 $ap = $this->appointmentPets[(int)$rps['appointment_pet_id']] ?? null;
                 if ($ap && (int)$ap['appointment_id'] === $aid && ($rps['request_status'] ?? 'pending') !== 'declined') {
-                    $sv = $this->services[(int)$rps['service_id']] ?? ['estimated_duration_minutes' => 30];
-                    $out[] = ['estimated_duration_minutes' => $sv['estimated_duration_minutes']];
+                    $sid = (int)$rps['service_id'];
+                    $sv = $this->services[$sid] ?? ['service_name' => 'Grooming Service', 'base_price' => 0.0, 'estimated_duration_minutes' => 30];
+                    $out[] = [
+                        'requested_pet_service_id' => (int)($rps['requested_pet_service_id'] ?? ($idx + 1)),
+                        'appointment_pet_id' => (int)$rps['appointment_pet_id'],
+                        'service_id' => $sid,
+                        'requested_price' => (float)($rps['requested_price'] ?? ($sv['base_price'] ?? 0.0)),
+                        'request_status' => (string)($rps['request_status'] ?? 'pending'),
+                        'service_name' => (string)($sv['service_name'] ?? 'Grooming Service'),
+                        'base_price' => (float)($sv['base_price'] ?? 0.0),
+                        'estimated_duration_minutes' => (int)($sv['estimated_duration_minutes'] ?? 30),
+                    ];
                 }
             }
             return ['rows' => $out];
@@ -259,14 +281,15 @@ final class ProposalFakePdo extends PDO
             $out = [];
             foreach ($this->appointments as $a) {
                 $stName = $this->statuses[(int)$a['appointment_status_id']] ?? '';
+                $isActiveSlot = in_array($stName, ['Confirmed', 'In Progress', 'Completed'], true)
+                    || ($stName === 'Pending' && !empty($a['appointment_begin']));
                 if (
                     (int)$a['business_unit_id'] === $unitId
                     && (string)$a['preferred_date'] === $date
-                    && in_array($stName, ['Confirmed', 'In Progress', 'Completed'], true)
+                    && $isActiveSlot
                     && (int)$a['appointment_id'] !== $excludeId
                 ) {
                     $a['status_name'] = $stName;
-                    $a['calculated_duration'] = 60;
                     $out[] = $a;
                 }
             }

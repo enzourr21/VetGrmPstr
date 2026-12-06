@@ -53,26 +53,189 @@ class AppointmentScheduleValidator
 
     /**
      * Calculate estimated total duration for a list of service IDs.
+     * Preserves repeated service IDs across multiple pets (each occurrence contributes its duration).
      */
     public static function calculateServiceDuration(PDO $db, array $serviceIds): int
     {
-        $cleanIds = array_values(array_unique(array_filter(array_map('intval', $serviceIds), fn($id) => $id > 0)));
-        if (empty($cleanIds)) {
+        $rawIds = array_values(array_filter(array_map('intval', $serviceIds), fn($id) => $id > 0));
+        if (empty($rawIds)) {
             return 30;
         }
 
-        $ph = implode(',', array_fill(0, count($cleanIds), '?'));
+        $uniqueIds = array_values(array_unique($rawIds));
+        $ph = implode(',', array_fill(0, count($uniqueIds), '?'));
         $stmt = $db->prepare("SELECT service_id, estimated_duration_minutes FROM service WHERE service_id IN ($ph)");
-        $stmt->execute($cleanIds);
+        $stmt->execute($uniqueIds);
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-        $totalMinutes = 0;
+        $durById = [];
         foreach ($rows as $r) {
-            $dur = (int)($r['estimated_duration_minutes'] ?? 0);
-            $totalMinutes += max(15, $dur);
+            $rawDur = (int)($r['estimated_duration_minutes'] ?? 0);
+            $durById[(int)$r['service_id']] = $rawDur > 0 ? max(15, $rawDur) : 30;
         }
 
-        return max(15, $totalMinutes);
+        $totalMinutes = 0;
+        foreach ($rawIds as $sid) {
+            if (isset($durById[$sid])) {
+                $totalMinutes += $durById[$sid];
+            }
+        }
+
+        return $totalMinutes > 0 ? max(15, $totalMinutes) : 30;
+    }
+
+    /**
+     * Load active per-pet service occurrences for an appointment without Cartesian-product joins.
+     *
+     * Rules:
+     * - Queries performed_service and requested_pet_service separately.
+     * - Correlates performed_service rows to their originating requested_pet_service via
+     *   requested_pet_service_id (and fallback (appointment_pet_id, service_id)) so the same
+     *   pet-service occurrence is never counted twice.
+     * - Preserves identical services across different pets (distinct appointment_pet_id).
+     * - Preserves requested services that have no corresponding performed_service row.
+     * - Preserves standalone performed_service rows (requested_pet_service_id IS NULL).
+     * - Excludes cancelled performed_service rows (and suppresses their covered requested rows)
+     *   and excludes declined requested_pet_service rows.
+     * - Does not multiply duration by quantity.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function loadActiveServiceOccurrences(
+        PDO $db,
+        int $appointmentId,
+        bool $includePerformer = false
+    ): array {
+        $performerSelect = $includePerformer
+            ? ", CONCAT(e.first_name, ' ', e.last_name) AS performer_name, e.position AS performer_position"
+            : '';
+        $performerJoin = $includePerformer
+            ? ' LEFT JOIN employee e ON e.employee_id = ps.performer_employee_id'
+            : '';
+
+        $psStmt = $db->prepare(
+            "SELECT ps.performed_service_id, ps.requested_pet_service_id, ps.appointment_pet_id,
+                    ps.service_id, ps.performed_price, ps.performed_status, ps.performer_employee_id,
+                    s.service_name, s.base_price, s.estimated_duration_minutes{$performerSelect}
+             FROM performed_service ps
+             JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+             JOIN service s ON s.service_id = ps.service_id{$performerJoin}
+             WHERE ap.appointment_id = ?
+             ORDER BY ps.performed_service_id ASC"
+        );
+        $psStmt->execute([$appointmentId]);
+        $performedRows = $psStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $occurrences = [];
+        $coveredRequestedIds = [];
+        $coveredPetServicePairs = [];
+
+        foreach ($performedRows as $ps) {
+            $apId = (int)$ps['appointment_pet_id'];
+            $sid = (int)$ps['service_id'];
+            if (!empty($ps['requested_pet_service_id'])) {
+                $coveredRequestedIds[(int)$ps['requested_pet_service_id']] = true;
+            }
+            $coveredPetServicePairs["{$apId}:{$sid}"] = true;
+
+            if ((string)($ps['performed_status'] ?? '') === 'cancelled') {
+                continue;
+            }
+
+            $rawDur = (int)($ps['estimated_duration_minutes'] ?? 0);
+            $occurrences[] = [
+                'source' => 'performed',
+                'performed_service_id' => (int)$ps['performed_service_id'],
+                'requested_pet_service_id' => !empty($ps['requested_pet_service_id']) ? (int)$ps['requested_pet_service_id'] : null,
+                'appointment_pet_id' => $apId,
+                'service_id' => $sid,
+                'service_name' => (string)$ps['service_name'],
+                'base_price' => (float)$ps['base_price'],
+                'performed_price' => (float)$ps['performed_price'],
+                'price' => (float)($ps['performed_price'] ?? $ps['base_price']),
+                'estimated_duration_minutes' => $rawDur,
+                'duration_minutes' => $rawDur > 0 ? max(15, $rawDur) : 30,
+                'performed_status' => (string)$ps['performed_status'],
+                'performer_employee_id' => !empty($ps['performer_employee_id']) ? (int)$ps['performer_employee_id'] : null,
+                'performer_name' => $includePerformer ? ($ps['performer_name'] ?? null) : null,
+                'performer_position' => $includePerformer ? ($ps['performer_position'] ?? null) : null,
+            ];
+        }
+
+        $rpsStmt = $db->prepare(
+            "SELECT rps.requested_pet_service_id, rps.appointment_pet_id,
+                    rps.service_id, rps.requested_price, rps.request_status,
+                    s.service_name, s.base_price, s.estimated_duration_minutes
+             FROM requested_pet_service rps
+             JOIN appointment_pet ap ON ap.appointment_pet_id = rps.appointment_pet_id
+             JOIN service s ON s.service_id = rps.service_id
+             WHERE ap.appointment_id = ?
+               AND rps.request_status <> 'declined'
+             ORDER BY rps.requested_pet_service_id ASC"
+        );
+        $rpsStmt->execute([$appointmentId]);
+        $requestedRows = $rpsStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        foreach ($requestedRows as $rps) {
+            $rpsId = (int)$rps['requested_pet_service_id'];
+            $apId = (int)$rps['appointment_pet_id'];
+            $sid = (int)$rps['service_id'];
+
+            if (isset($coveredRequestedIds[$rpsId]) || isset($coveredPetServicePairs["{$apId}:{$sid}"])) {
+                continue;
+            }
+
+            $rawDur = (int)($rps['estimated_duration_minutes'] ?? 0);
+            $occurrences[] = [
+                'source' => 'requested',
+                'performed_service_id' => null,
+                'requested_pet_service_id' => $rpsId,
+                'appointment_pet_id' => $apId,
+                'service_id' => $sid,
+                'service_name' => (string)$rps['service_name'],
+                'base_price' => (float)$rps['base_price'],
+                'performed_price' => null,
+                'price' => (float)($rps['requested_price'] ?? $rps['base_price']),
+                'estimated_duration_minutes' => $rawDur,
+                'duration_minutes' => $rawDur > 0 ? max(15, $rawDur) : 30,
+                'performed_status' => null,
+                'performer_employee_id' => null,
+                'performer_name' => null,
+                'performer_position' => null,
+            ];
+        }
+
+        return $occurrences;
+    }
+
+    /**
+     * Sum active service duration across a list of occurrences returned by loadActiveServiceOccurrences().
+     */
+    public static function sumOccurrenceDurationMinutes(array $occurrences, int $defaultMinutes = 30): int
+    {
+        if (empty($occurrences)) {
+            return $defaultMinutes;
+        }
+
+        $total = 0;
+        foreach ($occurrences as $occ) {
+            $dur = (int)($occ['duration_minutes'] ?? 0);
+            $total += $dur > 0 ? $dur : 30;
+        }
+
+        return $total > 0 ? max(15, $total) : $defaultMinutes;
+    }
+
+    /**
+     * Calculate total active appointment duration in minutes from correlated pet-service occurrences.
+     */
+    public static function calculateAppointmentDuration(
+        PDO $db,
+        int $appointmentId,
+        int $defaultMinutes = 30
+    ): int {
+        $occurrences = self::loadActiveServiceOccurrences($db, $appointmentId, false);
+        return self::sumOccurrenceDurationMinutes($occurrences, $defaultMinutes);
     }
 
     /**
@@ -137,28 +300,20 @@ class AppointmentScheduleValidator
         $durationMinutes = max(15, $durationMinutes);
         $targetEndTs = $targetStartTs + ($durationMinutes * 60);
 
-        // Query active appointments that occupy the schedule on that date
-        // Note: Pending and Awaiting Customer Response requests do not reserve slots.
+        // Query active appointments that occupy the schedule on that date.
+        // Unconfirmed Pending requests (appointment_begin IS NULL) and Awaiting Customer Response do not reserve slots,
+        // whereas scheduled Grooming appointments auto-promoted to Pending (appointment_begin IS NOT NULL) still do.
         $stmt = $db->prepare(
             "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.appointment_end,
-                    st.status_name,
-                    COALESCE(
-                        (SELECT SUM(s.estimated_duration_minutes)
-                         FROM performed_service ps
-                         JOIN service s ON s.service_id = ps.service_id
-                         JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                         WHERE ap.appointment_id = a.appointment_id),
-                        (SELECT SUM(s.estimated_duration_minutes)
-                         FROM requested_pet_service rps
-                         JOIN service s ON s.service_id = rps.service_id
-                         JOIN appointment_pet ap ON ap.appointment_pet_id = rps.appointment_pet_id
-                         WHERE ap.appointment_id = a.appointment_id AND rps.request_status <> 'declined')
-                    ) AS calculated_duration
+                    st.status_name
              FROM appointment a
              JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
              WHERE a.business_unit_id = ?
                AND a.preferred_date = ?
-               AND st.status_name IN ('Confirmed', 'In Progress', 'Completed')
+               AND (
+                   st.status_name IN ('Confirmed', 'In Progress', 'Completed')
+                   OR (st.status_name = 'Pending' AND a.appointment_begin IS NOT NULL)
+               )
                AND a.appointment_id <> ?
              ORDER BY COALESCE(TIME(a.appointment_begin), a.preferred_time) ASC, a.appointment_id ASC"
         );
@@ -172,7 +327,7 @@ class AppointmentScheduleValidator
             if (!empty($row['appointment_end'])) {
                 $existEndTs = strtotime((string)$row['appointment_end']);
             } else {
-                $dur = max(15, (int)($row['calculated_duration'] ?: 30));
+                $dur = self::calculateAppointmentDuration($db, (int)$row['appointment_id'], 30);
                 $existEndTs = $existStartTs + ($dur * 60);
             }
 

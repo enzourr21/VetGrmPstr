@@ -822,31 +822,16 @@ final class VeterinarianClinicalService
         $petNames = array_map(static fn(array $p): string => (string)$p['pet_name'], $pets);
         $row['pet_summary'] = $petNames !== [] ? implode(', ', $petNames) : 'Unassigned Patient';
 
-        // Services & assigned clinicians
-        $svcStmt = $db->prepare(
-            "SELECT s.service_id, s.service_name, s.estimated_duration_minutes,
-                    ps.performed_service_id, ps.performed_status, ps.performer_employee_id,
-                    CONCAT(e.first_name, ' ', e.last_name) AS performer_name, e.position AS performer_position
-             FROM appointment_pet ap
-             LEFT JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-             LEFT JOIN requested_pet_service rps ON rps.appointment_pet_id = ap.appointment_pet_id
-             JOIN service s ON s.service_id = COALESCE(ps.service_id, rps.service_id)
-             LEFT JOIN employee e ON e.employee_id = ps.performer_employee_id
-             WHERE ap.appointment_id = ?
-             ORDER BY s.service_id ASC"
-        );
-        $svcStmt->execute([$apptId]);
-        $services = $svcStmt->fetchAll();
+        // Services & assigned clinicians (correlated per-pet occurrences, no Cartesian join)
+        $services = \App\Models\AppointmentScheduleValidator::loadActiveServiceOccurrences($db, $apptId, true);
         $serviceNames = [];
         $clinicians = [];
-        $totalDuration = 0;
         $seenSvc = [];
         foreach ($services as $sv) {
             $sid = (int)$sv['service_id'];
             if (!isset($seenSvc[$sid])) {
                 $seenSvc[$sid] = true;
                 $serviceNames[] = (string)$sv['service_name'];
-                $totalDuration += max(15, (int)($sv['estimated_duration_minutes'] ?? 30));
             }
             if (!empty($sv['performer_name'])) {
                 $cLabel = trim((string)$sv['performer_name']);
@@ -858,7 +843,7 @@ final class VeterinarianClinicalService
         $row['services'] = $services;
         $row['services_summary'] = $serviceNames !== [] ? implode(', ', $serviceNames) : 'Clinical Consultation';
         $row['assigned_clinicians'] = $clinicians;
-        $row['duration_minutes'] = $totalDuration > 0 ? $totalDuration : 30;
+        $row['duration_minutes'] = \App\Models\AppointmentScheduleValidator::sumOccurrenceDurationMinutes($services, 30);
 
         // Linked medical record summary (latest for this appointment)
         $mrStmt = $db->prepare(

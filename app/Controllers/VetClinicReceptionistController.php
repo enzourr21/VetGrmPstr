@@ -1564,40 +1564,25 @@ final class VetClinicReceptionistController extends Controller
             }
         }
 
-        // Query Services (check performed_service first, fallback to requested_pet_service)
-        $svcStmt = $this->db->prepare(
-            "SELECT s.service_id, s.service_name, s.base_price, s.estimated_duration_minutes,
-                    ps.performed_price, ps.performed_status, ps.performer_employee_id,
-                    CONCAT(e.first_name, ' ', e.last_name) AS performer_name, e.position AS performer_position
-             FROM appointment_pet ap
-             LEFT JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-             LEFT JOIN requested_pet_service rps ON rps.appointment_pet_id = ap.appointment_pet_id
-             JOIN service s ON s.service_id = COALESCE(ps.service_id, rps.service_id)
-             LEFT JOIN employee e ON e.employee_id = ps.performer_employee_id
-             WHERE ap.appointment_id = ?
-             ORDER BY s.service_id ASC"
-        );
-        $svcStmt->execute([$apptId]);
-        $serviceRows = $svcStmt->fetchAll();
+        // Load correlated active pet-service occurrences (no Cartesian joins, no cross-pet duration deduplication)
+        $serviceOccurrences = AppointmentScheduleValidator::loadActiveServiceOccurrences($this->db, $apptId, true);
 
         $serviceNames = [];
         $serviceIds = [];
-        $totalDuration = 0;
         $totalPrice = 0.0;
         $assignedEmployees = [];
         $primaryPerformerId = null;
 
-        foreach ($serviceRows as $sr) {
+        foreach ($serviceOccurrences as $sr) {
             $sid = (int)$sr['service_id'];
             $sName = (string)$sr['service_name'];
-            if (!in_array($sName, $serviceNames, true)) {
+            if ($sName !== '' && !in_array($sName, $serviceNames, true)) {
                 $serviceNames[] = $sName;
             }
             if (!in_array($sid, $serviceIds, true)) {
                 $serviceIds[] = $sid;
-                $totalDuration += max(15, (int)($sr['estimated_duration_minutes'] ?? 0));
             }
-            $totalPrice += (float)($sr['performed_price'] ?? $sr['base_price']);
+            $totalPrice += (float)$sr['price'];
 
             if (!empty($sr['performer_name'])) {
                 $assignedEmployees[$sr['performer_name']] = $sr['performer_name'] . ' (' . ($sr['performer_position'] ?: 'Staff') . ')';
@@ -1607,9 +1592,7 @@ final class VetClinicReceptionistController extends Controller
             }
         }
 
-        if ($totalDuration <= 0) {
-            $totalDuration = 30;
-        }
+        $totalDuration = AppointmentScheduleValidator::sumOccurrenceDurationMinutes($serviceOccurrences, 30);
 
         // Time coverage calculation
         $prefDate = (string)($appt['preferred_date'] ?? date('Y-m-d'));

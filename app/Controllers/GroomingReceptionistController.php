@@ -1832,33 +1832,24 @@ final class GroomingReceptionistController extends Controller
             }
         }
 
-        // Query Services (without assignment-based performer_employee_id assumptions)
-        $svcStmt = $this->db->prepare(
-            "SELECT s.service_id, s.service_name, s.grooming_category, s.base_price, s.estimated_duration_minutes,
-                    ps.performed_status
-             FROM appointment_pet ap
-             LEFT JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-             LEFT JOIN requested_pet_service rps ON rps.appointment_pet_id = ap.appointment_pet_id
-             JOIN service s ON s.service_id = COALESCE(ps.service_id, rps.service_id)
-             WHERE ap.appointment_id = ?
-             ORDER BY s.service_id ASC"
-        );
-        $svcStmt->execute([$apptId]);
-        $servicesRows = $svcStmt->fetchAll();
+        // Load correlated active pet-service occurrences (no Cartesian joins, no cross-pet duration deduplication)
+        $serviceOccurrences = \App\Models\AppointmentScheduleValidator::loadActiveServiceOccurrences($this->db, $apptId, false);
 
         $serviceNames = [];
         $serviceIds = [];
-        $totalDuration = 0;
 
-        foreach ($servicesRows as $sr) {
+        foreach ($serviceOccurrences as $sr) {
             $sId = (int)$sr['service_id'];
             $sName = trim((string)$sr['service_name']);
-            if (!in_array($sName, $serviceNames, true)) {
+            if ($sName !== '' && !in_array($sName, $serviceNames, true)) {
                 $serviceNames[] = $sName;
+            }
+            if (!in_array($sId, $serviceIds, true)) {
                 $serviceIds[] = $sId;
-                $totalDuration += max(15, (int)($sr['estimated_duration_minutes'] ?? 30));
             }
         }
+
+        $totalDuration = \App\Models\AppointmentScheduleValidator::sumOccurrenceDurationMinutes($serviceOccurrences, 60);
 
         // Read recorded Grooming participants from appointment_grooming_participant (read-only)
         $partStmt = $this->db->prepare(
@@ -1876,10 +1867,6 @@ final class GroomingReceptionistController extends Controller
             if ($pName !== '') {
                 $participatingEmployees[$pName] = $pName . ' (' . ($pr['position_snapshot'] ?: 'Staff') . ')';
             }
-        }
-
-        if ($totalDuration <= 0) {
-            $totalDuration = 60;
         }
 
         // Calculate start & end times and minutes
