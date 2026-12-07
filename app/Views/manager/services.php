@@ -68,14 +68,6 @@ $totalMatching = (int)($pagination['total'] ?? count($services ?? []));
           <option value="inactive" <?= $statusFilter === 'inactive' ? 'selected' : '' ?>>Unavailable</option>
         </select>
       </div>
-
-      <a href="<?= e($actionBase . $unitQuery) ?>"
-         class="btn ghost btn-sm"
-         <?= $hasActiveFilters ? 'id="btn-reset-filters"' : 'hidden' ?>
-         data-async-reset
-         data-async-target="manager-services-results"
-         style="padding: 0.35rem 0.65rem; font-size: 0.85rem;"
-         title="Reset all filters">Reset</a>
     </form>
   </div>
 

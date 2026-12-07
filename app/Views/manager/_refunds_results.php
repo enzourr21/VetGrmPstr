@@ -10,13 +10,12 @@ $paginationQuery = $paginationQuery ?? [];
 $paginationAriaLabel = 'Refund requests pagination';
 ?>
 <!-- Refund Requests Table -->
-<section class="card">
-  <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
-    <div>
-      <h2 style="margin: 0;">Customer Refund Requests (<?= $totalMatching ?>)</h2>
-    </div>
-    <span class="caption tabular"><?= $totalMatching ?> record<?= $totalMatching === 1 ? '' : 's' ?></span>
+<div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
+  <div>
+    <h2 style="margin: 0;">Customer Refund Requests (<?= $totalMatching ?>)</h2>
   </div>
+  <span class="caption tabular"><?= $totalMatching ?> record<?= $totalMatching === 1 ? '' : 's' ?></span>
+</div>
 
   <?php if (empty($refundRequests)): ?>
     <div class="empty">No refund requests found<?= $q !== '' ? ' matching "' . e($q) . '"' : '' ?><?= $stFilter !== '' ? ' with status ' . e($stFilter) : '' ?>.</div>
@@ -91,7 +90,6 @@ $paginationAriaLabel = 'Refund requests pagination';
   <?php endif; ?>
 
   <?php require APP_ROOT . '/app/Views/partials/pagination.php'; ?>
-</section>
 
 <!-- Refund Request Details Modals & Action Dialogs (Current Page Rows Only) -->
 <?php foreach ($refundRequests as $rf):

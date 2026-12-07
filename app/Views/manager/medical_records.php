@@ -155,8 +155,8 @@ $stFilter = $statusFilter ?? '';
     $recStatus = (string)$rec['record_status'];
     $badgeClass = $rec['status_badge_class'] ?? 'secondary';
   ?>
-  <div class="modal" id="view-record-modal-<?= $recId ?>" aria-hidden="true" role="dialog" aria-labelledby="view-record-modal-title-<?= $recId ?>">
-    <div class="modal-card" style="max-width: 780px; max-height: 90vh; display: flex; flex-direction: column;">
+  <dialog class="modal" id="view-record-modal-<?= $recId ?>" style="max-width: 780px;" aria-labelledby="view-record-modal-title-<?= $recId ?>">
+    <div style="max-height: 85vh; display: flex; flex-direction: column;">
       <!-- Modal Header -->
       <div class="modal-head" style="border-bottom: 1px solid var(--line); padding-bottom: 0.85rem;">
         <div>
@@ -340,6 +340,6 @@ $stFilter = $statusFilter ?? '';
         <button type="button" class="btn secondary btn-sm" data-modal-close>Close</button>
       </div>
     </div>
-  </div>
+  </dialog>
 <?php endforeach; ?>
 

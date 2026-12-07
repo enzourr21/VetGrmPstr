@@ -408,7 +408,6 @@ if ($isVetWorkspace) {
         <a href="/manager/attendance<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/attendance') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Attendance</a>
         <a href="/manager/services<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/services') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Services</a>
         <a href="/manager/products<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/products') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Products</a>
-        <a href="/manager/inventory<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/inventory') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Inventory</a>
         <a href="/manager/medical-records<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/medical-records') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Medical Records</a>
         <a href="/manager/settings<?= $unitQuery ?>" class="<?= (str_contains($curPath, '/settings') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>">Business Settings</a>
       <?php else: /* Grooming Services Business Manager */ ?>

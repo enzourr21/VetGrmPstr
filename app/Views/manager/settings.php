@@ -18,8 +18,9 @@ require __DIR__ . '/_nav.php';
     </div>
   </div>
 
-  <form method="post" action="/manager/settings/profile<?= $unitQuery ?>">
+  <form method="post" action="/manager/settings/profile<?= $unitQuery ?>" data-async-mutate data-async-pending="Saving...">
     <?= \App\Core\CSRF::field() ?>
+    <div class="async-form-errors" data-async-form-errors hidden></div>
 
     <div class="settings-profile-grid">
       <div class="field" style="margin: 0;">
@@ -55,8 +56,9 @@ require __DIR__ . '/_nav.php';
     </div>
   </div>
 
-  <form method="post" action="/manager/settings/hours<?= $unitQuery ?>">
+  <form method="post" action="/manager/settings/hours<?= $unitQuery ?>" data-async-mutate data-async-pending="Updating...">
     <?= \App\Core\CSRF::field() ?>
+    <div class="async-form-errors" data-async-form-errors hidden></div>
 
     <div class="table-wrap" style="overflow-x: auto; margin-bottom: 1.25rem;">
       <table style="width: 100%; border-collapse: collapse; margin: 0;">
@@ -269,8 +271,9 @@ require __DIR__ . '/_nav.php';
         <span class="meta-label">Configurable Policy</span>
       </div>
 
-      <form method="post" action="/manager/settings/overlap<?= $unitQuery ?>" id="appointment-overlap-form" style="background: var(--surface-subtle, #f8fafc); border: 1px solid var(--line, #e2e8f0); border-radius: var(--radius-md, 8px); padding: 1.25rem;">
+      <form method="post" action="/manager/settings/overlap<?= $unitQuery ?>" id="appointment-overlap-form" data-async-mutate data-async-pending="Saving..." style="background: var(--surface-subtle, #f8fafc); border: 1px solid var(--line, #e2e8f0); border-radius: var(--radius-md, 8px); padding: 1.25rem;">
         <?= \App\Core\CSRF::field() ?>
+        <div class="async-form-errors" data-async-form-errors hidden></div>
 
         <div class="field" style="margin-bottom: 1rem; max-width: 440px;">
           <label for="max-appointment-overlap-minutes" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">
@@ -294,7 +297,7 @@ require __DIR__ . '/_nav.php';
             Save Overlap Setting
           </button>
           <span class="caption muted" style="font-size: 0.84rem;">
-            Currently saved: <strong id="current-overlap-val"><?= (int)($settings['max_appointment_overlap_minutes'] ?? 15) ?> minutes</strong>
+            Currently saved: <strong id="current-overlap-val" data-async-stat="overlap_label"><?= (int)($settings['max_appointment_overlap_minutes'] ?? 15) ?> minutes</strong>
           </span>
         </div>
       </form>
@@ -344,8 +347,9 @@ require __DIR__ . '/_nav.php';
           Simulated GCash online payment for <?= e($unitName) ?>. No real payment gateway or merchant funds are connected yet.
         </p>
 
-        <form method="post" action="<?= e($paymentSettingAction) ?>" id="gcash-toggle-form">
+        <form method="post" action="<?= e($paymentSettingAction) ?>" id="gcash-toggle-form" data-async-mutate data-async-pending="Updating...">
           <?= \App\Core\CSRF::field() ?>
+          <div class="async-form-errors" data-async-form-errors hidden></div>
           <input type="hidden" name="service_type" value="gcash_toggle">
           <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
           <input type="hidden" name="gcash_enabled" value="0">
@@ -371,8 +375,9 @@ require __DIR__ . '/_nav.php';
             Optional merchant mobile number verification for future live provider integration.
           </p>
 
-          <form method="post" action="<?= e($paymentSettingAction) ?>" id="gcash-setup-form">
+          <form method="post" action="<?= e($paymentSettingAction) ?>" id="gcash-setup-form" data-async-mutate data-async-pending="Confirming...">
             <?= \App\Core\CSRF::field() ?>
+            <div class="async-form-errors" data-async-form-errors hidden></div>
             <input type="hidden" name="service_type" value="gcash">
             <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
 
@@ -420,8 +425,9 @@ require __DIR__ . '/_nav.php';
           Simulated Maya online payment for <?= e($unitName) ?>. No real payment gateway or merchant funds are connected yet.
         </p>
 
-        <form method="post" action="<?= e($paymentSettingAction) ?>" id="maya-toggle-form">
+        <form method="post" action="<?= e($paymentSettingAction) ?>" id="maya-toggle-form" data-async-mutate data-async-pending="Updating...">
           <?= \App\Core\CSRF::field() ?>
+          <div class="async-form-errors" data-async-form-errors hidden></div>
           <input type="hidden" name="service_type" value="maya_toggle">
           <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
           <input type="hidden" name="maya_enabled" value="0">
@@ -447,8 +453,9 @@ require __DIR__ . '/_nav.php';
             Optional separate merchant mobile number verification for future live provider integration.
           </p>
 
-          <form method="post" action="<?= e($paymentSettingAction) ?>" id="maya-setup-form">
+          <form method="post" action="<?= e($paymentSettingAction) ?>" id="maya-setup-form" data-async-mutate data-async-pending="Confirming...">
             <?= \App\Core\CSRF::field() ?>
+            <div class="async-form-errors" data-async-form-errors hidden></div>
             <input type="hidden" name="service_type" value="maya">
             <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
 
@@ -496,8 +503,9 @@ require __DIR__ . '/_nav.php';
           COD allows Pet Store customers to pay in cash upon physical receipt. Does not require e-wallet mobile number or OTP verification.
         </p>
 
-        <form method="post" action="<?= e($paymentSettingAction) ?>" id="cod-toggle-form">
+        <form method="post" action="<?= e($paymentSettingAction) ?>" id="cod-toggle-form" data-async-mutate data-async-pending="Updating...">
           <?= \App\Core\CSRF::field() ?>
+          <div class="async-form-errors" data-async-form-errors hidden></div>
           <input type="hidden" name="service_type" value="cod">
           <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
           <input type="hidden" name="cod_enabled" value="0">
@@ -541,10 +549,11 @@ require __DIR__ . '/_nav.php';
         </div>
       <?php endif; ?>
 
-      <form method="post" action="<?= e($codSettingAction) ?>" id="cod-remittance-auto-verify-form" style="background: var(--surface-subtle, #f8fafc); border: 1px solid var(--line, #e2e8f0); border-radius: var(--radius-md, 8px); padding: 1.25rem;">
+      <form method="post" action="<?= e($codSettingAction) ?>" id="cod-remittance-auto-verify-form" data-async-mutate data-async-pending="Saving..." style="background: var(--surface-subtle, #f8fafc); border: 1px solid var(--line, #e2e8f0); border-radius: var(--radius-md, 8px); padding: 1.25rem;">
         <?php if ($canManageCodSetting): ?>
           <?= \App\Core\CSRF::field() ?>
         <?php endif; ?>
+        <div class="async-form-errors" data-async-form-errors hidden></div>
 
         <div style="display: grid; gap: 0.75rem; margin-bottom: 1rem;">
           <label style="display: flex; gap: 0.65rem; align-items: flex-start; cursor: <?= $canManageCodSetting ? 'pointer' : 'not-allowed' ?>; padding: 0.75rem 1rem; background: var(--surface, #ffffff); border: 1px solid var(--line, #e2e8f0); border-radius: var(--radius-sm, 6px);">

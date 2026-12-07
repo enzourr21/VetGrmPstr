@@ -175,6 +175,8 @@ $r->post('/manager/inventory/purchase-order-requests/{id}/review', 'ManagerContr
 $r->post('/manager/units/{unit_id}/inventory/purchase-order-requests/{id}/review', 'ManagerController', 'reviewPurchaseOrderRequest');
 $r->get('/manager/employees', 'ManagerController', 'employees');
 $r->get('/manager/units/{id}/employees', 'ManagerController', 'employees');
+$r->get('/manager/employees/suggestions', 'ManagerController', 'employeeSuggestions');
+$r->get('/manager/units/{id}/employees/suggestions', 'ManagerController', 'employeeSuggestions');
 $r->get('/manager/attendance', 'AttendanceController', 'managerDashboard');
 $r->get('/manager/units/{id}/attendance', 'AttendanceController', 'managerDashboard');
 $r->post('/manager/attendance/requests/{id}/approve', 'AttendanceController', 'approveRequest');

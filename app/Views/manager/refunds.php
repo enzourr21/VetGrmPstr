@@ -3,7 +3,7 @@ require __DIR__ . '/_nav.php';
 $q = $searchQuery ?? '';
 $stFilter = $statusFilter ?? '';
 $activeSort = $sortKey ?? 'default';
-$hasActiveFilters = ($q !== '' || $stFilter !== '' || $activeSort !== 'default');
+$hasActiveFilters = ($q !== '' || $stFilter !== '');
 $formAction = $paginationBasePath ?? '/manager/refunds';
 $resetUrl = $formAction . ((!empty($isSuper) && !str_contains($formAction, '/units/')) ? ('?unit_id=' . (int)$unitId) : '');
 ?>
@@ -35,13 +35,13 @@ $resetUrl = $formAction . ((!empty($isSuper) && !str_contains($formAction, '/uni
           <circle cx="11" cy="11" r="8"></circle>
           <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
         </svg>
-        <input id="refund-search" type="search" name="q" value="<?= e($q) ?>" data-default-value="" placeholder="Customer name, Customer ID, Order ID, or ref... (Press Enter)" class="search-input">
+        <input id="refund-search" type="search" name="q" value="<?= e($q) ?>" data-default-value="" placeholder="Customer name, Customer ID, Order ID, or ref..." class="search-input">
       </div>
     </div>
 
     <div class="field" style="margin: 0; width: 175px;">
       <label for="refund-status" class="caption" style="display: block; margin-bottom: 0.25rem;">Request Status</label>
-      <select id="refund-status" name="status" data-default-value="" onchange="this.form.submit()" style="width: 100%;">
+      <select id="refund-status" name="status" data-default-value="" style="width: 100%;">
         <option value="" <?= $stFilter === '' ? 'selected' : '' ?>>All Statuses</option>
         <option value="pending" <?= $stFilter === 'pending' ? 'selected' : '' ?>>Pending Review</option>
         <option value="approved" <?= $stFilter === 'approved' ? 'selected' : '' ?>>Approved</option>
@@ -51,7 +51,7 @@ $resetUrl = $formAction . ((!empty($isSuper) && !str_contains($formAction, '/uni
 
     <div class="field" style="margin: 0; width: 230px;">
       <label for="refund-sort" class="caption" style="display: block; margin-bottom: 0.25rem;">Sort By</label>
-      <select id="refund-sort" name="sort" data-default-value="default" onchange="this.form.submit()" style="width: 100%;">
+      <select id="refund-sort" name="sort" data-default-value="default" data-async-no-reset style="width: 100%;">
         <option value="default" <?= $activeSort === 'default' ? 'selected' : '' ?>>Pending First (Newest)</option>
         <option value="date_desc" <?= $activeSort === 'date_desc' ? 'selected' : '' ?>>Request Date: Newest First</option>
         <option value="date_asc" <?= $activeSort === 'date_asc' ? 'selected' : '' ?>>Request Date: Oldest First</option>
@@ -70,6 +70,8 @@ $resetUrl = $formAction . ((!empty($isSuper) && !str_contains($formAction, '/uni
   </form>
 </section>
 
-<div id="manager-refunds-results" data-async-region="manager-refunds-results">
-  <?php require __DIR__ . '/_refunds_results.php'; ?>
-</div>
+<section class="card">
+  <div id="manager-refunds-results" data-async-region="manager-refunds-results">
+    <?php require __DIR__ . '/_refunds_results.php'; ?>
+  </div>
+</section>

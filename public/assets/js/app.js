@@ -3568,117 +3568,131 @@
   initEWalletOtp('maya');
 
   // ==========================================
-  // Grooming Weekly Calendar & Speech-Bubble Dialogue
+  // Grooming & Veterinary Weekly Calendar & Speech-Bubble Dialogue
   // ==========================================
-  var monthPicker = document.getElementById('grooming-cal-month-picker');
-  if (monthPicker) {
-    monthPicker.addEventListener('change', function () {
-      var val = (monthPicker.value || '').trim();
-      if (/^\d{4}-\d{2}$/.test(val)) {
-        var url = new URL(window.location.href);
-        url.searchParams.set('start', val + '-01');
-        url.searchParams.delete('month');
-        url.searchParams.delete('select');
-        window.location.href = url.toString();
-      }
+  function closeAllCalendarSpeechBubbles(scopeEl) {
+    var wrap = scopeEl || document.getElementById('grooming-cal-body-wrap');
+    if (!wrap) return;
+    wrap.querySelectorAll('.grooming-speech-bubble').forEach(function (b) {
+      b.classList.remove('is-open');
+      b.setAttribute('hidden', 'hidden');
+    });
+    wrap.querySelectorAll('.grooming-cal-appt-block').forEach(function (blk) {
+      blk.classList.remove('is-selected');
+      blk.setAttribute('aria-expanded', 'false');
     });
   }
 
-  var calBodyWrap = document.getElementById('grooming-cal-body-wrap');
-  if (calBodyWrap) {
-    function closeAllSpeechBubbles() {
-      calBodyWrap.querySelectorAll('.grooming-speech-bubble').forEach(function (b) {
-        b.classList.remove('is-open');
-        b.setAttribute('hidden', 'hidden');
-      });
-      calBodyWrap.querySelectorAll('.grooming-cal-appt-block').forEach(function (blk) {
-        blk.classList.remove('is-selected');
-        blk.setAttribute('aria-expanded', 'false');
-      });
-    }
-
-    function openSpeechBubbleForBlock(block) {
-      if (!block) return;
-      var apptId = block.getAttribute('data-appt-id');
-      var bubble = document.getElementById('grooming-speech-bubble-' + apptId);
-      if (!bubble) return;
-
-      closeAllSpeechBubbles();
-
-      block.classList.add('is-selected');
-      block.setAttribute('aria-expanded', 'true');
-      bubble.removeAttribute('hidden');
-      bubble.classList.add('is-open');
-
-      var wrapRect = calBodyWrap.getBoundingClientRect();
-      var blockRect = block.getBoundingClientRect();
-      var dayIdx = parseInt(block.getAttribute('data-day-index') || '0', 10);
-
-      var relTop = blockRect.top - wrapRect.top;
-      var relLeft = blockRect.left - wrapRect.left;
-      var relRight = blockRect.right - wrapRect.left;
-
-      var bubbleWidth = bubble.offsetWidth || 360;
-      var bubbleTop = Math.max(8, relTop - 10);
-      var tailOffsetTop = Math.max(16, Math.min(48, (blockRect.top - wrapRect.top) - bubbleTop + 12));
-
-      var tailEl = bubble.querySelector('.grooming-speech-bubble-tail');
-      if (tailEl) {
-        tailEl.style.top = tailOffsetTop + 'px';
-      }
-
-      if (dayIdx >= 4 && (relLeft - bubbleWidth - 14) >= 8) {
-        bubble.classList.remove('tail-left');
-        bubble.classList.add('tail-right');
-        bubble.style.left = Math.max(8, relLeft - bubbleWidth - 12) + 'px';
-      } else {
-        bubble.classList.remove('tail-right');
-        bubble.classList.add('tail-left');
-        var targetLeft = relRight + 12;
-        if (targetLeft + bubbleWidth > wrapRect.width - 8) {
-          targetLeft = Math.max(8, wrapRect.width - bubbleWidth - 8);
+  function bindManagerCalendarIn(root) {
+    var scope = root || document;
+    var monthPicker = scope.querySelector ? scope.querySelector('#grooming-cal-month-picker') : document.getElementById('grooming-cal-month-picker');
+    if (monthPicker && !monthPicker._calPickerBound) {
+      monthPicker._calPickerBound = true;
+      monthPicker.addEventListener('change', function () {
+        var val = (monthPicker.value || '').trim();
+        if (/^\d{4}-\d{2}$/.test(val)) {
+          var url = new URL(window.location.href);
+          url.searchParams.set('start', val + '-01');
+          url.searchParams.delete('month');
+          url.searchParams.delete('select');
+          var regionEl = monthPicker.closest('[data-async-region]');
+          var regionId = regionEl ? (regionEl.getAttribute('data-async-region') || '') : '';
+          if (regionId && window.PawCarinoUI && window.PawCarinoUI.async && typeof window.PawCarinoUI.async.loadRegion === 'function') {
+            window.PawCarinoUI.async.loadRegion(regionId, url.toString(), 'push');
+          } else {
+            window.location.href = url.toString();
+          }
         }
-        bubble.style.left = targetLeft + 'px';
-      }
-      bubble.style.top = bubbleTop + 'px';
+      });
     }
 
-    calBodyWrap.addEventListener('click', function (ev) {
-      var closeBtn = ev.target.closest('[data-close-bubble]');
-      if (closeBtn) {
-        ev.preventDefault();
-        closeAllSpeechBubbles();
-        return;
-      }
+    var calBodyWrap = scope.querySelector ? scope.querySelector('#grooming-cal-body-wrap') : document.getElementById('grooming-cal-body-wrap');
+    if (calBodyWrap && !calBodyWrap._calBodyBound) {
+      calBodyWrap._calBodyBound = true;
 
-      var apptBlock = ev.target.closest('.grooming-cal-appt-block');
-      if (apptBlock) {
-        ev.preventDefault();
-        if (apptBlock.classList.contains('is-selected')) {
-          closeAllSpeechBubbles();
+      function openSpeechBubbleForBlock(block) {
+        if (!block) return;
+        var apptId = block.getAttribute('data-appt-id');
+        var bubble = document.getElementById('grooming-speech-bubble-' + apptId);
+        if (!bubble) return;
+
+        closeAllCalendarSpeechBubbles(calBodyWrap);
+
+        block.classList.add('is-selected');
+        block.setAttribute('aria-expanded', 'true');
+        bubble.removeAttribute('hidden');
+        bubble.classList.add('is-open');
+
+        var wrapRect = calBodyWrap.getBoundingClientRect();
+        var blockRect = block.getBoundingClientRect();
+        var dayIdx = parseInt(block.getAttribute('data-day-index') || '0', 10);
+
+        var relTop = blockRect.top - wrapRect.top;
+        var relLeft = blockRect.left - wrapRect.left;
+        var relRight = blockRect.right - wrapRect.left;
+
+        var bubbleWidth = bubble.offsetWidth || 360;
+        var bubbleTop = Math.max(8, relTop - 10);
+        var tailOffsetTop = Math.max(16, Math.min(48, (blockRect.top - wrapRect.top) - bubbleTop + 12));
+
+        var tailEl = bubble.querySelector('.grooming-speech-bubble-tail');
+        if (tailEl) {
+          tailEl.style.top = tailOffsetTop + 'px';
+        }
+
+        if (dayIdx >= 4 && (relLeft - bubbleWidth - 14) >= 8) {
+          bubble.classList.remove('tail-left');
+          bubble.classList.add('tail-right');
+          bubble.style.left = Math.max(8, relLeft - bubbleWidth - 12) + 'px';
         } else {
-          openSpeechBubbleForBlock(apptBlock);
+          bubble.classList.remove('tail-right');
+          bubble.classList.add('tail-left');
+          var targetLeft = relRight + 12;
+          if (targetLeft + bubbleWidth > wrapRect.width - 8) {
+            targetLeft = Math.max(8, wrapRect.width - bubbleWidth - 8);
+          }
+          bubble.style.left = targetLeft + 'px';
         }
-        return;
+        bubble.style.top = bubbleTop + 'px';
       }
 
-      if (!ev.target.closest('.grooming-speech-bubble')) {
-        closeAllSpeechBubbles();
-      }
-    });
+      calBodyWrap.addEventListener('click', function (ev) {
+        var closeBtn = ev.target.closest('[data-close-bubble]');
+        if (closeBtn) {
+          ev.preventDefault();
+          closeAllCalendarSpeechBubbles(calBodyWrap);
+          return;
+        }
 
-    document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape') {
-        closeAllSpeechBubbles();
-      }
-    });
+        var apptBlock = ev.target.closest('.grooming-cal-appt-block');
+        if (apptBlock) {
+          ev.preventDefault();
+          if (apptBlock.classList.contains('is-selected')) {
+            closeAllCalendarSpeechBubbles(calBodyWrap);
+          } else {
+            openSpeechBubbleForBlock(apptBlock);
+          }
+          return;
+        }
 
-    // Position pre-selected appointment bubble on initial load
-    var initialSelectedBlock = calBodyWrap.querySelector('.grooming-cal-appt-block.is-selected');
-    if (initialSelectedBlock) {
-      openSpeechBubbleForBlock(initialSelectedBlock);
+        if (!ev.target.closest('.grooming-speech-bubble')) {
+          closeAllCalendarSpeechBubbles(calBodyWrap);
+        }
+      });
+
+      var initialSelectedBlock = calBodyWrap.querySelector('.grooming-cal-appt-block.is-selected');
+      if (initialSelectedBlock) {
+        openSpeechBubbleForBlock(initialSelectedBlock);
+      }
     }
   }
+
+  bindManagerCalendarIn(document);
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape') {
+      closeAllCalendarSpeechBubbles();
+    }
+  });
 
   // ==========================================
   // Temporary Inventory Access Key (Generate / View / Live Expiry)
@@ -6617,6 +6631,7 @@
         }
         bindDialogModalsIn(root);
         bindConfirmAndDoubleSubmitIn(root);
+        bindManagerCalendarIn(root);
       }
     };
 
@@ -7229,7 +7244,8 @@
   (function initAsyncRegionController() {
     var regionNodes = Array.prototype.slice.call(document.querySelectorAll('[data-async-region]'));
     var asyncForms = Array.prototype.slice.call(document.querySelectorAll('form[data-async-form]'));
-    if (regionNodes.length === 0 && asyncForms.length === 0) {
+    var asyncMutateForms = Array.prototype.slice.call(document.querySelectorAll('form[data-async-mutate]'));
+    if (regionNodes.length === 0 && asyncForms.length === 0 && asyncMutateForms.length === 0) {
       return;
     }
 
@@ -7241,7 +7257,9 @@
         regionStates[regionId] = {
           latestSeq: 0,
           abortCtrl: null,
-          debounceTimer: null
+          debounceTimer: null,
+          loadingTimer: null,
+          lastLoadedUrl: window.location.href
         };
       }
       return regionStates[regionId];
@@ -7290,7 +7308,7 @@
       if (!resetEl) return;
       var hasActiveFilter = false;
       form.querySelectorAll('input:not([type="hidden"]), select').forEach(function (ctrl) {
-        if (!ctrl.name) return;
+        if (!ctrl.name || ctrl.hasAttribute('data-async-no-reset')) return;
         var defVal = ctrl.getAttribute('data-default-value') || '';
         var curVal = (ctrl.value || '').trim();
         if (curVal !== defVal) {
@@ -7402,6 +7420,21 @@
       }
     }
 
+    function applyBadges(badgesObj) {
+      if (!badgesObj || typeof badgesObj !== 'object') return;
+      Object.keys(badgesObj).forEach(function (elId) {
+        var el = document.getElementById(elId);
+        var cfg = badgesObj[elId];
+        if (!el || !cfg || typeof cfg !== 'object') return;
+        if (typeof cfg.text === 'string') {
+          el.textContent = cfg.text;
+        }
+        if (typeof cfg.className === 'string') {
+          el.className = cfg.className;
+        }
+      });
+    }
+
     async function loadRegion(regionId, url, historyMode) {
       var regionEl = getRegionEl(regionId);
       if (!regionEl) {
@@ -7413,13 +7446,22 @@
       if (state.abortCtrl && typeof state.abortCtrl.abort === 'function') {
         state.abortCtrl.abort();
       }
+      if (state.loadingTimer) {
+        clearTimeout(state.loadingTimer);
+        state.loadingTimer = null;
+      }
       var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
       state.abortCtrl = ctrl;
       var seq = ++state.latestSeq;
 
       document.body.classList.remove('is-page-switching');
       regionEl.setAttribute('aria-busy', 'true');
-      regionEl.classList.add('is-async-loading');
+      // Delay dimming by 160ms so fast responses swap seamlessly without visible flicker
+      state.loadingTimer = setTimeout(function () {
+        if (seq === state.latestSeq) {
+          regionEl.classList.add('is-async-loading');
+        }
+      }, 160);
 
       try {
         var res = await fetch(url, {
@@ -7478,6 +7520,7 @@
           detail: { url: url, region: regionId }
         }));
 
+        state.lastLoadedUrl = url;
         if (window.history) {
           var historyPayload = {
             pawAsync: true,
@@ -7496,6 +7539,10 @@
         window.location.assign(url);
       } finally {
         if (seq === state.latestSeq) {
+          if (state.loadingTimer) {
+            clearTimeout(state.loadingTimer);
+            state.loadingTimer = null;
+          }
           state.abortCtrl = null;
           regionEl.removeAttribute('aria-busy');
           regionEl.classList.remove('is-async-loading');
@@ -7586,6 +7633,9 @@
         if (data.stats && typeof data.stats === 'object') {
           applyStats(data.stats);
         }
+        if (data.badges && typeof data.badges === 'object') {
+          applyBadges(data.badges);
+        }
 
         if (form.getAttribute('data-async-reset-on-success') === '1' && form.isConnected) {
           form.reset();
@@ -7642,6 +7692,7 @@
     asyncForms.forEach(function (form) {
       form.querySelectorAll('select[onchange]').forEach(function (sel) {
         sel.removeAttribute('onchange');
+        sel.onchange = null;
       });
       syncResetVisibility(form);
     });
@@ -7693,10 +7744,214 @@
       if (st.debounceTimer) {
         clearTimeout(st.debounceTimer);
       }
+      var isNowEmpty = (target.value || '').trim() === '';
+      var delay = isNowEmpty ? 80 : 320;
       st.debounceTimer = setTimeout(function () {
         st.debounceTimer = null;
-        loadRegion(regionId, buildFormUrl(form), 'replace');
-      }, 280);
+        var nextUrl = buildFormUrl(form);
+        if (nextUrl === st.lastLoadedUrl) return;
+        loadRegion(regionId, nextUrl, 'replace');
+      }, delay);
+    });
+
+    // Native <input type="search"> clear button (×) fires 'search' event
+    document.addEventListener('search', function (ev) {
+      var target = ev.target;
+      if (!target || target.tagName !== 'INPUT' || target.type !== 'search') return;
+      var form = target.closest('form[data-async-form]');
+      if (!form) return;
+      var regionId = form.getAttribute('data-async-target') || '';
+      if (!regionId) return;
+      syncResetVisibility(form);
+      var st = getRegionState(regionId);
+      if (st.debounceTimer) {
+        clearTimeout(st.debounceTimer);
+        st.debounceTimer = null;
+      }
+      var nextUrl = buildFormUrl(form);
+      if (nextUrl === st.lastLoadedUrl) return;
+      loadRegion(regionId, nextUrl, 'replace');
+    });
+
+    // Reusable Async Autocomplete / Suggestions ([data-async-suggest-url])
+    document.querySelectorAll('input[data-async-suggest-url]').forEach(function (inp) {
+      if (inp._suggestBound) return;
+      inp._suggestBound = true;
+      var wrap = inp.closest('.async-suggest-wrap') || inp.parentElement;
+      if (!wrap) return;
+      var listEl = wrap.querySelector('.async-suggest-list');
+      if (!listEl) {
+        listEl = document.createElement('div');
+        listEl.className = 'async-suggest-list';
+        listEl.setAttribute('role', 'listbox');
+        listEl.setAttribute('hidden', '');
+        wrap.appendChild(listEl);
+      }
+      var suggestUrl = inp.getAttribute('data-async-suggest-url') || '';
+      var suggestTimer = null;
+      var suggestAbort = null;
+      var activeIdx = -1;
+      var currentItems = [];
+
+      function closeList() {
+        listEl.setAttribute('hidden', '');
+        listEl.innerHTML = '';
+        activeIdx = -1;
+        currentItems = [];
+        inp.setAttribute('aria-expanded', 'false');
+      }
+
+      function highlightItem(idx) {
+        var opts = listEl.querySelectorAll('.async-suggest-item');
+        opts.forEach(function (opt, i) {
+          opt.classList.toggle('is-active', i === idx);
+          opt.setAttribute('aria-selected', i === idx ? 'true' : 'false');
+        });
+        activeIdx = idx;
+      }
+
+      function selectSuggestion(item) {
+        if (!item) return;
+        inp.value = item.value || item.label || '';
+        closeList();
+        var form = inp.closest('form[data-async-form]');
+        if (form) {
+          var regionId = form.getAttribute('data-async-target') || '';
+          if (regionId) {
+            var st = getRegionState(regionId);
+            if (st.debounceTimer) {
+              clearTimeout(st.debounceTimer);
+              st.debounceTimer = null;
+            }
+            syncResetVisibility(form);
+            loadRegion(regionId, buildFormUrl(form), 'push');
+          }
+        }
+      }
+
+      function renderItems(items) {
+        currentItems = Array.isArray(items) ? items : [];
+        activeIdx = -1;
+        listEl.innerHTML = '';
+        if (currentItems.length === 0) {
+          closeList();
+          return;
+        }
+        currentItems.forEach(function (item, idx) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'async-suggest-item';
+          btn.setAttribute('role', 'option');
+          btn.setAttribute('aria-selected', 'false');
+
+          var topRow = document.createElement('div');
+          topRow.className = 'async-suggest-top';
+
+          var nameSpan = document.createElement('strong');
+          nameSpan.className = 'async-suggest-label';
+          nameSpan.textContent = String(item.label || '');
+          topRow.appendChild(nameSpan);
+
+          if (item.code) {
+            var codeEl = document.createElement('code');
+            codeEl.className = 'async-suggest-code';
+            codeEl.textContent = String(item.code);
+            topRow.appendChild(codeEl);
+          }
+          btn.appendChild(topRow);
+
+          if (item.sub) {
+            var subEl = document.createElement('div');
+            subEl.className = 'async-suggest-sub';
+            subEl.textContent = String(item.sub);
+            btn.appendChild(subEl);
+          }
+
+          btn.addEventListener('mousedown', function (ev) {
+            ev.preventDefault();
+            selectSuggestion(item);
+          });
+          btn.addEventListener('mouseenter', function () {
+            highlightItem(idx);
+          });
+          listEl.appendChild(btn);
+        });
+        listEl.removeAttribute('hidden');
+        inp.setAttribute('aria-expanded', 'true');
+      }
+
+      function fetchSuggestions(queryStr) {
+        if (!suggestUrl) return;
+        if (suggestAbort && typeof suggestAbort.abort === 'function') {
+          suggestAbort.abort();
+        }
+        suggestAbort = typeof AbortController === 'function' ? new AbortController() : null;
+        var reqUrl = new URL(suggestUrl, window.location.origin);
+        if (queryStr !== '') {
+          reqUrl.searchParams.set('q', queryStr);
+        }
+        fetch(reqUrl.toString(), {
+          method: 'GET',
+          headers: {
+            'X-PawCarino-Async': 'json',
+            'Accept': 'application/json'
+          },
+          credentials: 'same-origin',
+          signal: suggestAbort ? suggestAbort.signal : undefined
+        })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (payload) {
+            if (payload && payload.ok && Array.isArray(payload.suggestions)) {
+              renderItems(payload.suggestions);
+            } else {
+              closeList();
+            }
+          })
+          .catch(function (err) {
+            if (err && err.name === 'AbortError') return;
+            closeList();
+          });
+      }
+
+      inp.addEventListener('input', function () {
+        if (suggestTimer) clearTimeout(suggestTimer);
+        var q = (inp.value || '').trim();
+        if (q === '') {
+          closeList();
+          return;
+        }
+        suggestTimer = setTimeout(function () {
+          suggestTimer = null;
+          fetchSuggestions(q);
+        }, 180);
+      });
+
+      inp.addEventListener('focus', function () {
+        var q = (inp.value || '').trim();
+        if (q !== '' && currentItems.length === 0) {
+          fetchSuggestions(q);
+        }
+      });
+
+      inp.addEventListener('keydown', function (ev) {
+        if (listEl.hasAttribute('hidden') || currentItems.length === 0) return;
+        if (ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          highlightItem((activeIdx + 1) % currentItems.length);
+        } else if (ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          highlightItem(activeIdx <= 0 ? currentItems.length - 1 : activeIdx - 1);
+        } else if (ev.key === 'Enter' && activeIdx >= 0 && currentItems[activeIdx]) {
+          ev.preventDefault();
+          selectSuggestion(currentItems[activeIdx]);
+        } else if (ev.key === 'Escape') {
+          closeList();
+        }
+      });
+
+      inp.addEventListener('blur', function () {
+        setTimeout(closeList, 140);
+      });
     });
 
     document.addEventListener('click', function (ev) {

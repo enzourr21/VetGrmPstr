@@ -420,64 +420,7 @@ final class ManagerController extends Controller
         // 1. Top Section: Current / Upcoming Appointment (most recently started In Progress or next upcoming)
         $currentAppointment = $this->fetchSingleCurrentOrUpcomingVetAppointment($unitId);
 
-        // 2. Middle Section Left: Stock Alerts (low available <= 10 or batch expiry tracking)
-        $stockAlertsStmt = $this->db->prepare(
-            "SELECT bp.business_product_id, bp.selling_price, bp.requires_batch_tracking,
-                    p.product_name, p.product_category, p.sku,
-                    COALESCE(i.on_hand, 0) AS on_hand,
-                    COALESCE(i.committed, 0) AS committed,
-                    COALESCE(i.in_transit, 0) AS in_transit,
-                    (COALESCE(i.on_hand, 0) + COALESCE(i.in_transit, 0) - COALESCE(i.committed, 0)) AS available,
-                    ib.batch_id, ib.batch_number, ib.expiration_date, ib.quantity AS batch_quantity
-             FROM business_product bp
-             JOIN product p ON p.product_id = bp.product_id
-             LEFT JOIN inventory i ON i.business_product_id = bp.business_product_id
-             LEFT JOIN inventory_batch ib ON ib.inventory_id = i.inventory_id
-             WHERE bp.business_unit_id = ?
-               AND bp.product_status = 'active'
-               AND (
-                 (COALESCE(i.on_hand, 0) + COALESCE(i.in_transit, 0) - COALESCE(i.committed, 0)) <= 10
-                 OR (bp.requires_batch_tracking = 1 AND ib.expiration_date IS NOT NULL AND ib.expiration_date <= DATE_ADD(CURDATE(), INTERVAL 30 DAY))
-               )
-             ORDER BY
-               CASE
-                 WHEN ib.expiration_date IS NOT NULL AND ib.expiration_date < CURDATE() THEN 0
-                 WHEN ib.expiration_date IS NOT NULL AND ib.expiration_date <= DATE_ADD(CURDATE(), INTERVAL 30 DAY) THEN 1
-                 ELSE 2
-               END ASC,
-               available ASC, p.product_name ASC"
-        );
-        $stockAlertsStmt->execute([$unitId]);
-        $rawAlerts = $stockAlertsStmt->fetchAll();
-
-        $stockAlerts = [];
-        $todayStr = date('Y-m-d');
-        foreach ($rawAlerts as $ra) {
-            $avail = (int)$ra['available'];
-            $exp = $ra['expiration_date'] ? (string)$ra['expiration_date'] : null;
-            $isExpired = ($exp !== null && $exp < $todayStr);
-            $isNearExp = ($exp !== null && !$isExpired && $exp <= date('Y-m-d', strtotime('+30 days')));
-
-            if ($avail <= 0) {
-                $alertLabel = 'Out of Stock';
-                $badgeClass = 'err';
-            } elseif ($isExpired) {
-                $alertLabel = 'Batch Expired';
-                $badgeClass = 'err';
-            } elseif ($isNearExp) {
-                $alertLabel = 'Expiring Soon';
-                $badgeClass = 'warn';
-            } else {
-                $alertLabel = 'Low Stock';
-                $badgeClass = 'secondary';
-            }
-
-            $ra['alert_label'] = $alertLabel;
-            $ra['alert_badge_class'] = $badgeClass;
-            $stockAlerts[] = $ra;
-        }
-
-        // 3. Middle Section Right: Daily Clinic Activity
+        // 2. Middle Section: Daily Clinic Activity
         // Current clinic-local date counts: Scheduled Appointments vs Walk-in Visits
         // The clinic operates in GMT+8 (Asia/Manila)
         $clinicTz = new \DateTimeZone('Asia/Manila');
@@ -500,7 +443,7 @@ final class ManagerController extends Controller
         // As per project instructions, we do not invent classification rules or alter schemas without approval.
         $todayWalkInCount = 0;
 
-        // 4. Bottom Section: Employees On Duty (up to 3 employees in priority: Lead/Assoc Vet > Vet Nurse > Vet Assistant > Receptionist)
+        // 3. Bottom Section: Employees On Duty (up to 3 employees in priority: Lead/Assoc Vet > Vet Nurse > Vet Assistant > Receptionist)
         $employeesOnDuty = $this->fetchVetEmployeesOnDuty($unitId);
 
         $this->render('manager/vet_overview', [
@@ -511,7 +454,6 @@ final class ManagerController extends Controller
             'isSuper' => $isSuper,
             'allUnits' => $isSuper ? Units::all() : [],
             'currentAppointment' => $currentAppointment,
-            'stockAlerts' => $stockAlerts,
             'todayScheduledCount' => $todayScheduledCount,
             'todayWalkInCount' => $todayWalkInCount,
             'activityDateFormatted' => $activityDateFormatted,
@@ -1273,8 +1215,9 @@ final class ManagerController extends Controller
     /**
      * Veterinary Clinic Medical Appointments (/manager/appointments) - 7-Day Weekly Calendar matching Grooming design.
      */
-    private function renderVetClinicAppointments(int $unitId, string $unitName, bool $isSuper): void
+    private function renderVetClinicAppointments(int $unitId, string $unitName, bool $isSuper, ?int $routeUnitId = null): void
     {
+        $partialTarget = $this->requestedAsyncRegion(['manager-appointments-calendar']);
         $calCtx = $this->buildCalendarWeekContext($_GET['start'] ?? null, $_GET['month'] ?? null);
 
         // Query Veterinary Clinic medical appointments within the visible 7-day range
@@ -1334,13 +1277,18 @@ final class ManagerController extends Controller
             ? (int)$_GET['select']
             : null;
 
-        $this->render('manager/vet_appointments', [
+        $appointmentsBasePath = $routeUnitId !== null
+            ? "/manager/units/{$routeUnitId}/appointments"
+            : '/manager/appointments';
+
+        $viewData = [
             'title' => "Appointments · $unitName",
             'activeTab' => 'appointments',
             'unitId' => $unitId,
             'unitName' => $unitName,
             'isSuper' => $isSuper,
             'allUnits' => $isSuper ? Units::all() : [],
+            'appointmentsBasePath' => $appointmentsBasePath,
             'weekDays' => $calCtx['weekDays'],
             'startDateStr' => $calCtx['startDateStr'],
             'endDateStr' => $calCtx['endDateStr'],
@@ -1359,7 +1307,13 @@ final class ManagerController extends Controller
             'selectedApptId' => $selectedApptId,
             'maxOverlapMinutes' => \App\Models\AppointmentScheduleValidator::getMaxOverlapMinutes($this->db, $unitId),
             'cancellationReasons' => GroomingWorkflowService::CANCELLATION_REASONS,
-        ]);
+        ];
+
+        if ($partialTarget === 'manager-appointments-calendar') {
+            $this->renderPartialView('manager-appointments-calendar', 'manager/_vet_appointments_calendar', $viewData);
+        }
+
+        $this->render('manager/vet_appointments', $viewData);
     }
 
     // ==========================================
@@ -1371,9 +1325,11 @@ final class ManagerController extends Controller
 
         // Veterinary Clinic Appointments (business_unit_id = 2)
         if ((int)$unitId === Units::vetClinicId()) {
-            $this->renderVetClinicAppointments($unitId, $unitName, $isSuper);
+            $this->renderVetClinicAppointments($unitId, $unitName, $isSuper, $routeUnitId);
             return;
         }
+
+        $partialTarget = $this->requestedAsyncRegion(['manager-appointments-calendar']);
 
         if ((int)$unitId === Units::groomingId()) {
             GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
@@ -1415,13 +1371,18 @@ final class ManagerController extends Controller
             ? (int)$_GET['select']
             : null;
 
-        $this->render('manager/appointments', [
+        $appointmentsBasePath = $routeUnitId !== null
+            ? "/manager/units/{$routeUnitId}/appointments"
+            : '/manager/appointments';
+
+        $viewData = [
             'title' => "Appointments · $unitName",
             'activeTab' => 'appointments',
             'unitId' => $unitId,
             'unitName' => $unitName,
             'isSuper' => $isSuper,
             'allUnits' => $isSuper ? Units::all() : [],
+            'appointmentsBasePath' => $appointmentsBasePath,
             'weekDays' => $calCtx['weekDays'],
             'startDateStr' => $calCtx['startDateStr'],
             'endDateStr' => $calCtx['endDateStr'],
@@ -1439,7 +1400,13 @@ final class ManagerController extends Controller
             'selectedApptId' => $selectedApptId,
             'maxOverlapMinutes' => \App\Models\AppointmentScheduleValidator::getMaxOverlapMinutes($this->db, $unitId),
             'cancellationReasons' => GroomingWorkflowService::CANCELLATION_REASONS,
-        ]);
+        ];
+
+        if ($partialTarget === 'manager-appointments-calendar') {
+            $this->renderPartialView('manager-appointments-calendar', 'manager/_appointments_calendar', $viewData);
+        }
+
+        $this->render('manager/appointments', $viewData);
     }
 
     /**
@@ -2889,7 +2856,7 @@ final class ManagerController extends Controller
 
         // Pets
         $petStmt = $this->db->prepare(
-            "SELECT p.pet_id, p.name, p.species, p.breed, p.gender, p.birth_date, ap.appointment_pet_id
+            "SELECT p.pet_id, p.pet_name AS name, p.species, p.breed, p.sex AS gender, p.date_of_birth AS birth_date, ap.appointment_pet_id
              FROM appointment_pet ap
              JOIN pet p ON p.pet_id = ap.pet_id
              WHERE ap.appointment_id = ?
@@ -3442,21 +3409,43 @@ final class ManagerController extends Controller
 
         if ($q !== '') {
             $cleanQ = ltrim($q, '#');
-            if (str_starts_with(strtoupper($cleanQ), 'ORD-')) {
+            $upperQ = strtoupper($cleanQ);
+            if (str_starts_with($upperQ, 'ORD-')) {
                 $cleanQ = substr($cleanQ, 4);
-            } elseif (str_starts_with(strtoupper($cleanQ), 'CUST-')) {
+            } elseif (str_starts_with($upperQ, 'REC-S-')) {
+                $cleanQ = substr($cleanQ, 6);
+            } elseif (str_starts_with($upperQ, 'CUST-')) {
                 $cleanQ = substr($cleanQ, 5);
             }
             $numId = ctype_digit($cleanQ) ? (int)$cleanQ : 0;
-            $whereSql .= " AND (rr.refund_reference LIKE ? OR c.first_name LIKE ? OR c.last_name LIKE ? OR CONCAT(c.first_name, ' ', c.last_name) LIKE ? OR ua.email LIKE ? OR rr.customer_id = ? OR rr.order_id = ? OR rr.sale_id = ?)";
-            $refParams[] = "%$q%";
-            $refParams[] = "%$q%";
-            $refParams[] = "%$q%";
-            $refParams[] = "%$q%";
-            $refParams[] = "%$q%";
-            $refParams[] = $numId;
-            $refParams[] = $numId;
-            $refParams[] = $numId;
+            $likeQ = "%{$q}%";
+            $searchClauses = [
+                'rr.refund_reference LIKE ?',
+                'c.first_name LIKE ?',
+                'c.last_name LIKE ?',
+                "CONCAT(c.first_name, ' ', c.last_name) LIKE ?",
+                'ua.email LIKE ?',
+                "CONCAT('#ORD-', COALESCE(rr.order_id, '')) LIKE ?",
+                "CONCAT('#REC-S-', COALESCE(rr.sale_id, '')) LIKE ?",
+            ];
+            $refParams[] = $likeQ;
+            $refParams[] = $likeQ;
+            $refParams[] = $likeQ;
+            $refParams[] = $likeQ;
+            $refParams[] = $likeQ;
+            $refParams[] = $likeQ;
+            $refParams[] = $likeQ;
+            if ($numId > 0) {
+                $searchClauses[] = 'rr.refund_request_id = ?';
+                $searchClauses[] = 'rr.customer_id = ?';
+                $searchClauses[] = 'rr.order_id = ?';
+                $searchClauses[] = 'rr.sale_id = ?';
+                $refParams[] = $numId;
+                $refParams[] = $numId;
+                $refParams[] = $numId;
+                $refParams[] = $numId;
+            }
+            $whereSql .= ' AND (' . implode(' OR ', $searchClauses) . ')';
         }
         if ($statusFilter !== '' && in_array($statusFilter, ['pending', 'approved', 'rejected'], true)) {
             $whereSql .= " AND rr.request_status = ?";
@@ -3989,9 +3978,17 @@ final class ManagerController extends Controller
     // ==========================================
     // 4. INVENTORY PAGE & ACTIONS
     // ==========================================
+    private function denyRetiredVetInventory(int $unitId): void
+    {
+        if ($unitId === Units::vetClinicId()) {
+            $this->notFound('The Inventory page is not available for Veterinary Clinic.');
+        }
+    }
+
     public function inventory(?int $routeUnitId = null): void
     {
         [$uid, $employeeId, $unitId, $unitName, $isSuper, $isInvOnly, $isTempKeyAccess, $tempKeyGrant] = $this->checkManagerOrInventoryManager($routeUnitId);
+        $this->denyRetiredVetInventory((int)$unitId);
 
         $tab = in_array($_GET['tab'] ?? '', ['orders', 'movements'], true) ? $_GET['tab'] : 'stock';
         $q = trim((string)($_GET['q'] ?? ''));
@@ -4243,6 +4240,7 @@ final class ManagerController extends Controller
     public function generateInventoryKey(?int $routeUnitId = null): void
     {
         [$uid, $employeeId, $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        $this->denyRetiredVetInventory((int)$unitId);
         CSRF::check();
 
         if (!$isSuper && isset($_POST['business_unit_id']) && ctype_digit((string)$_POST['business_unit_id'])) {
@@ -4289,6 +4287,7 @@ final class ManagerController extends Controller
     public function revokeInventoryKey(?int $routeUnitId = null): void
     {
         [$uid, $employeeId, $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        $this->denyRetiredVetInventory((int)$unitId);
         CSRF::check();
 
         if (!$isSuper && isset($_POST['business_unit_id']) && ctype_digit((string)$_POST['business_unit_id'])) {
@@ -4347,6 +4346,7 @@ final class ManagerController extends Controller
     public function adjustStock(?int $routeUnitId = null): void
     {
         [$uid, $employeeId, $unitId, , $isSuper] = $this->checkManagerOrInventoryManager($routeUnitId);
+        $this->denyRetiredVetInventory((int)$unitId);
         CSRF::check();
 
         if ($employeeId <= 0) {
@@ -4569,6 +4569,7 @@ final class ManagerController extends Controller
     public function storePurchaseOrder(?int $routeUnitId = null): void
     {
         [$uid, $employeeId, $unitId, , $isSuper] = $this->checkBusinessManager($routeUnitId);
+        $this->denyRetiredVetInventory((int)$unitId);
         CSRF::check();
 
         $ordersRedirect = '/manager/inventory' . ($isSuper ? '?unit_id=' . (int)$unitId . '&tab=orders' : '?tab=orders');
@@ -4664,6 +4665,7 @@ final class ManagerController extends Controller
     public function receiveStock(int $purchaseOrderId): void
     {
         [$uid, $employeeId, $unitId, , $isSuper] = $this->checkManagerOrInventoryManager();
+        $this->denyRetiredVetInventory((int)$unitId);
         CSRF::check();
 
         $ordersRedirect = '/manager/inventory' . ($isSuper ? '?unit_id=' . (int)$unitId . '&tab=orders' : '?tab=orders');
@@ -4850,6 +4852,7 @@ final class ManagerController extends Controller
     public function storePurchaseOrderRequest(?int $routeUnitId = null): void
     {
         [$uid, $employeeId, $unitId, , $isSuper, $isInvOnly, $isTempKeyAccess] = $this->checkManagerOrInventoryManager($routeUnitId);
+        $this->denyRetiredVetInventory((int)$unitId);
         CSRF::check();
 
         if ($isTempKeyAccess) {
@@ -4994,6 +4997,7 @@ final class ManagerController extends Controller
     public function reviewPurchaseOrderRequest(int $requestId, ?int $routeUnitId = null): void
     {
         [$uid, $employeeId, $unitId, , $isSuper] = $this->checkBusinessManager($routeUnitId);
+        $this->denyRetiredVetInventory((int)$unitId);
         CSRF::check();
 
         $invRedirect = '/manager/inventory' . ($isSuper ? '?unit_id=' . (int)$unitId . '&tab=orders' : '?tab=orders');
@@ -5034,48 +5038,141 @@ final class ManagerController extends Controller
     // ==========================================
     // 5. EMPLOYEES PAGE (READ-ONLY)
     // ==========================================
+    public function employeeSuggestions(?int $routeUnitId = null): void
+    {
+        [, , $unitId] = $this->checkBusinessManager($routeUnitId);
+        $q = trim((string)($_GET['q'] ?? ''));
+
+        $whereSql = 'WHERE e.business_unit_id = ?';
+        $params = [$unitId];
+
+        if ($q !== '') {
+            $cleanQ = strtoupper(ltrim($q, '#'));
+            if (str_starts_with($cleanQ, 'EMP-')) {
+                $cleanQ = ltrim(substr($cleanQ, 4), '0');
+            }
+            $numId = ($cleanQ !== '' && ctype_digit($cleanQ)) ? (int)$cleanQ : 0;
+            $likeQ = "%{$q}%";
+            $clauses = [
+                'e.first_name LIKE ?',
+                'e.last_name LIKE ?',
+                "CONCAT(e.first_name, ' ', e.last_name) LIKE ?",
+                'ua.email LIKE ?',
+                'e.position LIKE ?',
+                "CONCAT('EMP-', LPAD(e.employee_id, 4, '0')) LIKE ?",
+            ];
+            array_push($params, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ);
+            if ($numId > 0) {
+                $clauses[] = 'e.employee_id = ?';
+                $params[] = $numId;
+            }
+            $whereSql .= ' AND (' . implode(' OR ', $clauses) . ')';
+        }
+
+        $stmt = $this->db->prepare(
+            "SELECT e.employee_id, e.first_name, e.last_name, e.position, ua.email,
+                    COALESCE(ews.work_status, 'Free') AS work_status
+             FROM employee e
+             JOIN user_account ua ON ua.user_account_id = e.user_account_id
+             LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
+             {$whereSql}
+             ORDER BY e.last_name ASC, e.first_name ASC, e.employee_id ASC
+             LIMIT 8"
+        );
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll();
+
+        $suggestions = [];
+        foreach ($rows as $row) {
+            $fullName = trim((string)$row['first_name'] . ' ' . (string)$row['last_name']);
+            $code = 'EMP-' . str_pad((string)$row['employee_id'], 4, '0', STR_PAD_LEFT);
+            $suggestions[] = [
+                'employee_id' => (int)$row['employee_id'],
+                'code' => $code,
+                'label' => $fullName,
+                'value' => $fullName,
+                'sub' => trim((string)$row['position']) . ' · ' . trim((string)$row['email']),
+                'work_status' => (string)$row['work_status'],
+            ];
+        }
+
+        $this->respondJsonPayload([
+            'ok' => true,
+            'suggestions' => $suggestions,
+        ], 200);
+    }
+
     public function employees(?int $routeUnitId = null): void
     {
         [$uid, $employeeId, $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
         $isInventoryManagerOnly = false;
+        $partialTarget = $this->requestedAsyncRegion(['manager-employees-results']);
 
         $q = trim((string)($_GET['q'] ?? ''));
         $posFilter = trim((string)($_GET['position'] ?? ''));
         $wsFilter = trim((string)($_GET['work_status'] ?? ''));
+        $requestedPage = Pagination::parsePage($_GET['page'] ?? 1);
+        $perPage = 6;
+
+        $fromJoins = "FROM employee e
+                JOIN user_account ua ON ua.user_account_id = e.user_account_id
+                LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id";
+        $whereSql = "WHERE e.business_unit_id = ?";
+        $params = [$unitId];
+
+        if ($q !== '') {
+            $cleanQ = strtoupper(ltrim($q, '#'));
+            if (str_starts_with($cleanQ, 'EMP-')) {
+                $cleanQ = ltrim(substr($cleanQ, 4), '0');
+            }
+            $numId = ($cleanQ !== '' && ctype_digit($cleanQ)) ? (int)$cleanQ : 0;
+            $likeQ = "%{$q}%";
+            $clauses = [
+                'e.first_name LIKE ?',
+                'e.last_name LIKE ?',
+                "CONCAT(e.first_name, ' ', e.last_name) LIKE ?",
+                'ua.email LIKE ?',
+                'e.position LIKE ?',
+                "CONCAT('EMP-', LPAD(e.employee_id, 4, '0')) LIKE ?",
+            ];
+            array_push($params, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ);
+            if ($numId > 0) {
+                $clauses[] = 'e.employee_id = ?';
+                $params[] = $numId;
+            }
+            $whereSql .= ' AND (' . implode(' OR ', $clauses) . ')';
+        }
+        if ($posFilter !== '') {
+            $whereSql .= " AND e.position = ?";
+            $params[] = $posFilter;
+        }
+        if ($wsFilter !== '') {
+            $whereSql .= " AND COALESCE(ews.work_status, 'Free') = ?";
+            $params[] = $wsFilter;
+        }
+
+        $cntStmt = $this->db->prepare("SELECT COUNT(*) {$fromJoins} {$whereSql}");
+        $cntStmt->execute($params);
+        $totalEmployees = (int)$cntStmt->fetchColumn();
+        $pagination = Pagination::resolve($totalEmployees, $requestedPage, $perPage);
 
         $sql = "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.phone, e.employee_status, e.created_at,
                        ua.email,
                        COALESCE(ews.work_status, 'Free') AS work_status
-                FROM employee e
-                JOIN user_account ua ON ua.user_account_id = e.user_account_id
-                LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
-                WHERE e.business_unit_id = ?";
-        $params = [$unitId];
-
-        if ($q !== '') {
-            $sql .= " AND (e.first_name LIKE ? OR e.last_name LIKE ? OR ua.email LIKE ?)";
-            $params[] = "%$q%";
-            $params[] = "%$q%";
-            $params[] = "%$q%";
-        }
-        if ($posFilter !== '') {
-            $sql .= " AND e.position = ?";
-            $params[] = $posFilter;
-        }
-        if ($wsFilter !== '') {
-            $sql .= " AND COALESCE(ews.work_status, 'Free') = ?";
-            $params[] = $wsFilter;
-        }
-
-        $sql .= " ORDER BY e.last_name ASC, e.first_name ASC";
+                {$fromJoins}
+                {$whereSql}
+                ORDER BY e.last_name ASC, e.first_name ASC, e.employee_id ASC
+                LIMIT " . (int)$pagination['per_page'] . ' OFFSET ' . (int)$pagination['offset'];
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
-        $allEmployees = $stmt->fetchAll();
+        $employees = $stmt->fetchAll();
 
-        // Calculate daily appointment assignments count for non-Grooming units only (Veterinary / Pet Store)
+        // Calculate daily appointment assignments count for current-page non-Grooming employees only
         $isGroomingUnit = (int)$unitId === Units::groomingId();
         $dailyCounts = [];
-        if (!$isGroomingUnit) {
+        if (!$isGroomingUnit && !empty($employees)) {
+            $empIds = array_map(static fn($r) => (int)$r['employee_id'], $employees);
+            $ph = implode(',', array_fill(0, count($empIds), '?'));
             $dailyApptStmt = $this->db->prepare(
                 "SELECT ps.performer_employee_id, COUNT(DISTINCT a.appointment_id) AS appt_cnt
                  FROM performed_service ps
@@ -5083,38 +5180,39 @@ final class ManagerController extends Controller
                  JOIN appointment a ON a.appointment_id = ap.appointment_id
                  WHERE a.business_unit_id = ?
                    AND a.preferred_date = CURDATE()
-                   AND ps.performer_employee_id IS NOT NULL
+                   AND ps.performer_employee_id IN ({$ph})
                  GROUP BY ps.performer_employee_id"
             );
-            $dailyApptStmt->execute([$unitId]);
+            $dailyApptStmt->execute(array_merge([$unitId], $empIds));
             foreach ($dailyApptStmt->fetchAll() as $row) {
                 $dailyCounts[(int)$row['performer_employee_id']] = (int)$row['appt_cnt'];
             }
         }
 
-        foreach ($allEmployees as &$empRow) {
+        foreach ($employees as &$empRow) {
             $empId = (int)$empRow['employee_id'];
             $empRow['daily_assignment_count'] = $isGroomingUnit ? null : ($dailyCounts[$empId] ?? 0);
         }
         unset($empRow);
 
-        // Pagination
-        $totalEmployees = count($allEmployees);
-        $perPage = 6;
-        $totalPages = max(1, (int)ceil($totalEmployees / $perPage));
-        $currentPage = max(1, (int)($_GET['page'] ?? 1));
-        if ($currentPage > $totalPages) {
-            $currentPage = $totalPages;
+        $paginationBasePath = $routeUnitId !== null
+            ? "/manager/units/{$routeUnitId}/employees"
+            : '/manager/employees';
+        $paginationQuery = [];
+        if ($isSuper && $routeUnitId === null) {
+            $paginationQuery['unit_id'] = (int)$unitId;
         }
-        $offset = ($currentPage - 1) * $perPage;
-        $employees = array_slice($allEmployees, $offset, $perPage);
+        if ($q !== '') {
+            $paginationQuery['q'] = $q;
+        }
+        if ($posFilter !== '') {
+            $paginationQuery['position'] = $posFilter;
+        }
+        if ($wsFilter !== '') {
+            $paginationQuery['work_status'] = $wsFilter;
+        }
 
-        // Extract distinct positions
-        $posStmt = $this->db->prepare('SELECT DISTINCT position FROM employee WHERE business_unit_id = ? ORDER BY position');
-        $posStmt->execute([$unitId]);
-        $positions = $posStmt->fetchAll(PDO::FETCH_COLUMN);
-
-        $this->render('manager/employees', [
+        $viewData = [
             'title' => "Employees · $unitName",
             'activeTab' => 'employees',
             'unitId' => $unitId,
@@ -5123,16 +5221,29 @@ final class ManagerController extends Controller
             'isInventoryManagerOnly' => $isInventoryManagerOnly,
             'allUnits' => $isSuper ? Units::all() : [],
             'employees' => $employees,
-            'allEmployees' => $allEmployees,
-            'totalEmployees' => $totalEmployees,
-            'totalPages' => $totalPages,
-            'currentPage' => $currentPage,
-            'perPage' => $perPage,
-            'positions' => $positions,
+            'allEmployees' => $employees,
+            'pagination' => $pagination,
+            'paginationBasePath' => $paginationBasePath,
+            'paginationQuery' => $paginationQuery,
+            'totalEmployees' => $pagination['total'],
+            'totalPages' => $pagination['pages'],
+            'currentPage' => $pagination['page'],
+            'perPage' => $pagination['per_page'],
             'searchQuery' => $q,
             'positionFilter' => $posFilter,
             'workStatusFilter' => $wsFilter,
-        ]);
+        ];
+
+        if ($partialTarget === 'manager-employees-results') {
+            $this->renderPartialView('manager-employees-results', 'manager/_employees_results', $viewData);
+        }
+
+        // Extract distinct positions for full-page filter dropdown
+        $posStmt = $this->db->prepare('SELECT DISTINCT position FROM employee WHERE business_unit_id = ? ORDER BY position');
+        $posStmt->execute([$unitId]);
+        $viewData['positions'] = $posStmt->fetchAll(PDO::FETCH_COLUMN);
+
+        $this->render('manager/employees', $viewData);
     }
 
     // ==========================================
@@ -5437,27 +5548,69 @@ final class ManagerController extends Controller
         ]);
     }
 
-    public function updateProfile(): void
+    private function respondSettingsError(string $message, string $redirectUrl, int $status = 422, array $errors = []): void
     {
-        [$uid, , $unitId, $unitName] = $this->checkBusinessManager();
+        if ($this->isAsyncJsonRequest()) {
+            $payload = [
+                'ok' => false,
+                'code' => $status === 422 ? 'validation_error' : 'error',
+                'error' => $message,
+            ];
+            if ($errors !== []) {
+                $payload['errors'] = $errors;
+            }
+            $this->respondJsonPayload($payload, $status);
+        }
+        $this->flash('error', $message);
+        $this->redirect($redirectUrl);
+    }
+
+    private function respondSettingsSuccess(string $message, string $redirectUrl, array $extra = []): void
+    {
+        if ($this->isAsyncJsonRequest()) {
+            $this->respondJsonPayload(array_merge([
+                'ok' => true,
+                'message' => $message,
+                'toast_type' => 'success',
+            ], $extra), 200);
+        }
+        $this->flash('success', $message);
+        $this->redirect($redirectUrl);
+    }
+
+    public function updateProfile(?int $routeUnitId = null): void
+    {
+        [$uid, , $unitId, $unitName] = $this->checkBusinessManager($routeUnitId);
         CSRF::check();
 
-        $redirectUrl = ($this->isSuperAdmin() && isset($_GET['unit_id'])) ? '/manager/settings?unit_id=' . (int)$unitId : '/manager/settings';
+        $redirectUrl = $routeUnitId !== null
+            ? "/manager/units/{$routeUnitId}/settings"
+            : (($this->isSuperAdmin() && isset($_GET['unit_id'])) ? '/manager/settings?unit_id=' . (int)$unitId : '/manager/settings');
 
         $name = trim((string)($_POST['business_name'] ?? ''));
         $email = trim((string)($_POST['business_email'] ?? ''));
         $phone = trim((string)($_POST['contact_number'] ?? ''));
 
-        if ($name === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            $this->flash('error', 'Please provide a valid business name and business email address.');
-            $this->redirect($redirectUrl);
+        $errors = [];
+        if ($name === '') {
+            $errors['business_name'] = 'Business name is required.';
+        }
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $errors['business_email'] = 'Please provide a valid business email address.';
+        }
+        if ($errors !== []) {
+            $this->respondSettingsError('Please provide a valid business name and business email address.', $redirectUrl, 422, $errors);
         }
 
         // Contact Number validation: accepts either 8-digit number or 11-digit phone number
         $cleanPhone = preg_replace('/[^0-9]/', '', $phone);
         if (strlen($cleanPhone) !== 8 && strlen($cleanPhone) !== 11) {
-            $this->flash('error', 'Contact Number must be either an 8-digit landline number or an 11-digit mobile phone number.');
-            $this->redirect($redirectUrl);
+            $this->respondSettingsError(
+                'Contact Number must be either an 8-digit landline number or an 11-digit mobile phone number.',
+                $redirectUrl,
+                422,
+                ['contact_number' => 'Contact Number must be an 8-digit landline or 11-digit mobile number.']
+            );
         }
 
         $stmt = $this->db->prepare(
@@ -5467,8 +5620,7 @@ final class ManagerController extends Controller
 
         Audit::log('business_profile.update', "Updated $unitName profile (Phone: $phone)", $unitId, null, null, $uid);
 
-        $this->flash('success', 'Business profile updated successfully.');
-        $this->redirect($redirectUrl);
+        $this->respondSettingsSuccess('Business profile updated successfully.', $redirectUrl);
     }
 
     /**
@@ -5587,21 +5739,21 @@ final class ManagerController extends Controller
         }
     }
 
-    public function updateOperatingHours(): void
+    public function updateOperatingHours(?int $routeUnitId = null): void
     {
-        [$uid, , $unitId] = $this->checkBusinessManager();
+        [$uid, , $unitId] = $this->checkBusinessManager($routeUnitId);
         CSRF::check();
 
-        $redirectUrl = ($this->isSuperAdmin() && isset($_GET['unit_id'])) ? '/manager/settings?unit_id=' . (int)$unitId : '/manager/settings';
+        $redirectUrl = $routeUnitId !== null
+            ? "/manager/units/{$routeUnitId}/settings"
+            : (($this->isSuperAdmin() && isset($_GET['unit_id'])) ? '/manager/settings?unit_id=' . (int)$unitId : '/manager/settings');
 
         $res = self::persistOperatingHours($this->db, (int)$unitId, $_POST['hours'] ?? null, (int)$uid);
         if (!$res['ok']) {
-            $this->flash('error', (string)$res['error']);
-            $this->redirect($redirectUrl);
+            $this->respondSettingsError((string)$res['error'], $redirectUrl, 422);
         }
 
-        $this->flash('success', 'Operating hours schedule updated successfully.');
-        $this->redirect($redirectUrl);
+        $this->respondSettingsSuccess('Operating hours schedule updated successfully.', $redirectUrl);
     }
 
     public function sendOtp(): void
@@ -5668,26 +5820,31 @@ final class ManagerController extends Controller
             $field = $wallet === UnitPaymentConfigService::WALLET_GCASH ? 'gcash_enabled' : 'maya_enabled';
             $rawToggle = $_POST[$field] ?? '0';
             if (!is_string($rawToggle) && !is_int($rawToggle)) {
-                $this->flash('error', 'Invalid online payment toggle value.');
-                $this->redirect($redirectUrl);
+                $this->respondSettingsError('Invalid online payment toggle value.', $redirectUrl, 422);
             }
             $normalizedToggle = trim((string)$rawToggle);
             if ($normalizedToggle !== '0' && $normalizedToggle !== '1') {
-                $this->flash('error', 'Invalid online payment toggle value.');
-                $this->redirect($redirectUrl);
+                $this->respondSettingsError('Invalid online payment toggle value.', $redirectUrl, 422);
             }
             $enabled = ($normalizedToggle === '1');
             $res = $paymentConfigService->updateOnlineWalletToggle((int)$unitId, $wallet, $enabled, (int)$uid, $unitName);
             if (!$res['ok']) {
-                $this->flash('error', (string)($res['error'] ?? 'Could not update online payment configuration.'));
-                $this->redirect($redirectUrl);
+                $this->respondSettingsError((string)($res['error'] ?? 'Could not update online payment configuration.'), $redirectUrl, 422);
             }
             $walletLabel = UnitPaymentConfigService::labelForWallet($wallet);
-            $this->flash(
-                'success',
-                "{$walletLabel} (Simulated) online payment " . ($enabled ? 'enabled' : 'disabled') . " for {$unitName}."
+            $badgeId = $wallet === UnitPaymentConfigService::WALLET_GCASH ? 'gcash-toggle-badge' : 'maya-toggle-badge';
+            $this->respondSettingsSuccess(
+                "{$walletLabel} (Simulated) online payment " . ($enabled ? 'enabled' : 'disabled') . " for {$unitName}.",
+                $redirectUrl,
+                [
+                    'badges' => [
+                        $badgeId => [
+                            'text' => $enabled ? 'Enabled (Simulated)' : 'Disabled',
+                            'className' => 'status ' . ($enabled ? 'ok' : 'neutral'),
+                        ],
+                    ],
+                ]
             );
-            $this->redirect($redirectUrl);
         }
 
         if ($service === 'cod') {
@@ -5696,13 +5853,11 @@ final class ManagerController extends Controller
             }
             $rawCod = $_POST['cod_enabled'] ?? '0';
             if (!is_string($rawCod) && !is_int($rawCod)) {
-                $this->flash('error', 'Invalid Cash on Delivery toggle value.');
-                $this->redirect($redirectUrl);
+                $this->respondSettingsError('Invalid Cash on Delivery toggle value.', $redirectUrl, 422);
             }
             $normalizedCod = trim((string)$rawCod);
             if ($normalizedCod !== '0' && $normalizedCod !== '1') {
-                $this->flash('error', 'Invalid Cash on Delivery toggle value.');
-                $this->redirect($redirectUrl);
+                $this->respondSettingsError('Invalid Cash on Delivery toggle value.', $redirectUrl, 422);
             }
             $codEnabled = ($normalizedCod === '1');
             $res = $paymentConfigService->updateCodEnabled((int)$unitId, $codEnabled, (int)$uid, $unitName);
@@ -5710,12 +5865,21 @@ final class ManagerController extends Controller
                 if (($res['status'] ?? 422) === 403) {
                     $this->forbidden((string)($res['error'] ?? 'Cash on Delivery configuration is only available for Pet Store.'));
                 }
-                $this->flash('error', (string)($res['error'] ?? 'Could not update Cash on Delivery configuration.'));
-                $this->redirect($redirectUrl);
+                $this->respondSettingsError((string)($res['error'] ?? 'Could not update Cash on Delivery configuration.'), $redirectUrl, 422);
             }
 
-            $this->flash('success', 'Cash on Delivery configuration updated.');
-            $this->redirect($redirectUrl);
+            $this->respondSettingsSuccess(
+                'Cash on Delivery configuration updated.',
+                $redirectUrl,
+                [
+                    'badges' => [
+                        'cod-toggle-badge' => [
+                            'text' => $codEnabled ? 'Enabled' : 'Disabled',
+                            'className' => 'status ' . ($codEnabled ? 'ok' : 'neutral'),
+                        ],
+                    ],
+                ]
+            );
         }
 
         if (in_array($service, ['gcash', 'maya'], true)) {
@@ -5723,8 +5887,11 @@ final class ManagerController extends Controller
 
             // Server-side validation: Confirm action MUST be rejected if OTP verification has not succeeded!
             if (!OtpService::isVerified($unitId, $service, $mobile)) {
-                $this->flash('error', 'Cannot confirm ' . strtoupper($service) . ' setup: Mobile number has not been verified with a valid OTP.');
-                $this->redirect($redirectUrl);
+                $this->respondSettingsError(
+                    'Cannot confirm ' . strtoupper($service) . ' setup: Mobile number has not been verified with a valid OTP.',
+                    $redirectUrl,
+                    422
+                );
             }
 
             $paymentConfigService->ensureUnitSettingsRow((int)$unitId, $unitName);
@@ -5739,12 +5906,21 @@ final class ManagerController extends Controller
 
             Audit::log('payment_gateway.verified', "Verified and confirmed " . strtoupper($service) . " ($mobile)", $unitId, null, null, $uid);
 
-            $this->flash('success', strtoupper($service) . ' merchant payment gateway confirmed and enabled.');
-            $this->redirect($redirectUrl);
+            $this->respondSettingsSuccess(
+                strtoupper($service) . ' merchant payment gateway confirmed and enabled.',
+                $redirectUrl,
+                [
+                    'badges' => [
+                        "{$service}-badge" => [
+                            'text' => 'Verified',
+                            'className' => 'status ok',
+                        ],
+                    ],
+                ]
+            );
         }
 
-        $this->flash('error', 'Invalid payment configuration request.');
-        $this->redirect($redirectUrl);
+        $this->respondSettingsError('Invalid payment configuration request.', $redirectUrl, 422);
     }
 
     public function updateOverlapSettings(?int $routeUnitId = null): void
@@ -5752,11 +5928,12 @@ final class ManagerController extends Controller
         [$uid, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
         CSRF::check();
 
-        $redirectUrl = ($this->isSuperAdmin() && isset($_GET['unit_id'])) ? '/manager/settings?unit_id=' . (int)$unitId : '/manager/settings';
+        $redirectUrl = $routeUnitId !== null
+            ? "/manager/units/{$routeUnitId}/settings"
+            : (($this->isSuperAdmin() && isset($_GET['unit_id'])) ? '/manager/settings?unit_id=' . (int)$unitId : '/manager/settings');
 
         if ((int)$unitId === Units::petStoreId()) {
-            $this->flash('error', 'Appointment overlap settings are only applicable to service-based business units.');
-            $this->redirect($redirectUrl);
+            $this->respondSettingsError('Appointment overlap settings are only applicable to service-based business units.', $redirectUrl, 422);
             return;
         }
 
@@ -5764,15 +5941,23 @@ final class ManagerController extends Controller
 
         // Validate that the value is a non-negative whole number (reject negative, fractional, or non-numeric)
         if ($raw === '' || !ctype_digit($raw)) {
-            $this->flash('error', 'Maximum Appointment Overlap must be a valid non-negative whole number (in minutes).');
-            $this->redirect($redirectUrl);
+            $this->respondSettingsError(
+                'Maximum Appointment Overlap must be a valid non-negative whole number (in minutes).',
+                $redirectUrl,
+                422,
+                ['max_appointment_overlap_minutes' => 'Enter a valid non-negative whole number in minutes.']
+            );
             return;
         }
 
         $overlapMinutes = (int)$raw;
         if ($overlapMinutes < 0) {
-            $this->flash('error', 'Maximum Appointment Overlap cannot be negative.');
-            $this->redirect($redirectUrl);
+            $this->respondSettingsError(
+                'Maximum Appointment Overlap cannot be negative.',
+                $redirectUrl,
+                422,
+                ['max_appointment_overlap_minutes' => 'Maximum Appointment Overlap cannot be negative.']
+            );
             return;
         }
 
@@ -5780,8 +5965,15 @@ final class ManagerController extends Controller
 
         Audit::log('business_settings.overlap', "Updated Maximum Appointment Overlap to {$overlapMinutes} minutes for {$unitName}", $unitId, null, null, $uid);
 
-        $this->flash('success', "Maximum Appointment Overlap setting updated successfully ({$overlapMinutes} minutes).");
-        $this->redirect($redirectUrl);
+        $this->respondSettingsSuccess(
+            "Maximum Appointment Overlap setting updated successfully ({$overlapMinutes} minutes).",
+            $redirectUrl,
+            [
+                'stats' => [
+                    'overlap_label' => "{$overlapMinutes} minutes",
+                ],
+            ]
+        );
     }
 
     // ==========================================
@@ -6160,14 +6352,12 @@ final class ManagerController extends Controller
 
         $rawVal = $_POST['auto_verify_cod_remittance'] ?? null;
         if (!is_string($rawVal) && !is_int($rawVal)) {
-            $this->flash('error', 'Invalid COD Remittance Verification value. Choose Off (0) or On (1).');
-            $this->redirect($redirectUrl);
+            $this->respondSettingsError('Invalid COD Remittance Verification value. Choose Off (0) or On (1).', $redirectUrl, 422);
             return;
         }
         $normalizedVal = trim((string)$rawVal);
         if ($normalizedVal !== '0' && $normalizedVal !== '1') {
-            $this->flash('error', 'Invalid COD Remittance Verification value. Choose Off (0) or On (1).');
-            $this->redirect($redirectUrl);
+            $this->respondSettingsError('Invalid COD Remittance Verification value. Choose Off (0) or On (1).', $redirectUrl, 422);
             return;
         }
         $newValue = (int)$normalizedVal;
@@ -6220,19 +6410,25 @@ final class ManagerController extends Controller
             );
 
             $this->db->commit();
-            $this->flash(
-                'success',
+            $this->respondSettingsSuccess(
                 $newValue === 1
                     ? 'COD Remittance Verification set to On. Future Receptionist handovers will be automatically verified.'
-                    : 'COD Remittance Verification set to Off. Receptionist handovers will require Business Manager verification.'
+                    : 'COD Remittance Verification set to Off. Receptionist handovers will require Business Manager verification.',
+                $redirectUrl,
+                [
+                    'badges' => [
+                        'cod-auto-verify-badge' => [
+                            'text' => $newValue === 1 ? 'On (Auto-Verify)' : 'Off (Manual Verification)',
+                            'className' => 'status ' . ($newValue === 1 ? 'ok' : 'neutral'),
+                        ],
+                    ],
+                ]
             );
         } catch (\Throwable $e) {
             if ($this->db->inTransaction()) {
                 $this->db->rollBack();
             }
-            $this->flash('error', 'Failed to update COD Remittance Verification setting: ' . $e->getMessage());
+            $this->respondSettingsError('Failed to update COD Remittance Verification setting.', $redirectUrl, 500);
         }
-
-        $this->redirect($redirectUrl);
     }
 }
