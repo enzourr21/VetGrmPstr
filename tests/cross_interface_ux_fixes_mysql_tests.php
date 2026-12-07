@@ -403,15 +403,103 @@ try {
     // Issue 9: Vet Clinic Medical Records — returns 200 with pet_name (no HTTP 500) & preserves 403 for non-Vet BMs
     $vetMed = $vet->get('/manager/medical-records');
     check(
-        'Issue 9a: Vet Clinic Medical Records opens HTTP 200 with pet name and native <dialog class="modal">',
+        'Issue 9a: Vet Clinic Medical Records opens HTTP 200 with pet name, clickable row, no View Record button, and native <dialog class="modal">',
         $vetMed['status'] === 200
             && str_contains($vetMed['body'], "Mochi{$suffix}")
+            && str_contains($vetMed['body'], 'class="clickable-row"')
+            && !str_contains($vetMed['body'], 'View Record')
             && str_contains($vetMed['body'], '<dialog class="modal" id="view-record-modal-')
     );
     $grMed = $gr->get('/manager/medical-records');
     check(
         'Issue 9b: Grooming BM remains blocked (403) from Vet Clinic Medical Records',
         $grMed['status'] === 403
+    );
+
+    // Additional UX checks: Vet Services no Reset button, Employees no Photo/Daily Appointments/View Profile/Reset,
+    // Products async + suggestions + no Search/Reset buttons, Sales async tabs + search + no Reset,
+    // Pet Store Overview All Sales link, Grooming Inventory 404 + removed from nav & overview
+    $vetSvcDoc = $vet->get('/manager/services?status=active');
+    check(
+        'UX: Vet Clinic Services omits Reset button even when filtered',
+        $vetSvcDoc['status'] === 200 && !str_contains($vetSvcDoc['body'], 'title="Reset all filters"')
+    );
+
+    $vetEmpDoc = $vet->get('/manager/employees?q=' . urlencode("Claire Dubois{$suffix}"));
+    check(
+        'UX: Employees page omits Reset button, Photo, Daily Appointments, and View Profile, and uses clickable rows',
+        $vetEmpDoc['status'] === 200
+            && !str_contains($vetEmpDoc['body'], 'data-async-reset')
+            && !str_contains($vetEmpDoc['body'], '>Photo<')
+            && !str_contains($vetEmpDoc['body'], '>Daily Appointments<')
+            && !str_contains($vetEmpDoc['body'], 'View Profile')
+            && str_contains($vetEmpDoc['body'], 'class="clickable-row"')
+    );
+
+    $psProdDoc = $ps->get('/manager/products');
+    check(
+        'UX: Products page uses async filter form + autocomplete suggestions and omits Search/Reset buttons',
+        $psProdDoc['status'] === 200
+            && str_contains($psProdDoc['body'], 'data-async-form')
+            && str_contains($psProdDoc['body'], 'data-async-suggest-url="/manager/products/suggestions"')
+            && !str_contains($psProdDoc['body'], '>Search</button>')
+            && !str_contains($psProdDoc['body'], '>Reset</a>')
+    );
+    $psProdPartial = $ps->get('/manager/products?availability=available', [
+        'X-PawCarino-Async: partial',
+        'X-PawCarino-Target: manager-products-results',
+    ]);
+    check(
+        'UX: Products partial GET returns 200 fragment with X-PawCarino-Partial and X-PawCarino-Stats',
+        $psProdPartial['status'] === 200
+            && ($psProdPartial['headers']['x-pawcarino-partial'] ?? '') === 'manager-products-results'
+            && !empty($psProdPartial['headers']['x-pawcarino-stats'])
+            && !str_contains($psProdPartial['body'], '<!DOCTYPE html>')
+    );
+    $psProdSug = $ps->get('/manager/products/suggestions', [
+        'X-PawCarino-Async: json',
+        'Accept: application/json',
+    ]);
+    check(
+        'UX: Products suggestions endpoint returns 200 JSON envelope',
+        $psProdSug['status'] === 200 && ($psProdSug['json']['ok'] ?? false) === true && is_array($psProdSug['json']['suggestions'] ?? null)
+    );
+
+    $psSalesDoc = $ps->get('/manager/sales?tab=delivery&q=test');
+    check(
+        'UX: Pet Store Sales uses async tabs + async search and omits Reset button',
+        $psSalesDoc['status'] === 200
+            && str_contains($psSalesDoc['body'], 'data-async-tab="delivery"')
+            && str_contains($psSalesDoc['body'], 'data-async-form')
+            && !str_contains($psSalesDoc['body'], '>Reset</a>')
+    );
+    $psSalesPartial = $ps->get('/manager/sales?tab=pickup', [
+        'X-PawCarino-Async: partial',
+        'X-PawCarino-Target: manager-sales-results',
+    ]);
+    check(
+        'UX: Pet Store Sales tab switch partial GET returns 200 fragment without full layout',
+        $psSalesPartial['status'] === 200
+            && ($psSalesPartial['headers']['x-pawcarino-partial'] ?? '') === 'manager-sales-results'
+            && !str_contains($psSalesPartial['body'], '<!DOCTYPE html>')
+            && str_contains($psSalesPartial['body'], 'Online — Pick-up')
+    );
+
+    $psOverview = $ps->get('/manager');
+    check(
+        'UX: Pet Store Overview replaces Open Sales Workspace with All Sales',
+        $psOverview['status'] === 200
+            && str_contains($psOverview['body'], 'All Sales &rarr;')
+            && !str_contains($psOverview['body'], 'Open Sales Workspace')
+    );
+
+    $grOverview = $gr->get('/manager');
+    $grInv = $gr->get('/manager/inventory');
+    check(
+        'UX: Grooming Services removes Inventory from nav/overview and returns 404 on /manager/inventory',
+        $grOverview['status'] === 200
+            && !str_contains($grOverview['body'], '/manager/inventory')
+            && $grInv['status'] === 404
     );
 
     // Issue 10: Vet Clinic Business Settings — async JSON profile, overlap, and payment toggle + 422 validation

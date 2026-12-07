@@ -98,7 +98,6 @@ $stFilter = $statusFilter ?? '';
             <th style="min-width: 150px; text-align: left;">Client (Owner)</th>
             <th style="min-width: 160px; text-align: left;">Attending Clinician</th>
             <th style="width: 160px; text-align: center;">Clinical Status</th>
-            <th style="width: 110px; text-align: right;">Action</th>
           </tr>
         </thead>
         <tbody>
@@ -108,7 +107,12 @@ $stFilter = $statusFilter ?? '';
               $recStatus = (string)$rec['record_status'];
               $badgeClass = $rec['status_badge_class'] ?? 'secondary';
             ?>
-            <tr id="medical-record-row-<?= $recId ?>">
+            <tr id="medical-record-row-<?= $recId ?>"
+                class="clickable-row"
+                tabindex="0"
+                role="button"
+                data-modal-open="view-record-modal-<?= $recId ?>"
+                aria-label="Open clinical record <?= e($rec['record_ref']) ?>">
               <td>
                 <strong style="font-size: 0.88rem; color: var(--primary, #0284c7); font-family: monospace;"><?= e($rec['record_ref']) ?></strong>
               </td>
@@ -131,14 +135,6 @@ $stFilter = $statusFilter ?? '';
                 <span class="status <?= $badgeClass ?>">
                   <?= e($recStatus) ?>
                 </span>
-              </td>
-              <td style="text-align: right; white-space: nowrap;">
-                <button type="button" class="btn secondary btn-sm"
-                        data-modal-open="view-record-modal-<?= $recId ?>"
-                        title="View complete read-only clinical record"
-                        style="padding: 0.25rem 0.65rem; font-size: 0.8rem; font-weight: 600;">
-                  View Record
-                </button>
               </td>
             </tr>
           <?php endforeach; ?>

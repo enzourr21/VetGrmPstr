@@ -105,11 +105,11 @@
 </section>
 
 <!-- ======================================================================= -->
-<!-- B. MIDDLE SECTION: PENDING REFUNDS & STOCK ALERTS (Equal-Height Side-by-Side Grid) -->
+<!-- B. MIDDLE SECTION: PENDING REFUNDS                                      -->
 <!-- ======================================================================= -->
-<section class="grid grid-2 grooming-overview-middle-grid" style="margin-bottom: 1.5rem; gap: 1.5rem; align-items: stretch;" aria-label="Pending Refunds and Stock Alerts">
-  <!-- Left Card: Pending Refunds -->
-  <article class="card grooming-overview-equal-card" id="grooming-overview-pending-refunds-card" style="overflow-x: hidden; display: flex; flex-direction: column; height: 100%;">
+<section style="margin-bottom: 1.5rem;" aria-label="Pending Refunds">
+  <!-- Pending Refunds Card -->
+  <article class="card" id="grooming-overview-pending-refunds-card" style="overflow-x: hidden; display: flex; flex-direction: column;">
     <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.85rem; gap: 0.5rem; flex-wrap: wrap;">
       <div>
         <h2 style="margin: 0; font-size: 1.15rem;">Pending Refunds</h2>
@@ -145,49 +145,6 @@
     <div style="margin-top: auto; padding-top: 0.65rem; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem;">
       <span class="caption">Total pending: <strong><?= peso((float)$pendingRefundsTotal) ?></strong></span>
       <a href="/manager/sales<?= $unitQuery ?><?= !empty($unitQuery) ? '&' : '?' ?>tab=refunds" class="caption" style="font-weight: 600;">Review Refunds &rarr;</a>
-    </div>
-  </article>
-
-  <!-- Right Card: Stock Alerts -->
-  <article class="card grooming-overview-equal-card" id="grooming-stock-alerts" style="overflow-x: hidden; display: flex; flex-direction: column; height: 100%;">
-    <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.85rem; gap: 0.5rem; flex-wrap: wrap;">
-      <div>
-        <h2 style="margin: 0; font-size: 1.15rem;">Stock Alerts</h2>
-      </div>
-      <span class="status <?= count($stockAlerts) > 0 ? 'err' : 'ok' ?>">
-        <?= count($stockAlerts) ?> low stock
-      </span>
-    </div>
-
-    <?php if (empty($stockAlerts)): ?>
-      <div class="empty" style="padding: 1.5rem 1rem; flex: 1 1 auto; display: flex; align-items: center; justify-content: center;">No low-stock items at this time.</div>
-    <?php else: ?>
-      <div class="table-wrap" style="flex: 1 1 auto; max-height: 280px; overflow-y: auto;">
-        <table>
-          <thead>
-            <tr>
-              <th>Product Name</th>
-              <th style="text-align: right; width: 140px;">Current Quantity</th>
-            </tr>
-          </thead>
-          <tbody>
-            <?php foreach ($stockAlerts as $item): ?>
-              <tr>
-                <td><strong><?= e($item['product_name']) ?></strong></td>
-                <td class="tabular" style="text-align: right;">
-                  <strong style="<?= (int)$item['on_hand'] === 0 ? 'color: var(--err);' : 'color: var(--warn);' ?>">
-                    <?= (int)$item['on_hand'] ?>
-                  </strong>
-                </td>
-              </tr>
-            <?php endforeach; ?>
-          </tbody>
-        </table>
-      </div>
-    <?php endif; ?>
-
-    <div style="margin-top: auto; padding-top: 0.65rem; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; font-size: 0.82rem;">
-      <a href="/manager/inventory<?= $unitQuery ?>" class="caption" style="font-weight: 600;">Open Inventory &rarr;</a>
     </div>
   </article>
 </section>

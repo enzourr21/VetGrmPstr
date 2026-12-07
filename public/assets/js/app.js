@@ -1641,6 +1641,7 @@
   document.addEventListener('click', function (ev) {
     var btn = ev.target && ev.target.closest ? ev.target.closest('[data-modal-open]') : null;
     if (!btn) return;
+    if (btn.tagName === 'TR' && ev.target.closest && ev.target.closest('a, button, input, select, form')) return;
     var dlgId = btn.getAttribute('data-modal-open');
     var dlg = dlgId ? document.getElementById(dlgId) : null;
     if (dlg && typeof dlg.showModal === 'function') {
@@ -1657,6 +1658,14 @@
         setTimeout(function () { closeBtn.focus(); }, 40);
       }
     }
+  });
+
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    var row = ev.target && ev.target.closest ? ev.target.closest('tr[data-modal-open]') : null;
+    if (!row || (ev.target.closest && ev.target.closest('a, button, input, select, form'))) return;
+    ev.preventDefault();
+    row.click();
   });
 
   // Auto-open modal on page load if marked (e.g. form validation error or deep-linked ?view=)
@@ -7521,6 +7530,29 @@
         }));
 
         state.lastLoadedUrl = url;
+        // Sync any [data-async-tab] controls and hidden [data-async-tab-input] for this region
+        try {
+          var loadedUrlObj = new URL(url, window.location.origin);
+          var activeTabVal = loadedUrlObj.searchParams.get('tab');
+          var tabLinks = document.querySelectorAll('[data-async-tab][data-async-target="' + regionId + '"]');
+          if (tabLinks.length > 0) {
+            var resolvedTab = activeTabVal || (tabLinks[0].getAttribute('data-async-tab') || '');
+            tabLinks.forEach(function (tl) {
+              var isAct = tl.getAttribute('data-async-tab') === resolvedTab;
+              tl.classList.toggle('is-active', isAct);
+              tl.setAttribute('aria-selected', isAct ? 'true' : 'false');
+            });
+            document.querySelectorAll('form[data-async-form][data-async-target="' + regionId + '"] input[data-async-tab-input]').forEach(function (inp) {
+              inp.value = resolvedTab;
+            });
+            var urlQ = loadedUrlObj.searchParams.get('q') || '';
+            document.querySelectorAll('form[data-async-form][data-async-target="' + regionId + '"] input[type="search"]').forEach(function (sInp) {
+              if (document.activeElement !== sInp) {
+                sInp.value = urlQ;
+              }
+            });
+          }
+        } catch (e) {}
         if (window.history) {
           var historyPayload = {
             pawAsync: true,

@@ -21,33 +21,26 @@ $paginationAriaLabel = 'Employee roster pagination';
     <table class="employees-roster-table">
       <thead>
         <tr>
-          <th style="width: 48px;">Photo</th>
           <th class="emp-col-nowrap">Employee Name</th>
           <th class="emp-col-nowrap">Employee ID</th>
           <th class="emp-col-nowrap">Position</th>
           <th>Email</th>
           <th class="emp-col-nowrap">Work Status</th>
-          <?php if (!$isGroomingUnit): ?>
-          <th class="emp-col-nowrap">Daily Appointments</th>
-          <?php endif; ?>
-          <th class="emp-col-nowrap" style="text-align: right;">Action</th>
         </tr>
       </thead>
       <tbody>
         <?php foreach ($employees as $emp):
-          $initials = strtoupper(substr((string)$emp['first_name'], 0, 1) . substr((string)$emp['last_name'], 0, 1));
           $ws = $emp['work_status'] ?? 'Free';
           $wsBadgeClass = $ws === 'On Duty' ? 'ok' : ($ws === 'Free' ? 'secondary' : 'err');
-          $dac = (int)($emp['daily_assignment_count'] ?? 0);
+          $fullName = trim((string)$emp['first_name'] . ' ' . (string)$emp['last_name']);
         ?>
-          <tr>
-            <td>
-              <div style="width: 34px; height: 34px; border-radius: 50%; background: #e0f2fe; color: #0369a1; display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 0.82rem; flex-shrink: 0;" aria-hidden="true">
-                <?= e($initials) ?>
-              </div>
-            </td>
+          <tr class="clickable-row"
+              tabindex="0"
+              role="button"
+              data-modal-open="emp-detail-<?= (int)$emp['employee_id'] ?>"
+              aria-label="View profile for <?= e($fullName) ?>">
             <td class="emp-col-nowrap">
-              <strong><?= e($emp['first_name'] . ' ' . $emp['last_name']) ?></strong>
+              <strong><?= e($fullName) ?></strong>
             </td>
             <td class="emp-col-nowrap"><code>EMP-<?= str_pad((string)$emp['employee_id'], 4, '0', STR_PAD_LEFT) ?></code></td>
             <td class="emp-col-nowrap"><?= e($emp['position']) ?></td>
@@ -56,18 +49,6 @@ $paginationAriaLabel = 'Employee roster pagination';
               <span class="status <?= $wsBadgeClass ?>">
                 <?= e($ws) ?>
               </span>
-            </td>
-            <?php if (!$isGroomingUnit): ?>
-            <td class="emp-col-nowrap">
-              <span class="meta-label">
-                <?= $dac ?> <?= $dac === 1 ? 'appointment' : 'appointments' ?>
-              </span>
-            </td>
-            <?php endif; ?>
-            <td class="emp-col-nowrap" style="text-align: right;">
-              <button type="button" class="btn secondary btn-sm" data-modal-open="emp-detail-<?= (int)$emp['employee_id'] ?>">
-                View Profile
-              </button>
             </td>
           </tr>
         <?php endforeach; ?>

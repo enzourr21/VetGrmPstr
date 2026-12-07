@@ -41,6 +41,10 @@ $buildPageUrl = static function (array $overrides = []) use ($isSuper, $unitId, 
 $catalogEndpoint = !empty($isSuper)
     ? '/manager/units/' . (int)$unitId . '/products/catalog'
     : '/manager/products/catalog';
+$suggestEndpoint = !empty($isSuper)
+    ? '/manager/units/' . (int)$unitId . '/products/suggestions'
+    : '/manager/products/suggestions';
+$formAction = $paginationBasePath ?? '/manager/products';
 $addEndpoint = !empty($isSuper)
     ? '/manager/units/' . (int)$unitId . '/products'
     : '/manager/products';
@@ -242,25 +246,44 @@ $csrfToken = \App\Core\CSRF::token();
 
 <!-- Search & Filter Bar -->
 <section class="card" style="margin-bottom: 1.25rem; padding: 1rem 1.25rem;">
-  <form method="get" action="/manager/products" class="bm-products-bar" id="products-filter-form">
-    <?php if (!empty($isSuper)): ?>
+  <form method="get"
+        action="<?= e($formAction) ?>"
+        class="bm-products-bar"
+        id="products-filter-form"
+        data-async-form
+        data-async-target="manager-products-results">
+    <?php if (!empty($isSuper) && !str_contains($formAction, '/units/')): ?>
       <input type="hidden" name="unit_id" value="<?= (int)$unitId ?>">
     <?php endif; ?>
 
     <div class="field bm-products-search">
       <label for="prod-search" class="caption" style="display: block; margin-bottom: 0.25rem;">Search Name or SKU</label>
-      <div class="search-input-wrap">
-        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="11" cy="11" r="8"></circle>
-          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-        </svg>
-        <input id="prod-search" type="search" name="q" value="<?= e($q) ?>" placeholder="Search by product name or SKU..." class="search-input">
+      <div class="async-suggest-wrap">
+        <div class="search-input-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input id="prod-search"
+                 type="search"
+                 name="q"
+                 value="<?= e($q) ?>"
+                 data-default-value=""
+                 data-async-suggest-url="<?= e($suggestEndpoint) ?>"
+                 autocomplete="off"
+                 role="combobox"
+                 aria-autocomplete="list"
+                 aria-expanded="false"
+                 placeholder="Search by product name or SKU..."
+                 class="search-input">
+        </div>
+        <div class="async-suggest-list" role="listbox" hidden></div>
       </div>
     </div>
 
     <div class="field bm-products-select">
       <label for="prod-cat" class="caption" style="display: block; margin-bottom: 0.25rem;">Category</label>
-      <select id="prod-cat" name="category" style="width: 100%;" onchange="this.form.submit()">
+      <select id="prod-cat" name="category" data-default-value="" style="width: 100%;">
         <option value="">All Categories</option>
         <?php foreach ($categories as $cat): ?>
           <option value="<?= e($cat) ?>" <?= $catFilter === $cat ? 'selected' : '' ?>><?= e($cat) ?></option>
@@ -270,135 +293,20 @@ $csrfToken = \App\Core\CSRF::token();
 
     <div class="field bm-products-select">
       <label for="prod-avail" class="caption" style="display: block; margin-bottom: 0.25rem;">Availability</label>
-      <select id="prod-avail" name="availability" style="width: 100%;" onchange="this.form.submit()">
-        <option value="">All (<?= (int)$counts['total'] ?>)</option>
-        <option value="available" <?= $availFilter === 'available' ? 'selected' : '' ?>>Available (<?= (int)$counts['available'] ?>)</option>
-        <option value="unavailable" <?= $availFilter === 'unavailable' ? 'selected' : '' ?>>Unavailable (<?= (int)$counts['unavailable'] ?>)</option>
+      <select id="prod-avail" name="availability" data-default-value="" style="width: 100%;">
+        <option value="" data-async-stat="total" data-async-stat-template="All ({value})">All (<?= (int)$counts['total'] ?>)</option>
+        <option value="available" <?= $availFilter === 'available' ? 'selected' : '' ?> data-async-stat="available" data-async-stat-template="Available ({value})">Available (<?= (int)$counts['available'] ?>)</option>
+        <option value="unavailable" <?= $availFilter === 'unavailable' ? 'selected' : '' ?> data-async-stat="unavailable" data-async-stat-template="Unavailable ({value})">Unavailable (<?= (int)$counts['unavailable'] ?>)</option>
       </select>
-    </div>
-
-    <div class="row" style="gap: 0.45rem; align-items: center;">
-      <button type="submit" class="btn secondary">Search</button>
-      <?php if ($q !== '' || $catFilter !== '' || $availFilter !== ''): ?>
-        <a href="<?= e($buildPageUrl(['q' => null, 'category' => null, 'availability' => null, 'page' => null])) ?>" class="btn ghost">Reset</a>
-      <?php endif; ?>
     </div>
   </form>
 </section>
 
 <!-- Store Products Catalog Card -->
 <section class="card" id="bm-products-card">
-  <div class="row" style="justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem;">
-    <h2 style="margin: 0;"><?= e($unitName) ?> Store Catalog</h2>
-    <span class="caption tabular" id="bm-products-range">
-      <?php if ($totalMatching > 0): ?>
-        Showing <?= $rangeStart ?>&ndash;<?= $rangeEnd ?> of <?= $totalMatching ?> <?= $totalMatching === 1 ? 'product' : 'products' ?>
-      <?php else: ?>
-        0 products
-      <?php endif; ?>
-    </span>
+  <div id="manager-products-results" data-async-region="manager-products-results">
+    <?php require __DIR__ . '/_products_results.php'; ?>
   </div>
-
-  <div id="products-inline-toast" style="display: none; margin-bottom: 0.85rem; padding: 0.6rem 0.85rem; border-radius: 8px; font-size: 0.875rem;"></div>
-
-  <?php if (empty($products)): ?>
-    <div class="empty">
-      <?php if ($q !== '' || $catFilter !== '' || $availFilter !== ''): ?>
-        No products match the current search or filter criteria.
-      <?php else: ?>
-        No products have been added to <?= e($unitName) ?>'s digital store yet. Use <strong>+ Add Product</strong> to select from the shared catalog.
-      <?php endif; ?>
-    </div>
-  <?php else: ?>
-    <table class="bm-products-table">
-      <thead>
-        <tr>
-          <th style="width: 48%;">Product</th>
-          <th style="width: 16%;">Selling Price</th>
-          <th style="width: 16%;">Availability</th>
-          <th style="width: 20%; text-align: right;">Action</th>
-        </tr>
-      </thead>
-      <tbody id="bm-products-tbody">
-        <?php foreach ($products as $p):
-          $bpId = (int)$p['business_product_id'];
-          $isAvailable = ((string)$p['product_status'] === 'active');
-          $toggleAction = !empty($isSuper)
-              ? "/manager/units/{$unitId}/products/{$bpId}/status"
-              : "/manager/products/{$bpId}/status";
-        ?>
-          <tr class="bm-prod-row"
-              tabindex="0"
-              role="button"
-              aria-label="View details for <?= e($p['product_name']) ?>"
-              data-name="<?= e((string)$p['product_name']) ?>"
-              data-sku="<?= e((string)($p['sku'] ?: '—')) ?>"
-              data-category="<?= e((string)($p['product_category'] ?: 'Uncategorized')) ?>"
-              data-price="<?= e(peso((float)$p['selling_price'])) ?>"
-              data-status="<?= $isAvailable ? 'active' : 'inactive' ?>"
-              data-description="<?= e((string)($p['description'] ?: 'No description provided.')) ?>"
-              data-image="<?= e((string)($p['image_url'] ?? '')) ?>">
-            <td>
-              <div class="bm-prod-cell">
-                <div class="bm-prod-thumb">
-                  <?php if (!empty($p['image_url'])): ?>
-                    <img src="<?= e($p['image_url']) ?>" alt="<?= e($p['product_name']) ?>" loading="lazy">
-                  <?php else: ?>
-                    <span aria-hidden="true">&#128230;</span>
-                  <?php endif; ?>
-                </div>
-                <div class="bm-prod-meta">
-                  <span class="bm-prod-name"><?= e($p['product_name']) ?></span>
-                  <?php if (!empty($p['description'])): ?>
-                    <span class="bm-prod-desc"><?= e($p['description']) ?></span>
-                  <?php endif; ?>
-                </div>
-              </div>
-            </td>
-            <td class="tabular"><strong><?= peso((float)$p['selling_price']) ?></strong></td>
-            <td>
-              <span class="status <?= $isAvailable ? 'ok' : 'err' ?>" data-status-pill>
-                <?= $isAvailable ? 'Available' : 'Unavailable' ?>
-              </span>
-            </td>
-            <td class="bm-prod-action-cell">
-              <form method="post" action="<?= e($toggleAction) ?>" class="availability-toggle-form" style="display: inline;">
-                <?= \App\Core\CSRF::field() ?>
-                <input type="hidden" name="availability" value="<?= $isAvailable ? 'unavailable' : 'available' ?>">
-                <input type="hidden" name="return_q" value="<?= e($q) ?>">
-                <input type="hidden" name="return_category" value="<?= e($catFilter) ?>">
-                <input type="hidden" name="return_availability" value="<?= e($availFilter) ?>">
-                <input type="hidden" name="return_page" value="<?= $currentPage ?>">
-                <button type="submit" class="btn <?= $isAvailable ? 'ghost' : 'secondary' ?> btn-sm" data-toggle-btn>
-                  <?= $isAvailable ? 'Mark Unavailable' : 'Mark Available' ?>
-                </button>
-              </form>
-            </td>
-          </tr>
-        <?php endforeach; ?>
-      </tbody>
-    </table>
-
-    <?php if ($totalPages > 1): ?>
-      <nav class="pagination-centered" id="bm-products-pagination" aria-label="Products pagination" style="margin-top: 1.25rem;"
-           data-current-page="<?= $currentPage ?>"
-           data-total-pages="<?= $totalPages ?>">
-        <button type="button"
-                class="btn ghost btn-sm pagination-prev"
-                data-store-page-action="prev"
-                <?= $currentPage <= 1 ? 'disabled aria-disabled="true"' : '' ?>>&larr; Previous</button>
-
-        <span class="pagination-sep">&middot;</span>
-        <span class="pagination-status" id="bm-products-page-status">Page <?= $currentPage ?> of <?= $totalPages ?></span>
-        <span class="pagination-sep">&middot;</span>
-
-        <button type="button"
-                class="btn ghost btn-sm pagination-next"
-                data-store-page-action="next"
-                <?= $currentPage >= $totalPages ? 'disabled aria-disabled="true"' : '' ?>>Next &rarr;</button>
-      </nav>
-    <?php endif; ?>
-  <?php endif; ?>
 </section>
 
 <!-- Product Full Details Modal -->

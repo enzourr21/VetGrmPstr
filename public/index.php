@@ -153,6 +153,8 @@ $r->get('/manager/products', 'ManagerController', 'products');
 $r->get('/manager/units/{id}/products', 'ManagerController', 'products');
 $r->get('/manager/products/catalog', 'ManagerController', 'browseGlobalCatalog');
 $r->get('/manager/units/{id}/products/catalog', 'ManagerController', 'browseGlobalCatalog');
+$r->get('/manager/products/suggestions', 'ManagerController', 'productSuggestions');
+$r->get('/manager/units/{id}/products/suggestions', 'ManagerController', 'productSuggestions');
 $r->post('/manager/products', 'ManagerController', 'storeProduct');
 $r->post('/manager/units/{id}/products', 'ManagerController', 'storeProduct');
 $r->post('/manager/products/{id}/update', 'ManagerController', 'updateProduct');

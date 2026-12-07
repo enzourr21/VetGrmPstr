@@ -78,14 +78,6 @@ $hasActiveFilters = ($q !== '' || $posFilter !== '' || $statusFilter !== '');
         <option value="Not Present" <?= $statusFilter === 'Not Present' ? 'selected' : '' ?>>Not Present</option>
       </select>
     </div>
-
-    <div class="row" style="align-items: center;">
-      <a href="<?= e($resetUrl) ?>"
-         class="btn ghost btn-sm"
-         data-async-reset
-         data-async-target="manager-employees-results"
-         <?= $hasActiveFilters ? '' : 'hidden' ?>>Reset</a>
-    </div>
   </form>
 </section>
 

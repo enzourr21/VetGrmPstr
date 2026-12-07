@@ -3042,16 +3042,22 @@ final class ManagerController extends Controller
         }
         $tab = in_array($rawTab, ['walkin', 'delivery', 'pickup'], true) ? $rawTab : 'walkin';
         $q = trim((string)($_GET['q'] ?? ''));
+        $partialTarget = $this->requestedAsyncRegion(['manager-sales-results']);
         $viewId = isset($_GET['view']) && ctype_digit((string)$_GET['view']) ? (int)$_GET['view'] : null;
 
         $walkInSales = $this->fetchSuccessfulWalkInSales($unitId, $tab === 'walkin' ? $q : '');
         $onlineDeliveryOrders = $this->fetchSuccessfulOnlineOrders($unitId, 'delivery', $tab === 'delivery' ? $q : '');
         $onlinePickupOrders = $this->fetchSuccessfulOnlineOrders($unitId, 'pickup', $tab === 'pickup' ? $q : '');
 
-        $this->render('manager/sales', [
+        $salesBasePath = $routeUnitId !== null
+            ? "/manager/units/{$routeUnitId}/sales"
+            : '/manager/sales';
+
+        $viewData = [
             'title' => "Sales · $unitName",
             'activeTab' => 'sales',
             'salesTab' => $tab,
+            'salesBasePath' => $salesBasePath,
             'unitId' => $unitId,
             'unitName' => $unitName,
             'isSuper' => $isSuper,
@@ -3061,7 +3067,23 @@ final class ManagerController extends Controller
             'onlinePickupOrders' => $onlinePickupOrders,
             'searchQuery' => $q,
             'viewId' => $viewId,
-        ]);
+        ];
+
+        if ($partialTarget === 'manager-sales-results') {
+            $this->renderPartialView(
+                'manager-sales-results',
+                'manager/_sales_results',
+                $viewData,
+                200,
+                [
+                    'walkin_count' => count($walkInSales),
+                    'delivery_count' => count($onlineDeliveryOrders),
+                    'pickup_count' => count($onlinePickupOrders),
+                ]
+            );
+        }
+
+        $this->render('manager/sales', $viewData);
     }
 
     public function refunds(?int $routeUnitId = null): void
@@ -3794,6 +3816,50 @@ final class ManagerController extends Controller
             return;
         }
 
+        $partialTarget = $this->requestedAsyncRegion(['manager-products-results']);
+        $paginationBasePath = $routeUnitId !== null
+            ? "/manager/units/{$routeUnitId}/products"
+            : '/manager/products';
+        $paginationQuery = [];
+        if ($isSuper && $routeUnitId === null) {
+            $paginationQuery['unit_id'] = (int)$unitId;
+        }
+        if ($q !== '') {
+            $paginationQuery['q'] = $q;
+        }
+        if ($catFilter !== '') {
+            $paginationQuery['category'] = $catFilter;
+        }
+        if ($availFilter !== '') {
+            $paginationQuery['availability'] = $availFilter;
+        }
+
+        if ($partialTarget === 'manager-products-results') {
+            $counts = $listing['counts'] ?? ['total' => (int)$listing['total'], 'available' => 0, 'unavailable' => 0];
+            $this->renderPartialView(
+                'manager-products-results',
+                'manager/_products_results',
+                [
+                    'unitId' => $unitId,
+                    'unitName' => $unitName,
+                    'isSuper' => $isSuper,
+                    'products' => $listing['rows'],
+                    'listing' => $listing,
+                    'searchQuery' => $q,
+                    'categoryFilter' => $catFilter,
+                    'availabilityFilter' => $availFilter,
+                    'paginationBasePath' => $paginationBasePath,
+                    'paginationQuery' => $paginationQuery,
+                ],
+                200,
+                [
+                    'total' => (int)($counts['total'] ?? 0),
+                    'available' => (int)($counts['available'] ?? 0),
+                    'unavailable' => (int)($counts['unavailable'] ?? 0),
+                ]
+            );
+        }
+
         $initialCatalog = $svc->browseGlobalCatalog($unitId, [], 1, 8);
 
         $this->render('manager/products', [
@@ -3811,7 +3877,38 @@ final class ManagerController extends Controller
             'searchQuery' => $q,
             'categoryFilter' => $catFilter,
             'availabilityFilter' => $availFilter,
+            'paginationBasePath' => $paginationBasePath,
+            'paginationQuery' => $paginationQuery,
         ]);
+    }
+
+    public function productSuggestions(?int $routeUnitId = null): void
+    {
+        [, , $unitId] = $this->checkBusinessManager($routeUnitId);
+        $q = trim((string)($_GET['q'] ?? ''));
+
+        $svc = new \App\Services\BusinessProductCatalogService($this->db);
+        $listing = $svc->listUnitProducts($unitId, ['q' => $q], 1, 8);
+
+        $suggestions = [];
+        foreach ($listing['rows'] as $row) {
+            $name = trim((string)($row['product_name'] ?? ''));
+            $sku = trim((string)($row['sku'] ?? ''));
+            $cat = trim((string)($row['product_category'] ?? 'Uncategorized'));
+            $avail = ((string)($row['product_status'] ?? '') === 'active') ? 'Available' : 'Unavailable';
+            $suggestions[] = [
+                'business_product_id' => (int)$row['business_product_id'],
+                'code' => $sku,
+                'label' => $name,
+                'value' => $name,
+                'sub' => $cat . ' · ' . peso((float)$row['selling_price']) . ' · ' . $avail,
+            ];
+        }
+
+        $this->respondJsonPayload([
+            'ok' => true,
+            'suggestions' => $suggestions,
+        ], 200);
     }
 
     /**
@@ -3980,8 +4077,8 @@ final class ManagerController extends Controller
     // ==========================================
     private function denyRetiredVetInventory(int $unitId): void
     {
-        if ($unitId === Units::vetClinicId()) {
-            $this->notFound('The Inventory page is not available for Veterinary Clinic.');
+        if ($unitId === Units::vetClinicId() || $unitId === Units::groomingId()) {
+            $this->notFound('The Inventory page is not available for this business unit.');
         }
     }
 

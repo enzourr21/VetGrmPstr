@@ -12511,3 +12511,18 @@ html[data-theme="dark"] body.is-vet-workspace .topbar nav a.has-nav-icon.is-curr
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Clickable Table Rows (Medical Records, Employees) */
+tr.clickable-row {
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+tr.clickable-row:hover,
+tr.clickable-row:focus-visible {
+  background: var(--bg-subtle, rgba(13, 110, 87, 0.05));
+  outline: none;
+}
+[data-theme="dark"] tr.clickable-row:hover,
+[data-theme="dark"] tr.clickable-row:focus-visible {
+  background: rgba(148, 163, 184, 0.12);
+}

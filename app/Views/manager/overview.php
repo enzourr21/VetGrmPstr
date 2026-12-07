@@ -156,7 +156,7 @@
     <div>
       <h2 style="margin: 0 0 0.25rem 0;">Recent Sales</h2>
     </div>
-    <a href="/manager/sales<?= $unitQuery ?>" class="btn secondary btn-sm">Open Sales Workspace &rarr;</a>
+    <a href="/manager/sales<?= $unitQuery ?>" class="btn secondary btn-sm">All Sales &rarr;</a>
   </div>
 
   <?php if (empty($recentSales)): ?>
@@ -176,7 +176,7 @@
           </tr>
         </thead>
         <tbody>
-          <?php foreach ($recentSales as $sale): ?>
+          <?php foreach (array_slice($recentSales, 0, 3) as $sale): ?>
             <tr>
               <td>
                 <?php if ($sale['channel'] === 'Walk-in'): ?>
