@@ -475,10 +475,12 @@ try {
     $grDoc = $grBm->get('/manager/services');
     $grCsrf = $grBm->extractCsrf($grDoc['body']);
     check(
-        'Grooming /manager/services preserves no-search-bar contract and renders pagination when > 15 rows',
+        'Grooming /manager/services renders suggestive search bar, no reset button, icon actions, and pagination when > 15 rows',
         $grDoc['status'] === 200
-            && !str_contains($grDoc['body'], 'id="service-search"')
+            && str_contains($grDoc['body'], 'id="grooming-service-search"')
+            && str_contains($grDoc['body'], 'data-async-suggest-url=')
             && !str_contains($grDoc['body'], 'id="btn-reset-filters"')
+            && str_contains($grDoc['body'], 'class="btn-icon-action"')
             && str_contains($grDoc['body'], 'data-async-region="manager-services-results"')
             && str_contains($grDoc['body'], 'Page 1 of ')
     );

@@ -234,7 +234,9 @@ $csrfToken = \App\Core\CSRF::token();
 
 <div class="page-head">
   <div>
-    <p class="eyebrow"><?= e($unitName) ?> · Digital Store</p>
+    <?php if ((int)$unitId !== \App\Models\Units::groomingId()): ?>
+      <p class="eyebrow"><?= e($unitName) ?> · Digital Store</p>
+    <?php endif; ?>
     <h1>Products</h1>
   </div>
   <div class="row" style="gap: 0.5rem; align-items: center;">

@@ -19,33 +19,30 @@ $actionBase = !empty($isSuper)
 
 <div class="page-head" style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 1rem;">
   <div>
-    <p class="eyebrow"><?= e((string)$unitName) ?> Personnel</p>
     <h1>Employee Attendance</h1>
-    <p class="muted">
-      Review daily check-in requests and view attendance status for <strong><?= e((string)$unitName) ?></strong>.
+    <div class="attendance-meta-strip">
       <?php if ($businessDate !== null): ?>
-        Business Date: <strong><?= e($businessDate) ?></strong>
-        <?php if (!empty($window['timezone_name'])): ?>
-          (<?= e((string)$window['timezone_name']) ?>)
-        <?php endif; ?>
+        <span class="attendance-meta-item">
+          <strong><?= e($businessDate) ?></strong><?php if (!empty($window['timezone_name'])): ?> &middot; <?= e((string)$window['timezone_name']) ?><?php endif; ?>
+        </span>
       <?php endif; ?>
-    </p>
+      <?php if (!empty($window['valid'])): ?>
+        <span class="attendance-meta-item">
+          <span class="status ok" style="font-size: 0.78rem; padding: 0.15rem 0.5rem;">Open</span>
+          <?= e((string)$window['day_name']) ?> <?= e(date('g:i A', strtotime((string)$window['open_time']))) ?> &ndash; <?= e(date('g:i A', strtotime((string)$window['close_time']))) ?>
+        </span>
+      <?php endif; ?>
+    </div>
   </div>
-  <div class="row" style="gap: 0.5rem;">
+  <div class="row" style="gap: 0.5rem; align-items: center;">
     <a href="/manager/employees<?= $unitQuery ?>" class="btn secondary btn-sm">Employee Roster &rarr;</a>
   </div>
 </div>
 
 <?php if (empty($window['valid'])): ?>
   <div class="alert alert-warning" style="margin-bottom: 1.5rem;">
-    <strong>Attendance Window Closed / Unavailable:</strong>
+    <strong>Attendance Window Closed:</strong>
     <?= e((string)($window['error'] ?? 'Operating hours or timezone configuration is unavailable.')) ?>
-  </div>
-<?php else: ?>
-  <div class="alert alert-info" style="margin-bottom: 1.5rem;">
-    <strong>Open Operating Window (<?= e((string)$window['day_name']) ?>):</strong>
-    <?= e(date('g:i A', strtotime((string)$window['open_time']))) ?> &ndash; <?= e(date('g:i A', strtotime((string)$window['close_time']))) ?>
-    (<?= e((string)$window['timezone_name']) ?>). Approvals and rejections must occur on the same business day within operating hours.
   </div>
 <?php endif; ?>
 
@@ -64,9 +61,6 @@ $actionBase = !empty($isSuper)
           <h2 style="margin: 0; font-size: 1.1rem;">My Business Manager Attendance</h2>
           <span class="status <?= $ownBadge ?>"><?= e($ownLabel) ?></span>
         </div>
-        <p class="caption muted" style="margin: 0.25rem 0 0 0;">
-          Dedicated self-confirmation for your own attendance in <strong><?= e((string)$unitName) ?></strong> during configured operating hours.
-        </p>
       </div>
       <?php if ($ownAtt === null && $ownReq === null && !empty($window['valid'])): ?>
         <form method="post" action="<?= e($actionBase . '/self-confirm') ?>" style="margin: 0;">
@@ -84,10 +78,11 @@ $actionBase = !empty($isSuper)
 
 <!-- Pending Requests for Today -->
 <section class="card" style="margin-bottom: 1.5rem;">
-  <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
-    <div>
-      <h2 style="margin: 0;">Pending Check-In Requests Today (<?= count($pendingToday) ?>)</h2>
-    </div>
+  <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.5rem;">
+    <h2 style="margin: 0;">Pending Check-In Requests Today (<?= count($pendingToday) ?>)</h2>
+    <?php if (!empty($pendingToday) && !empty($window['valid'])): ?>
+      <span class="caption muted">Decisions must occur within today's operating hours.</span>
+    <?php endif; ?>
   </div>
 
   <?php if (empty($pendingToday)): ?>

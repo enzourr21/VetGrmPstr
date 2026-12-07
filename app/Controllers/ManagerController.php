@@ -771,21 +771,7 @@ final class ManagerController extends Controller
             $pendingRefundsTotal += (float)$rf['requested_amount'];
         }
 
-        // 3. Middle Section Right: Stock Alerts (Product Name & Current Quantity only, scoped to unit 3)
-        $stockAlertsStmt = $this->db->prepare(
-            "SELECT p.product_name, COALESCE(i.on_hand, 0) AS on_hand
-             FROM business_product bp
-             JOIN product p ON p.product_id = bp.product_id
-             LEFT JOIN inventory i ON i.business_product_id = bp.business_product_id
-             WHERE bp.business_unit_id = ?
-               AND bp.product_status = 'active'
-               AND COALESCE(i.on_hand, 0) <= 10
-             ORDER BY COALESCE(i.on_hand, 0) ASC, p.product_name ASC"
-        );
-        $stockAlertsStmt->execute([$unitId]);
-        $stockAlerts = $stockAlertsStmt->fetchAll();
-
-        // 4. Bottom Section: Employees Present (up to 3 employees, excluding Delivery Personnel,
+        // 3. Bottom Section: Employees Present (up to 3 employees, excluding Delivery Personnel,
         //    ordered by established position & scheduling precedence, with individual status Free / Occupied / Not Present)
         $employeesPresent = $this->fetchGroomingEmployeesPresent($unitId);
 
@@ -799,7 +785,6 @@ final class ManagerController extends Controller
             'currentAppointment' => $currentAppointment,
             'pendingRefunds' => $pendingRefunds,
             'pendingRefundsTotal' => $pendingRefundsTotal,
-            'stockAlerts' => $stockAlerts,
             'employeesPresent' => $employeesPresent,
         ]);
     }
@@ -1527,6 +1512,49 @@ final class ManagerController extends Controller
             'old' => $old,
             'errorModalId' => $errorModalId,
         ]));
+    }
+
+    public function serviceSuggestions(?int $routeUnitId = null): void
+    {
+        [, , $unitId] = $this->checkBusinessManager($routeUnitId);
+        if ((int)$unitId !== Units::groomingId() && (int)$unitId !== Units::vetClinicId()) {
+            $this->forbidden('Services catalog suggestions are available to Grooming Services and Veterinary Clinic.');
+        }
+
+        $q = trim((string)($_GET['q'] ?? ''));
+        $serviceCat = (int)$unitId === Units::vetClinicId() ? 'medical' : 'grooming';
+        $whereSql = 'WHERE service_category = ?';
+        $params = [$serviceCat];
+
+        if ($q !== '') {
+            $whereSql .= ' AND (service_name LIKE ? OR description LIKE ?)';
+            $params[] = "%{$q}%";
+            $params[] = "%{$q}%";
+        }
+
+        $stmt = $this->db->prepare(
+            "SELECT service_id, service_name, COALESCE(grooming_category, 'General') AS sub_cat, base_price
+             FROM service
+             {$whereSql}
+             ORDER BY service_name ASC, service_id ASC
+             LIMIT 8"
+        );
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll();
+
+        $suggestions = [];
+        foreach ($rows as $row) {
+            $suggestions[] = [
+                'value' => (string)$row['service_name'],
+                'label' => (string)$row['service_name'],
+                'meta' => (string)$row['sub_cat'] . ' · ' . peso((float)$row['base_price']),
+            ];
+        }
+
+        $this->respondJsonPayload([
+            'ok' => true,
+            'suggestions' => $suggestions,
+        ], 200);
     }
 
     /**

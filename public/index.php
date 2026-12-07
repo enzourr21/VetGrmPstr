@@ -117,6 +117,8 @@ $r->post('/manager/appointments/{id}/status', 'ManagerController', 'updateAppoin
 $r->post('/manager/appointments/{id}/complete', 'ManagerController', 'completeAppointment');
 $r->get('/manager/services', 'ManagerController', 'services');
 $r->get('/manager/units/{id}/services', 'ManagerController', 'services');
+$r->get('/manager/services/suggestions', 'ManagerController', 'serviceSuggestions');
+$r->get('/manager/units/{id}/services/suggestions', 'ManagerController', 'serviceSuggestions');
 $r->post('/manager/services', 'ManagerController', 'storeService');
 $r->post('/manager/units/{id}/services', 'ManagerController', 'storeService');
 $r->post('/manager/services/{id}/update', 'ManagerController', 'updateService');

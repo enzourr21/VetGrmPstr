@@ -3,20 +3,22 @@ require __DIR__ . '/_nav.php';
 
 $actionBase = !empty($isSuper) && !empty($unitId) ? '/manager/units/' . (int)$unitId . '/services' : '/manager/services';
 $unitQuery = !empty($isSuper) && !empty($unitId) ? '?unit_id=' . (int)$unitId : '';
+$q = trim((string)($searchQuery ?? ''));
 $catFilter = $selectedCategory ?? '';
 $statusFilter = $selectedStatus ?? '';
-$hasActiveFilters = ($catFilter !== '' || $statusFilter !== '');
+$hasActiveFilters = ($q !== '' || $catFilter !== '' || $statusFilter !== '');
+$suggestEndpoint = str_contains($actionBase, '/units/')
+    ? ($actionBase . '/suggestions')
+    : ('/manager/services/suggestions' . (!empty($isSuper) ? ('?unit_id=' . (int)$unitId) : ''));
 $errorModalId = (string)($errorModalId ?? '');
 $openCreateOnLoad = !empty($errors) && ($errorModalId === '' || $errorModalId === 'create-service-modal');
 $pagination = $pagination ?? \App\Core\Pagination::resolve(count($services ?? []), 1, 15);
 $totalMatching = (int)($pagination['total'] ?? count($services ?? []));
 ?>
 
-<div class="page-head" style="display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap;">
+<div class="page-head" style="display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;">
   <div>
-    <p class="eyebrow"><?= e($unitName) ?> Catalog</p>
     <h1>Grooming Services</h1>
-    <p class="muted">Active and configured grooming treatments, categories, pricing rates, and duration rules.</p>
   </div>
   <div>
     <button type="button" class="btn primary" data-modal-open="create-service-modal" id="btn-create-service" style="display: inline-flex; align-items: center; gap: 0.5rem; font-weight: 600;">
@@ -29,46 +31,71 @@ $totalMatching = (int)($pagination['total'] ?? count($services ?? []));
   </div>
 </div>
 
+<!-- Search & Filtering Bar (Consistent with Employees & Products) -->
+<section class="card" style="margin-bottom: 1.25rem; padding: 1rem 1.25rem;">
+  <form method="get"
+        action="<?= e($actionBase) ?>"
+        class="row"
+        style="gap: 1rem; align-items: flex-end; flex-wrap: wrap;"
+        id="services-filter-form"
+        data-async-form
+        data-async-target="manager-services-results">
+    <?php if (!empty($isSuper) && !str_contains($actionBase, '/units/')): ?>
+      <input type="hidden" name="unit_id" value="<?= (int)$unitId ?>">
+    <?php endif; ?>
+
+    <div class="field" style="margin: 0; min-width: 240px; flex: 1;">
+      <label for="grooming-service-search" class="caption" style="display: block; margin-bottom: 0.25rem;">Search Service Name or Description</label>
+      <div class="async-suggest-wrap">
+        <div class="search-input-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input id="grooming-service-search"
+                 type="search"
+                 name="q"
+                 value="<?= e($q) ?>"
+                 data-default-value=""
+                 data-async-suggest-url="<?= e($suggestEndpoint) ?>"
+                 autocomplete="off"
+                 role="combobox"
+                 aria-autocomplete="list"
+                 aria-expanded="false"
+                 placeholder="Search by service name or description..."
+                 class="search-input">
+        </div>
+        <div class="async-suggest-list" role="listbox" hidden></div>
+      </div>
+    </div>
+
+    <div class="field" style="margin: 0; width: 190px;">
+      <label for="filter-service-type" class="caption" style="display: block; margin-bottom: 0.25rem;">Service Type</label>
+      <select id="filter-service-type" name="category" data-default-value="" style="width: 100%;">
+        <option value="" <?= $catFilter === '' ? 'selected' : '' ?>>All Types</option>
+        <?php foreach ($categories as $cat): ?>
+          <option value="<?= e($cat) ?>" <?= $catFilter === $cat ? 'selected' : '' ?>><?= e($cat) ?></option>
+        <?php endforeach; ?>
+      </select>
+    </div>
+
+    <div class="field" style="margin: 0; width: 170px;">
+      <label for="filter-availability" class="caption" style="display: block; margin-bottom: 0.25rem;">Availability</label>
+      <select id="filter-availability" name="status" data-default-value="" style="width: 100%;">
+        <option value="" <?= $statusFilter === '' ? 'selected' : '' ?>>All Statuses</option>
+        <option value="active" <?= $statusFilter === 'active' ? 'selected' : '' ?>>Available</option>
+        <option value="inactive" <?= $statusFilter === 'inactive' ? 'selected' : '' ?>>Unavailable</option>
+      </select>
+    </div>
+  </form>
+</section>
+
 <!-- Services Offerings Table Card -->
 <section class="card" style="margin-bottom: 1.5rem;">
   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.85rem;">
-    <div>
-      <h2 style="margin: 0; font-size: 1.15rem;">
-        Service Catalog Offerings (<span data-async-stat="matching"><?= $totalMatching ?></span><?= $hasActiveFilters ? ' filtered' : '' ?>)
-      </h2>
-      <span class="caption">Base appointment duration is the combined sum of selected services. Unavailable services are excluded from customer bookings.</span>
-    </div>
-
-    <!-- Exactly Two Filter Controls: Service Type & Availability -->
-    <form method="get"
-          action="<?= e($actionBase) ?>"
-          style="display: flex; gap: 0.75rem; align-items: center; margin: 0; flex-wrap: wrap;"
-          id="services-filter-form"
-          data-async-form
-          data-async-target="manager-services-results">
-      <?php if (!empty($isSuper) && !str_contains($actionBase, '/units/')): ?>
-        <input type="hidden" name="unit_id" value="<?= (int)$unitId ?>">
-      <?php endif; ?>
-
-      <div style="display: inline-flex; align-items: center; gap: 0.35rem;">
-        <label for="filter-service-type" style="font-size: 0.88rem; font-weight: 600; color: var(--ink); margin: 0; white-space: nowrap;">Service Type:</label>
-        <select id="filter-service-type" name="category" data-default-value="" onchange="this.form.submit()" style="padding: 0.35rem 0.65rem; font-size: 0.88rem; border-radius: var(--radius-sm, 6px); border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink);">
-          <option value="" <?= $catFilter === '' ? 'selected' : '' ?>>All</option>
-          <?php foreach ($categories as $cat): ?>
-            <option value="<?= e($cat) ?>" <?= $catFilter === $cat ? 'selected' : '' ?>><?= e($cat) ?></option>
-          <?php endforeach; ?>
-        </select>
-      </div>
-
-      <div style="display: inline-flex; align-items: center; gap: 0.35rem;">
-        <label for="filter-availability" style="font-size: 0.88rem; font-weight: 600; color: var(--ink); margin: 0; white-space: nowrap;">Availability:</label>
-        <select id="filter-availability" name="status" data-default-value="" onchange="this.form.submit()" style="padding: 0.35rem 0.65rem; font-size: 0.88rem; border-radius: var(--radius-sm, 6px); border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink);">
-          <option value="" <?= $statusFilter === '' ? 'selected' : '' ?>>All</option>
-          <option value="active" <?= $statusFilter === 'active' ? 'selected' : '' ?>>Available</option>
-          <option value="inactive" <?= $statusFilter === 'inactive' ? 'selected' : '' ?>>Unavailable</option>
-        </select>
-      </div>
-    </form>
+    <h2 style="margin: 0; font-size: 1.15rem;">
+      Service Catalog Offerings (<span data-async-stat="matching"><?= $totalMatching ?></span><?= $hasActiveFilters ? ' filtered' : '' ?>)
+    </h2>
   </div>
 
   <div id="manager-services-results" data-async-region="manager-services-results">

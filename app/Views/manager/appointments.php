@@ -2,9 +2,7 @@
 
 <div class="page-head">
   <div>
-    <p class="eyebrow"><?= e($unitName) ?> Schedule Management</p>
     <h1>Grooming Appointments Calendar</h1>
-    <p class="muted">7-day chronological weekly schedule for <?= e($unitName) ?>. Select any appointment block to inspect details and manage confirmed bookings.</p>
   </div>
 </div>
 

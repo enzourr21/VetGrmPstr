@@ -12550,3 +12550,159 @@ dialog.modal .modal-head button[aria-label*="close"] {
 [data-theme="dark"] [data-toast-dismiss]:hover {
   background: rgba(148, 163, 184, 0.16);
 }
+
+
+/* ==========================================
+   Grooming Business Manager UI Refinements
+   ========================================== */
+.settings-gateways-grid.is-two-col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 900px) {
+  .settings-gateways-grid.is-two-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+.settings-gateway-card-inner {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: 0.9rem;
+}
+
+.settings-gateway-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.settings-gateway-toggle {
+  display: flex;
+  gap: 0.65rem;
+  align-items: center;
+  cursor: pointer;
+  padding: 0.8rem 0.95rem;
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: var(--radius-sm, 6px);
+  user-select: none;
+}
+
+.settings-gateway-otp {
+  margin-top: auto;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--line, #e2e8f0);
+}
+
+.settings-overlap-panel {
+  background: var(--surface-subtle, #f8fafc);
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: var(--radius-md, 8px);
+  padding: 1.15rem 1.25rem;
+}
+
+.settings-overlap-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.25rem;
+  flex-wrap: wrap;
+}
+
+.settings-overlap-field {
+  flex: 1 1 280px;
+  max-width: 420px;
+  margin: 0;
+}
+
+.settings-overlap-input-group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.settings-overlap-input-group input[type="number"] {
+  width: 140px;
+  height: 40px;
+  font-size: 0.95rem;
+}
+
+.settings-overlap-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-shrink: 0;
+}
+
+.btn-icon-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--line-strong, #cbd5e1);
+  background: var(--surface, #ffffff);
+  color: var(--ink-secondary, #475569);
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out, ease), color 140ms var(--ease-out, ease), border-color 140ms var(--ease-out, ease);
+}
+
+.btn-icon-action:hover {
+  background: var(--bg-subtle, #f1f5f9);
+  color: var(--ink, #0f172a);
+  border-color: var(--brand, #0d6e57);
+}
+
+.btn-icon-action.is-danger {
+  color: var(--err, #b91c1c);
+  border-color: color-mix(in srgb, var(--err, #b91c1c) 30%, var(--line, #e2e8f0));
+  background: color-mix(in srgb, var(--err, #b91c1c) 6%, var(--surface, #ffffff));
+}
+
+.btn-icon-action.is-danger:hover {
+  background: color-mix(in srgb, var(--err, #b91c1c) 12%, var(--surface, #ffffff));
+  border-color: var(--err, #b91c1c);
+}
+
+.btn-icon-action.is-positive {
+  color: var(--ok, #047857);
+  border-color: color-mix(in srgb, var(--ok, #047857) 30%, var(--line, #e2e8f0));
+  background: color-mix(in srgb, var(--ok, #047857) 6%, var(--surface, #ffffff));
+}
+
+.btn-icon-action.is-positive:hover {
+  background: color-mix(in srgb, var(--ok, #047857) 12%, var(--surface, #ffffff));
+  border-color: var(--ok, #047857);
+}
+
+.btn-icon-action:focus-visible {
+  outline: 2px solid var(--brand, #0d6e57);
+  outline-offset: 2px;
+}
+
+.attendance-meta-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin-top: 0.35rem;
+  font-size: 0.88rem;
+  color: var(--muted, #64748b);
+}
+
+.attendance-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-icon-action {
+    transition: none;
+  }
+}

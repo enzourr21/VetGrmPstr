@@ -2,9 +2,7 @@
 
 <div class="page-head">
   <div>
-    <p class="eyebrow"><?= e($unitName) ?> Operations</p>
     <h1><?= e($unitName) ?> Overview</h1>
-    <p class="muted">Operational summary covering current appointment, pending refunds, stock alerts, and employees present.</p>
   </div>
 </div>
 
@@ -93,10 +91,7 @@
       </div>
     </div>
 
-    <div style="margin-top: 1.15rem; padding-top: 0.75rem; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
-      <span class="caption" style="color: var(--ink-secondary);">
-        Scheduled coverage: <strong><?= e($currentAppointment['formatted_date']) ?></strong> &middot; <strong><?= e($currentAppointment['time_coverage']) ?></strong>
-      </span>
+    <div style="margin-top: 1.15rem; padding-top: 0.75rem; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; align-items: center;">
       <a href="/manager/appointments<?= $unitQuery ?><?= !empty($unitQuery) ? '&' : '?' ?>start=<?= e($currentAppointment['preferred_date']) ?>&select=<?= (int)$currentAppointment['appointment_id'] ?>" class="caption" style="font-weight: 600;">
         Open in Appointments Calendar &rarr;
       </a>
@@ -142,8 +137,7 @@
       </div>
     <?php endif; ?>
 
-    <div style="margin-top: auto; padding-top: 0.65rem; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem;">
-      <span class="caption">Total pending: <strong><?= peso((float)$pendingRefundsTotal) ?></strong></span>
+    <div style="margin-top: auto; padding-top: 0.65rem; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; align-items: center; font-size: 0.82rem;">
       <a href="/manager/sales<?= $unitQuery ?><?= !empty($unitQuery) ? '&' : '?' ?>tab=refunds" class="caption" style="font-weight: 600;">Review Refunds &rarr;</a>
     </div>
   </article>

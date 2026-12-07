@@ -4,9 +4,7 @@ require __DIR__ . '/_nav.php';
 
 <div class="page-head">
   <div>
-    <p class="eyebrow"><?= e($unitName) ?> Administration</p>
     <h1>Business Settings</h1>
-    <p class="muted">Exclusive business manager configuration for <?= e($unitName) ?> profile, operating schedule, store policies, and payment transactions.</p>
   </div>
 </div>
 
@@ -34,11 +32,8 @@ require __DIR__ . '/_nav.php';
       </div>
 
       <div class="field" style="margin: 0;">
-        <label for="prof-biz-phone" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">
-          Contact Number * <span class="caption muted" style="font-weight: normal;">(8-digit landline or 11-digit mobile)</span>
-        </label>
+        <label for="prof-biz-phone" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Contact Number *</label>
         <input id="prof-biz-phone" name="contact_number" type="text" required value="<?= e($settings['contact_number'] ?? '09175550100') ?>" placeholder="e.g. 81234567 or 09175550100" style="width: 100%; height: 40px;">
-        <p class="caption" style="margin: 0.35rem 0 0 0; color: var(--muted); font-size: 0.78rem;">Accepts either an 8-digit Philippine landline (e.g. 81234567) or standard 11-digit phone number (e.g. 09175550100).</p>
       </div>
     </div>
 
@@ -157,7 +152,6 @@ require __DIR__ . '/_nav.php';
     <div>
       <h2 class="settings-card-title">3. Business Policies</h2>
     </div>
-    <span class="meta-label">Read-Only</span>
   </div>
 
   <div class="settings-policies-grid">
@@ -262,43 +256,39 @@ require __DIR__ . '/_nav.php';
 
   <?php if ((int)$unitId !== \App\Models\Units::petStoreId()): ?>
     <div style="margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--line, #e2e8f0);">
-      <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-bottom: 0.85rem;">
-        <div>
-          <h3 style="margin: 0 0 0.25rem 0; font-size: 1.05rem; font-weight: 700; color: var(--ink);">
-            Appointment Scheduling &amp; Overlap Policy
-          </h3>
-        </div>
-        <span class="meta-label">Configurable Policy</span>
-      </div>
+      <h3 style="margin: 0 0 0.85rem 0; font-size: 1.05rem; font-weight: 700; color: var(--ink);">
+        Appointment Scheduling &amp; Overlap Policy
+      </h3>
 
-      <form method="post" action="/manager/settings/overlap<?= $unitQuery ?>" id="appointment-overlap-form" data-async-mutate data-async-pending="Saving..." style="background: var(--surface-subtle, #f8fafc); border: 1px solid var(--line, #e2e8f0); border-radius: var(--radius-md, 8px); padding: 1.25rem;">
+      <form method="post" action="/manager/settings/overlap<?= $unitQuery ?>" id="appointment-overlap-form" data-async-mutate data-async-pending="Saving..." class="settings-overlap-panel">
         <?= \App\Core\CSRF::field() ?>
         <div class="async-form-errors" data-async-form-errors hidden></div>
 
-        <div class="field" style="margin-bottom: 1rem; max-width: 440px;">
-          <label for="max-appointment-overlap-minutes" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">
-            Maximum Appointment Overlap (Minutes) *
-          </label>
-          <input type="number"
-                 id="max-appointment-overlap-minutes"
-                 name="max_appointment_overlap_minutes"
-                 min="0"
-                 step="1"
-                 required
-                 value="<?= (int)($settings['max_appointment_overlap_minutes'] ?? 15) ?>"
-                 style="width: 100%; height: 40px; font-size: 0.92rem;">
-          <p class="caption" style="margin: 0.4rem 0 0 0; color: var(--muted); font-size: 0.82rem; line-height: 1.45;">
-            Defines the maximum number of minutes that two appointments may overlap. Appointments with identical start times are always prohibited.
-          </p>
-        </div>
+        <div class="settings-overlap-row">
+          <div class="field settings-overlap-field">
+            <label for="max-appointment-overlap-minutes" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">
+              Maximum Appointment Overlap *
+            </label>
+            <div class="settings-overlap-input-group">
+              <input type="number"
+                     id="max-appointment-overlap-minutes"
+                     name="max_appointment_overlap_minutes"
+                     min="0"
+                     step="1"
+                     required
+                     value="<?= (int)($settings['max_appointment_overlap_minutes'] ?? 15) ?>">
+              <span class="caption muted" style="font-weight: 500;">minutes</span>
+            </div>
+            <p class="caption muted" style="margin: 0.4rem 0 0 0; font-size: 0.8rem;">
+              Identical start times remain prohibited.
+            </p>
+          </div>
 
-        <div style="display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap;">
-          <button type="submit" class="btn primary" id="save-overlap-btn" style="height: 38px; padding: 0 1.25rem; font-weight: 600;">
-            Save Overlap Setting
-          </button>
-          <span class="caption muted" style="font-size: 0.84rem;">
-            Currently saved: <strong id="current-overlap-val" data-async-stat="overlap_label"><?= (int)($settings['max_appointment_overlap_minutes'] ?? 15) ?> minutes</strong>
-          </span>
+          <div class="settings-overlap-actions">
+            <button type="submit" class="btn primary" id="save-overlap-btn" style="height: 40px; padding: 0 1.25rem; font-weight: 600;">
+              Save Overlap Setting
+            </button>
+          </div>
         </div>
       </form>
     </div>
@@ -325,38 +315,30 @@ require __DIR__ . '/_nav.php';
   <div class="settings-card-head">
     <div>
       <h2 class="settings-card-title">4. Transaction Settings</h2>
-      <?php if ($isPetStoreUnit): ?>
-        <p class="caption muted" style="margin: 0.15rem 0 0 0;">Configure <?= e($unitName) ?> payment methods: Simulated GCash, Simulated Maya, and Cash on Delivery (COD). Online payment toggles apply strictly to <?= e($unitName) ?> and remain simulated until a real provider is integrated.</p>
-      <?php else: ?>
-        <p class="caption muted" style="margin: 0.15rem 0 0 0;">Configure <?= e($unitName) ?> online payment methods: Simulated GCash and Simulated Maya. Settings apply strictly to <?= e($unitName) ?>, remain simulated until a real provider is integrated, and unlock for customers only after receptionist appointment confirmation.</p>
-      <?php endif; ?>
     </div>
   </div>
 
-  <div class="settings-gateways-grid">
+  <div class="settings-gateways-grid<?= !$isPetStoreUnit ? ' is-two-col' : '' ?>">
     <!-- GCASH ONLINE PAYMENT (SIMULATED) -->
     <div class="settings-gateway-card" id="gcash-settings-card">
-      <div>
-        <div class="row" style="justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
+      <div class="settings-gateway-card-inner">
+        <div class="settings-gateway-head">
           <h3 style="margin: 0; font-size: 1.05rem; font-weight: 700; color: #005ce6;">GCash (Simulated)</h3>
           <span class="status <?= $gcashEnabled ? 'ok' : 'neutral' ?>" id="gcash-toggle-badge">
-            <?= $gcashEnabled ? 'Enabled (Simulated)' : 'Disabled' ?>
+            <?= $gcashEnabled ? 'Enabled' : 'Disabled' ?>
           </span>
         </div>
-        <p class="caption muted" style="margin: 0 0 1rem 0; line-height: 1.45; font-size: 0.82rem;">
-          Simulated GCash online payment for <?= e($unitName) ?>. No real payment gateway or merchant funds are connected yet.
-        </p>
 
-        <form method="post" action="<?= e($paymentSettingAction) ?>" id="gcash-toggle-form" data-async-mutate data-async-pending="Updating...">
+        <form method="post" action="<?= e($paymentSettingAction) ?>" id="gcash-toggle-form" data-async-mutate data-async-pending="Updating..." style="display: flex; flex-direction: column; gap: 0.85rem;">
           <?= \App\Core\CSRF::field() ?>
           <div class="async-form-errors" data-async-form-errors hidden></div>
           <input type="hidden" name="service_type" value="gcash_toggle">
           <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
           <input type="hidden" name="gcash_enabled" value="0">
 
-          <label style="display: flex; gap: 0.65rem; align-items: center; cursor: pointer; padding: 0.85rem 1rem; background: var(--surface, #ffffff); border: 1px solid var(--line, #e2e8f0); border-radius: var(--radius-sm, 6px); margin-bottom: 1rem; user-select: none;">
+          <label class="settings-gateway-toggle">
             <input type="checkbox" id="gcash-enabled-checkbox" name="gcash_enabled" value="1" <?= $gcashEnabled ? 'checked' : '' ?> style="width: 18px; height: 18px; accent-color: var(--brand-emerald, #10b981); cursor: pointer;">
-            <span style="font-weight: 600; font-size: 0.88rem; color: var(--ink);">Enable Simulated GCash for <?= e($unitName) ?></span>
+            <span style="font-weight: 600; font-size: 0.88rem; color: var(--ink);">Enable GCash for <?= e($unitName) ?></span>
           </label>
 
           <button type="submit" class="btn primary" id="gcash-toggle-submit-btn" style="width: 100%; height: 40px; font-weight: 600;">
@@ -364,18 +346,15 @@ require __DIR__ . '/_nav.php';
           </button>
         </form>
 
-        <details style="margin-top: 1rem; padding-top: 0.85rem; border-top: 1px solid var(--line, #e2e8f0);">
+        <details class="settings-gateway-otp">
           <summary class="caption muted" style="cursor: pointer; font-weight: 600; font-size: 0.8rem; display: flex; justify-content: space-between; align-items: center;">
             <span>Merchant Mobile OTP Setup (Optional)</span>
             <span class="status <?= !empty($settings['gcash_verified']) ? 'ok' : 'neutral' ?>" id="gcash-badge">
               <?= !empty($settings['gcash_verified']) ? 'Verified' : 'Unverified' ?>
             </span>
           </summary>
-          <p class="caption muted" style="margin: 0.65rem 0 0.85rem 0; line-height: 1.45; font-size: 0.8rem;">
-            Optional merchant mobile number verification for future live provider integration.
-          </p>
 
-          <form method="post" action="<?= e($paymentSettingAction) ?>" id="gcash-setup-form" data-async-mutate data-async-pending="Confirming...">
+          <form method="post" action="<?= e($paymentSettingAction) ?>" id="gcash-setup-form" data-async-mutate data-async-pending="Confirming..." style="margin-top: 0.85rem;">
             <?= \App\Core\CSRF::field() ?>
             <div class="async-form-errors" data-async-form-errors hidden></div>
             <input type="hidden" name="service_type" value="gcash">
@@ -414,27 +393,24 @@ require __DIR__ . '/_nav.php';
 
     <!-- MAYA ONLINE PAYMENT (SIMULATED) -->
     <div class="settings-gateway-card" id="maya-settings-card">
-      <div>
-        <div class="row" style="justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
+      <div class="settings-gateway-card-inner">
+        <div class="settings-gateway-head">
           <h3 style="margin: 0; font-size: 1.05rem; font-weight: 700; color: #16a34a;">Maya (Simulated)</h3>
           <span class="status <?= $mayaEnabled ? 'ok' : 'neutral' ?>" id="maya-toggle-badge">
-            <?= $mayaEnabled ? 'Enabled (Simulated)' : 'Disabled' ?>
+            <?= $mayaEnabled ? 'Enabled' : 'Disabled' ?>
           </span>
         </div>
-        <p class="caption muted" style="margin: 0 0 1rem 0; line-height: 1.45; font-size: 0.82rem;">
-          Simulated Maya online payment for <?= e($unitName) ?>. No real payment gateway or merchant funds are connected yet.
-        </p>
 
-        <form method="post" action="<?= e($paymentSettingAction) ?>" id="maya-toggle-form" data-async-mutate data-async-pending="Updating...">
+        <form method="post" action="<?= e($paymentSettingAction) ?>" id="maya-toggle-form" data-async-mutate data-async-pending="Updating..." style="display: flex; flex-direction: column; gap: 0.85rem;">
           <?= \App\Core\CSRF::field() ?>
           <div class="async-form-errors" data-async-form-errors hidden></div>
           <input type="hidden" name="service_type" value="maya_toggle">
           <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
           <input type="hidden" name="maya_enabled" value="0">
 
-          <label style="display: flex; gap: 0.65rem; align-items: center; cursor: pointer; padding: 0.85rem 1rem; background: var(--surface, #ffffff); border: 1px solid var(--line, #e2e8f0); border-radius: var(--radius-sm, 6px); margin-bottom: 1rem; user-select: none;">
+          <label class="settings-gateway-toggle">
             <input type="checkbox" id="maya-enabled-checkbox" name="maya_enabled" value="1" <?= $mayaEnabled ? 'checked' : '' ?> style="width: 18px; height: 18px; accent-color: var(--brand-emerald, #10b981); cursor: pointer;">
-            <span style="font-weight: 600; font-size: 0.88rem; color: var(--ink);">Enable Simulated Maya for <?= e($unitName) ?></span>
+            <span style="font-weight: 600; font-size: 0.88rem; color: var(--ink);">Enable Maya for <?= e($unitName) ?></span>
           </label>
 
           <button type="submit" class="btn primary" id="maya-toggle-submit-btn" style="width: 100%; height: 40px; font-weight: 600;">
@@ -442,18 +418,15 @@ require __DIR__ . '/_nav.php';
           </button>
         </form>
 
-        <details style="margin-top: 1rem; padding-top: 0.85rem; border-top: 1px solid var(--line, #e2e8f0);">
+        <details class="settings-gateway-otp">
           <summary class="caption muted" style="cursor: pointer; font-weight: 600; font-size: 0.8rem; display: flex; justify-content: space-between; align-items: center;">
             <span>Merchant Mobile OTP Setup (Optional)</span>
             <span class="status <?= !empty($settings['maya_verified']) ? 'ok' : 'neutral' ?>" id="maya-badge">
               <?= !empty($settings['maya_verified']) ? 'Verified' : 'Unverified' ?>
             </span>
           </summary>
-          <p class="caption muted" style="margin: 0.65rem 0 0.85rem 0; line-height: 1.45; font-size: 0.8rem;">
-            Optional separate merchant mobile number verification for future live provider integration.
-          </p>
 
-          <form method="post" action="<?= e($paymentSettingAction) ?>" id="maya-setup-form" data-async-mutate data-async-pending="Confirming...">
+          <form method="post" action="<?= e($paymentSettingAction) ?>" id="maya-setup-form" data-async-mutate data-async-pending="Confirming..." style="margin-top: 0.85rem;">
             <?= \App\Core\CSRF::field() ?>
             <div class="async-form-errors" data-async-form-errors hidden></div>
             <input type="hidden" name="service_type" value="maya">
