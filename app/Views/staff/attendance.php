@@ -23,8 +23,12 @@ $statusBadgeClass = match ($currentStatus) {
     <p class="eyebrow"><?= e((string)($emp['business_unit_name'] ?? 'Employee Workspace')) ?> Attendance</p>
     <h1>My Attendance</h1>
     <p class="muted">
-      Submit your daily check-in request and track manager approval and attendance status for
-      <strong><?= e((string)($emp['business_unit_name'] ?? '')) ?></strong>.
+      <?php if (!empty($isSystemAdminExempt)): ?>
+        System Administrator sessions using Switch Interface are exempt from daily attendance submission.
+      <?php else: ?>
+        Submit your daily check-in request and track manager approval and attendance status for
+        <strong><?= e((string)($emp['business_unit_name'] ?? '')) ?></strong>.
+      <?php endif; ?>
     </p>
   </div>
   <?php if (!empty($isUnitBusinessManager)): ?>
@@ -33,6 +37,15 @@ $statusBadgeClass = match ($currentStatus) {
     </div>
   <?php endif; ?>
 </div>
+
+<?php if (!empty($isSystemAdminExempt)): ?>
+  <section class="card">
+    <div class="alert alert-info" style="margin: 0;">
+      <strong>System Administrator Access:</strong> Daily employee attendance check-in is not required when operating an interface via Switch Interface as a System Administrator.
+    </div>
+  </section>
+  <?php return; ?>
+<?php endif; ?>
 
 <div class="grid grid-2" style="gap: 1.5rem; margin-bottom: 1.5rem; align-items: start;">
   <!-- Current Daily Attendance Status -->

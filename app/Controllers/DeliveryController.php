@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Core\AsyncContext;
 use App\Core\Controller;
 use App\Core\CSRF;
 use App\Core\Session;
@@ -41,8 +42,7 @@ final class DeliveryController extends Controller
     {
         $uid = Session::get('user_id');
         if (!$uid) {
-            Session::set('return_to', $_SERVER['REQUEST_URI'] ?? '/delivery/orders');
-            $this->redirect('/login');
+            $this->redirectUnauthenticated('/delivery/orders');
         }
 
         $baseContext = Session::get('base_context', Session::get('employee_id') ? 'employee' : 'customer');
@@ -111,6 +111,7 @@ final class DeliveryController extends Controller
         if (!$auth['is_courier'] || $auth['emp_id'] <= 0) {
             $this->forbidden('Operational courier actions require an active Pet Store Delivery Personnel role assignment.');
         }
+        $this->requireAttendanceForBusinessAction((int)$auth['emp_id'], (int)$auth['unit_id']);
         return $auth;
     }
 
@@ -207,16 +208,49 @@ final class DeliveryController extends Controller
     public function orders(): void
     {
         $auth = $this->requireDeliveryViewer();
+        $partialTarget = $this->requestedAsyncRegion(['delivery-orders-results']);
+        $viewData = $this->loadDeliveryOrdersData($auth, $_GET);
+
+        $tabLabels = [
+            'queue' => 'Dispatch Queue',
+            'active' => 'My Deliveries',
+            'history' => 'Delivery History',
+        ];
+        $tabHeading = ($tabLabels[$viewData['activeTab']] ?? 'Delivery Orders') . ' (' . count($viewData['orders']) . ')';
+
+        if ($partialTarget === 'delivery-orders-results') {
+            $this->renderPartialView(
+                'delivery-orders-results',
+                'delivery/_orders_results',
+                $viewData,
+                200,
+                ['tab_heading' => $tabHeading]
+            );
+        }
+
+        $this->render('delivery/orders', $viewData);
+    }
+
+    /**
+     * Load Delivery Orders dataset for full-page, partial GET, or post-mutation JSON refresh.
+     * Batches order_item queries (eliminating N+1) while preserving all courier/oversight rules.
+     *
+     * @param array{uid:int, emp_id:int, unit_id:int, is_courier:bool, is_super:bool} $auth
+     * @param array<string, mixed> $querySource
+     * @return array<string, mixed>
+     */
+    private function loadDeliveryOrdersData(array $auth, array $querySource): array
+    {
         $empId = $auth['emp_id'];
         $isCourier = $auth['is_courier'];
 
-        $tab = strtolower(trim((string)($_GET['tab'] ?? 'queue')));
+        $tab = strtolower(trim((string)($querySource['tab'] ?? 'queue')));
         if (!in_array($tab, ['queue', 'active', 'history'], true)) {
             $tab = 'queue';
         }
 
-        $q = trim((string)($_GET['q'] ?? ''));
-        $viewOrderId = isset($_GET['view']) && ctype_digit((string)$_GET['view']) ? (int)$_GET['view'] : null;
+        $q = trim((string)($querySource['q'] ?? ''));
+        $viewOrderId = isset($querySource['view']) && ctype_digit((string)$querySource['view']) ? (int)$querySource['view'] : null;
 
         $todayDate = $this->philippineTodayDate();
         $attemptService = new DeliveryAttemptService($this->db);
@@ -359,18 +393,41 @@ final class DeliveryController extends Controller
             self::PET_STORE_UNIT_ID
         );
 
-        $hydrateOrder = function (array $o, ?array $preloadedAttempts = null) use ($attemptService): array {
-            $ordId = (int)$o['order_id'];
-            $itStmt = $this->db->prepare(
-                "SELECT oi.order_item_id, oi.quantity, oi.unit_price, p.product_name, p.sku
+        // Batch hydrate order_item rows for all visible orders (eliminating N+1)
+        $itemsByOrder = [];
+        $orderIds = array_values(array_unique(array_map(static fn($r) => (int)$r['order_id'], $orders)));
+        if ($orderIds !== []) {
+            $ph = implode(',', array_fill(0, count($orderIds), '?'));
+            $batchItStmt = $this->db->prepare(
+                "SELECT oi.order_id, oi.order_item_id, oi.quantity, oi.unit_price, p.product_name, p.sku
                  FROM order_item oi
                  JOIN business_product bp ON bp.business_product_id = oi.business_product_id
                  JOIN product p ON p.product_id = bp.product_id
-                 WHERE oi.order_id = ?
+                 WHERE oi.order_id IN ({$ph})
                  ORDER BY oi.order_item_id ASC"
             );
-            $itStmt->execute([$ordId]);
-            $o['items'] = $itStmt->fetchAll();
+            $batchItStmt->execute($orderIds);
+            foreach ($batchItStmt->fetchAll() as $itRow) {
+                $itemsByOrder[(int)$itRow['order_id']][] = $itRow;
+            }
+        }
+
+        $hydrateOrder = function (array $o, ?array $preloadedAttempts = null, ?array $preloadedItems = null) use ($attemptService): array {
+            $ordId = (int)$o['order_id'];
+            if ($preloadedItems !== null) {
+                $o['items'] = $preloadedItems;
+            } else {
+                $itStmt = $this->db->prepare(
+                    "SELECT oi.order_item_id, oi.quantity, oi.unit_price, p.product_name, p.sku
+                     FROM order_item oi
+                     JOIN business_product bp ON bp.business_product_id = oi.business_product_id
+                     JOIN product p ON p.product_id = bp.product_id
+                     WHERE oi.order_id = ?
+                     ORDER BY oi.order_item_id ASC"
+                );
+                $itStmt->execute([$ordId]);
+                $o['items'] = $itStmt->fetchAll();
+            }
 
             $elig = $this->resolvePaymentEligibility(
                 $o['payment_method'] !== null ? (string)$o['payment_method'] : null,
@@ -391,7 +448,7 @@ final class DeliveryController extends Controller
 
         foreach ($orders as &$o) {
             $oid = (int)$o['order_id'];
-            $o = $hydrateOrder($o, $attemptsByOrder[$oid] ?? []);
+            $o = $hydrateOrder($o, $attemptsByOrder[$oid] ?? [], $itemsByOrder[$oid] ?? []);
         }
         unset($o);
 
@@ -474,7 +531,7 @@ final class DeliveryController extends Controller
             ? $this->loadCourierCodRemittanceState($empId)
             : ['unremitted' => [], 'batches' => []];
 
-        $this->render('delivery/orders', [
+        return [
             'title' => 'Delivery Orders · Pet Store',
             'unitId' => self::PET_STORE_UNIT_ID,
             'unitName' => Units::PET_STORE,
@@ -488,7 +545,37 @@ final class DeliveryController extends Controller
             'todayDate' => $todayDate,
             'unremittedCodPayments' => $remittanceState['unremitted'],
             'courierRemittances' => $remittanceState['batches'],
-        ]);
+        ];
+    }
+
+    /**
+     * Emit either a Stage 2B async JSON region refresh or a standard flash+redirect response.
+     *
+     * @param array{uid:int, emp_id:int, unit_id:int, is_courier:bool, is_super:bool} $auth
+     */
+    private function respondDeliveryMutationSuccess(array $auth, string $message, string $fallbackRedirect): void
+    {
+        if ($this->isAsyncJsonRequest()) {
+            $queryParams = AsyncContext::currentQueryParams('/delivery/orders');
+            unset($queryParams['view']);
+            $viewData = $this->loadDeliveryOrdersData($auth, $queryParams);
+            $tabLabels = [
+                'queue' => 'Dispatch Queue',
+                'active' => 'My Deliveries',
+                'history' => 'Delivery History',
+            ];
+            $tabHeading = ($tabLabels[$viewData['activeTab']] ?? 'Delivery Orders') . ' (' . count($viewData['orders']) . ')';
+            $regionHtml = $this->renderPartialToString('delivery/_orders_results', $viewData);
+            $this->respondJsonPayload([
+                'ok' => true,
+                'message' => $message,
+                'toast_type' => 'success',
+                'region_html' => $regionHtml,
+                'stats' => ['tab_heading' => $tabHeading],
+            ], 200);
+        }
+        $this->flash('success', $message);
+        $this->redirect($fallbackRedirect);
     }
 
     public function dispatch(int $orderId): void
@@ -516,22 +603,19 @@ final class DeliveryController extends Controller
                 }
             );
 
-            $this->flash('success', "Order #ORD-{$orderId} is now Out for Delivery (Attempt 1 of " . DeliveryAttemptService::MAX_ATTEMPTS . ').');
-            $this->redirect('/delivery/orders?tab=active&view=' . $orderId);
+            $this->respondDeliveryMutationSuccess(
+                $auth,
+                "Order #ORD-{$orderId} is now Out for Delivery (Attempt 1 of " . DeliveryAttemptService::MAX_ATTEMPTS . ').',
+                '/delivery/orders?tab=active&view=' . $orderId
+            );
         } catch (RuntimeException $e) {
-            $code = $e->getCode();
-            if ($code === OrderReservationService::ERR_NOT_FOUND) {
-                $this->notFound();
-            }
-            if ($code === OrderReservationService::ERR_FORBIDDEN) {
-                $this->forbidden($e->getMessage());
-            }
-            $this->flash('error', $e->getMessage());
             if (stripos($e->getMessage(), 'void') !== false) {
-                $this->redirect('/delivery/orders?tab=history');
+                $fallback = '/delivery/orders?tab=history';
+            } else {
+                $tab = str_contains($e->getMessage(), 'Delivery Failed') ? 'history' : 'queue';
+                $fallback = "/delivery/orders?tab={$tab}&view=" . $orderId;
             }
-            $tab = str_contains($e->getMessage(), 'Delivery Failed') ? 'history' : 'queue';
-            $this->redirect("/delivery/orders?tab={$tab}&view=" . $orderId);
+            $this->handleServiceException($e, $fallback);
         }
     }
 
@@ -573,11 +657,11 @@ final class DeliveryController extends Controller
             $finalNote = $attNum === DeliveryAttemptService::MAX_ATTEMPTS
                 ? ' Final attempt — a failed delivery will automatically void this order.'
                 : '';
-            $this->flash(
-                'success',
-                "Order #ORD-{$orderId} re-dispatched (Attempt {$attNum} of " . DeliveryAttemptService::MAX_ATTEMPTS . ").{$finalNote}"
+            $this->respondDeliveryMutationSuccess(
+                $auth,
+                "Order #ORD-{$orderId} re-dispatched (Attempt {$attNum} of " . DeliveryAttemptService::MAX_ATTEMPTS . ").{$finalNote}",
+                '/delivery/orders?tab=active&view=' . $orderId
             );
-            $this->redirect('/delivery/orders?tab=active&view=' . $orderId);
         } catch (RuntimeException $e) {
             $fallback = stripos($e->getMessage(), 'void') !== false
                 ? '/delivery/orders?tab=history'
@@ -609,8 +693,7 @@ final class DeliveryController extends Controller
             $msg = $confirmCodCollected
                 ? "Order #ORD-{$orderId} marked as Completed and COD cash collection confirmed."
                 : "Order #ORD-{$orderId} marked as Completed.";
-            $this->flash('success', $msg);
-            $this->redirect('/delivery/orders?tab=history&view=' . $orderId);
+            $this->respondDeliveryMutationSuccess($auth, $msg, '/delivery/orders?tab=history&view=' . $orderId);
         } catch (RuntimeException $e) {
             $this->handleServiceException($e, '/delivery/orders?tab=active&view=' . $orderId);
         }
@@ -626,11 +709,11 @@ final class DeliveryController extends Controller
         try {
             $paymentService = new OrderPaymentService($this->db);
             $result = $paymentService->confirmDeliveryCodCollection($orderId, self::PET_STORE_UNIT_ID, $empId, $uid);
-            $this->flash(
-                'success',
-                "Confirmed COD cash collection (₱" . number_format((float)$result['amount'], 2) . ") for Order #ORD-{$orderId}."
+            $this->respondDeliveryMutationSuccess(
+                $auth,
+                "Confirmed COD cash collection (₱" . number_format((float)$result['amount'], 2) . ") for Order #ORD-{$orderId}.",
+                '/delivery/orders?tab=history&view=' . $orderId
             );
-            $this->redirect('/delivery/orders?tab=history&view=' . $orderId);
         } catch (RuntimeException $e) {
             $this->handleServiceException($e, '/delivery/orders?tab=history&view=' . $orderId);
         }
@@ -658,16 +741,16 @@ final class DeliveryController extends Controller
                 $declaredTotal,
                 $notes !== '' ? $notes : null
             );
-            $this->flash(
-                'success',
+            $this->respondDeliveryMutationSuccess(
+                $auth,
                 "Submitted COD remittance {$result['remittance_reference']} ({$result['allocations_created']} payment(s), ₱"
-                . $result['remitted_total'] . "). Pending staff remittance verification."
+                . $result['remitted_total'] . "). Pending staff remittance verification.",
+                '/delivery/orders?tab=history'
             );
         } catch (RuntimeException $e) {
             $this->handleServiceException($e, '/delivery/orders?tab=history');
             return;
         }
-        $this->redirect('/delivery/orders?tab=history');
     }
 
     /**
@@ -689,6 +772,13 @@ final class DeliveryController extends Controller
         }
         if ($code === OrderReservationService::ERR_FORBIDDEN) {
             $this->forbidden($e->getMessage());
+        }
+        if ($this->isAsyncJsonRequest()) {
+            $this->respondJsonPayload([
+                'ok' => false,
+                'code' => 'validation_error',
+                'error' => $e->getMessage(),
+            ], 422);
         }
         $this->flash('error', $e->getMessage());
         $this->redirect($fallbackRedirect);
@@ -761,22 +851,22 @@ final class DeliveryController extends Controller
             );
 
             if (!empty($result['voided'])) {
-                $this->flash(
-                    'success',
+                $this->respondDeliveryMutationSuccess(
+                    $auth,
                     "Order #ORD-{$orderId} failed on final attempt (" . DeliveryAttemptService::MAX_ATTEMPTS . ' of '
-                    . DeliveryAttemptService::MAX_ATTEMPTS . ') and has been automatically marked Void. It is no longer visible in delivery queues.'
+                    . DeliveryAttemptService::MAX_ATTEMPTS . ') and has been automatically marked Void. It is no longer visible in delivery queues.',
+                    '/delivery/orders?tab=history'
                 );
-                $this->redirect('/delivery/orders?tab=history');
             }
 
             $attNum = (int)$result['attempt_number'];
             $remaining = (int)$result['remaining_attempts'];
-            $this->flash(
-                'success',
+            $this->respondDeliveryMutationSuccess(
+                $auth,
                 "Order #ORD-{$orderId} marked as Delivery Failed (Attempt {$attNum} of "
-                . DeliveryAttemptService::MAX_ATTEMPTS . "; {$remaining} retry attempt(s) remaining). Receptionist must reschedule before re-dispatch."
+                . DeliveryAttemptService::MAX_ATTEMPTS . "; {$remaining} retry attempt(s) remaining). Receptionist must reschedule before re-dispatch.",
+                '/delivery/orders?tab=history&view=' . $orderId
             );
-            $this->redirect('/delivery/orders?tab=history&view=' . $orderId);
         } catch (RuntimeException $e) {
             $fallback = stripos($e->getMessage(), 'void') !== false
                 ? '/delivery/orders?tab=history'

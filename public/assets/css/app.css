@@ -12526,3 +12526,27 @@ tr.clickable-row:focus-visible {
 [data-theme="dark"] tr.clickable-row:focus-visible {
   background: rgba(148, 163, 184, 0.12);
 }
+
+/* Borderless 'x' / Close Buttons across Modals, Drawers, Bubbles & Toasts */
+.modal-head [data-modal-close],
+.modal-close,
+.grooming-bubble-close,
+[data-toast-dismiss],
+dialog.modal .modal-head button[aria-label*="Close"],
+dialog.modal .modal-head button[aria-label*="close"] {
+  border: 0 !important;
+  box-shadow: none !important;
+  background: transparent;
+}
+.modal-head [data-modal-close]:hover,
+.modal-close:hover,
+.grooming-bubble-close:hover,
+[data-toast-dismiss]:hover {
+  background: var(--bg-subtle, rgba(15, 23, 42, 0.06));
+}
+[data-theme="dark"] .modal-head [data-modal-close]:hover,
+[data-theme="dark"] .modal-close:hover,
+[data-theme="dark"] .grooming-bubble-close:hover,
+[data-theme="dark"] [data-toast-dismiss]:hover {
+  background: rgba(148, 163, 184, 0.16);
+}

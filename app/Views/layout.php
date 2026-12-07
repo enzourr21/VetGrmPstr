@@ -421,12 +421,20 @@ if ($isVetWorkspace) {
       <?php endif; ?>
     <?php endif; ?>
 
-  <?php elseif (str_starts_with($curPath, '/petstore/receptionist')): ?>
+  <?php elseif (
+      str_starts_with($curPath, '/petstore/receptionist')
+      || (str_starts_with($curPath, '/staff/attendance') && (
+          $activeWorkspaceInterface === 'petstore-receptionist'
+          || (!$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_PET_STORE, ['RECEPTIONIST']))
+      ))
+  ): ?>
       <a href="/petstore/receptionist/overview" class="<?= ($curPath === '/petstore/receptionist' || str_starts_with($curPath, '/petstore/receptionist/overview') || str_starts_with($curPath, '/petstore/receptionist/sales')) ? 'is-current' : '' ?>">Overview</a>
       <a href="/petstore/receptionist/orders" class="<?= str_starts_with($curPath, '/petstore/receptionist/orders') ? 'is-current' : '' ?>">Orders</a>
       <a href="/petstore/receptionist/remittances" class="<?= str_starts_with($curPath, '/petstore/receptionist/remittances') ? 'is-current' : '' ?>">Remittances</a>
       <a href="/petstore/receptionist/employees" class="<?= str_starts_with($curPath, '/petstore/receptionist/employees') ? 'is-current' : '' ?>">Employees</a>
+      <?php if (!$isSuperAdmin): ?>
       <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
+      <?php endif; ?>
 
   <?php elseif (str_starts_with($curPath, '/grooming/receptionist')): ?>
       <a href="/grooming/receptionist/overview" class="<?= str_starts_with($curPath, '/grooming/receptionist/overview') ? 'is-current' : '' ?>">Overview</a>
@@ -471,9 +479,17 @@ if ($isVetWorkspace) {
       </a>
       <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
 
-  <?php elseif (str_starts_with($curPath, '/delivery')): ?>
+  <?php elseif (
+      str_starts_with($curPath, '/delivery')
+      || (str_starts_with($curPath, '/staff/attendance') && (
+          $activeWorkspaceInterface === 'delivery-personnel'
+          || (!$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_PET_STORE, ['DELIVERY_PERSONNEL']))
+      ))
+  ): ?>
       <a href="/delivery/orders" class="<?= str_starts_with($curPath, '/delivery/orders') ? 'is-current' : '' ?>">Delivery Orders</a>
+      <?php if (!$isSuperAdmin): ?>
       <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
+      <?php endif; ?>
 
   <?php elseif (str_starts_with($curPath, '/staff') || $curPath === '/workspace'): ?>
       <?php

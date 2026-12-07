@@ -3,12 +3,14 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Core\AsyncContext;
 use App\Core\Controller;
 use App\Core\CSRF;
 use App\Core\Session;
 use App\Models\Audit;
 use App\Models\Units;
 use App\Services\DeliveryAttemptService;
+use App\Services\OrderCancellationService;
 use App\Services\OrderPaymentService;
 use App\Services\OrderReservationService;
 use App\Services\PosSaleService;
@@ -52,8 +54,7 @@ final class PetStoreReceptionistController extends Controller
     {
         $uid = Session::get('user_id');
         if (!$uid) {
-            Session::set('return_to', $_SERVER['REQUEST_URI'] ?? '/petstore/receptionist/sales');
-            $this->redirect('/login');
+            $this->redirectUnauthenticated('/petstore/receptionist/sales');
         }
 
         $baseContext = Session::get('base_context', Session::get('employee_id') ? 'employee' : 'customer');
@@ -139,6 +140,7 @@ final class PetStoreReceptionistController extends Controller
     public function sales(): void
     {
         [$uid, $empId, $unitId, $unitName, $isSuper] = $this->checkPetStoreReceptionist();
+        $partialTarget = $this->requestedAsyncRegion(['receptionist-recent-sales']);
 
         // 1. Daily Total Sales (successful sales today)
         $totStmt = $this->db->prepare(
@@ -213,20 +215,45 @@ final class PetStoreReceptionistController extends Controller
         $recStmt->execute();
         $recentSales = $recStmt->fetchAll();
 
-        foreach ($recentSales as &$sale) {
+        // Batch hydrate sale_item rows for current page (eliminating N+1)
+        $saleIds = array_values(array_unique(array_map(static fn($r) => (int)$r['sale_id'], $recentSales)));
+        $itemsBySale = [];
+        if ($saleIds !== []) {
+            $ph = implode(',', array_fill(0, count($saleIds), '?'));
             $itStmt = $this->db->prepare(
-                "SELECT si.sale_item_id, si.quantity, si.unit_price,
+                "SELECT si.sale_id, si.sale_item_id, si.quantity, si.unit_price,
                         p.product_name, p.sku
                  FROM sale_item si
                  JOIN business_product bp ON bp.business_product_id = si.business_product_id
                  JOIN product p ON p.product_id = bp.product_id
-                 WHERE si.sale_id = ?
+                 WHERE si.sale_id IN ({$ph})
                  ORDER BY si.sale_item_id ASC"
             );
-            $itStmt->execute([(int)$sale['sale_id']]);
-            $sale['items'] = $itStmt->fetchAll();
+            $itStmt->execute($saleIds);
+            foreach ($itStmt->fetchAll() as $itRow) {
+                $itemsBySale[(int)$itRow['sale_id']][] = $itRow;
+            }
+        }
+        foreach ($recentSales as &$sale) {
+            $sale['items'] = $itemsBySale[(int)$sale['sale_id']] ?? [];
         }
         unset($sale);
+
+        $reqPath = parse_url((string)($_SERVER['REQUEST_URI'] ?? '/petstore/receptionist/overview'), PHP_URL_PATH);
+        $salesBasePath = is_string($reqPath) && str_starts_with($reqPath, '/petstore/receptionist')
+            ? $reqPath
+            : '/petstore/receptionist/overview';
+
+        if ($partialTarget === 'receptionist-recent-sales') {
+            $this->renderPartialView('receptionist-recent-sales', 'petstore_receptionist/_sales_recent', [
+                'recentSales' => $recentSales,
+                'totalSalesCount' => $totalSalesCount,
+                'currentPage' => $currentPage,
+                'totalPages' => $totalPages,
+                'perPage' => $perPage,
+                'salesBasePath' => $salesBasePath,
+            ]);
+        }
 
         // Available Pet Store products for the + New Sale modal
         $prodStmt = $this->db->prepare(
@@ -259,6 +286,7 @@ final class PetStoreReceptionistController extends Controller
             'currentPage' => $currentPage,
             'totalPages' => $totalPages,
             'perPage' => $perPage,
+            'salesBasePath' => $salesBasePath,
             'availableProducts' => $availableProducts,
         ]);
     }
@@ -381,6 +409,7 @@ final class PetStoreReceptionistController extends Controller
     {
         [$uid, $empId, $unitId, $unitName, $isSuper] = $this->checkPetStoreReceptionist();
         CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
         $customerType = trim((string)($this->post('customer_type') ?? 'walkin'));
         $rawCustId = trim((string)($this->post('customer_id') ?? ''));
@@ -488,20 +517,51 @@ final class PetStoreReceptionistController extends Controller
     public function orders(): void
     {
         [$uid, $empId, $unitId, $unitName, $isSuper] = $this->checkPetStoreReceptionist();
+        $partialTarget = $this->requestedAsyncRegion(['receptionist-orders-results']);
+        $viewData = $this->loadOrdersData($uid, $unitId, $unitName, $isSuper, $_GET);
 
-        $tab = strtolower(trim((string)($_GET['tab'] ?? 'all')));
-        if (!in_array($tab, ['all', 'delivery', 'pickup'], true)) {
+        $tabLabels = [
+            'all' => 'All Orders',
+            'delivery' => 'Delivery Orders',
+            'pickup' => 'Pickup Orders',
+            'void' => 'Voided Orders',
+        ];
+        $tabHeading = ($tabLabels[$viewData['activeTab']] ?? 'Pet Store Orders') . ' (' . count($viewData['orders']) . ')';
+
+        if ($partialTarget === 'receptionist-orders-results') {
+            $this->renderPartialView(
+                'receptionist-orders-results',
+                'petstore_receptionist/_orders_results',
+                $viewData,
+                200,
+                ['tab_heading' => $tabHeading]
+            );
+        }
+
+        $this->render('petstore_receptionist/orders', $viewData);
+    }
+
+    /**
+     * Load Pet Store Receptionist Orders dataset for document, partial GET, or post-mutation JSON refresh.
+     *
+     * @param array<string, mixed> $querySource
+     * @return array<string, mixed>
+     */
+    private function loadOrdersData(int $uid, int $unitId, string $unitName, bool $isSuper, array $querySource): array
+    {
+        $tab = strtolower(trim((string)($querySource['tab'] ?? 'all')));
+        if (!in_array($tab, ['all', 'delivery', 'pickup', 'void'], true)) {
             $tab = 'all';
         }
 
-        $q = trim((string)($_GET['q'] ?? ''));
-        $statusFilter = strtolower(trim((string)($_GET['status'] ?? 'all')));
-        $allowedStatuses = ['all', 'pending', 'confirmed', 'ready_for_pickup', 'out_for_delivery', 'delivery_failed', 'completed', 'cancelled', 'processing'];
+        $q = trim((string)($querySource['q'] ?? ''));
+        $statusFilter = strtolower(trim((string)($querySource['status'] ?? 'all')));
+        $allowedStatuses = ['all', 'pending', 'confirmed', 'ready_for_pickup', 'out_for_delivery', 'delivery_failed', 'completed', 'cancelled', 'void'];
         if (!in_array($statusFilter, $allowedStatuses, true)) {
             $statusFilter = 'all';
         }
 
-        $viewOrderId = isset($_GET['view']) && ctype_digit((string)$_GET['view']) ? (int)$_GET['view'] : null;
+        $viewOrderId = isset($querySource['view']) && ctype_digit((string)$querySource['view']) ? (int)$querySource['view'] : null;
 
         // Use Asia/Manila calendar-day bounds (converted to UTC DATETIME) instead of UTC CURDATE().
         $phBounds = DeliveryAttemptService::philippineDayUtcBounds();
@@ -520,8 +580,18 @@ final class PetStoreReceptionistController extends Controller
                 LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
                 {$this->paymentSummaryJoinSql('order_id', 'co')}
                 LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
-                WHERE co.business_unit_id = ?
-                  AND co.order_status <> 'void'
+                WHERE co.business_unit_id = ?";
+
+        if ($tab === 'void' || $statusFilter === 'void') {
+            $sql .= " AND co.order_status = 'void' AND co.void_removed_at IS NULL";
+            $params = [$unitId];
+            if ($tab === 'delivery') {
+                $sql .= " AND co.fulfillment_method = 'delivery'";
+            } elseif ($tab === 'pickup') {
+                $sql .= " AND co.fulfillment_method = 'pickup'";
+            }
+        } else {
+            $sql .= " AND co.order_status <> 'void'
                   AND (
                       (co.order_date >= ? AND co.order_date < ?)
                       OR (
@@ -549,17 +619,18 @@ final class PetStoreReceptionistController extends Controller
                           )
                       )
                   )";
-        $params = [$unitId, $dayStartUtc, $dayEndUtc, $dayStartUtc, $dayEndUtc, $todayPh, $dayStartUtc, $dayEndUtc];
+            $params = [$unitId, $dayStartUtc, $dayEndUtc, $dayStartUtc, $dayEndUtc, $todayPh, $dayStartUtc, $dayEndUtc];
 
-        if ($tab === 'delivery') {
-            $sql .= " AND co.fulfillment_method = 'delivery'";
-        } elseif ($tab === 'pickup') {
-            $sql .= " AND co.fulfillment_method = 'pickup'";
-        }
+            if ($tab === 'delivery') {
+                $sql .= " AND co.fulfillment_method = 'delivery'";
+            } elseif ($tab === 'pickup') {
+                $sql .= " AND co.fulfillment_method = 'pickup'";
+            }
 
-        if ($statusFilter !== 'all') {
-            $sql .= " AND co.order_status = ?";
-            $params[] = $statusFilter;
+            if ($statusFilter !== 'all') {
+                $sql .= " AND co.order_status = ?";
+                $params[] = $statusFilter;
+            }
         }
 
         if ($q !== '') {
@@ -590,24 +661,37 @@ final class PetStoreReceptionistController extends Controller
         }
         $attemptsByOrder = $attemptService->fetchAttemptsByOrderIds($deliveryOrderIds, $unitId);
 
-        foreach ($orders as &$o) {
-            $oid = (int)$o['order_id'];
-            $itStmt = $this->db->prepare(
-                "SELECT oi.order_item_id, oi.quantity, oi.unit_price,
+        // Batch hydrate order_item rows (eliminating N+1)
+        $allOrderIds = array_values(array_unique(array_map(static fn($r) => (int)$r['order_id'], $orders)));
+        $itemsByOrder = [];
+        if ($allOrderIds !== []) {
+            $ph = implode(',', array_fill(0, count($allOrderIds), '?'));
+            $batchItStmt = $this->db->prepare(
+                "SELECT oi.order_id, oi.order_item_id, oi.quantity, oi.unit_price,
                         p.product_name, p.sku
                  FROM order_item oi
                  JOIN business_product bp ON bp.business_product_id = oi.business_product_id
                  JOIN product p ON p.product_id = bp.product_id
-                 WHERE oi.order_id = ?
+                 WHERE oi.order_id IN ({$ph})
                  ORDER BY oi.order_item_id ASC"
             );
-            $itStmt->execute([$oid]);
-            $o['items'] = $itStmt->fetchAll();
+            $batchItStmt->execute($allOrderIds);
+            foreach ($batchItStmt->fetchAll() as $itRow) {
+                $itemsByOrder[(int)$itRow['order_id']][] = $itRow;
+            }
+        }
+
+        foreach ($orders as &$o) {
+            $oid = (int)$o['order_id'];
+            $o['items'] = $itemsByOrder[$oid] ?? [];
             if (($o['fulfillment_method'] ?? '') === 'delivery') {
                 $o = array_merge($o, DeliveryAttemptService::summarizeAttemptState($o, $attemptsByOrder[$oid] ?? []));
             }
         }
         unset($o);
+
+        $cancellationService = new OrderCancellationService($this->db);
+        $orders = $cancellationService->hydrateOrders($orders, $unitId);
 
         $selectedOrder = null;
         if ($viewOrderId !== null) {
@@ -654,6 +738,8 @@ final class PetStoreReceptionistController extends Controller
                             DeliveryAttemptService::summarizeAttemptState($selectedOrder, $selAttMap[$viewOrderId] ?? [])
                         );
                     }
+                    $hydratedSelected = $cancellationService->hydrateOrders([$selectedOrder], $unitId);
+                    $selectedOrder = $hydratedSelected[0] ?? $selectedOrder;
                 }
             }
         }
@@ -696,7 +782,7 @@ final class PetStoreReceptionistController extends Controller
             }
         }
 
-        $this->render('petstore_receptionist/orders', [
+        return [
             'title' => 'Orders · Pet Store Receptionist',
             'unitId' => $unitId,
             'unitName' => $unitName,
@@ -711,7 +797,34 @@ final class PetStoreReceptionistController extends Controller
             'canRemoveVoidedOrders' => $canRemoveVoidedOrders,
             'canManageVoidedOrders' => $canRemoveVoidedOrders,
             'voidedOrders' => $voidedOrders,
-        ]);
+        ];
+    }
+
+    private function respondOrdersMutationSuccess(string $message, string $fallbackRedirect): void
+    {
+        if ($this->isAsyncJsonRequest()) {
+            [$uid, , $unitId, $unitName, $isSuper] = $this->checkPetStoreReceptionist();
+            $queryParams = AsyncContext::currentQueryParams('/petstore/receptionist/orders');
+            unset($queryParams['view']);
+            $viewData = $this->loadOrdersData($uid, $unitId, $unitName, $isSuper, $queryParams);
+            $tabLabels = [
+                'all' => 'All Orders',
+                'delivery' => 'Delivery Orders',
+                'pickup' => 'Pickup Orders',
+                'void' => 'Voided Orders',
+            ];
+            $tabHeading = ($tabLabels[$viewData['activeTab']] ?? 'Pet Store Orders') . ' (' . count($viewData['orders']) . ')';
+            $regionHtml = $this->renderPartialToString('petstore_receptionist/_orders_results', $viewData);
+            $this->respondJsonPayload([
+                'ok' => true,
+                'message' => $message,
+                'toast_type' => 'success',
+                'region_html' => $regionHtml,
+                'stats' => ['tab_heading' => $tabHeading],
+            ], 200);
+        }
+        $this->flash('success', $message);
+        $this->redirect($fallbackRedirect);
     }
 
     /**
@@ -764,6 +877,8 @@ final class PetStoreReceptionistController extends Controller
             $attMap = $attemptService->fetchAttemptsByOrderIds([$orderId], $unitId);
             $order = array_merge($order, DeliveryAttemptService::summarizeAttemptState($order, $attMap[$orderId] ?? []));
         }
+        $hydratedOrder = (new OrderCancellationService($this->db))->hydrateOrders([$order], $unitId);
+        $order = $hydratedOrder[0] ?? $order;
 
         if ($this->wantsJson()) {
             header('Content-Type: application/json; charset=UTF-8');
@@ -784,6 +899,7 @@ final class PetStoreReceptionistController extends Controller
     {
         [$uid, $empId, $unitId, , $isSuper] = $this->checkPetStoreReceptionist();
         CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
         $targetStatus = strtolower(trim((string)($_POST['status'] ?? '')));
 
@@ -833,6 +949,7 @@ final class PetStoreReceptionistController extends Controller
     {
         [$uid, $empId, $unitId, , $isSuper] = $this->checkPetStoreReceptionist();
         CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
         $this->runOrderTransitionAction(function () use ($orderId, $unitId, $uid, $empId, $isSuper): string {
             $staffEmpId = $this->resolveCollectorEmployeeId($uid, $empId, $isSuper);
@@ -866,17 +983,22 @@ final class PetStoreReceptionistController extends Controller
      */
     public function updateDeliveryStatus(int $orderId): void
     {
-        [$uid, , $unitId] = $this->checkPetStoreReceptionist();
+        [$uid, $empId, $unitId] = $this->checkPetStoreReceptionist();
         CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
         $targetStatus = strtolower(trim((string)($_POST['status'] ?? '')));
 
-        if (in_array($targetStatus, ['confirmed', 'processing'], true)) {
+        if (in_array($targetStatus, ['confirmed', 'out_for_delivery', 'processing'], true)) {
             $this->runOrderTransitionAction(function () use ($orderId, $unitId, $uid, $targetStatus): string {
                 $service = new OrderReservationService($this->db);
                 if ($targetStatus === 'confirmed') {
                     $result = $service->confirmDeliveryOrderAndReserve($orderId, $unitId, $uid);
                     return "Delivery order #{$orderId} confirmed ({$result['total_reserved_quantity']} unit(s) reserved).";
+                }
+                if ($targetStatus === 'out_for_delivery') {
+                    $service->markDeliveryOrderOutForDelivery($orderId, $unitId, $uid);
+                    return "Delivery order #{$orderId} marked as Out for Delivery.";
                 }
                 $service->markDeliveryOrderProcessing($orderId, $unitId, $uid);
                 return "Delivery order #{$orderId} marked as Processing and ready for Delivery Personnel dispatch.";
@@ -890,8 +1012,8 @@ final class PetStoreReceptionistController extends Controller
             'delivery',
             $targetStatus,
             'delivery',
-            'Only delivery orders may use delivery confirmation and preparation actions.',
-            'Pending → Confirmed → Processing'
+            'Only delivery orders may use delivery confirmation and dispatch actions.',
+            'Pending → Confirmed → Out for Delivery'
         );
     }
 
@@ -902,7 +1024,7 @@ final class PetStoreReceptionistController extends Controller
     {
         try {
             $successMessage = (string)$action();
-            $this->flash('success', $successMessage);
+            $this->respondOrdersMutationSuccess($successMessage, "/petstore/receptionist/orders?tab={$tab}&view=" . $orderId);
         } catch (RuntimeException $e) {
             $code = $e->getCode();
             if ($code === OrderReservationService::ERR_NOT_FOUND) {
@@ -911,10 +1033,18 @@ final class PetStoreReceptionistController extends Controller
             if ($code === OrderReservationService::ERR_FORBIDDEN) {
                 $this->forbidden($e->getMessage());
             }
+            if ($this->isAsyncJsonRequest()) {
+                $httpStatus = $code === OrderReservationService::ERR_CONFLICT ? 409 : 422;
+                $errorCode = $httpStatus === 409 ? 'conflict' : 'validation_error';
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => $errorCode,
+                    'error' => $e->getMessage(),
+                ], $httpStatus);
+            }
             $this->flash('error', $e->getMessage());
+            $this->redirect("/petstore/receptionist/orders?tab={$tab}&view=" . $orderId);
         }
-
-        $this->redirect("/petstore/receptionist/orders?tab={$tab}&view=" . $orderId);
     }
 
     /**
@@ -942,10 +1072,15 @@ final class PetStoreReceptionistController extends Controller
         }
 
         $currentStatus = (string)$order['order_status'];
-        $this->flash(
-            'error',
-            "Invalid transition for {$expectedMethod} order from '{$currentStatus}' to '{$targetStatus}'. Permitted flow: {$flowDescription}."
-        );
+        $errMsg = "Invalid transition for {$expectedMethod} order from '{$currentStatus}' to '{$targetStatus}'. Permitted flow: {$flowDescription}.";
+        if ($this->isAsyncJsonRequest()) {
+            $this->respondJsonPayload([
+                'ok' => false,
+                'code' => 'validation_error',
+                'error' => $errMsg,
+            ], 422);
+        }
+        $this->flash('error', $errMsg);
         $this->redirect("/petstore/receptionist/orders?tab={$redirectTab}&view=" . $orderId);
     }
 
@@ -961,6 +1096,7 @@ final class PetStoreReceptionistController extends Controller
     {
         [$uid, $empId, $unitId] = $this->checkPetStoreReceptionist();
         CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
         $rescheduledDateStr = trim((string)($_POST['rescheduled_date'] ?? ''));
 
@@ -980,11 +1116,10 @@ final class PetStoreReceptionistController extends Controller
                 new DateTimeZone(DeliveryAttemptService::DELIVERY_TIMEZONE)
             );
             $label = $targetDate ? $targetDate->format('M j, Y') : $result['rescheduled_date'];
-            $this->flash(
-                'success',
-                "Order #ORD-{$orderId} delivery rescheduled to {$label} (Asia/Manila). Order status remains Delivery Failed until re-dispatched by Delivery Personnel."
+            $this->respondOrdersMutationSuccess(
+                "Order #ORD-{$orderId} delivery rescheduled to {$label} (Asia/Manila). Order status remains Delivery Failed until re-dispatched by Delivery Personnel.",
+                '/petstore/receptionist/orders?tab=delivery&view=' . $orderId
             );
-            $this->redirect('/petstore/receptionist/orders?tab=delivery&view=' . $orderId);
         } catch (RuntimeException $e) {
             $code = $e->getCode();
             if ($code === DeliveryAttemptService::ERR_NOT_FOUND) {
@@ -992,6 +1127,13 @@ final class PetStoreReceptionistController extends Controller
             }
             if ($code === DeliveryAttemptService::ERR_FORBIDDEN) {
                 $this->forbidden($e->getMessage());
+            }
+            if ($this->isAsyncJsonRequest()) {
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => 'validation_error',
+                    'error' => $e->getMessage(),
+                ], 422);
             }
             $this->flash('error', $e->getMessage());
             if (stripos($e->getMessage(), 'void') !== false) {
@@ -1011,9 +1153,177 @@ final class PetStoreReceptionistController extends Controller
      * - Read-only personnel roster
      * - No role, position, or status editing controls
      */
+    /**
+     * Soft-remove a voided Pet Store order from the Receptionist Orders interface
+     * without deleting the database order, attempt history, payment, or audit log.
+     */
+    public function removeVoidedOrder(int $orderId): void
+    {
+        [$uid, $empId, $unitId] = $this->checkPetStoreReceptionist();
+        CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
+
+        $this->runOrderTransitionAction(function () use ($orderId, $unitId, $uid, $empId): string {
+            $this->db->beginTransaction();
+            try {
+                $lockStmt = $this->db->prepare(
+                    "SELECT order_id, order_status, void_removed_at
+                     FROM customer_order
+                     WHERE order_id = ? AND business_unit_id = ?
+                     LIMIT 1
+                     FOR UPDATE"
+                );
+                $lockStmt->execute([$orderId, $unitId]);
+                $order = $lockStmt->fetch(PDO::FETCH_ASSOC);
+                if (!$order) {
+                    throw new RuntimeException("Order #{$orderId} not found.", OrderReservationService::ERR_NOT_FOUND);
+                }
+                if ((string)$order['order_status'] !== 'void') {
+                    throw new RuntimeException("Only voided orders can be removed from the interface.", OrderReservationService::ERR_CONFLICT);
+                }
+                if (!empty($order['void_removed_at'])) {
+                    throw new RuntimeException("Voided Order #ORD-{$orderId} has already been removed from the interface.", OrderReservationService::ERR_CONFLICT);
+                }
+
+                $nowUtc = (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format('Y-m-d H:i:s');
+                $upd = $this->db->prepare(
+                    "UPDATE customer_order
+                     SET void_removed_at = ?, void_removed_by_user_id = ?, void_removed_by_employee_id = ?, updated_at = NOW()
+                     WHERE order_id = ? AND business_unit_id = ? AND order_status = 'void' AND void_removed_at IS NULL"
+                );
+                $upd->execute([$nowUtc, $uid, $empId > 0 ? $empId : null, $orderId, $unitId]);
+
+                Audit::record(
+                    $this->db,
+                    'petstore_receptionist.order.void_removed',
+                    "Removed voided order #ORD-{$orderId} from Receptionist Orders interface (soft-hidden; database records preserved).",
+                    $unitId,
+                    $uid,
+                    $empId > 0 ? $empId : null,
+                    'status:void; void_removed_at:null',
+                    "status:void; void_removed_at:{$nowUtc}",
+                    'customer_order',
+                    $orderId
+                );
+
+                $this->db->commit();
+                return "Voided Order #ORD-{$orderId} has been removed from the interface.";
+            } catch (Throwable $e) {
+                if ($this->db->inTransaction()) {
+                    $this->db->rollBack();
+                }
+                throw $e;
+            }
+        }, 'void', $orderId);
+    }
+
+    /**
+     * Cancel an eligible pre-dispatch UNPAID Pet Store order directly without Business Manager approval.
+     * Paid orders are rejected (403) and must be submitted via requestPaidOrderCancellation().
+     */
+    public function cancelOrder(int $orderId): void
+    {
+        [$uid, $empId, $unitId] = $this->checkPetStoreReceptionist();
+        CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
+
+        $reason = trim((string)($_POST['cancellation_reason'] ?? $_POST['reason'] ?? ''));
+        $this->runOrderTransitionAction(function () use ($orderId, $unitId, $uid, $empId, $reason): string {
+            $svc = new OrderCancellationService($this->db);
+            $res = $svc->cancelUnpaidOrderByStaff($orderId, $unitId, $uid, $empId > 0 ? $empId : null, $reason);
+            $suffix = $res['withdrawn_courier_employee_id'] !== null
+                ? ' Pre-dispatch delivery assignment has been withdrawn.'
+                : '';
+            return "Order #ORD-{$orderId} has been cancelled.{$suffix}";
+        }, 'all', $orderId);
+    }
+
+    /**
+     * Submit a pre-dispatch cancellation & refund request for a PAID online Pet Store order.
+     * Routes to Business Manager approval on /manager/refunds without cancelling/refunding prematurely.
+     */
+    public function requestPaidOrderCancellation(int $orderId): void
+    {
+        [$uid, $empId, $unitId] = $this->checkPetStoreReceptionist();
+        CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
+
+        $reason = trim((string)($_POST['cancellation_reason'] ?? $_POST['reason'] ?? ''));
+        $this->runOrderTransitionAction(function () use ($orderId, $unitId, $uid, $empId, $reason): string {
+            $svc = new OrderCancellationService($this->db);
+            $res = $svc->submitPaidCancellationRefundRequest($orderId, $unitId, $uid, $empId > 0 ? $empId : null, $reason);
+            return "Cancellation & refund request {$res['refund_reference']} submitted for Business Manager approval for Order #ORD-{$orderId}.";
+        }, 'all', $orderId);
+    }
+
+    public function employeeSuggestions(): void
+    {
+        [, , $unitId] = $this->checkPetStoreReceptionist();
+        $q = trim((string)($_GET['q'] ?? ''));
+
+        $whereSql = 'WHERE e.business_unit_id = ?';
+        $params = [$unitId];
+
+        if ($q !== '') {
+            $cleanQ = strtoupper(ltrim($q, '#'));
+            if (str_starts_with($cleanQ, 'EMP-')) {
+                $cleanQ = ltrim(substr($cleanQ, 4), '0');
+            }
+            $numId = ($cleanQ !== '' && ctype_digit($cleanQ)) ? (int)$cleanQ : 0;
+            $likeQ = "%{$q}%";
+            $clauses = [
+                'e.first_name LIKE ?',
+                'e.last_name LIKE ?',
+                "CONCAT(e.first_name, ' ', e.last_name) LIKE ?",
+                'ua.email LIKE ?',
+                'e.position LIKE ?',
+                "CONCAT('EMP-', LPAD(e.employee_id, 4, '0')) LIKE ?",
+            ];
+            array_push($params, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ);
+            if ($numId > 0) {
+                $clauses[] = 'e.employee_id = ?';
+                $params[] = $numId;
+            }
+            $whereSql .= ' AND (' . implode(' OR ', $clauses) . ')';
+        }
+
+        $stmt = $this->db->prepare(
+            "SELECT e.employee_id, e.first_name, e.last_name, e.position, ua.email,
+                    COALESCE(ews.work_status, 'Free') AS work_status
+             FROM employee e
+             JOIN user_account ua ON ua.user_account_id = e.user_account_id
+             LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
+             {$whereSql}
+             ORDER BY e.last_name ASC, e.first_name ASC, e.employee_id ASC
+             LIMIT 8"
+        );
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll();
+
+        $suggestions = [];
+        foreach ($rows as $row) {
+            $fullName = trim((string)$row['first_name'] . ' ' . (string)$row['last_name']);
+            $code = 'EMP-' . str_pad((string)$row['employee_id'], 4, '0', STR_PAD_LEFT);
+            $suggestions[] = [
+                'employee_id' => (int)$row['employee_id'],
+                'code' => $code,
+                'label' => $fullName,
+                'value' => $fullName,
+                'sub' => trim((string)$row['position']) . ' · ' . trim((string)$row['email']),
+                'work_status' => (string)$row['work_status'],
+            ];
+        }
+
+        $this->respondJsonPayload([
+            'ok' => true,
+            'suggestions' => $suggestions,
+        ], 200);
+    }
+
     public function employees(): void
     {
         [$uid, , $unitId, $unitName, $isSuper] = $this->checkPetStoreReceptionist();
+        $partialTarget = $this->requestedAsyncRegion(['receptionist-employees-results']);
 
         $q = trim((string)($_GET['q'] ?? ''));
         $posFilter = trim((string)($_GET['position'] ?? ''));
@@ -1029,11 +1339,26 @@ final class PetStoreReceptionistController extends Controller
         $params = [$unitId];
 
         if ($q !== '') {
-            $sql .= " AND (e.first_name LIKE ? OR e.last_name LIKE ? OR CONCAT(e.first_name, ' ', e.last_name) LIKE ? OR ua.email LIKE ?)";
-            $params[] = "%$q%";
-            $params[] = "%$q%";
-            $params[] = "%$q%";
-            $params[] = "%$q%";
+            $cleanQ = strtoupper(ltrim($q, '#'));
+            if (str_starts_with($cleanQ, 'EMP-')) {
+                $cleanQ = ltrim(substr($cleanQ, 4), '0');
+            }
+            $numId = ($cleanQ !== '' && ctype_digit($cleanQ)) ? (int)$cleanQ : 0;
+            $likeQ = "%{$q}%";
+            $clauses = [
+                'e.first_name LIKE ?',
+                'e.last_name LIKE ?',
+                "CONCAT(e.first_name, ' ', e.last_name) LIKE ?",
+                'ua.email LIKE ?',
+                'e.position LIKE ?',
+                "CONCAT('EMP-', LPAD(e.employee_id, 4, '0')) LIKE ?",
+            ];
+            array_push($params, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ);
+            if ($numId > 0) {
+                $clauses[] = 'e.employee_id = ?';
+                $params[] = $numId;
+            }
+            $sql .= ' AND (' . implode(' OR ', $clauses) . ')';
         }
         if ($posFilter !== '') {
             $sql .= " AND e.position = ?";
@@ -1049,46 +1374,29 @@ final class PetStoreReceptionistController extends Controller
         $stmt->execute($params);
         $employees = $stmt->fetchAll();
 
-        // Calculate daily appointment assignments count for current date
-        $dailyApptStmt = $this->db->prepare(
-            "SELECT ps.performer_employee_id, COUNT(DISTINCT a.appointment_id) AS appt_cnt
-             FROM performed_service ps
-             JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-             JOIN appointment a ON a.appointment_id = ap.appointment_id
-             WHERE a.business_unit_id = ?
-               AND a.preferred_date = CURDATE()
-               AND ps.performer_employee_id IS NOT NULL
-             GROUP BY ps.performer_employee_id"
-        );
-        $dailyApptStmt->execute([$unitId]);
-        $dailyCounts = [];
-        foreach ($dailyApptStmt->fetchAll() as $row) {
-            $dailyCounts[(int)$row['performer_employee_id']] = (int)$row['appt_cnt'];
-        }
+        $viewData = [
+            'title' => 'Employees · Pet Store Receptionist',
+            'unitId' => $unitId,
+            'unitName' => $unitName,
+            'isSuper' => $isSuper,
+            'employees' => $employees,
+            'searchQuery' => $q,
+            'positionFilter' => $posFilter,
+            'workStatusFilter' => $wsFilter,
+        ];
 
-        foreach ($employees as &$empRow) {
-            $empRow['daily_assignment_count'] = $dailyCounts[(int)$empRow['employee_id']] ?? 0;
+        if ($partialTarget === 'receptionist-employees-results') {
+            $this->renderPartialView('receptionist-employees-results', 'petstore_receptionist/_employees_results', $viewData);
         }
-        unset($empRow);
 
         // Fetch distinct positions for filtering
         $posStmt = $this->db->prepare(
             "SELECT DISTINCT position FROM employee WHERE business_unit_id = ? AND position IS NOT NULL AND position != '' ORDER BY position ASC"
         );
         $posStmt->execute([$unitId]);
-        $positions = $posStmt->fetchAll(PDO::FETCH_COLUMN);
+        $viewData['positions'] = $posStmt->fetchAll(PDO::FETCH_COLUMN);
 
-        $this->render('petstore_receptionist/employees', [
-            'title' => 'Employees · Pet Store Receptionist',
-            'unitId' => $unitId,
-            'unitName' => $unitName,
-            'isSuper' => $isSuper,
-            'employees' => $employees,
-            'positions' => $positions,
-            'searchQuery' => $q,
-            'positionFilter' => $posFilter,
-            'workStatusFilter' => $wsFilter,
-        ]);
+        $this->render('petstore_receptionist/employees', $viewData);
     }
 
     // ==========================================
@@ -1107,8 +1415,7 @@ final class PetStoreReceptionistController extends Controller
     {
         $uid = Session::get('user_id');
         if (!$uid) {
-            Session::set('return_to', $_SERVER['REQUEST_URI'] ?? '/petstore/receptionist/remittances');
-            $this->redirect('/login');
+            $this->redirectUnauthenticated('/petstore/receptionist/remittances');
         }
 
         $baseContext = Session::get('base_context', Session::get('employee_id') ? 'employee' : 'customer');
@@ -1200,10 +1507,27 @@ final class PetStoreReceptionistController extends Controller
     public function remittances(): void
     {
         $auth = $this->requireReceptionistRemittanceViewer();
+        $partialTarget = $this->requestedAsyncRegion(['receptionist-remittances-results']);
+        $viewData = $this->loadRemittancesData($auth, $_GET);
+
+        if ($partialTarget === 'receptionist-remittances-results') {
+            $this->renderPartialView('receptionist-remittances-results', 'petstore_receptionist/_remittances_results', $viewData);
+        }
+
+        $this->render('petstore_receptionist/remittances', $viewData);
+    }
+
+    /**
+     * @param array{uid:int, emp_id:int, unit_id:int, unit_name:string, is_receptionist:bool, is_super:bool} $auth
+     * @param array<string, mixed> $querySource
+     * @return array<string, mixed>
+     */
+    private function loadRemittancesData(array $auth, array $querySource): array
+    {
         $unitId = $auth['unit_id'];
         $unitName = $auth['unit_name'];
 
-        $q = trim((string)($_GET['q'] ?? ''));
+        $q = trim((string)($querySource['q'] ?? ''));
 
         $batchSql = "SELECT r.remittance_id, r.remittance_reference, r.business_unit_id,
                             r.courier_employee_id, r.expected_total, r.remitted_total,
@@ -1313,7 +1637,7 @@ final class PetStoreReceptionistController extends Controller
             unset($b);
         }
 
-        $this->render('petstore_receptionist/remittances', [
+        return [
             'title' => 'Remittances · Pet Store Receptionist',
             'unitId' => $unitId,
             'unitName' => $unitName,
@@ -1322,7 +1646,7 @@ final class PetStoreReceptionistController extends Controller
             'empId' => $auth['emp_id'],
             'remittanceBatches' => $batches,
             'searchQuery' => $q,
-        ]);
+        ];
     }
 
     /**
@@ -1332,8 +1656,16 @@ final class PetStoreReceptionistController extends Controller
     {
         CSRF::check();
         $auth = $this->requireReceptionistOperator();
+        $this->requireAttendanceForBusinessAction((int)$auth['emp_id'], (int)$auth['unit_id']);
 
         if ($allocationId <= 0) {
+            if ($this->isAsyncJsonRequest()) {
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => 'validation_error',
+                    'error' => 'Invalid COD remittance allocation selected.',
+                ], 422);
+            }
             $this->flash('error', 'Invalid COD remittance allocation selected.');
             $this->redirect('/petstore/receptionist/remittances');
             return;
@@ -1349,16 +1681,24 @@ final class PetStoreReceptionistController extends Controller
 
             $amtFormatted = number_format((float)$result['allocated_amount'], 2);
             if (($result['verification_status'] ?? '') === 'verified') {
-                $this->flash(
-                    'success',
-                    "Handover completed and Verified for Order #ORD-{$result['order_id']} (₱{$amtFormatted}) in batch {$result['remittance_reference']}."
-                );
+                $msg = "Handover completed and Verified for Order #ORD-{$result['order_id']} (₱{$amtFormatted}) in batch {$result['remittance_reference']}.";
             } else {
-                $this->flash(
-                    'success',
-                    "Handover Completed for Order #ORD-{$result['order_id']} (₱{$amtFormatted}) in batch {$result['remittance_reference']}."
-                );
+                $msg = "Handover Completed for Order #ORD-{$result['order_id']} (₱{$amtFormatted}) in batch {$result['remittance_reference']}.";
             }
+
+            if ($this->isAsyncJsonRequest()) {
+                $queryParams = AsyncContext::currentQueryParams('/petstore/receptionist/remittances');
+                $viewData = $this->loadRemittancesData($auth, $queryParams);
+                $regionHtml = $this->renderPartialToString('petstore_receptionist/_remittances_results', $viewData);
+                $this->respondJsonPayload([
+                    'ok' => true,
+                    'message' => $msg,
+                    'toast_type' => 'success',
+                    'region_html' => $regionHtml,
+                ], 200);
+            }
+
+            $this->flash('success', $msg);
         } catch (RuntimeException $e) {
             $code = $e->getCode();
             if ($code === OrderPaymentService::ERR_NOT_FOUND) {
@@ -1366,6 +1706,13 @@ final class PetStoreReceptionistController extends Controller
             }
             if ($code === OrderPaymentService::ERR_FORBIDDEN) {
                 $this->forbidden($e->getMessage());
+            }
+            if ($this->isAsyncJsonRequest()) {
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => 'validation_error',
+                    'error' => $e->getMessage(),
+                ], 422);
             }
             $this->flash('error', $e->getMessage());
         }

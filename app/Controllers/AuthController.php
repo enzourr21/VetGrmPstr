@@ -625,7 +625,7 @@ final class AuthController extends Controller
             }
             Session::set('active_context', 'employee');
             Session::forget('inventory_manager_mode');
-            Session::forget('active_workspace_interface');
+            Session::set('active_workspace_interface', 'petstore-receptionist');
             $this->redirect('/petstore/receptionist/overview');
             return;
         }
@@ -678,7 +678,7 @@ final class AuthController extends Controller
             }
             Session::set('active_context', 'employee');
             Session::forget('inventory_manager_mode');
-            Session::forget('active_workspace_interface');
+            Session::set('active_workspace_interface', 'delivery-personnel');
             $this->redirect('/delivery/orders');
             return;
         }

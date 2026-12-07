@@ -9,6 +9,7 @@ use App\Core\Session;
 use App\Models\Cart;
 use App\Models\Units;
 use App\Services\CheckoutHoldService;
+use App\Services\OrderCancellationService;
 use App\Services\Payment\SimulatedEWalletGateway;
 use App\Services\Payment\SimulatedOrderPaymentService;
 use App\Services\Payment\UnitPaymentConfigService;
@@ -356,7 +357,7 @@ final class OrderController extends Controller
         $pendingAttempts = $checkoutService->listPendingPaymentAttemptsForCustomer((int)$cid);
 
         $s = $this->db->prepare(
-            "SELECT o.order_id, o.order_date, o.fulfillment_method, o.order_status,
+            "SELECT o.order_id, o.business_unit_id, o.order_date, o.fulfillment_method, o.order_status,
                     o.subtotal_amount, o.delivery_fee, o.total_amount,
                     bu.business_unit_name,
                     p.payment_method,
@@ -371,6 +372,9 @@ final class OrderController extends Controller
         );
         $s->execute([$cid]);
         $allOrders = $s->fetchAll();
+        if (!empty($allOrders)) {
+            $allOrders = (new OrderCancellationService($this->db))->hydrateOrders($allOrders, Units::petStoreId());
+        }
 
         $confirmedOrders = [];
         $pendingOrders = [];
@@ -422,6 +426,8 @@ final class OrderController extends Controller
         );
         $s->execute([$id, $cid]);
         $o = $s->fetch() ?: $this->notFound();
+        $hydrated = (new OrderCancellationService($this->db))->hydrateOrders([$o], (int)$o['business_unit_id']);
+        $o = $hydrated[0] ?? $o;
         $i = $this->db->prepare('SELECT oi.quantity, oi.unit_price, p.product_name FROM order_item oi JOIN business_product bp ON bp.business_product_id=oi.business_product_id JOIN product p ON p.product_id=bp.product_id WHERE oi.order_id=? ORDER BY oi.order_item_id');
         $i->execute([$id]);
         $this->render('orders/show', ['title' => 'Order #' . $id, 'o' => $o, 'lines' => $i->fetchAll()]);

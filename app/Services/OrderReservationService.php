@@ -61,6 +61,72 @@ final class OrderReservationService
      * @throws RuntimeException
      * @throws Throwable
      */
+    /**
+     * Transition a confirmed Pet Store delivery order directly to Out for Delivery
+     * after verifying complete active FEFO stock reservation coverage.
+     *
+     * @return array{order_id:int, order_status:string}
+     */
+    public function markDeliveryOrderOutForDelivery(
+        int $orderId,
+        int $businessUnitId,
+        int $actorUserId
+    ): array {
+        $this->assertTopLevelTransaction('Delivery order dispatch transition');
+
+        $this->db->beginTransaction();
+        try {
+            $order = $this->lockDeliveryOrder($orderId, $businessUnitId);
+            $currentStatus = (string)$order['order_status'];
+            if ($currentStatus !== 'confirmed') {
+                throw new RuntimeException(
+                    "Invalid transition for delivery order from '{$currentStatus}' to 'out_for_delivery'. Permitted flow: Pending → Confirmed → Out for Delivery.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            $orderItems = $this->lockOrderItems($orderId);
+            $metaByBpId = $this->resolveUnitProductMetadata($orderId, $businessUnitId, $orderItems);
+            $this->lockOrderItemInventories($orderItems, $metaByBpId);
+            $this->lockCompleteActiveReservations($orderId, $businessUnitId, $orderItems, 'dispatch', $metaByBpId);
+
+            $updOrdStmt = $this->db->prepare(
+                "UPDATE customer_order
+                 SET order_status = 'out_for_delivery', updated_at = NOW()
+                 WHERE order_id = ? AND order_status = 'confirmed'"
+            );
+            $updOrdStmt->execute([$orderId]);
+            if ($updOrdStmt->rowCount() !== 1) {
+                throw new RuntimeException("Order #{$orderId} could not be transitioned to out_for_delivery.", self::ERR_CONFLICT);
+            }
+
+            Audit::record(
+                $this->db,
+                'petstore_receptionist.order.delivery_status',
+                "Updated delivery order #{$orderId} status from confirmed to out_for_delivery.",
+                $businessUnitId,
+                $actorUserId,
+                null,
+                'status:confirmed',
+                'status:out_for_delivery',
+                'customer_order',
+                $orderId
+            );
+
+            $this->db->commit();
+
+            return [
+                'order_id' => $orderId,
+                'order_status' => 'out_for_delivery',
+            ];
+        } catch (Throwable $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $e;
+        }
+    }
+
     public function markDeliveryOrderProcessing(
         int $orderId,
         int $businessUnitId,
@@ -184,6 +250,12 @@ final class OrderReservationService
             if ($currentStatus === 'void') {
                 throw new RuntimeException(
                     "Order #ORD-{$orderId} is void and cannot be dispatched.",
+                    self::ERR_CONFLICT
+                );
+            }
+            if ($currentStatus === 'cancelled') {
+                throw new RuntimeException(
+                    "Order #ORD-{$orderId} has been cancelled and cannot continue through delivery actions.",
                     self::ERR_CONFLICT
                 );
             }

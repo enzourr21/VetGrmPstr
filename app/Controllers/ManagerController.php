@@ -14,6 +14,7 @@ use App\Models\OtpService;
 use App\Models\Units;
 use App\Services\DeliveryAttemptService;
 use App\Services\GroomingWorkflowService;
+use App\Services\OrderCancellationService;
 use App\Services\OrderPaymentService;
 use App\Services\Payment\UnitPaymentConfigService;
 use PDO;
@@ -3703,7 +3704,24 @@ final class ManagerController extends Controller
                     $id
                 );
 
-                $successMessage = "Refund request {$req['refund_reference']} has been approved for " . peso($approvedAmount) . ". Original transaction is preserved. Payment reversal and stock inspection follow separate workflows.";
+                $orderCancelledSuffix = '';
+                if (!empty($req['order_id'])) {
+                    $cxlSvc = new OrderCancellationService($this->db);
+                    $cxlRes = $cxlSvc->completeCancellationForApprovedRefundInTransaction(
+                        (int)$req['order_id'],
+                        (int)$unitId,
+                        (int)$uid,
+                        $employeeId > 0 ? (int)$employeeId : null,
+                        $id,
+                        (string)$req['refund_reference'],
+                        (string)($req['customer_reason'] ?? '')
+                    );
+                    if (!empty($cxlRes['cancelled'])) {
+                        $orderCancelledSuffix = " Order #ORD-" . (int)$req['order_id'] . " has been marked Cancelled.";
+                    }
+                }
+
+                $successMessage = "Refund request {$req['refund_reference']} has been approved for " . peso($approvedAmount) . ".{$orderCancelledSuffix} Original transaction is preserved. Payment reversal and stock inspection follow separate workflows.";
             } elseif ($decision === 'rejected') {
                 $upd = $this->db->prepare(
                     "UPDATE refund_request
@@ -3732,6 +3750,20 @@ final class ManagerController extends Controller
             }
 
             $this->db->commit();
+        } catch (RuntimeException $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            $httpCode = $e->getCode() === OrderCancellationService::ERR_CONFLICT ? 409 : 422;
+            if ($isJson) {
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => $httpCode === 409 ? 'conflict' : 'validation_error',
+                    'error' => $e->getMessage(),
+                ], $httpCode);
+            }
+            $this->flash('error', $e->getMessage());
+            $this->redirect("/manager/refunds{$viewQuery}");
         } catch (\Throwable $e) {
             if ($this->db->inTransaction()) {
                 $this->db->rollBack();
@@ -5451,6 +5483,8 @@ final class ManagerController extends Controller
             }
         }
         unset($order);
+
+        $orders = (new OrderCancellationService($this->db))->hydrateOrders($orders, (int)$unitId);
 
         // Authorized Pet Store Business Manager (and System Administrator in read-only oversight) view of
         // unremoved voided deliveries. Soft-removal mutation is restricted strictly to active

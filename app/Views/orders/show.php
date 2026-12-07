@@ -16,16 +16,34 @@ $subtotalAmount = isset($o['subtotal_amount']) && $o['subtotal_amount'] !== null
     <h1>Order #<?= (int)$o['order_id'] ?></h1>
     <p class="muted tabular"><?= e($o['business_unit_name']) ?> · <?= e($o['order_date']) ?></p>
   </div>
-  <span class="status warn"><?= e(str_replace('_', ' ', ucfirst($o['order_status']))) ?></span>
+  <span class="status <?= strtolower((string)$o['order_status']) === 'cancelled' ? 'err' : (strtolower((string)$o['order_status']) === 'completed' ? 'ok' : 'warn') ?>"><?= e(str_replace('_', ' ', ucfirst($o['order_status']))) ?></span>
 </div>
 
 <div class="card" style="margin-bottom: 1.5rem;">
   <p>
     <strong><?= e($o['business_unit_name']) ?></strong> · <span class="tabular"><?= e($o['order_date']) ?></span><br>
-    Status: <span class="status warn"><?= e(str_replace('_', ' ', ucfirst($o['order_status']))) ?></span><br>
+    Status: <span class="status <?= strtolower((string)$o['order_status']) === 'cancelled' ? 'err' : (strtolower((string)$o['order_status']) === 'completed' ? 'ok' : 'warn') ?>"><?= e(str_replace('_', ' ', ucfirst($o['order_status']))) ?></span><br>
     Fulfillment: <strong><?= e(ucfirst($o['fulfillment_method'])) ?></strong><br>
     Payment: <strong><?= e($payMethod) ?></strong> (<span class="status <?= ($o['payment_status'] ?? '') === 'completed' ? 'ok' : 'neutral' ?>"><?= e($payStatus) ?></span>)
+    <?php if (!empty($o['refund_request_status'])): ?>
+      <?php $rfSt = (string)$o['refund_request_status']; ?>
+      <br>Refund Status: <span class="status <?= $rfSt === 'approved' ? 'ok' : ($rfSt === 'rejected' ? 'err' : 'warn') ?>"><?= e(ucfirst($rfSt)) ?></span>
+      <?php if (!empty($o['refund_reference'])): ?><span class="caption muted"> (<?= e((string)$o['refund_reference']) ?>)</span><?php endif; ?>
+    <?php endif; ?>
   </p>
+  <?php if (strtolower((string)$o['order_status']) === 'cancelled'): ?>
+    <?php $cxl = $o['cancellation_record'] ?? null; ?>
+    <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; padding: 0.75rem 1rem; margin: 0.75rem 0;">
+      <strong style="color: #991b1b;">Order Cancelled</strong>
+      <?php if ($cxl): ?>
+        <div class="caption" style="margin-top: 0.25rem; color: #7f1d1d;">
+          Reason: <?= e((string)$cxl['cancellation_reason']) ?>
+          <?php if (!empty($cxl['cancelled_at'])): ?> &middot; <?= e((string)$cxl['cancelled_at']) ?> UTC<?php endif; ?>
+        </div>
+      <?php endif; ?>
+      <div class="caption muted" style="margin-top: 0.25rem;">This cancelled order is read-only. Please place a new order if you wish to purchase these items again.</div>
+    </div>
+  <?php endif; ?>
   <?php if ($o['fulfillment_method'] === 'delivery'): ?>
     <p class="muted">Deliver to: <?= e(implode(', ', array_filter([$o['delivery_address_line1'], $o['delivery_address_line2'], $o['delivery_city'], $o['delivery_province'], $o['delivery_postal_code']]))) ?></p>
   <?php endif; ?>
@@ -46,10 +64,12 @@ $subtotalAmount = isset($o['subtotal_amount']) && $o['subtotal_amount'] !== null
   </tfoot>
 </table>
 
+<?php if (strtolower((string)$o['order_status']) !== 'cancelled'): ?>
 <?php if (($o['payment_method'] ?? '') === 'cod' && ($o['payment_status'] ?? '') === 'pending'): ?>
   <p class="muted" style="margin-top: 1rem;">Stock is reserved for this Cash on Delivery order. Payment will be collected upon handover.</p>
 <?php elseif (($o['payment_status'] ?? '') === 'completed' && $isSimulatedPayment): ?>
   <p class="muted" style="margin-top: 1rem;">Simulated online payment completed — no real money was transferred. Stock is reserved for fulfillment.</p>
 <?php elseif (($o['payment_status'] ?? '') === 'completed'): ?>
   <p class="muted" style="margin-top: 1rem;">Payment has been verified and stock is reserved for fulfillment.</p>
+<?php endif; ?>
 <?php endif; ?>

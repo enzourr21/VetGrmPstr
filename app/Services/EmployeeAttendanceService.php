@@ -1142,6 +1142,65 @@ final class EmployeeAttendanceService
         );
     }
 
+    /**
+     * Check whether an employee has an approved daily attendance record for today
+     * in their business unit's configured IANA timezone.
+     *
+     * @return array{checked_in:bool, status:string, business_date:?string, error:?string}
+     */
+    public function hasApprovedAttendanceToday(int $employeeId, int $businessUnitId, ?DateTimeImmutable $now = null): array
+    {
+        if ($employeeId <= 0 || $businessUnitId <= 0) {
+            return [
+                'checked_in' => false,
+                'status' => self::STATUS_NOT_CHECKED_IN,
+                'business_date' => null,
+                'error' => 'An active employee profile is required to verify daily attendance.',
+            ];
+        }
+
+        $tzRes = AppointmentScheduleValidator::resolveUnitTimezoneStrict($this->db, $businessUnitId);
+        if (!$tzRes['valid'] || !$tzRes['timezone'] instanceof DateTimeZone) {
+            return [
+                'checked_in' => false,
+                'status' => self::STATUS_NOT_CHECKED_IN,
+                'business_date' => null,
+                'error' => (string)($tzRes['error'] ?? 'Business unit timezone is not configured.'),
+            ];
+        }
+
+        $utcTz = new DateTimeZone('UTC');
+        $utcInstant = $now !== null ? $now->setTimezone($utcTz) : new DateTimeImmutable('now', $utcTz);
+        $businessDate = $utcInstant->setTimezone($tzRes['timezone'])->format('Y-m-d');
+
+        $stmt = $this->db->prepare(
+            'SELECT attendance_status
+             FROM employee_attendance
+             WHERE employee_id = ?
+               AND business_unit_id = ?
+               AND attendance_date = ?
+             LIMIT 1'
+        );
+        $stmt->execute([$employeeId, $businessUnitId, $businessDate]);
+        $status = $stmt->fetchColumn();
+
+        if (is_string($status) && in_array($status, [self::STATUS_FREE, self::STATUS_OCCUPIED_ON_DUTY], true)) {
+            return [
+                'checked_in' => true,
+                'status' => $status,
+                'business_date' => $businessDate,
+                'error' => null,
+            ];
+        }
+
+        return [
+            'checked_in' => false,
+            'status' => self::STATUS_NOT_CHECKED_IN,
+            'business_date' => $businessDate,
+            'error' => 'Daily attendance approval is required before performing business actions. Please submit your check-in request on the Attendance page and wait for Business Manager approval.',
+        ];
+    }
+
     private static function normalizeOptionalNote(?string $raw, string $label): ?string
     {
         if ($raw === null) {

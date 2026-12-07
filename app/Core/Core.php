@@ -327,6 +327,39 @@ abstract class Controller
     }
 
     /**
+     * Require approved daily attendance before executing operational business actions.
+     * Global System Administrators using Switch Interface are exempt from attendance submission.
+     */
+    protected function requireAttendanceForBusinessAction(
+        int $employeeId,
+        int $businessUnitId,
+        string $fallbackRedirect = '/staff/attendance'
+    ): void {
+        if ($this->isSuperAdmin()) {
+            return;
+        }
+
+        $attendanceService = new \App\Services\EmployeeAttendanceService($this->db);
+        $check = $attendanceService->hasApprovedAttendanceToday($employeeId, $businessUnitId);
+        if (!empty($check['checked_in'])) {
+            return;
+        }
+
+        $msg = (string)($check['error'] ?? 'Daily attendance approval is required before performing business actions.');
+        if ($this->isAsyncJsonRequest() || AsyncContext::expectsJsonError()) {
+            AsyncContext::emitJsonError(
+                'attendance_required',
+                $msg,
+                403,
+                ['redirect_url' => '/staff/attendance']
+            );
+        }
+
+        Session::flash('error', $msg);
+        $this->redirect($fallbackRedirect);
+    }
+
+    /**
      * Enforce that an authenticated account does not have unresolved, never-accepted
      * employee invitation history. Applies uniformly regardless of is_super_admin or roles.
      * Accounts with zero invitation records (direct-provisioned, legacy, customer-only) are unaffected.

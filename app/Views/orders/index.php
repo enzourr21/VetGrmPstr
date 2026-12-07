@@ -100,6 +100,10 @@ $activeTab = (($activeTab ?? 'confirmed') === 'pending') ? 'pending' : 'confirme
               <td>
                 <span class="meta-label"><?= e($payMethod) ?></span>
                 <span class="caption muted"><?= e($payStatus) ?></span>
+                <?php if (!empty($o['refund_request_status'])): ?>
+                  <?php $rfSt = (string)$o['refund_request_status']; ?>
+                  <br><span class="caption">Refund: <span class="status <?= $rfSt === 'approved' ? 'ok' : ($rfSt === 'rejected' ? 'err' : 'warn') ?>"><?= e(ucfirst($rfSt)) ?></span></span>
+                <?php endif; ?>
               </td>
               <td><span class="status <?= $stClass ?>"><?= e(str_replace('_', ' ', ucfirst((string)$o['order_status']))) ?></span></td>
               <td class="right price tabular"><?= money($o['total_amount']) ?></td>

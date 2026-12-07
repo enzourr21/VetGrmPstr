@@ -132,6 +132,12 @@ $totalOrders = count($ordersList);
               <td>
                 <span class="meta-label"><?= e($o['payment_method'] ?? 'COD') ?></span>
                 <div class="caption"><?= e(ucfirst((string)($o['payment_status'] ?? 'Completed'))) ?></div>
+                <?php if (!empty($o['refund_request_status'])): ?>
+                  <?php $rfSt = (string)$o['refund_request_status']; ?>
+                  <div class="caption" style="margin-top: 0.2rem;">
+                    Refund: <span class="status <?= $rfSt === 'approved' ? 'ok' : ($rfSt === 'rejected' ? 'err' : 'warn') ?>"><?= e(ucfirst($rfSt)) ?></span>
+                  </div>
+                <?php endif; ?>
               </td>
               <td>
                 <?php
@@ -435,10 +441,40 @@ $allowVoidRemoval = !empty($canRemoveVoidedOrders) || (!isset($canRemoveVoidedOr
           <p style="margin: 0.5rem 0 0.25rem 0;" class="caption">Payment Information</p>
           <div>
             <span class="meta-label"><?= e($o['payment_method'] ?? 'COD') ?></span>
-            <span class="status ok"><?= e(ucfirst((string)($o['payment_status'] ?? 'Completed'))) ?></span>
+            <span class="status <?= ($o['payment_status'] ?? '') === 'completed' ? 'ok' : 'warn' ?>"><?= e(ucfirst((string)($o['payment_status'] ?? 'Pending'))) ?></span>
           </div>
+          <?php if (!empty($o['refund_request_status'])): ?>
+            <?php $rfSt = (string)$o['refund_request_status']; ?>
+            <p style="margin: 0.5rem 0 0.25rem 0;" class="caption">Refund Status (Independent of Order Status)</p>
+            <div>
+              <span class="status <?= $rfSt === 'approved' ? 'ok' : ($rfSt === 'rejected' ? 'err' : 'warn') ?>"><?= e(ucfirst($rfSt)) ?></span>
+              <?php if (!empty($o['refund_reference'])): ?>
+                <span class="caption muted"> &middot; <?= e((string)$o['refund_reference']) ?></span>
+              <?php endif; ?>
+              <?php if (!empty($o['refund_request']['refund_request_id'])): ?>
+                <a href="/manager/refunds<?= $unitQuery ?><?= !empty($unitQuery) ? '&' : '?' ?>view=<?= (int)$o['refund_request']['refund_request_id'] ?>" class="caption" style="margin-left: 0.4rem;">Review in Refunds &rarr;</a>
+              <?php endif; ?>
+            </div>
+          <?php endif; ?>
         </div>
       </div>
+
+      <?php if ($st === 'cancelled'): ?>
+        <?php $cxl = $o['cancellation_record'] ?? null; ?>
+        <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; padding: 0.85rem 1rem; margin-bottom: 1.25rem;">
+          <strong style="color: #991b1b;">Cancellation Record (Read-Only)</strong>
+          <?php if ($cxl): ?>
+            <div class="caption" style="margin-top: 0.35rem; color: #7f1d1d;">
+              <strong>Reason:</strong> <?= e((string)$cxl['cancellation_reason']) ?><br>
+              <strong>Cancelled By:</strong> <?= e((string)$cxl['cancelled_by_name']) ?>
+              <?php if (!empty($cxl['cancelled_by_email'])): ?> (<?= e((string)$cxl['cancelled_by_email']) ?>)<?php endif; ?>
+              &middot; <strong>Timestamp (UTC):</strong> <?= e((string)$cxl['cancelled_at']) ?>
+            </div>
+          <?php else: ?>
+            <div class="caption muted" style="margin-top: 0.25rem;">Order was cancelled. Historical record preserved as read-only.</div>
+          <?php endif; ?>
+        </div>
+      <?php endif; ?>
 
       <?php if (($o['fulfillment_method'] ?? '') === 'delivery' && !empty($o['delivery_attempts'])): ?>
         <?php $mgrAttempts = $o['delivery_attempts']; ?>

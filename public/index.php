@@ -222,9 +222,13 @@ $r->post('/petstore/receptionist/orders/{id}/status', 'PetStoreReceptionistContr
 $r->post('/petstore/receptionist/orders/{id}/collect-cod', 'PetStoreReceptionistController', 'collectPickupCod');
 $r->post('/petstore/receptionist/orders/{id}/delivery-status', 'PetStoreReceptionistController', 'updateDeliveryStatus');
 $r->post('/petstore/receptionist/orders/{id}/reschedule', 'PetStoreReceptionistController', 'rescheduleDelivery');
+$r->post('/petstore/receptionist/orders/{id}/remove-void', 'PetStoreReceptionistController', 'removeVoidedOrder');
+$r->post('/petstore/receptionist/orders/{id}/cancel', 'PetStoreReceptionistController', 'cancelOrder');
+$r->post('/petstore/receptionist/orders/{id}/cancel-refund-request', 'PetStoreReceptionistController', 'requestPaidOrderCancellation');
 $r->get('/petstore/receptionist/remittances', 'PetStoreReceptionistController', 'remittances');
 $r->post('/petstore/receptionist/remittances/allocations/{id}/complete', 'PetStoreReceptionistController', 'completeRemittanceAllocation');
 $r->get('/petstore/receptionist/employees', 'PetStoreReceptionistController', 'employees');
+$r->get('/petstore/receptionist/employees/suggestions', 'PetStoreReceptionistController', 'employeeSuggestions');
 
 // Pet Store Delivery Personnel Interface
 $r->get('/delivery/orders', 'DeliveryController', 'orders');

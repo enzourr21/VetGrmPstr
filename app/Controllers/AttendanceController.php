@@ -26,8 +26,7 @@ final class AttendanceController extends Controller
     {
         $uid = Session::get('user_id');
         if (!$uid) {
-            Session::set('return_to', $_SERVER['REQUEST_URI'] ?? '/staff/attendance');
-            $this->redirect('/staff/login');
+            $this->redirectUnauthenticated('/staff/login', true, '/staff/attendance');
         }
 
         $baseContext = Session::get('base_context', Session::get('employee_id') ? 'employee' : 'customer');
@@ -90,6 +89,24 @@ final class AttendanceController extends Controller
      */
     public function myAttendance(): void
     {
+        $uid = Session::get('user_id');
+        if (!$uid) {
+            $this->redirectUnauthenticated('/staff/login', true, '/staff/attendance');
+        }
+
+        if ($this->isSuperAdmin()) {
+            $this->render('staff/attendance', [
+                'title' => 'My Attendance · System Administrator',
+                'emp' => [
+                    'business_unit_name' => 'System Administration',
+                ],
+                'snapshot' => [],
+                'isUnitBusinessManager' => false,
+                'isSystemAdminExempt' => true,
+            ]);
+            return;
+        }
+
         $emp = $this->requireActiveEmployeeForAttendance();
         $service = new EmployeeAttendanceService($this->db);
         $snapshot = $service->getEmployeeAttendanceSnapshot($emp['employee_id'], $emp['business_unit_id']);
@@ -100,6 +117,7 @@ final class AttendanceController extends Controller
             'emp' => $emp,
             'snapshot' => $snapshot,
             'isUnitBusinessManager' => $isUnitBm,
+            'isSystemAdminExempt' => false,
         ]);
     }
 
@@ -109,6 +127,10 @@ final class AttendanceController extends Controller
     public function submitRequest(): void
     {
         CSRF::check();
+        if ($this->isSuperAdmin()) {
+            $this->flash('info', 'System Administrators using Switch Interface are exempt from daily attendance submission.');
+            $this->redirect('/staff/attendance');
+        }
         $emp = $this->requireActiveEmployeeForAttendance();
         $note = trim((string)($_POST['request_note'] ?? ''));
 
