@@ -758,9 +758,6 @@ $isInvManager = !empty($isTempKeyAccess);
           </div>
         <?php endif; ?>
       </div>
-      <div class="modal-foot">
-        <button type="button" class="btn ghost btn-sm" data-modal-close>Close</button>
-      </div>
     </dialog>
 
     <!-- Receive Stock Modal -->
@@ -926,9 +923,6 @@ $isInvManager = !empty($isTempKeyAccess);
             </tbody>
           </table>
         </div>
-      </div>
-      <div class="modal-foot">
-        <button type="button" class="btn ghost btn-sm" data-modal-close>Close</button>
       </div>
     </dialog>
 

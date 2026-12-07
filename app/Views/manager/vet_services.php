@@ -6,17 +6,18 @@ $unitQuery = !empty($isSuper) && !empty($unitId) ? '?unit_id=' . (int)$unitId : 
 $q = $searchQuery ?? '';
 $statusFilter = $selectedStatus ?? '';
 $hasActiveFilters = ($statusFilter !== '' || $q !== '');
+$suggestEndpoint = str_contains($actionBase, '/units/')
+    ? ($actionBase . '/suggestions')
+    : ('/manager/services/suggestions' . (!empty($isSuper) ? ('?unit_id=' . (int)$unitId) : ''));
 $errorModalId = (string)($errorModalId ?? '');
 $openCreateOnLoad = !empty($errors) && ($errorModalId === '' || $errorModalId === 'create-service-modal');
 $pagination = $pagination ?? \App\Core\Pagination::resolve(count($services ?? []), 1, 15);
 $totalMatching = (int)($pagination['total'] ?? count($services ?? []));
 ?>
 
-<div class="page-head" style="display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap;">
+<div class="page-head" style="display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;">
   <div>
-    <p class="eyebrow"><?= e($unitName) ?> Catalog</p>
     <h1>Medical Services</h1>
-    <p class="muted">Active clinical consultations, preventive vaccinations, diagnostic panels, and animal-health service offerings.</p>
   </div>
   <div>
     <button type="button" class="btn primary" data-modal-open="create-service-modal" id="btn-create-service" style="display: inline-flex; align-items: center; gap: 0.5rem; font-weight: 600;">
@@ -29,44 +30,61 @@ $totalMatching = (int)($pagination['total'] ?? count($services ?? []));
   </div>
 </div>
 
+<!-- Search & Filtering Bar (Consistent with Grooming Services, Employees, & Products) -->
+<section class="card" style="margin-bottom: 1.25rem; padding: 1rem 1.25rem;">
+  <form method="get"
+        action="<?= e($actionBase) ?>"
+        class="row"
+        style="gap: 1rem; align-items: flex-end; flex-wrap: wrap;"
+        id="services-filter-form"
+        data-async-form
+        data-async-target="manager-services-results">
+    <?php if (!empty($isSuper) && !str_contains($actionBase, '/units/')): ?>
+      <input type="hidden" name="unit_id" value="<?= (int)$unitId ?>">
+    <?php endif; ?>
+
+    <div class="field" style="margin: 0; min-width: 240px; flex: 1;">
+      <label for="vet-service-search" class="caption" style="display: block; margin-bottom: 0.25rem;">Search Medical Service or Description</label>
+      <div class="async-suggest-wrap">
+        <div class="search-input-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input id="vet-service-search"
+                 type="search"
+                 name="q"
+                 value="<?= e($q) ?>"
+                 data-default-value=""
+                 data-async-suggest-url="<?= e($suggestEndpoint) ?>"
+                 autocomplete="off"
+                 role="combobox"
+                 aria-autocomplete="list"
+                 aria-expanded="false"
+                 placeholder="Search by service name or description..."
+                 class="search-input">
+        </div>
+        <div class="async-suggest-list" role="listbox" hidden></div>
+      </div>
+    </div>
+
+    <div class="field" style="margin: 0; width: 185px;">
+      <label for="filter-availability" class="caption" style="display: block; margin-bottom: 0.25rem;">Availability</label>
+      <select id="filter-availability" name="status" data-default-value="" style="width: 100%;">
+        <option value="" <?= $statusFilter === '' ? 'selected' : '' ?> data-async-stat="total" data-async-stat-template="All ({value})">All (<?= (int)($statusCounts['total'] ?? 0) ?>)</option>
+        <option value="active" <?= $statusFilter === 'active' ? 'selected' : '' ?> data-async-stat="active" data-async-stat-template="Available ({value})">Available (<?= (int)($statusCounts['active'] ?? 0) ?>)</option>
+        <option value="inactive" <?= $statusFilter === 'inactive' ? 'selected' : '' ?> data-async-stat="inactive" data-async-stat-template="Unavailable ({value})">Unavailable (<?= (int)($statusCounts['inactive'] ?? 0) ?>)</option>
+      </select>
+    </div>
+  </form>
+</section>
+
 <!-- Medical Services Offerings Table Card -->
 <section class="card" style="margin-bottom: 1.5rem;">
   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.85rem;">
-    <div>
-      <h2 style="margin: 0; font-size: 1.15rem;">
-        Medical Services (<span data-async-stat="matching"><?= $totalMatching ?></span><?= $hasActiveFilters ? ' filtered' : '' ?>)
-      </h2>
-      <span class="caption">Veterinary Clinic service catalog. Medical appointments apply standard examination and clinical consultation pricing.</span>
-    </div>
-
-    <!-- Filter & Search Controls -->
-    <form method="get"
-          action="<?= e($actionBase) ?>"
-          style="display: flex; gap: 0.75rem; align-items: center; margin: 0; flex-wrap: wrap;"
-          id="services-filter-form"
-          data-async-form
-          data-async-target="manager-services-results">
-      <?php if (!empty($isSuper) && !str_contains($actionBase, '/units/')): ?>
-        <input type="hidden" name="unit_id" value="<?= (int)$unitId ?>">
-      <?php endif; ?>
-
-      <div class="search-input-wrap" style="width: 220px;">
-        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="11" cy="11" r="8"></circle>
-          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-        </svg>
-        <input type="search" name="q" value="<?= e($q) ?>" data-default-value="" placeholder="Search service name... (Enter)" class="search-input" style="height: 34px;">
-      </div>
-
-      <div style="display: inline-flex; align-items: center; gap: 0.35rem;">
-        <label for="filter-availability" style="font-size: 0.88rem; font-weight: 600; color: var(--ink); margin: 0; white-space: nowrap;">Availability:</label>
-        <select id="filter-availability" name="status" data-default-value="" onchange="this.form.submit()" style="padding: 0.35rem 0.65rem; font-size: 0.88rem; border-radius: var(--radius-sm, 6px); border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink);">
-          <option value="" <?= $statusFilter === '' ? 'selected' : '' ?> data-async-stat="total" data-async-stat-template="All ({value})">All (<?= (int)($statusCounts['total'] ?? 0) ?>)</option>
-          <option value="active" <?= $statusFilter === 'active' ? 'selected' : '' ?> data-async-stat="active" data-async-stat-template="Available ({value})">Available (<?= (int)($statusCounts['active'] ?? 0) ?>)</option>
-          <option value="inactive" <?= $statusFilter === 'inactive' ? 'selected' : '' ?> data-async-stat="inactive" data-async-stat-template="Unavailable ({value})">Unavailable (<?= (int)($statusCounts['inactive'] ?? 0) ?>)</option>
-        </select>
-      </div>
-    </form>
+    <h2 style="margin: 0; font-size: 1.15rem;">
+      Medical Services (<span data-async-stat="matching"><?= $totalMatching ?></span><?= $hasActiveFilters ? ' filtered' : '' ?>)
+    </h2>
   </div>
 
   <div id="manager-services-results" data-async-region="manager-services-results">

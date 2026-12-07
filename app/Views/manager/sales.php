@@ -12,9 +12,7 @@ $salesBaseWithUnit = $salesBasePath . (!str_contains($salesBasePath, '/units/') 
 
 <div class="page-head">
   <div>
-    <p class="eyebrow">Transaction Management</p>
     <h1>Sales</h1>
-    <p class="muted">Successful customer transactions organized across Walk-in, Online — Delivery, and Online — Pick-up channels.</p>
   </div>
 </div>
 
@@ -28,7 +26,6 @@ $salesBaseWithUnit = $salesBasePath . (!str_contains($salesBasePath, '/units/') 
        data-async-link
        data-async-target="manager-sales-results"
        data-async-tab="walkin">
-      <span class="meta-label">Walk-in</span>
       <span data-async-stat="walkin_count" data-async-stat-template="Walk-in ({value})">Walk-in (<?= count($walkInSales) ?>)</span>
     </a>
     <a href="<?= e($salesBaseWithUnit . $baseQuerySep . 'tab=delivery') ?>"
@@ -38,7 +35,6 @@ $salesBaseWithUnit = $salesBasePath . (!str_contains($salesBasePath, '/units/') 
        data-async-link
        data-async-target="manager-sales-results"
        data-async-tab="delivery">
-      <span class="meta-label">Delivery</span>
       <span data-async-stat="delivery_count" data-async-stat-template="Online — Delivery ({value})">Online — Delivery (<?= count($onlineDeliveryOrders) ?>)</span>
     </a>
     <a href="<?= e($salesBaseWithUnit . $baseQuerySep . 'tab=pickup') ?>"
@@ -48,7 +44,6 @@ $salesBaseWithUnit = $salesBasePath . (!str_contains($salesBasePath, '/units/') 
        data-async-link
        data-async-target="manager-sales-results"
        data-async-tab="pickup">
-      <span class="meta-label">Pick-up</span>
       <span data-async-stat="pickup_count" data-async-stat-template="Online — Pick-up ({value})">Online — Pick-up (<?= count($onlinePickupOrders) ?>)</span>
     </a>
   </div>

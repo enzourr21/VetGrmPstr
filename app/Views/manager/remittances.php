@@ -42,17 +42,9 @@ $verificationModeLabel = static function (?string $mode): string {
 
 <div class="page-head">
   <div>
-    <p class="eyebrow">Transaction Management</p>
     <h1>COD Remittances</h1>
-    <p class="muted">Collect and verify courier COD remittance batches and individual order allocations using remittable subtotals (excluding delivery fees).</p>
   </div>
 </div>
-
-<?php if (!$isManagerOperator): ?>
-  <div class="alert alert-info" style="margin-bottom: 1.25rem;">
-    <strong>Administrative Oversight Mode (Read-Only):</strong> Operational COD remittance collection and verification require an active Pet Store <code>BUSINESS_MANAGER</code> role assignment.
-  </div>
-<?php endif; ?>
 
 <section class="card" style="margin-bottom: 1.5rem; padding: 1rem 1.25rem;">
   <form method="get" action="/manager/remittances" class="row" style="gap: 0.75rem; align-items: flex-end; flex-wrap: wrap;">
@@ -61,8 +53,13 @@ $verificationModeLabel = static function (?string $mode): string {
     <?php endif; ?>
 
     <div class="field" style="margin: 0; min-width: 240px; flex: 1;">
-      <label for="bm-remit-search" class="caption" style="display: block; margin-bottom: 0.25rem;">Search Batch Reference, Courier Name, or Order ID</label>
-      <input id="bm-remit-search" type="search" name="q" value="<?= e($q) ?>" placeholder="Search RMT-..., Courier Name, or #ORD-..." class="search-input">
+      <div class="search-input-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input id="bm-remit-search" type="search" name="q" value="<?= e($q) ?>" aria-label="Search remittances" placeholder="Search RMT-..., Courier Name, or #ORD-..." class="search-input">
+      </div>
     </div>
 
     <div class="field" style="margin: 0; width: 200px;">
@@ -74,12 +71,6 @@ $verificationModeLabel = static function (?string $mode): string {
         <option value="verified" <?= $stFilter === 'verified' ? 'selected' : '' ?>>Verified</option>
       </select>
     </div>
-
-    <?php if ($q !== '' || $stFilter !== 'all'): ?>
-      <div class="row" style="align-items: center;">
-        <a href="/manager/remittances<?= $unitQuery ?>" class="btn ghost btn-sm">Reset</a>
-      </div>
-    <?php endif; ?>
   </form>
 </section>
 
@@ -111,7 +102,7 @@ $verificationModeLabel = static function (?string $mode): string {
               <h2 style="margin: 0; font-size: 1.15rem; font-family: var(--font-mono, monospace);">
                 <?= e((string)$batch['remittance_reference']) ?>
               </h2>
-              <span class="status <?= $bMeta['status'] ?>"><?= e($bMeta['label']) ?></span>
+              <span class="status <?= $bMeta['badge'] ?>"><?= e($bMeta['label']) ?></span>
             </div>
             <div class="caption muted" style="margin-top: 0.35rem; display: flex; gap: 1rem; flex-wrap: wrap;">
               <span>Courier: <strong><?= e((string)$batch['courier_name']) ?></strong> (ID #<?= $courierEmpId ?>)</span>

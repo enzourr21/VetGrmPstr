@@ -14,13 +14,7 @@ $hasActiveFilters = ($q !== '' || $posFilter !== '' || $statusFilter !== '');
 
 <div class="page-head">
   <div>
-    <?php if (!$isGroomingUnit): ?>
-      <p class="eyebrow"><?= e($unitName) ?> Personnel</p>
-    <?php endif; ?>
     <h1>Employees</h1>
-    <?php if (!$isGroomingUnit): ?>
-      <p class="muted">Read-only personnel roster for <?= e($unitName) ?> staff, employment details, active work presence, and daily appointment assignments.</p>
-    <?php endif; ?>
   </div>
 </div>
 

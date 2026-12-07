@@ -10,9 +10,7 @@ $resetUrl = $formAction . ((!empty($isSuper) && !str_contains($formAction, '/uni
 
 <div class="page-head">
   <div>
-    <p class="eyebrow">Refund Management</p>
     <h1>Refunds</h1>
-    <p class="muted">Review all customer refund requests across pending, approved, and rejected outcomes without altering completed sales history.</p>
   </div>
 </div>
 
@@ -58,14 +56,6 @@ $resetUrl = $formAction . ((!empty($isSuper) && !str_contains($formAction, '/uni
         <option value="amount_desc" <?= $activeSort === 'amount_desc' ? 'selected' : '' ?>>Requested Amount: Highest First</option>
         <option value="amount_asc" <?= $activeSort === 'amount_asc' ? 'selected' : '' ?>>Requested Amount: Lowest First</option>
       </select>
-    </div>
-
-    <div class="row" style="align-items: center;">
-      <a href="<?= e($resetUrl) ?>"
-         class="btn ghost btn-sm"
-         data-async-reset
-         data-async-target="manager-refunds-results"
-         <?= $hasActiveFilters ? '' : 'hidden' ?>>Reset</a>
     </div>
   </form>
 </section>

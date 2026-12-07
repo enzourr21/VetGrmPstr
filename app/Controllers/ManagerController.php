@@ -5691,7 +5691,7 @@ final class ManagerController extends Controller
 
         $uid = (int)Session::get('user_id', 0);
         $canManageCodAutoVerify = ((int)$unitId === Units::petStoreId())
-            && $this->findActivePetStoreBusinessManagerEmployeeId($uid) > 0;
+            && ($isSuper || $this->findActivePetStoreBusinessManagerEmployeeId($uid) > 0);
 
         $this->render('manager/settings', [
             'title' => "Business Settings · $unitName",
@@ -6496,14 +6496,15 @@ final class ManagerController extends Controller
     public function updateCodRemittanceVerificationSetting(?int $routeUnitId = null): void
     {
         CSRF::check();
-        $auth = $this->requireManagerRemittanceOperator($routeUnitId);
-        $uid = $auth['uid'];
-        $empId = $auth['emp_id'];
+        [$uid, $empId, $unitId, , $isSuper] = $this->checkBusinessManager($routeUnitId);
+        if ((int)$unitId !== Units::petStoreId()) {
+            $this->forbidden('COD Remittance Verification setting is exclusively available to Pet Store.');
+        }
         $unitId = Units::petStoreId();
 
         if ($routeUnitId !== null) {
             $redirectUrl = "/manager/units/{$routeUnitId}/settings";
-        } elseif ($auth['is_super'] || isset($_GET['unit_id'])) {
+        } elseif ($isSuper || isset($_GET['unit_id'])) {
             $redirectUrl = '/manager/settings?unit_id=' . $unitId;
         } else {
             $redirectUrl = '/manager/settings';
@@ -6560,8 +6561,8 @@ final class ManagerController extends Controller
                 'business_settings.cod_remittance_auto_verify',
                 "Updated Pet Store COD Remittance Verification setting to {$stateText}. Affects future Receptionist handover completions only.",
                 $unitId,
-                $uid,
-                $empId,
+                (int)$uid,
+                $empId > 0 ? (int)$empId : null,
                 'auto_verify_cod_remittance:' . $oldValue,
                 'auto_verify_cod_remittance:' . $newValue,
                 'business_settings',

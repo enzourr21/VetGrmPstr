@@ -5,19 +5,14 @@ $unitQuery = !empty($isSuper) ? '?unit_id=' . (int)$unitId : '';
 
 <div class="page-head">
   <div>
-    <p class="eyebrow"><?= e($unitName) ?> Business Manager Dashboard</p>
     <h1><?= e($unitName) ?> Overview</h1>
-    <p class="muted">Clinical operations overview for <?= e($unitName) ?>: current patient appointment, daily clinic activity, and on-duty veterinary staff.</p>
   </div>
 </div>
 
 <!-- 1. TOP SECTION: Full-Width Current / Upcoming Appointment Card -->
 <section class="card" id="vet-overview-appointment-card" style="margin-bottom: 1.5rem; padding: 1.35rem 1.5rem;">
   <div class="row" style="justify-content: space-between; align-items: center; margin-bottom: 1rem;">
-    <div>
-      <span class="eyebrow" style="margin-bottom: 0.2rem;">Patient Consultation</span>
-      <h2 style="margin: 0; font-size: 1.25rem;">Current / Upcoming Appointment</h2>
-    </div>
+    <h2 style="margin: 0; font-size: 1.15rem;">Current / Upcoming Appointment</h2>
     <?php if (!empty($currentAppointment)): ?>
       <span class="status <?= e($currentAppointment['badge_class']) ?>">
         <?= e($currentAppointment['status_name']) ?>
@@ -78,17 +73,10 @@ $unitQuery = !empty($isSuper) ? '?unit_id=' . (int)$unitId : '';
 
 <!-- 2. MIDDLE SECTION: Daily Clinic Activity -->
 <section class="card" id="vet-overview-daily-activity-card" style="margin-bottom: 1.5rem; padding: 1.35rem 1.5rem;">
-  <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 0.85rem;">
-    <div>
-      <span class="eyebrow" style="margin-bottom: 0.2rem;">Today's Operations</span>
-      <h2 style="margin: 0; font-size: 1.15rem;">Daily Clinic Activity</h2>
-    </div>
+  <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
+    <h2 style="margin: 0; font-size: 1.15rem;">Daily Clinic Activity</h2>
     <span class="meta-label" id="vet-activity-date-badge"><?= e($activityDateFormatted) ?></span>
   </div>
-
-  <p class="caption muted" style="margin: 0 0 1rem 0;">
-    Real-time consultation activity and scheduled appointments for Veterinary Clinic records on <?= e($activityDateFormatted) ?>.
-  </p>
 
   <div class="vet-activity-body" style="display: flex; flex-direction: column; justify-content: center;">
     <div class="vet-activity-stats-row">
@@ -96,39 +84,23 @@ $unitQuery = !empty($isSuper) ? '?unit_id=' . (int)$unitId : '';
       <div class="vet-activity-stat-box" id="vet-stat-walkins">
         <span class="caption" style="font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.35rem;">Walk-in Visits</span>
         <div class="vet-activity-stat-val" id="vet-stat-walkins-count"><?= (int)$todayWalkInCount ?></div>
-        <span class="caption" style="color: var(--muted); margin-top: 0.25rem;">Clinic-local date</span>
       </div>
 
       <!-- Scheduled Appointments Box -->
       <div class="vet-activity-stat-box" id="vet-stat-scheduled">
         <span class="caption" style="font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.35rem;">Scheduled Appointments</span>
         <div class="vet-activity-stat-val" id="vet-stat-scheduled-count"><?= (int)$todayScheduledCount ?></div>
-        <span class="caption" style="color: var(--muted); margin-top: 0.25rem;">Medical appointments</span>
       </div>
-    </div>
-
-    <!-- Informative Schema Limitation Note -->
-    <div style="background: var(--surface-subtle, #f8fafc); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0.75rem 1rem; margin-top: 0.75rem; line-height: 1.45;">
-      <p class="caption" style="margin: 0; color: var(--muted); font-size: 0.8rem;">
-        <strong style="color: var(--ink);">Schema Note:</strong> The current database schema tracks medical consultations via scheduled appointment records. Unscheduled walk-in visit indicators are not supported by the database structure and remain reliably separated.
-      </p>
     </div>
   </div>
 </section>
 
 <!-- 3. BOTTOM SECTION: Full-Width Employees On Duty Card -->
 <section class="card" id="vet-overview-employees-duty-card" style="padding: 1.35rem 1.5rem;">
-  <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 0.85rem;">
-    <div>
-      <span class="eyebrow" style="margin-bottom: 0.2rem;">Clinical Duty Roster</span>
-      <h2 style="margin: 0; font-size: 1.25rem;">Employees On Duty</h2>
-    </div>
-    <span class="caption">Priority: Lead/Assoc Vet &gt; Vet Nurse &gt; Vet Assistant &gt; Receptionist</span>
+  <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
+    <h2 style="margin: 0; font-size: 1.15rem;">Employees On Duty</h2>
+    <a href="/manager/employees<?= $unitQuery ?>" class="caption" style="font-weight: 600;">View All Staff &rarr;</a>
   </div>
-
-  <p class="caption muted" style="margin: 0 0 1.25rem 0;">
-    Clinical staff currently on duty at <?= e($unitName) ?> displayed in established clinical precedence.
-  </p>
 
   <?php if (empty($employeesOnDuty)): ?>
     <div class="empty" style="padding: 2rem 1rem; text-align: center;">

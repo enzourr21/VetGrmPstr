@@ -7,46 +7,18 @@ $q = $searchQuery ?? '';
 $stFilter = $statusFilter ?? '';
 ?>
 
-<div class="page-head" style="display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap;">
+<div class="page-head">
   <div>
-    <p class="eyebrow"><?= e($unitName) ?> Clinical Records</p>
     <h1>Medical Records</h1>
-    <p class="muted">Chronological clinical consultation encounters, physical measurements, SOAP evaluations, diagnostic results, and veterinarian prescriptions.</p>
-  </div>
-  <div>
-    <span class="meta-label">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-        <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-      </svg>
-      Read-Only BM Access
-    </span>
   </div>
 </div>
-
-<!-- READ-ONLY COMPLIANCE NOTICE BANNER -->
-<aside class="card" style="background: var(--surface-subtle, #f8fafc); border-left: 4px solid var(--primary, #0284c7); margin-bottom: 1.5rem; padding: 1rem 1.25rem;">
-  <div style="display: flex; align-items: flex-start; gap: 0.75rem;">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0284c7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0; margin-top: 0.15rem;" aria-hidden="true">
-      <circle cx="12" cy="12" r="10"></circle>
-      <line x1="12" y1="16" x2="12" y2="12"></line>
-      <line x1="12" y1="8" x2="12.01" y2="8"></line>
-    </svg>
-    <div style="font-size: 0.88rem; line-height: 1.5; color: var(--ink);">
-      <strong>Clinical Record Access Protocol:</strong> Medical records and SOAP notes are authored, updated, and signed exclusively by licensed clinical personnel (Veterinarians and Veterinary Nurses). Business Managers hold strictly read-only administrative access for regulatory compliance and operational oversight.
-    </div>
-  </div>
-</aside>
 
 <!-- MEDICAL RECORDS TABLE CARD -->
 <section class="card" style="margin-bottom: 1.5rem;">
   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.85rem;">
-    <div>
-      <h2 style="margin: 0; font-size: 1.15rem;">
-        Clinical Patient Records (<?= count($records) ?><?= ($stFilter !== '' || $q !== '') ? ' filtered' : '' ?>)
-      </h2>
-      <span class="caption">Encounter records for Veterinary Clinic medical consultations. Select any record to review complete clinical details.</span>
-    </div>
+    <h2 style="margin: 0; font-size: 1.15rem;">
+      Clinical Patient Records (<?= count($records) ?><?= ($stFilter !== '' || $q !== '') ? ' filtered' : '' ?>)
+    </h2>
 
     <!-- Filter & Search Controls -->
     <form method="get" action="<?= $actionBase ?>" style="display: flex; gap: 0.75rem; align-items: center; margin: 0; flex-wrap: wrap;" id="records-filter-form">
@@ -54,12 +26,12 @@ $stFilter = $statusFilter ?? '';
         <input type="hidden" name="unit_id" value="<?= (int)$unitId ?>">
       <?php endif; ?>
 
-      <div class="search-input-wrap" style="width: 220px;">
+      <div class="search-input-wrap" style="width: 240px;">
         <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="11" cy="11" r="8"></circle>
           <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
         </svg>
-        <input type="search" name="q" value="<?= e($q) ?>" placeholder="Search patient, client, notes... (Enter)" class="search-input" style="height: 34px;">
+        <input type="search" name="q" value="<?= e($q) ?>" placeholder="Search patient, client, notes..." class="search-input" style="height: 36px;">
       </div>
 
       <div style="display: inline-flex; align-items: center; gap: 0.35rem;">
@@ -72,10 +44,6 @@ $stFilter = $statusFilter ?? '';
           <option value="REVISED" <?= $stFilter === 'REVISED' ? 'selected' : '' ?>>REVISED (<?= (int)($statusCounts['REVISED'] ?? 0) ?>)</option>
         </select>
       </div>
-
-      <?php if ($stFilter !== '' || $q !== ''): ?>
-        <a href="<?= $actionBase . $unitQuery ?>" class="btn ghost btn-sm" id="btn-reset-filters" style="padding: 0.35rem 0.65rem; font-size: 0.85rem;" title="Reset filters">Reset</a>
-      <?php endif; ?>
     </form>
   </div>
 
@@ -333,7 +301,6 @@ $stFilter = $statusFilter ?? '';
         <span class="caption muted" style="font-size: 0.78rem;">
           Read-only clinical record snapshot. Clinical alterations or signature revisions require licensed veterinarian credentials.
         </span>
-        <button type="button" class="btn secondary btn-sm" data-modal-close>Close</button>
       </div>
     </div>
   </dialog>

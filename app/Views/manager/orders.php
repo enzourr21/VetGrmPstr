@@ -103,12 +103,16 @@ $totalOrders = count($ordersList);
             <th>Total Amount</th>
             <th>Payment</th>
             <th>Order Status</th>
-            <th>Action</th>
           </tr>
         </thead>
         <tbody>
           <?php foreach ($ordersList as $o): ?>
-            <tr>
+            <tr class="clickable-row"
+                tabindex="0"
+                role="button"
+                data-modal-open="order-modal-<?= (int)$o['order_id'] ?>"
+                aria-label="View details for Order #ORD-<?= (int)$o['order_id'] ?>"
+                style="cursor: pointer;">
               <td>
                 <strong>#ORD-<?= (int)$o['order_id'] ?></strong>
                 <div class="caption">ID #<?= (int)$o['order_id'] ?></div>
@@ -161,11 +165,6 @@ $totalOrders = count($ordersList);
                     Attempt <?= (int)$o['display_attempt_number'] ?> of <?= (int)($o['max_attempts'] ?? 4) ?>
                   </div>
                 <?php endif; ?>
-              </td>
-              <td>
-                <button type="button" class="btn secondary btn-sm" data-modal-open="order-modal-<?= (int)$o['order_id'] ?>">
-                  View Details
-                </button>
               </td>
             </tr>
           <?php endforeach; ?>
@@ -357,7 +356,6 @@ $allowVoidRemoval = !empty($canRemoveVoidedOrders) || (!isset($canRemoveVoidedOr
             </button>
           </form>
         <?php endif; ?>
-        <button type="button" class="btn ghost btn-sm" data-modal-close>Close</button>
       </div>
     </dialog>
   <?php endforeach; ?>
@@ -586,7 +584,6 @@ $allowVoidRemoval = !empty($canRemoveVoidedOrders) || (!isset($canRemoveVoidedOr
       <span class="caption" style="margin-right: auto; color: var(--muted, #6b7280);">
         Read-only inspection view · No modifications permitted
       </span>
-      <button type="button" class="btn ghost btn-sm" data-modal-close>Close</button>
     </div>
   </dialog>
 <?php endforeach; ?>

@@ -30,7 +30,6 @@ $paginationAriaLabel = 'Refund requests pagination';
             <th>Request Date &amp; Time</th>
             <th>Requested Amount</th>
             <th>Status</th>
-            <th>Action</th>
           </tr>
         </thead>
         <tbody>
@@ -39,13 +38,19 @@ $paginationAriaLabel = 'Refund requests pagination';
                 ? (($rf['order_fulfillment_method'] ?? 'delivery') === 'pickup' ? 'pickup' : 'delivery')
                 : 'walkin';
           ?>
-            <tr id="refund-row-<?= (int)$rf['refund_request_id'] ?>">
+            <tr id="refund-row-<?= (int)$rf['refund_request_id'] ?>"
+                class="clickable-row"
+                tabindex="0"
+                role="button"
+                data-modal-open="refund-modal-<?= (int)$rf['refund_request_id'] ?>"
+                aria-label="Inspect refund request <?= e($rf['refund_reference']) ?>"
+                style="cursor: pointer;">
               <td>
                 <strong><?= e($rf['refund_reference']) ?></strong>
                 <div class="caption">ID #<?= (int)$rf['refund_request_id'] ?></div>
               </td>
               <td>
-                <a href="/manager/sales<?= $unitQuery ?><?= !empty($unitQuery) ? '&' : '?' ?>tab=<?= e($origTab) ?>&view=<?= (int)($rf['order_id'] ?: $rf['sale_id']) ?>">
+                <a href="/manager/sales<?= $unitQuery ?><?= !empty($unitQuery) ? '&' : '?' ?>tab=<?= e($origTab) ?>&view=<?= (int)($rf['order_id'] ?: $rf['sale_id']) ?>" onclick="event.stopPropagation();">
                   <strong><?= e($rf['transaction_ref']) ?></strong>
                 </a>
                 <div>
@@ -76,11 +81,6 @@ $paginationAriaLabel = 'Refund requests pagination';
                 <?php else: ?>
                   <span class="meta-label"><?= e(ucfirst((string)$rf['request_status'])) ?></span>
                 <?php endif; ?>
-              </td>
-              <td>
-                <button type="button" class="btn secondary btn-sm" data-modal-open="refund-modal-<?= (int)$rf['refund_request_id'] ?>">
-                  <?= $rf['request_status'] === 'pending' ? 'Review Request' : 'View Details' ?>
-                </button>
               </td>
             </tr>
           <?php endforeach; ?>
@@ -253,7 +253,6 @@ $paginationAriaLabel = 'Refund requests pagination';
           </div>
         <?php endif; ?>
       </div>
-      <button type="button" class="btn ghost btn-sm" data-modal-close>Close</button>
     </div>
   </dialog>
 

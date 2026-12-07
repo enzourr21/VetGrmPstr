@@ -234,9 +234,6 @@ $csrfToken = \App\Core\CSRF::token();
 
 <div class="page-head">
   <div>
-    <?php if ((int)$unitId !== \App\Models\Units::groomingId()): ?>
-      <p class="eyebrow"><?= e($unitName) ?> · Digital Store</p>
-    <?php endif; ?>
     <h1>Products</h1>
   </div>
   <div class="row" style="gap: 0.5rem; align-items: center;">
@@ -343,9 +340,6 @@ $csrfToken = \App\Core\CSRF::token();
       <p id="pd-description" style="margin: 0; line-height: 1.5; white-space: pre-line;"></p>
     </div>
   </div>
-  <div class="modal-foot" style="display: flex; justify-content: flex-end;">
-    <button type="button" class="btn ghost btn-sm" data-modal-close>Close</button>
-  </div>
 </dialog>
 
 <!-- Add Product from Shared Global Catalog Modal -->
@@ -436,9 +430,6 @@ $csrfToken = \App\Core\CSRF::token();
       <span class="pagination-sep">&middot;</span>
       <button type="button" class="btn ghost btn-sm" id="catalog-next" <?= (int)$initialCatalog['page'] >= max(1, (int)$initialCatalog['pages']) ? 'disabled aria-disabled="true"' : '' ?>>Next &rarr;</button>
     </nav>
-  </div>
-  <div class="modal-foot" style="display: flex; justify-content: flex-end; gap: 0.5rem;">
-    <button type="button" class="btn ghost" data-modal-close id="catalog-done-btn">Close</button>
   </div>
 </dialog>
 

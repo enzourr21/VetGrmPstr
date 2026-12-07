@@ -12,12 +12,6 @@ $paginationAriaLabel = 'Medical services pagination';
 $errorModalId = (string)($errorModalId ?? '');
 $errors = is_array($errors ?? null) ? $errors : [];
 ?>
-<div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 0.5rem;">
-  <span class="caption tabular">
-    <?= $totalMatching ?> medical service<?= $totalMatching === 1 ? '' : 's' ?><?= ($statusFilter !== '' || $q !== '') ? ' matching current filters' : ' configured' ?>
-  </span>
-</div>
-
 <?php if (empty($services)): ?>
   <div class="empty" style="text-align: center; padding: 2.5rem 1rem;">
     <p style="margin: 0 0 0.5rem 0; font-size: 1.05rem; font-weight: 600;">No medical services found</p>
@@ -36,7 +30,7 @@ $errors = is_array($errors ?? null) ? $errors : [];
           <th style="min-width: 220px; text-align: left;">Clinical Description</th>
           <th style="width: 110px; text-align: right;">Base Price</th>
           <th style="width: 100px; text-align: center;">Availability</th>
-          <th style="width: 150px; text-align: right;">Actions</th>
+          <th style="width: 96px; text-align: right;">Actions</th>
         </tr>
       </thead>
       <tbody>
@@ -66,25 +60,37 @@ $errors = is_array($errors ?? null) ? $errors : [];
             </td>
             <td style="text-align: right; white-space: nowrap;">
               <div style="display: inline-flex; justify-content: flex-end; gap: 0.35rem; align-items: center;">
-                <button type="button" class="btn secondary btn-sm"
+                <button type="button"
+                        class="btn-icon-action"
                         data-modal-open="edit-service-modal-<?= (int)$srv['service_id'] ?>"
-                        title="Edit service details"
-                        style="padding: 0.25rem 0.55rem; font-size: 0.8rem;">
-                  Edit
+                        title="Edit <?= e($srv['service_name']) ?>"
+                        aria-label="Edit <?= e($srv['service_name']) ?>">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+                  </svg>
                 </button>
                 <?php if ($isAvail): ?>
-                  <button type="button" class="btn btn-sm"
+                  <button type="button"
+                          class="btn-icon-action is-danger"
                           data-modal-open="toggle-modal-<?= (int)$srv['service_id'] ?>"
-                          style="background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; padding: 0.25rem 0.55rem; font-size: 0.8rem; white-space: nowrap;"
-                          title="Mark service unavailable">
-                    Disable
+                          title="Mark <?= e($srv['service_name']) ?> unavailable"
+                          aria-label="Mark <?= e($srv['service_name']) ?> unavailable">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="10"></circle>
+                      <line x1="4.93" y1="4.93" x2="19.07" y2="19.07"></line>
+                    </svg>
                   </button>
                 <?php else: ?>
-                  <button type="button" class="btn btn-sm"
+                  <button type="button"
+                          class="btn-icon-action is-positive"
                           data-modal-open="toggle-modal-<?= (int)$srv['service_id'] ?>"
-                          style="background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; padding: 0.25rem 0.55rem; font-size: 0.8rem; white-space: nowrap;"
-                          title="Mark service available">
-                    Enable
+                          title="Mark <?= e($srv['service_name']) ?> available"
+                          aria-label="Mark <?= e($srv['service_name']) ?> available">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+                      <polyline points="22 4 12 14.01 9 11.01"></polyline>
+                    </svg>
                   </button>
                 <?php endif; ?>
               </div>

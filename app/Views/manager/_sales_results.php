@@ -104,14 +104,18 @@ $renderRefundNotice = static function (array $tx): string {
               <th>Total Amount</th>
               <th>Payment</th>
               <th>Sale Status</th>
-              <th>Action</th>
             </tr>
           </thead>
           <tbody>
             <?php foreach ($walkInSales as $s):
               $pStat = (string)($s['payment_status'] ?? 'completed');
             ?>
-              <tr>
+              <tr class="clickable-row"
+                  tabindex="0"
+                  role="button"
+                  data-modal-open="walkin-modal-<?= (int)$s['sale_id'] ?>"
+                  aria-label="View details for Sale #REC-S-<?= (int)$s['sale_id'] ?>"
+                  style="cursor: pointer;">
                 <td>
                   <strong>#REC-S-<?= (int)$s['sale_id'] ?></strong>
                   <div class="caption">Sale #<?= (int)$s['sale_id'] ?></div>
@@ -134,11 +138,6 @@ $renderRefundNotice = static function (array $tx): string {
                   <span class="status <?= $s['sale_status'] === 'completed' ? 'ok' : 'err' ?>">
                     <?= e(ucfirst((string)$s['sale_status'])) ?>
                   </span>
-                </td>
-                <td>
-                  <button type="button" class="btn secondary btn-sm" data-modal-open="walkin-modal-<?= (int)$s['sale_id'] ?>">
-                    View Details
-                  </button>
                 </td>
               </tr>
             <?php endforeach; ?>
@@ -240,9 +239,6 @@ $renderRefundNotice = static function (array $tx): string {
           </div>
         </div>
       </div>
-      <div class="modal-foot">
-        <button type="button" class="btn ghost btn-sm" data-modal-close>Close</button>
-      </div>
     </dialog>
   <?php endforeach; ?>
 
@@ -278,7 +274,6 @@ $renderRefundNotice = static function (array $tx): string {
               <th>Total Amount</th>
               <th>Payment</th>
               <th>Order Status</th>
-              <th>Action</th>
             </tr>
           </thead>
           <tbody>
@@ -286,7 +281,12 @@ $renderRefundNotice = static function (array $tx): string {
               $pStat = (string)($o['payment_status'] ?? 'completed');
               $oStat = (string)$o['order_status'];
             ?>
-              <tr>
+              <tr class="clickable-row"
+                  tabindex="0"
+                  role="button"
+                  data-modal-open="online-modal-<?= (int)$o['order_id'] ?>"
+                  aria-label="View details for Order #ORD-<?= (int)$o['order_id'] ?>"
+                  style="cursor: pointer;">
                 <td>
                   <strong>#ORD-<?= (int)$o['order_id'] ?></strong>
                   <div class="caption">Order #<?= (int)$o['order_id'] ?></div>
@@ -313,11 +313,6 @@ $renderRefundNotice = static function (array $tx): string {
                   <span class="status <?= $orderStatusBadgeClass($oStat) ?>">
                     <?= e(ucwords(str_replace('_', ' ', $oStat))) ?>
                   </span>
-                </td>
-                <td>
-                  <button type="button" class="btn secondary btn-sm" data-modal-open="online-modal-<?= (int)$o['order_id'] ?>">
-                    View Details
-                  </button>
                 </td>
               </tr>
             <?php endforeach; ?>
@@ -446,9 +441,6 @@ $renderRefundNotice = static function (array $tx): string {
             </div>
           </div>
         </div>
-      </div>
-      <div class="modal-foot">
-        <button type="button" class="btn ghost btn-sm" data-modal-close>Close</button>
       </div>
     </dialog>
   <?php endforeach; ?>

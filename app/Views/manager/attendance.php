@@ -17,34 +17,22 @@ $actionBase = !empty($isSuper)
     : '/manager/attendance';
 ?>
 
-<div class="page-head" style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 1rem;">
+<div class="page-head" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem;">
   <div>
     <h1>Employee Attendance</h1>
-    <div class="attendance-meta-strip">
-      <?php if ($businessDate !== null): ?>
-        <span class="attendance-meta-item">
-          <strong><?= e($businessDate) ?></strong><?php if (!empty($window['timezone_name'])): ?> &middot; <?= e((string)$window['timezone_name']) ?><?php endif; ?>
-        </span>
-      <?php endif; ?>
-      <?php if (!empty($window['valid'])): ?>
+    <?php if (!empty($window['valid'])): ?>
+      <div class="attendance-meta-strip">
         <span class="attendance-meta-item">
           <span class="status ok" style="font-size: 0.78rem; padding: 0.15rem 0.5rem;">Open</span>
           <?= e((string)$window['day_name']) ?> <?= e(date('g:i A', strtotime((string)$window['open_time']))) ?> &ndash; <?= e(date('g:i A', strtotime((string)$window['close_time']))) ?>
         </span>
-      <?php endif; ?>
-    </div>
+      </div>
+    <?php endif; ?>
   </div>
   <div class="row" style="gap: 0.5rem; align-items: center;">
     <a href="/manager/employees<?= $unitQuery ?>" class="btn secondary btn-sm">Employee Roster &rarr;</a>
   </div>
 </div>
-
-<?php if (empty($window['valid'])): ?>
-  <div class="alert alert-warning" style="margin-bottom: 1.5rem;">
-    <strong>Attendance Window Closed:</strong>
-    <?= e((string)($window['error'] ?? 'Operating hours or timezone configuration is unavailable.')) ?>
-  </div>
-<?php endif; ?>
 
 <?php if ($canSelfConfirm && is_array($managerOwnSnapshot)): ?>
   <?php

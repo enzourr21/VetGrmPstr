@@ -465,25 +465,22 @@ require __DIR__ . '/_nav.php';
     <?php if ($isPetStoreUnit): ?>
     <!-- CASH ON DELIVERY (COD — PET STORE ONLY) -->
     <div class="settings-gateway-card" id="cod-settings-card">
-      <div>
-        <div class="row" style="justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
+      <div class="settings-gateway-card-inner">
+        <div class="settings-gateway-head">
           <h3 style="margin: 0; font-size: 1.05rem; font-weight: 700; color: var(--ink, #1f2937);">Cash on Delivery</h3>
           <span class="status <?= $codEnabled ? 'ok' : 'neutral' ?>" id="cod-toggle-badge">
             <?= $codEnabled ? 'Enabled' : 'Disabled' ?>
           </span>
         </div>
-        <p class="caption muted" style="margin: 0 0 1rem 0; line-height: 1.45; font-size: 0.82rem;">
-          COD allows Pet Store customers to pay in cash upon physical receipt. Does not require e-wallet mobile number or OTP verification.
-        </p>
 
-        <form method="post" action="<?= e($paymentSettingAction) ?>" id="cod-toggle-form" data-async-mutate data-async-pending="Updating...">
+        <form method="post" action="<?= e($paymentSettingAction) ?>" id="cod-toggle-form" data-async-mutate data-async-pending="Updating..." style="display: flex; flex-direction: column; gap: 0.85rem;">
           <?= \App\Core\CSRF::field() ?>
           <div class="async-form-errors" data-async-form-errors hidden></div>
           <input type="hidden" name="service_type" value="cod">
           <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
           <input type="hidden" name="cod_enabled" value="0">
 
-          <label style="display: flex; gap: 0.65rem; align-items: center; cursor: pointer; padding: 0.85rem 1rem; background: var(--surface, #ffffff); border: 1px solid var(--line, #e2e8f0); border-radius: var(--radius-sm, 6px); margin-bottom: 1.5rem; user-select: none;">
+          <label class="settings-gateway-toggle">
             <input type="checkbox" name="cod_enabled" value="1" <?= $codEnabled ? 'checked' : '' ?> style="width: 18px; height: 18px; accent-color: var(--brand-emerald, #10b981); cursor: pointer;">
             <span style="font-weight: 600; font-size: 0.88rem; color: var(--ink);">Enable Cash on Delivery for <?= e($unitName) ?></span>
           </label>
@@ -505,22 +502,11 @@ require __DIR__ . '/_nav.php';
         : '/manager/settings/cod-remittance-verification' . $unitQuery;
   ?>
     <div id="cod-remittance-verification-section" style="margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--line, #e2e8f0);">
-      <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-bottom: 0.85rem; flex-wrap: wrap;">
-        <div>
-          <h3 style="margin: 0 0 0.25rem 0; font-size: 1.05rem; font-weight: 700; color: var(--ink);">
-            COD Remittance Verification
-          </h3>
-        </div>
-        <span class="status <?= $autoVerifyCodOn ? 'ok' : 'neutral' ?>" id="cod-auto-verify-badge">
-          <?= $autoVerifyCodOn ? 'On (Auto-Verify)' : 'Off (Manual Verification)' ?>
-        </span>
+      <div style="margin-bottom: 0.85rem;">
+        <h3 style="margin: 0; font-size: 1.05rem; font-weight: 700; color: var(--ink);">
+          COD Remittance Verification
+        </h3>
       </div>
-
-      <?php if (!$canManageCodSetting): ?>
-        <div class="alert alert-info" style="margin-bottom: 0.85rem;">
-          <strong>Administrative Oversight Mode (Read-Only):</strong> Changing COD Remittance Verification requires an explicit active Pet Store <code>BUSINESS_MANAGER</code> assignment.
-        </div>
-      <?php endif; ?>
 
       <form method="post" action="<?= e($codSettingAction) ?>" id="cod-remittance-auto-verify-form" data-async-mutate data-async-pending="Saving..." style="background: var(--surface-subtle, #f8fafc); border: 1px solid var(--line, #e2e8f0); border-radius: var(--radius-md, 8px); padding: 1.25rem;">
         <?php if ($canManageCodSetting): ?>

@@ -27,9 +27,6 @@ $calBasePath = $appointmentsBasePath ?? '/manager/appointments';
       <strong class="grooming-cal-range-label" id="grooming-cal-range-label">
         <?= e($rangeHeading) ?>
       </strong>
-      <span class="meta-label" id="vet-cal-overlap-badge" title="Maximum allowed appointment overlap configured for <?= e($unitName) ?>">
-        Max Overlap: <?= (int)($maxOverlapMinutes ?? 15) ?>m
-      </span>
 
       <form method="get" action="<?= e($calBasePath) ?>" class="grooming-cal-month-form" id="grooming-cal-month-form">
         <?php if (!empty($isSuper) && !str_contains($calBasePath, '/units/')): ?>

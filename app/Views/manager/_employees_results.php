@@ -130,8 +130,5 @@ $paginationAriaLabel = 'Employee roster pagination';
         Note: Employee profile, account, and role administration permissions are reserved for the System Administrator.
       </p>
     </div>
-    <div class="modal-foot">
-      <button type="button" class="btn ghost btn-sm" data-modal-close>Close</button>
-    </div>
   </dialog>
 <?php endforeach; ?>

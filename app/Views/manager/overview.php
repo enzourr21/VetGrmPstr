@@ -2,9 +2,7 @@
 
 <div class="page-head">
   <div>
-    <p class="eyebrow">Operational Snapshot</p>
     <h1>Pet Store Overview</h1>
-    <p class="muted">Operational summary covering stocks running low, pending refund requests, and recent sales.</p>
   </div>
 </div>
 
@@ -14,19 +12,16 @@
     <strong class="stat-value" style="<?= count($lowStockProducts) > 0 ? 'color: var(--danger, #dc2626);' : '' ?>">
       <?= count($lowStockProducts) ?>
     </strong>
-    <p class="caption">Products at or below low-stock threshold (≤ 10)</p>
   </article>
   <article class="card stat-card">
     <span class="eyebrow">Pending Refunds</span>
     <strong class="stat-value" style="<?= count($pendingRefunds) > 0 ? 'color: var(--danger, #dc2626);' : '' ?>">
       <?= count($pendingRefunds) ?>
     </strong>
-    <p class="caption">Refund requests requiring inspection &amp; review</p>
   </article>
   <article class="card stat-card">
     <span class="eyebrow">Recent Sales</span>
     <strong class="stat-value"><?= count($recentSales) ?></strong>
-    <p class="caption">Unified walk-in and online sales transactions</p>
   </article>
 </section>
 
@@ -68,13 +63,8 @@
 <div class="grid grid-2 petstore-overview-middle-grid" style="align-items: stretch; gap: 1.5rem; margin-bottom: 2rem;">
   <!-- 1. Stocks Running Low -->
   <section class="card petstore-overview-equal-card" id="petstore-stocks-running-low" style="overflow-x: hidden; display: flex; flex-direction: column; height: 100%;">
-    <div style="margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; flex-wrap: wrap;">
-      <div>
-        <h2 style="margin: 0;">Stocks Running Low (<?= count($lowStockProducts) ?>)</h2>
-      </div>
-      <span class="status <?= count($lowStockProducts) > 0 ? 'err' : 'ok' ?>">
-        <?= count($lowStockProducts) ?> Low Stock
-      </span>
+    <div style="margin-bottom: 1rem;">
+      <h2 style="margin: 0;">Stocks Running Low (<?= count($lowStockProducts) ?>)</h2>
     </div>
 
     <?php if (empty($lowStockProducts)): ?>
@@ -172,12 +162,19 @@
             <th>Items</th>
             <th>Total Amount</th>
             <th>Date &amp; Time</th>
-            <th style="text-align: right;">Action</th>
           </tr>
         </thead>
         <tbody>
-          <?php foreach (array_slice($recentSales, 0, 3) as $sale): ?>
-            <tr>
+          <?php foreach (array_slice($recentSales, 0, 3) as $sale):
+            $saleDetailUrl = '/manager/sales' . $unitQuery . (!empty($unitQuery) ? '&' : '?') . 'tab=' . rawurlencode((string)$sale['tab']) . '&view=' . (int)$sale['ref_id'];
+          ?>
+            <tr class="clickable-row"
+                tabindex="0"
+                role="button"
+                onclick="if(!event.target.closest('a,button')){window.location.href=this.dataset.href;}"
+                onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.location.href=this.dataset.href;}"
+                data-href="<?= e($saleDetailUrl) ?>"
+                style="cursor: pointer;">
               <td>
                 <?php if ($sale['channel'] === 'Walk-in'): ?>
                   <span class="meta-label">
@@ -190,7 +187,7 @@
                 <?php endif; ?>
               </td>
               <td>
-                <a href="/manager/sales<?= $unitQuery ?><?= !empty($unitQuery) ? '&' : '?' ?>tab=<?= e($sale['tab']) ?>&view=<?= (int)$sale['ref_id'] ?>">
+                <a href="<?= e($saleDetailUrl) ?>">
                   <strong><?= e($sale['ref_code']) ?></strong>
                 </a>
               </td>
@@ -198,11 +195,6 @@
               <td><?= (int)$sale['item_count'] ?> item(s)</td>
               <td><strong><?= peso((float)$sale['total_amount']) ?></strong></td>
               <td class="caption"><?= e(date('M j, Y g:i A', strtotime((string)$sale['date']))) ?></td>
-              <td style="text-align: right;">
-                <a href="/manager/sales<?= $unitQuery ?><?= !empty($unitQuery) ? '&' : '?' ?>tab=<?= e($sale['tab']) ?>&view=<?= (int)$sale['ref_id'] ?>" class="btn ghost btn-sm">
-                  View Details
-                </a>
-              </td>
             </tr>
           <?php endforeach; ?>
         </tbody>
