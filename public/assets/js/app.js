@@ -1510,51 +1510,61 @@
     }
   });
 
-  // ---- Confirmation Guard for Sensitive Admin Actions ------------------
-  document.querySelectorAll('[data-confirm-action]').forEach(function (el) {
-    var msg = el.getAttribute('data-confirm-action');
-    if (el.tagName === 'FORM') {
-      el.addEventListener('submit', function (ev) {
-        if (el._submitting) {
+  // ---- Confirmation Guard & Double-Submit Guard (Idempotent for Dynamic Regions) ----
+  function bindConfirmAndDoubleSubmitIn(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+
+    root.querySelectorAll('[data-confirm-action]').forEach(function (el) {
+      if (el._pawConfirmBound) return;
+      el._pawConfirmBound = true;
+      var msg = el.getAttribute('data-confirm-action');
+      if (el.tagName === 'FORM') {
+        el.addEventListener('submit', function (ev) {
+          if (el._submitting) {
+            ev.preventDefault();
+            return;
+          }
+          if (msg && !window.confirm(msg)) ev.preventDefault();
+        });
+        return;
+      }
+      el.addEventListener('click', function (ev) {
+        if (msg && !window.confirm(msg)) ev.preventDefault();
+      });
+    });
+
+    root.querySelectorAll('form[data-prevent-double-submit]').forEach(function (form) {
+      if (form._pawDoubleSubmitBound) return;
+      form._pawDoubleSubmitBound = true;
+      form.addEventListener('submit', function (ev) {
+        if (ev.defaultPrevented) return;
+        if (form.hasAttribute('data-async-mutate')) return;
+        if (form._submitting) {
           ev.preventDefault();
           return;
         }
-        if (msg && !window.confirm(msg)) ev.preventDefault();
-      });
-      return;
-    }
-    el.addEventListener('click', function (ev) {
-      if (msg && !window.confirm(msg)) ev.preventDefault();
-    });
-  });
-
-  // ---- Double-Submit Guard for Action Forms ----------------------------
-  document.querySelectorAll('form[data-prevent-double-submit]').forEach(function (form) {
-    form.addEventListener('submit', function (ev) {
-      if (ev.defaultPrevented) return;
-      if (form._submitting) {
-        ev.preventDefault();
-        return;
-      }
-      form._submitting = true;
-      var pendingLabel = (form.getAttribute('data-prevent-double-submit') || '').trim();
-      var buttons = form.querySelectorAll('button[type="submit"], button:not([type]), input[type="submit"]');
-      buttons.forEach(function (btn) {
-        btn.disabled = true;
-        btn.classList.add('is-loading');
-        btn.setAttribute('aria-busy', 'true');
-        if (pendingLabel) {
-          if (btn.tagName === 'INPUT') {
-            btn.setAttribute('data-original-text', btn.value);
-            btn.value = pendingLabel;
-          } else {
-            btn.setAttribute('data-original-text', btn.textContent);
-            btn.textContent = pendingLabel;
+        form._submitting = true;
+        var pendingLabel = (form.getAttribute('data-prevent-double-submit') || '').trim();
+        var buttons = form.querySelectorAll('button[type="submit"], button:not([type]), input[type="submit"]');
+        buttons.forEach(function (btn) {
+          btn.disabled = true;
+          btn.classList.add('is-loading');
+          btn.setAttribute('aria-busy', 'true');
+          if (pendingLabel) {
+            if (btn.tagName === 'INPUT') {
+              btn.setAttribute('data-original-text', btn.value);
+              btn.value = pendingLabel;
+            } else {
+              btn.setAttribute('data-original-text', btn.textContent);
+              btn.textContent = pendingLabel;
+            }
           }
-        }
+        });
       });
     });
-  });
+  }
+
+  bindConfirmAndDoubleSubmitIn(document);
 
   window.addEventListener('pageshow', function (ev) {
     if (!ev.persisted) return;
@@ -1576,26 +1586,80 @@
     });
   });
 
-  // ---- Native <dialog> modals (roster Show All, role picker, employee modal) ---
-  document.querySelectorAll('[data-modal-open]').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      var dlgId = btn.getAttribute('data-modal-open');
-      var dlg = document.getElementById(dlgId);
-      if (dlg && typeof dlg.showModal === 'function') {
-        dlg._triggerBtn = btn;
-        document.body.classList.add('has-modal-open');
-        dlg.showModal();
-        validateEmployeeModal();
-        validateAssignExistingModal();
-        var closeBtn = dlg.querySelector('[data-modal-close]');
-        if (closeBtn && typeof closeBtn.focus === 'function') {
-          setTimeout(function () { closeBtn.focus(); }, 40);
+  // ---- Native <dialog> modals (delegated open + idempotent lifecycle binding) ---
+  function syncBodyModalLock() {
+    var hasOpenOverlay = !!document.querySelector('dialog.modal[open], .ui-drawer:not([hidden])');
+    document.body.classList.toggle('has-modal-open', hasOpenOverlay);
+  }
+
+  function bindDialogModalsIn(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    root.querySelectorAll('dialog.modal').forEach(function (dlg) {
+      if (dlg._pawDialogBound) return;
+      dlg._pawDialogBound = true;
+
+      dlg.querySelectorAll('[data-modal-close]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          if (typeof dlg._beforeClose === 'function' && dlg._beforeClose() === false) {
+            return;
+          }
+          dlg.close();
+        });
+      });
+
+      var mouseDownOnBackdrop = false;
+      dlg.addEventListener('mousedown', function (ev) {
+        mouseDownOnBackdrop = (ev.target === dlg);
+      });
+      dlg.addEventListener('click', function (ev) {
+        if (ev.target === dlg && mouseDownOnBackdrop) {
+          if (typeof dlg._beforeClose === 'function' && dlg._beforeClose() === false) {
+            mouseDownOnBackdrop = false;
+            return;
+          }
+          dlg.close();
         }
-      }
+        mouseDownOnBackdrop = false;
+      });
+
+      dlg.addEventListener('cancel', function (ev) {
+        if (typeof dlg._beforeClose === 'function' && dlg._beforeClose() === false) {
+          ev.preventDefault();
+        }
+      });
+
+      dlg.addEventListener('close', function () {
+        syncBodyModalLock();
+        if (dlg._triggerBtn && dlg._triggerBtn.isConnected && typeof dlg._triggerBtn.focus === 'function') {
+          dlg._triggerBtn.focus();
+        }
+        dlg._triggerBtn = null;
+      });
     });
+  }
+
+  document.addEventListener('click', function (ev) {
+    var btn = ev.target && ev.target.closest ? ev.target.closest('[data-modal-open]') : null;
+    if (!btn) return;
+    var dlgId = btn.getAttribute('data-modal-open');
+    var dlg = dlgId ? document.getElementById(dlgId) : null;
+    if (dlg && typeof dlg.showModal === 'function') {
+      bindDialogModalsIn(dlg.parentElement || document);
+      dlg._triggerBtn = btn;
+      document.body.classList.add('has-modal-open');
+      if (!dlg.open) {
+        dlg.showModal();
+      }
+      validateEmployeeModal();
+      validateAssignExistingModal();
+      var closeBtn = dlg.querySelector('[data-modal-close]');
+      if (closeBtn && typeof closeBtn.focus === 'function') {
+        setTimeout(function () { closeBtn.focus(); }, 40);
+      }
+    }
   });
 
-  // Auto-open modal on page load if marked (e.g. form validation error)
+  // Auto-open modal on page load if marked (e.g. form validation error or deep-linked ?view=)
   document.querySelectorAll('dialog.modal[data-open-on-load="true"]').forEach(function (dlg) {
     if (typeof dlg.showModal === 'function' && !dlg.open) {
       document.body.classList.add('has-modal-open');
@@ -1883,47 +1947,7 @@
     validateAssignExistingModal();
   })();
 
-  document.querySelectorAll('dialog.modal').forEach(function (dlg) {
-    dlg.querySelectorAll('[data-modal-close]').forEach(function (b) {
-      b.addEventListener('click', function () {
-        if (typeof dlg._beforeClose === 'function' && dlg._beforeClose() === false) {
-          return;
-        }
-        dlg.close();
-      });
-    });
-
-    var mouseDownOnBackdrop = false;
-    dlg.addEventListener('mousedown', function (ev) {
-      mouseDownOnBackdrop = (ev.target === dlg);
-    });
-    dlg.addEventListener('click', function (ev) {
-      if (ev.target === dlg && mouseDownOnBackdrop) {
-        if (typeof dlg._beforeClose === 'function' && dlg._beforeClose() === false) {
-          mouseDownOnBackdrop = false;
-          return;
-        }
-        dlg.close();
-      }
-      mouseDownOnBackdrop = false;
-    });
-
-    dlg.addEventListener('cancel', function (ev) {
-      if (typeof dlg._beforeClose === 'function' && dlg._beforeClose() === false) {
-        ev.preventDefault();
-      }
-    });
-
-    dlg.addEventListener('close', function () {
-      if (!document.querySelector('dialog.modal[open]')) {
-        document.body.classList.remove('has-modal-open');
-      }
-      if (dlg._triggerBtn && typeof dlg._triggerBtn.focus === 'function') {
-        dlg._triggerBtn.focus();
-        dlg._triggerBtn = null;
-      }
-    });
-  });
+  bindDialogModalsIn(document);
 
   // ---- Add Role picker (employee invitation & existing-customer assignment) --
   var sharedRoleDlg = document.getElementById('role-modal');
@@ -2508,7 +2532,7 @@
       }
     });
 
-    // Smoothly animate animals, foliage, and main content when navigating between pages
+    // Smoothly animate animals, foliage, and main content when navigating between full pages
     document.querySelectorAll('a[href^="/"]').forEach(function (link) {
       link.addEventListener('click', function (ev) {
         if (
@@ -2519,7 +2543,13 @@
           ev.shiftKey ||
           ev.altKey ||
           link.target === '_blank' ||
-          link.hasAttribute('download')
+          link.hasAttribute('download') ||
+          link.hasAttribute('data-async-link') ||
+          link.hasAttribute('data-async-reset') ||
+          link.closest('[data-async-region]') ||
+          link.closest('nav.pagination-centered, nav.pagination, .pagination-bar, nav[aria-label*="paginat" i], nav[aria-label*="pages" i]') ||
+          link.classList.contains('pagination-prev') ||
+          link.classList.contains('pagination-next')
         ) {
           return;
         }
@@ -6574,7 +6604,20 @@
       toast: showToast,
       openDrawer: openDrawer,
       closeDrawer: closeDrawer,
-      setButtonLoading: setButtonLoading
+      setButtonLoading: setButtonLoading,
+      initRegion: function (root) {
+        if (!root) return;
+        if (root.hasAttribute && root.hasAttribute('data-reveal')) {
+          root.classList.add('is-revealed');
+        }
+        if (typeof root.querySelectorAll === 'function') {
+          root.querySelectorAll('[data-reveal]').forEach(function (el) {
+            el.classList.add('is-revealed');
+          });
+        }
+        bindDialogModalsIn(root);
+        bindConfirmAndDoubleSubmitIn(root);
+      }
     };
 
     // Wire server-rendered flash toasts inside [data-ui-toast-region] (borderless × dismiss + auto-dismiss)
@@ -7139,6 +7182,7 @@
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       var link = e.target && e.target.closest ? e.target.closest(PAGINATION_LINK_SELECTOR) : null;
       if (!link || !link.href) return;
+      if (link.hasAttribute('data-async-link') || link.closest('[data-async-region]')) return;
       if (link.hasAttribute('download') || (link.target && link.target !== '_self')) return;
       if (link.closest('dialog')) return;
 
@@ -7177,5 +7221,566 @@
         navigatePaginated(window.location.href, container, state.navAriaLabel || '', false);
       }
     });
+  })();
+
+  // =========================================================================
+  // Shared Stage 2B Asynchronous Region & Mutation Controller (PawCarinoUI.async)
+  // =========================================================================
+  (function initAsyncRegionController() {
+    var regionNodes = Array.prototype.slice.call(document.querySelectorAll('[data-async-region]'));
+    var asyncForms = Array.prototype.slice.call(document.querySelectorAll('form[data-async-form]'));
+    if (regionNodes.length === 0 && asyncForms.length === 0) {
+      return;
+    }
+
+    var initialPathname = window.location.pathname;
+    var regionStates = Object.create(null);
+
+    function getRegionState(regionId) {
+      if (!regionStates[regionId]) {
+        regionStates[regionId] = {
+          latestSeq: 0,
+          abortCtrl: null,
+          debounceTimer: null
+        };
+      }
+      return regionStates[regionId];
+    }
+
+    function getRegionEl(regionId) {
+      if (!regionId) return null;
+      return document.querySelector('[data-async-region="' + regionId + '"]');
+    }
+
+    function applyStats(statsObj) {
+      if (!statsObj || typeof statsObj !== 'object') return;
+      Object.keys(statsObj).forEach(function (key) {
+        document.querySelectorAll('[data-async-stat="' + key + '"]').forEach(function (el) {
+          var tmpl = el.getAttribute('data-async-stat-template');
+          var val = String(statsObj[key]);
+          el.textContent = tmpl ? tmpl.replace('{value}', val) : val;
+        });
+      });
+    }
+
+    function closeOpenDialogsIn(container, extraDialog) {
+      var dialogs = [];
+      if (container && typeof container.querySelectorAll === 'function') {
+        container.querySelectorAll('dialog[open]').forEach(function (d) {
+          dialogs.push(d);
+        });
+      }
+      if (extraDialog && extraDialog.tagName === 'DIALOG' && extraDialog.open && dialogs.indexOf(extraDialog) === -1) {
+        dialogs.push(extraDialog);
+      }
+      dialogs.forEach(function (d) {
+        d._triggerBtn = null;
+        try {
+          d.close();
+        } catch (err) {
+          d.removeAttribute('open');
+        }
+      });
+      syncBodyModalLock();
+    }
+
+    function syncResetVisibility(form) {
+      if (!form) return;
+      var resetEl = form.querySelector('[data-async-reset]');
+      if (!resetEl) return;
+      var hasActiveFilter = false;
+      form.querySelectorAll('input:not([type="hidden"]), select').forEach(function (ctrl) {
+        if (!ctrl.name) return;
+        var defVal = ctrl.getAttribute('data-default-value') || '';
+        var curVal = (ctrl.value || '').trim();
+        if (curVal !== defVal) {
+          hasActiveFilter = true;
+        }
+      });
+      if (hasActiveFilter) {
+        resetEl.removeAttribute('hidden');
+      } else {
+        resetEl.setAttribute('hidden', '');
+      }
+    }
+
+    function buildFormUrl(form) {
+      var action = form.getAttribute('action') || window.location.pathname;
+      var url = new URL(action, window.location.origin);
+      var fd = new FormData(form);
+      fd.forEach(function (val, key) {
+        var str = typeof val === 'string' ? val.trim() : '';
+        var ctrl = form.elements[key];
+        var defVal = (ctrl && ctrl.getAttribute) ? (ctrl.getAttribute('data-default-value') || '') : '';
+        if (str !== '' && str !== defVal) {
+          url.searchParams.set(key, str);
+        } else if (ctrl && ctrl.type === 'hidden' && str !== '') {
+          url.searchParams.set(key, str);
+        }
+      });
+      return url.toString();
+    }
+
+    function syncFormsFromLocation() {
+      var params = new URLSearchParams(window.location.search);
+      document.querySelectorAll('form[data-async-form]').forEach(function (form) {
+        form.querySelectorAll('input:not([type="hidden"]), select').forEach(function (ctrl) {
+          if (!ctrl.name) return;
+          var defVal = ctrl.getAttribute('data-default-value') || '';
+          ctrl.value = params.has(ctrl.name) ? (params.get(ctrl.name) || '') : defVal;
+        });
+        syncResetVisibility(form);
+      });
+    }
+
+    function clearFormErrors(form) {
+      if (!form) return;
+      var banner = form.querySelector('[data-async-form-errors]');
+      if (banner) {
+        banner.textContent = '';
+        banner.setAttribute('hidden', '');
+      }
+      form.querySelectorAll('[data-field-error]').forEach(function (el) {
+        el.textContent = '';
+        el.setAttribute('hidden', '');
+      });
+      form.querySelectorAll('[aria-invalid="true"]').forEach(function (inp) {
+        inp.removeAttribute('aria-invalid');
+      });
+    }
+
+    function showFormErrors(form, message, errorsMap) {
+      if (!form) return;
+      clearFormErrors(form);
+      var firstInvalid = null;
+      var listItems = [];
+
+      if (errorsMap && typeof errorsMap === 'object') {
+        Object.keys(errorsMap).forEach(function (field) {
+          var errText = String(errorsMap[field] || '');
+          if (!errText) return;
+          listItems.push(errText);
+          var fieldErrEl = form.querySelector('[data-field-error="' + field + '"]');
+          if (fieldErrEl) {
+            fieldErrEl.textContent = errText;
+            fieldErrEl.removeAttribute('hidden');
+          }
+          var inp = form.querySelector('[name="' + field + '"]');
+          if (inp) {
+            inp.setAttribute('aria-invalid', 'true');
+            if (!firstInvalid) firstInvalid = inp;
+          }
+        });
+      }
+
+      var banner = form.querySelector('[data-async-form-errors]');
+      if (banner) {
+        banner.textContent = '';
+        if (listItems.length > 1) {
+          var strong = document.createElement('strong');
+          strong.textContent = 'Please correct the following:';
+          banner.appendChild(strong);
+          var ul = document.createElement('ul');
+          ul.style.margin = '0.25rem 0 0 1.25rem';
+          ul.style.padding = '0';
+          listItems.forEach(function (txt) {
+            var li = document.createElement('li');
+            li.textContent = txt;
+            ul.appendChild(li);
+          });
+          banner.appendChild(ul);
+        } else {
+          banner.textContent = listItems[0] || message || 'Please check your input and try again.';
+        }
+        banner.removeAttribute('hidden');
+      } else if (window.PawCarinoUI && typeof window.PawCarinoUI.toast === 'function') {
+        window.PawCarinoUI.toast(listItems[0] || message || 'Please check your input and try again.', { type: 'error' });
+      }
+
+      if (firstInvalid && typeof firstInvalid.focus === 'function') {
+        firstInvalid.focus();
+      }
+    }
+
+    async function loadRegion(regionId, url, historyMode) {
+      var regionEl = getRegionEl(regionId);
+      if (!regionEl) {
+        window.location.assign(url);
+        return;
+      }
+
+      var state = getRegionState(regionId);
+      if (state.abortCtrl && typeof state.abortCtrl.abort === 'function') {
+        state.abortCtrl.abort();
+      }
+      var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      state.abortCtrl = ctrl;
+      var seq = ++state.latestSeq;
+
+      document.body.classList.remove('is-page-switching');
+      regionEl.setAttribute('aria-busy', 'true');
+      regionEl.classList.add('is-async-loading');
+
+      try {
+        var res = await fetch(url, {
+          method: 'GET',
+          headers: {
+            'X-PawCarino-Async': 'partial',
+            'X-PawCarino-Target': regionId,
+            'Accept': 'text/html'
+          },
+          credentials: 'same-origin',
+          signal: ctrl ? ctrl.signal : undefined
+        });
+
+        if (seq !== state.latestSeq) return;
+
+        if (res.status === 401) {
+          var authData = await res.json().catch(function () { return null; });
+          var redir = res.headers.get('X-PawCarino-Redirect') || (authData && authData.redirect_url) || '/login';
+          window.location.assign(redir);
+          return;
+        }
+
+        if (!res.ok) {
+          var errJson = await res.json().catch(function () { return null; });
+          if (errJson && errJson.error && window.PawCarinoUI && typeof window.PawCarinoUI.toast === 'function') {
+            window.PawCarinoUI.toast(errJson.error, { type: 'error' });
+            return;
+          }
+          throw new Error('HTTP ' + res.status);
+        }
+
+        var partialHeader = res.headers.get('X-PawCarino-Partial');
+        if (partialHeader !== regionId) {
+          throw new Error('Unexpected partial response header');
+        }
+
+        var statsHeader = res.headers.get('X-PawCarino-Stats');
+        var html = await res.text();
+        if (seq !== state.latestSeq) return;
+
+        closeOpenDialogsIn(regionEl, null);
+        regionEl.innerHTML = html;
+
+        if (statsHeader) {
+          try {
+            applyStats(JSON.parse(statsHeader));
+          } catch (e) {}
+        }
+
+        if (window.PawCarinoUI && typeof window.PawCarinoUI.initRegion === 'function') {
+          window.PawCarinoUI.initRegion(regionEl);
+        }
+
+        regionEl.dispatchEvent(new CustomEvent('pawcarino:paginated', {
+          bubbles: true,
+          detail: { url: url, region: regionId }
+        }));
+
+        if (window.history) {
+          var historyPayload = {
+            pawAsync: true,
+            pathname: window.location.pathname,
+            url: url,
+            region: regionId
+          };
+          if (historyMode === 'push' && typeof window.history.pushState === 'function') {
+            window.history.pushState(historyPayload, '', url);
+          } else if (historyMode === 'replace' && typeof window.history.replaceState === 'function') {
+            window.history.replaceState(historyPayload, '', url);
+          }
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        window.location.assign(url);
+      } finally {
+        if (seq === state.latestSeq) {
+          state.abortCtrl = null;
+          regionEl.removeAttribute('aria-busy');
+          regionEl.classList.remove('is-async-loading');
+        }
+      }
+    }
+
+    async function submitMutation(form) {
+      if (!form || form._submitting) return;
+      var regionId = form.getAttribute('data-async-target') || '';
+      var regionEl = getRegionEl(regionId);
+      var submitBtn = form.querySelector('button[type="submit"], button:not([type]), input[type="submit"]');
+      var pendingLabel = (form.getAttribute('data-async-pending') || '').trim();
+      var state = regionId ? getRegionState(regionId) : null;
+
+      clearFormErrors(form);
+      form._submitting = true;
+      if (submitBtn && window.PawCarinoUI && typeof window.PawCarinoUI.setButtonLoading === 'function') {
+        window.PawCarinoUI.setButtonLoading(submitBtn, true, pendingLabel || undefined);
+      } else if (submitBtn) {
+        submitBtn.disabled = true;
+      }
+
+      if (state) {
+        if (state.debounceTimer) {
+          clearTimeout(state.debounceTimer);
+          state.debounceTimer = null;
+        }
+        if (state.abortCtrl && typeof state.abortCtrl.abort === 'function') {
+          state.abortCtrl.abort();
+          state.abortCtrl = null;
+        }
+        state.latestSeq++;
+      }
+
+      var currentUrl = window.location.pathname + window.location.search;
+      var body = new URLSearchParams(new FormData(form));
+
+      try {
+        var res = await fetch(form.getAttribute('action') || window.location.href, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Accept': 'application/json',
+            'X-PawCarino-Async': 'json',
+            'X-PawCarino-Current-Url': currentUrl
+          },
+          credentials: 'same-origin',
+          body: body.toString()
+        });
+
+        var data = await res.json().catch(function () { return null; });
+
+        if (res.status === 401) {
+          var redir = res.headers.get('X-PawCarino-Redirect') || (data && data.redirect_url) || '/login';
+          window.location.assign(redir);
+          return;
+        }
+
+        if (!res.ok || !data || !data.ok) {
+          var errMsg = (data && data.error) ? String(data.error) : 'Unable to complete that request. Please try again.';
+          if (res.status === 422 || res.status === 409) {
+            showFormErrors(form, errMsg, data ? data.errors : null);
+          } else if (window.PawCarinoUI && typeof window.PawCarinoUI.toast === 'function') {
+            window.PawCarinoUI.toast(errMsg, { type: 'error' });
+          }
+          return;
+        }
+
+        if (state) {
+          state.latestSeq++;
+        }
+
+        var parentDialog = form.closest('dialog.modal');
+        closeOpenDialogsIn(regionEl, parentDialog);
+
+        if (regionEl && typeof data.region_html === 'string') {
+          regionEl.innerHTML = data.region_html;
+          if (window.PawCarinoUI && typeof window.PawCarinoUI.initRegion === 'function') {
+            window.PawCarinoUI.initRegion(regionEl);
+          }
+          regionEl.dispatchEvent(new CustomEvent('pawcarino:paginated', {
+            bubbles: true,
+            detail: { url: window.location.href, region: regionId }
+          }));
+        }
+
+        if (data.stats && typeof data.stats === 'object') {
+          applyStats(data.stats);
+        }
+
+        if (form.getAttribute('data-async-reset-on-success') === '1' && form.isConnected) {
+          form.reset();
+          clearFormErrors(form);
+        }
+
+        if (regionEl) {
+          var focusTarget = null;
+          if (data.focus_selector) {
+            focusTarget = regionEl.querySelector(data.focus_selector);
+          }
+          if (!focusTarget) {
+            focusTarget = regionEl.querySelector('h2, table button, a[href]');
+          }
+          if (focusTarget && typeof focusTarget.focus === 'function') {
+            if (!focusTarget.hasAttribute('tabindex') && focusTarget.tagName === 'H2') {
+              focusTarget.setAttribute('tabindex', '-1');
+            }
+            focusTarget.focus();
+          }
+        }
+
+        if (data.message && window.PawCarinoUI && typeof window.PawCarinoUI.toast === 'function') {
+          window.PawCarinoUI.toast(String(data.message), { type: data.toast_type || 'success' });
+        }
+      } catch (err) {
+        if (window.PawCarinoUI && typeof window.PawCarinoUI.toast === 'function') {
+          window.PawCarinoUI.toast('Network error while saving changes. Please verify before retrying.', { type: 'error' });
+        }
+      } finally {
+        form._submitting = false;
+        if (submitBtn && submitBtn.isConnected) {
+          if (window.PawCarinoUI && typeof window.PawCarinoUI.setButtonLoading === 'function') {
+            window.PawCarinoUI.setButtonLoading(submitBtn, false);
+          } else {
+            submitBtn.disabled = false;
+          }
+        }
+      }
+    }
+
+    // Stamp initial history entry so Back to initial state restores properly
+    if (window.history && typeof window.history.replaceState === 'function' && window.history.state === null) {
+      var initialRegionIds = regionNodes.map(function (el) { return el.getAttribute('data-async-region') || ''; }).filter(Boolean);
+      window.history.replaceState({
+        pawAsync: true,
+        pathname: initialPathname,
+        url: window.location.href,
+        regions: initialRegionIds
+      }, '', window.location.href);
+    }
+
+    // Progressive enhancement: detach inline onchange="this.form.submit()" on async filter forms
+    asyncForms.forEach(function (form) {
+      form.querySelectorAll('select[onchange]').forEach(function (sel) {
+        sel.removeAttribute('onchange');
+      });
+      syncResetVisibility(form);
+    });
+
+    document.addEventListener('submit', function (ev) {
+      var form = ev.target;
+      if (!form || form.tagName !== 'FORM') return;
+
+      if (form.hasAttribute('data-async-form')) {
+        ev.preventDefault();
+        var regionId = form.getAttribute('data-async-target') || '';
+        if (!regionId) return;
+        var st = getRegionState(regionId);
+        if (st.debounceTimer) {
+          clearTimeout(st.debounceTimer);
+          st.debounceTimer = null;
+        }
+        syncResetVisibility(form);
+        loadRegion(regionId, buildFormUrl(form), 'push');
+        return;
+      }
+
+      if (form.hasAttribute('data-async-mutate')) {
+        ev.preventDefault();
+        submitMutation(form);
+      }
+    });
+
+    document.addEventListener('change', function (ev) {
+      var target = ev.target;
+      if (!target || target.tagName !== 'SELECT') return;
+      var form = target.closest('form[data-async-form]');
+      if (!form) return;
+      var regionId = form.getAttribute('data-async-target') || '';
+      if (!regionId) return;
+      syncResetVisibility(form);
+      loadRegion(regionId, buildFormUrl(form), 'push');
+    });
+
+    document.addEventListener('input', function (ev) {
+      var target = ev.target;
+      if (!target || target.tagName !== 'INPUT' || target.type !== 'search') return;
+      var form = target.closest('form[data-async-form]');
+      if (!form) return;
+      var regionId = form.getAttribute('data-async-target') || '';
+      if (!regionId) return;
+      syncResetVisibility(form);
+      var st = getRegionState(regionId);
+      if (st.debounceTimer) {
+        clearTimeout(st.debounceTimer);
+      }
+      st.debounceTimer = setTimeout(function () {
+        st.debounceTimer = null;
+        loadRegion(regionId, buildFormUrl(form), 'replace');
+      }, 280);
+    });
+
+    document.addEventListener('click', function (ev) {
+      if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+
+      var resetLink = ev.target && ev.target.closest ? ev.target.closest('a[data-async-reset]') : null;
+      if (resetLink && resetLink.href) {
+        var form = resetLink.closest('form[data-async-form]');
+        var resetRegionId = (resetLink.getAttribute('data-async-target'))
+          || (form ? form.getAttribute('data-async-target') : '');
+        if (resetRegionId && getRegionEl(resetRegionId)) {
+          ev.preventDefault();
+          if (form) {
+            form.querySelectorAll('input:not([type="hidden"]), select').forEach(function (ctrl) {
+              ctrl.value = ctrl.getAttribute('data-default-value') || '';
+            });
+            syncResetVisibility(form);
+          }
+          loadRegion(resetRegionId, resetLink.href, 'push');
+          return;
+        }
+      }
+
+      var link = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+      if (!link || !link.href) return;
+      if (link.hasAttribute('download') || (link.target && link.target !== '_self')) return;
+
+      var regionEl = link.closest('[data-async-region]');
+      var explicitAsyncLink = link.hasAttribute('data-async-link');
+      if (!explicitAsyncLink && (!regionEl || !link.closest('.pagination-bar, nav.pagination-centered, nav.pagination'))) {
+        return;
+      }
+
+      var parsed;
+      try {
+        parsed = new URL(link.href, window.location.origin);
+      } catch (err) {
+        return;
+      }
+      if (parsed.origin !== window.location.origin || parsed.pathname !== window.location.pathname) {
+        return;
+      }
+
+      var targetRegionId = link.getAttribute('data-async-target')
+        || (regionEl ? regionEl.getAttribute('data-async-region') : '');
+      if (!targetRegionId || !getRegionEl(targetRegionId)) return;
+
+      ev.preventDefault();
+      if (link.hasAttribute('data-async-clear-form')) {
+        document.querySelectorAll('form[data-async-form][data-async-target="' + targetRegionId + '"]').forEach(function (f) {
+          f.querySelectorAll('input:not([type="hidden"]), select').forEach(function (ctrl) {
+            ctrl.value = ctrl.getAttribute('data-default-value') || '';
+          });
+          syncResetVisibility(f);
+        });
+      }
+      loadRegion(targetRegionId, parsed.toString(), 'push');
+    });
+
+    window.addEventListener('popstate', function () {
+      if (window.location.pathname !== initialPathname) {
+        window.location.reload();
+        return;
+      }
+      var currentRegions = document.querySelectorAll('[data-async-region]');
+      if (currentRegions.length !== 1) {
+        window.location.reload();
+        return;
+      }
+      var singleRegionId = currentRegions[0].getAttribute('data-async-region') || '';
+      if (!singleRegionId) {
+        window.location.reload();
+        return;
+      }
+      syncFormsFromLocation();
+      loadRegion(singleRegionId, window.location.href, 'none');
+    });
+
+    if (window.PawCarinoUI) {
+      window.PawCarinoUI.async = {
+        loadRegion: loadRegion,
+        submitMutation: submitMutation,
+        applyStats: applyStats
+      };
+    }
   })();
 })();

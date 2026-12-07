@@ -109,6 +109,13 @@ final class CSRF
     {
         $sent = $_POST['csrf_token'] ?? '';
         if (!is_string($sent) || !hash_equals(self::token(), $sent)) {
+            if (AsyncContext::expectsJsonError()) {
+                AsyncContext::emitJsonError(
+                    'csrf_mismatch',
+                    'Your form expired. Refresh the page and try again.',
+                    419
+                );
+            }
             http_response_code(419);
             $data = ['code' => 419, 'message' => 'Your form expired. Go back, refresh the page and try again.'];
             if ($isolateSessionChrome) {
@@ -147,6 +154,9 @@ final class Router
                 (new $cls())->$action(...$args);
                 return;
             }
+        }
+        if (AsyncContext::expectsJsonError()) {
+            AsyncContext::emitJsonError('not_found', 'That page does not exist.', 404);
         }
         http_response_code(404);
         Controller::renderStatic('errors/error', ['code' => 404, 'message' => 'That page does not exist.']);
@@ -200,6 +210,9 @@ abstract class Controller
 
     protected function forbidden(string $message = 'You do not have access to this page.'): never
     {
+        if (AsyncContext::expectsJsonError()) {
+            AsyncContext::emitJsonError('forbidden', $message, 403);
+        }
         http_response_code(403);
         self::renderStatic('errors/error', ['code' => 403, 'message' => $message]);
         exit;
@@ -207,9 +220,110 @@ abstract class Controller
 
     protected function notFound(): never
     {
+        if (AsyncContext::expectsJsonError()) {
+            AsyncContext::emitJsonError('not_found', 'We could not find that.', 404);
+        }
         http_response_code(404);
         self::renderStatic('errors/error', ['code' => 404, 'message' => 'We could not find that.']);
         exit;
+    }
+
+    /**
+     * Resolve an allowlisted partial region when X-PawCarino-Async: partial is present.
+     * Fails closed with HTTP 400 JSON if the requested target is missing, malformed, or disallowed.
+     *
+     * @param list<string> $allowedRegions
+     */
+    protected function requestedAsyncRegion(array $allowedRegions): ?string
+    {
+        if (!AsyncContext::isPartialMode()) {
+            return null;
+        }
+        $region = AsyncContext::resolveAllowedRegion($allowedRegions);
+        if ($region === null) {
+            AsyncContext::emitJsonError('invalid_region', 'Invalid update target.', 400);
+        }
+        return $region;
+    }
+
+    protected function isAsyncJsonRequest(): bool
+    {
+        return AsyncContext::isJsonMode();
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @param array<string, string> $headers
+     */
+    protected function respondJsonPayload(array $payload, int $status = 200, array $headers = []): never
+    {
+        AsyncContext::emitJson($payload, $status, $headers);
+    }
+
+    /**
+     * Render a server-owned partial PHP view into an HTML string without layout chrome.
+     *
+     * @param array<string, mixed> $data
+     */
+    protected function renderPartialToString(string $view, array $data = []): string
+    {
+        extract($data, EXTR_SKIP);
+        ob_start();
+        require dirname(__DIR__) . "/Views/$view.php";
+        return (string)ob_get_clean();
+    }
+
+    /**
+     * Emit a verified partial HTML response for an allowlisted region.
+     *
+     * @param array<string, mixed> $data
+     * @param array<string, scalar> $stats
+     */
+    protected function renderPartialView(
+        string $region,
+        string $view,
+        array $data = [],
+        int $status = 200,
+        array $stats = []
+    ): never {
+        $html = $this->renderPartialToString($view, $data);
+        if (!headers_sent()) {
+            http_response_code($status);
+            header('Content-Type: text/html; charset=UTF-8');
+            AsyncContext::sendNoStoreHeaders(true);
+            header(AsyncContext::HEADER_PARTIAL . ': ' . $region);
+            if ($stats !== []) {
+                $encodedStats = json_encode($stats, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                if ($encodedStats !== false) {
+                    header(AsyncContext::HEADER_STATS . ': ' . $encodedStats);
+                }
+            }
+        }
+        echo $html;
+        exit;
+    }
+
+    /**
+     * Handle unauthenticated access cleanly across document, partial, and json modes.
+     */
+    protected function redirectUnauthenticated(
+        string $loginUrl = '/login',
+        bool $saveReturnTo = true,
+        string $fallbackReturnTo = '/'
+    ): never {
+        if (AsyncContext::expectsJsonError()) {
+            AsyncContext::emitJsonError(
+                'unauthenticated',
+                'Your session has expired. Please sign in again.',
+                401,
+                ['redirect_url' => $loginUrl],
+                [AsyncContext::HEADER_REDIRECT => $loginUrl]
+            );
+        }
+        if ($saveReturnTo) {
+            Session::set('return_to', $_SERVER['REQUEST_URI'] ?? $fallbackReturnTo);
+        }
+        $this->redirect($loginUrl);
     }
 
     /**
@@ -275,8 +389,7 @@ abstract class Controller
     {
         $uid = Session::get('user_id');
         if (!$uid) {
-            Session::set('return_to', $_SERVER['REQUEST_URI'] ?? '/system-admin');
-            $this->redirect('/login');
+            $this->redirectUnauthenticated('/login', true, '/system-admin');
         }
         $this->requireInvitationAcceptedForSession(
             (int)$uid,
@@ -306,8 +419,7 @@ abstract class Controller
     {
         $uid = Session::get('user_id');
         if (!$uid) {
-            Session::set('return_to', $_SERVER['REQUEST_URI'] ?? '/sysadmin');
-            $this->redirect('/login');
+            $this->redirectUnauthenticated('/login', true, '/sysadmin');
         }
 
         $baseContext = Session::get('base_context', (Session::get('employee_id') || Session::get('is_super_admin')) ? 'employee' : 'customer');
@@ -361,8 +473,7 @@ abstract class Controller
     {
         $uid = Session::get('user_id');
         if (!$uid) {
-            Session::set('return_to', $_SERVER['REQUEST_URI'] ?? '/manager');
-            $this->redirect('/login');
+            $this->redirectUnauthenticated('/login', true, '/manager');
         }
 
         $baseContext = Session::get('base_context', (Session::get('employee_id') || Session::get('is_super_admin')) ? 'employee' : 'customer');
@@ -426,8 +537,7 @@ abstract class Controller
         $uid = Session::get('user_id');
         $cid = Session::get('customer_id');
         if (!$uid) {
-            Session::set('return_to', $_SERVER['REQUEST_URI'] ?? '/');
-            $this->redirect('/login');
+            $this->redirectUnauthenticated('/login', true, '/');
         }
 
         if (!$cid) {
@@ -469,8 +579,7 @@ abstract class Controller
             if ($cid) {
                 Session::set('customer_id', $cid);
             } else {
-                Session::set('return_to', $_SERVER['REQUEST_URI'] ?? '/');
-                $this->redirect('/login');
+                $this->redirectUnauthenticated('/login', true, '/');
             }
         }
 
@@ -482,7 +591,7 @@ abstract class Controller
         if (!$s->fetchColumn() || $blockedByInvitation) {
             Session::destroy();
             Session::start();
-            $this->redirect('/login');
+            $this->redirectUnauthenticated('/login', false);
         }
         return [(int)$uid, (int)$cid];
     }
@@ -494,7 +603,7 @@ abstract class Controller
     {
         $uid = Session::get('user_id');
         if (!$uid) {
-            $this->redirect('/staff/login');
+            $this->redirectUnauthenticated('/staff/login', false);
         }
 
         $rawEid = Session::get('employee_id');

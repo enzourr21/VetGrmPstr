@@ -12354,3 +12354,50 @@ html[data-theme="dark"] body.is-vet-workspace .topbar nav a.has-nav-icon.is-curr
     transform: none !important;
   }
 }
+
+
+/* ============================================================================
+   Stage 2B Shared Async Region & Inline Modal Validation Styles
+   ============================================================================ */
+[data-async-region] {
+  transition: opacity 150ms var(--ease-out);
+}
+
+[data-async-region].is-async-loading {
+  opacity: 0.62;
+  pointer-events: none;
+}
+
+.async-form-errors {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #fecaca;
+  border-radius: var(--radius-sm, 6px);
+  padding: 0.7rem 0.9rem;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  margin-bottom: 0.75rem;
+}
+
+.async-form-errors[hidden],
+.async-field-error[hidden] {
+  display: none !important;
+}
+
+.async-field-error {
+  color: var(--err, #dc2626);
+  font-size: 0.8rem;
+  margin: 0.25rem 0 0 0;
+}
+
+[data-theme="dark"] .async-form-errors {
+  background: rgba(220, 38, 38, 0.14);
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-async-region] {
+    transition: none;
+  }
+}

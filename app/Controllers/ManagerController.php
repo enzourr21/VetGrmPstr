@@ -3,8 +3,10 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Core\AsyncContext;
 use App\Core\Controller;
 use App\Core\CSRF;
+use App\Core\Pagination;
 use App\Core\Session;
 use App\Models\Audit;
 use App\Models\InventoryAccessKey;
@@ -1513,7 +1515,7 @@ final class ManagerController extends Controller
      */
     public function services(?int $routeUnitId = null): void
     {
-        [$uid, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        [, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
         if ($isSuper && (int)$unitId === Units::petStoreId()) {
             $unitId = Units::groomingId();
             $unit = Units::find($unitId);
@@ -1529,51 +1531,101 @@ final class ManagerController extends Controller
             $this->forbidden('Services catalog management is exclusively available to Grooming Services and Veterinary Clinic.');
         }
 
-        $selectedCategory = trim((string)($_GET['category'] ?? ''));
+        $partialRegion = $this->requestedAsyncRegion(['manager-services-results']);
+        $pageData = $this->loadGroomingServicesPageData($unitId, $unitName, $isSuper, $routeUnitId, $_GET);
+
+        if ($partialRegion !== null) {
+            $this->renderPartialView(
+                $partialRegion,
+                'manager/_grooming_services_results',
+                $pageData,
+                200,
+                ['matching' => (int)$pageData['pagination']['total']]
+            );
+        }
+
+        $errors = Session::get('service_errors', []);
+        Session::forget('service_errors');
+        $old = Session::get('old_service_input', []);
+        Session::forget('old_service_input');
+        $errorModalId = (string)Session::get('service_error_modal_id', '');
+        Session::forget('service_error_modal_id');
+
+        $this->render('manager/services', array_merge($pageData, [
+            'title' => "Services · $unitName",
+            'activeTab' => 'services',
+            'allUnits' => $isSuper ? Units::all() : [],
+            'errors' => $errors,
+            'old' => $old,
+            'errorModalId' => $errorModalId,
+        ]));
+    }
+
+    /**
+     * Load paginated Grooming Services catalog data with deterministic ordering.
+     *
+     * @param array<string, mixed> $querySource
+     * @return array<string, mixed>
+     */
+    private function loadGroomingServicesPageData(
+        int $unitId,
+        string $unitName,
+        bool $isSuper,
+        ?int $routeUnitId,
+        array $querySource
+    ): array {
+        $selectedCategory = trim((string)($querySource['category'] ?? ''));
         if (!in_array($selectedCategory, self::GROOMING_CATEGORIES, true)) {
             $selectedCategory = '';
         }
 
-        $selectedStatus = trim((string)($_GET['status'] ?? ''));
+        $selectedStatus = trim((string)($querySource['status'] ?? ''));
         if (!in_array($selectedStatus, ['active', 'inactive'], true)) {
             $selectedStatus = '';
         }
 
-        $searchQuery = trim((string)($_GET['q'] ?? ''));
+        $searchQuery = trim((string)($querySource['q'] ?? ''));
+        $requestedPage = Pagination::parsePage($querySource['page'] ?? 1);
+        $perPage = Pagination::DEFAULT_PER_PAGE;
 
-        // Query grooming services with their catalog configurations
+        $whereSql = "WHERE service_category = 'grooming'";
+        $params = [];
+
+        if ($selectedCategory !== '') {
+            $whereSql .= " AND grooming_category = ?";
+            $params[] = $selectedCategory;
+        }
+
+        if ($selectedStatus !== '') {
+            $whereSql .= " AND service_status = ?";
+            $params[] = $selectedStatus;
+        }
+
+        if ($searchQuery !== '') {
+            $whereSql .= " AND (service_name LIKE ? OR description LIKE ?)";
+            $params[] = "%$searchQuery%";
+            $params[] = "%$searchQuery%";
+        }
+
+        $cntStmt = $this->db->prepare("SELECT COUNT(*) FROM service {$whereSql}");
+        $cntStmt->execute($params);
+        $total = (int)$cntStmt->fetchColumn();
+        $pagination = Pagination::resolve($total, $requestedPage, $perPage);
+
         $sql = "SELECT service_id, service_name, service_category,
                        COALESCE(grooming_category, 'Bathing & Brushing') AS grooming_category,
                        description, base_price, estimated_duration_minutes,
                        additional_duration_rate, additional_employee_fee,
                        service_status, created_at, updated_at
                 FROM service
-                WHERE service_category = 'grooming'";
-        $params = [];
-
-        if ($selectedCategory !== '') {
-            $sql .= " AND grooming_category = ?";
-            $params[] = $selectedCategory;
-        }
-
-        if ($selectedStatus !== '') {
-            $sql .= " AND service_status = ?";
-            $params[] = $selectedStatus;
-        }
-
-        if ($searchQuery !== '') {
-            $sql .= " AND (service_name LIKE ? OR description LIKE ?)";
-            $params[] = "%$searchQuery%";
-            $params[] = "%$searchQuery%";
-        }
-
-        $sql .= " ORDER BY FIELD(COALESCE(grooming_category, 'Bathing & Brushing'), 'Bathing & Brushing', 'Styling', 'Wellness', 'Specialized'), service_name ASC";
+                {$whereSql}
+                ORDER BY FIELD(COALESCE(grooming_category, 'Bathing & Brushing'), 'Bathing & Brushing', 'Styling', 'Wellness', 'Specialized'), service_name ASC, service_id ASC
+                LIMIT " . (int)$pagination['per_page'] . ' OFFSET ' . (int)$pagination['offset'];
 
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
         $services = $stmt->fetchAll();
 
-        // Calculate category counts across all grooming services for quick filter badges
         $countsStmt = $this->db->query(
             "SELECT COALESCE(grooming_category, 'Bathing & Brushing') AS cat, COUNT(*) AS cnt
              FROM service
@@ -1596,27 +1648,37 @@ final class ManagerController extends Controller
             $categoryCounts['total'] += $cnt;
         }
 
-        $errors = Session::get('service_errors', []);
-        Session::forget('service_errors');
-        $old = Session::get('old_service_input', []);
-        Session::forget('old_service_input');
+        $basePath = ($isSuper && $routeUnitId !== null)
+            ? "/manager/units/{$unitId}/services"
+            : '/manager/services';
+        $paginationQuery = [];
+        if ($isSuper && $routeUnitId === null) {
+            $paginationQuery['unit_id'] = $unitId;
+        }
+        if ($selectedCategory !== '') {
+            $paginationQuery['category'] = $selectedCategory;
+        }
+        if ($selectedStatus !== '') {
+            $paginationQuery['status'] = $selectedStatus;
+        }
+        if ($searchQuery !== '') {
+            $paginationQuery['q'] = $searchQuery;
+        }
 
-        $this->render('manager/services', [
-            'title' => "Services · $unitName",
-            'activeTab' => 'services',
+        return [
             'unitId' => $unitId,
             'unitName' => $unitName,
             'isSuper' => $isSuper,
-            'allUnits' => $isSuper ? Units::all() : [],
             'services' => $services,
+            'pagination' => $pagination,
+            'paginationBasePath' => $basePath,
+            'paginationQuery' => $paginationQuery,
             'categories' => self::GROOMING_CATEGORIES,
             'selectedCategory' => $selectedCategory,
             'selectedStatus' => $selectedStatus,
             'searchQuery' => $searchQuery,
             'categoryCounts' => $categoryCounts,
-            'errors' => $errors,
-            'old' => $old,
-        ]);
+        ];
     }
 
     /**
@@ -1624,38 +1686,94 @@ final class ManagerController extends Controller
      */
     private function renderVetClinicServices(int $unitId, string $unitName, bool $isSuper, ?int $routeUnitId = null): void
     {
-        $selectedStatus = trim((string)($_GET['status'] ?? ''));
+        $partialRegion = $this->requestedAsyncRegion(['manager-services-results']);
+        $pageData = $this->loadVetServicesPageData($unitId, $unitName, $isSuper, $routeUnitId, $_GET);
+
+        if ($partialRegion !== null) {
+            $this->renderPartialView(
+                $partialRegion,
+                'manager/_vet_services_results',
+                $pageData,
+                200,
+                [
+                    'matching' => (int)$pageData['pagination']['total'],
+                    'total' => (int)$pageData['statusCounts']['total'],
+                    'active' => (int)$pageData['statusCounts']['active'],
+                    'inactive' => (int)$pageData['statusCounts']['inactive'],
+                ]
+            );
+        }
+
+        $errors = Session::get('service_errors', []);
+        Session::forget('service_errors');
+        $old = Session::get('old_service_input', []);
+        Session::forget('old_service_input');
+        $errorModalId = (string)Session::get('service_error_modal_id', '');
+        Session::forget('service_error_modal_id');
+
+        $this->render('manager/vet_services', array_merge($pageData, [
+            'title' => "Services · $unitName",
+            'activeTab' => 'services',
+            'allUnits' => $isSuper ? Units::all() : [],
+            'errors' => $errors,
+            'old' => $old,
+            'errorModalId' => $errorModalId,
+        ]));
+    }
+
+    /**
+     * Load paginated Veterinary Clinic Medical Services catalog data with deterministic ordering.
+     *
+     * @param array<string, mixed> $querySource
+     * @return array<string, mixed>
+     */
+    private function loadVetServicesPageData(
+        int $unitId,
+        string $unitName,
+        bool $isSuper,
+        ?int $routeUnitId,
+        array $querySource
+    ): array {
+        $selectedStatus = trim((string)($querySource['status'] ?? ''));
         if (!in_array($selectedStatus, ['active', 'inactive'], true)) {
             $selectedStatus = '';
         }
 
-        $searchQuery = trim((string)($_GET['q'] ?? ''));
+        $searchQuery = trim((string)($querySource['q'] ?? ''));
+        $requestedPage = Pagination::parsePage($querySource['page'] ?? 1);
+        $perPage = Pagination::DEFAULT_PER_PAGE;
+
+        $whereSql = "WHERE service_category = 'medical'";
+        $params = [];
+
+        if ($selectedStatus !== '') {
+            $whereSql .= " AND service_status = ?";
+            $params[] = $selectedStatus;
+        }
+
+        if ($searchQuery !== '') {
+            $whereSql .= " AND (service_name LIKE ? OR description LIKE ?)";
+            $params[] = "%$searchQuery%";
+            $params[] = "%$searchQuery%";
+        }
+
+        $cntStmt = $this->db->prepare("SELECT COUNT(*) FROM service {$whereSql}");
+        $cntStmt->execute($params);
+        $total = (int)$cntStmt->fetchColumn();
+        $pagination = Pagination::resolve($total, $requestedPage, $perPage);
 
         $sql = "SELECT service_id, service_name, service_category,
                        description, base_price, estimated_duration_minutes,
                        service_status, created_at, updated_at
                 FROM service
-                WHERE service_category = 'medical'";
-        $params = [];
-
-        if ($selectedStatus !== '') {
-            $sql .= " AND service_status = ?";
-            $params[] = $selectedStatus;
-        }
-
-        if ($searchQuery !== '') {
-            $sql .= " AND (service_name LIKE ? OR description LIKE ?)";
-            $params[] = "%$searchQuery%";
-            $params[] = "%$searchQuery%";
-        }
-
-        $sql .= " ORDER BY service_name ASC";
+                {$whereSql}
+                ORDER BY service_name ASC, service_id ASC
+                LIMIT " . (int)$pagination['per_page'] . ' OFFSET ' . (int)$pagination['offset'];
 
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
         $services = $stmt->fetchAll();
 
-        // Calculate status counts for quick filter badges
         $countsStmt = $this->db->query(
             "SELECT service_status, COUNT(*) AS cnt
              FROM service
@@ -1676,24 +1794,79 @@ final class ManagerController extends Controller
             $statusCounts['total'] += $cnt;
         }
 
-        $errors = Session::get('service_errors', []);
-        Session::forget('service_errors');
-        $old = Session::get('old_service_input', []);
-        Session::forget('old_service_input');
+        $basePath = ($isSuper && $routeUnitId !== null)
+            ? "/manager/units/{$unitId}/services"
+            : '/manager/services';
+        $paginationQuery = [];
+        if ($isSuper && $routeUnitId === null) {
+            $paginationQuery['unit_id'] = $unitId;
+        }
+        if ($selectedStatus !== '') {
+            $paginationQuery['status'] = $selectedStatus;
+        }
+        if ($searchQuery !== '') {
+            $paginationQuery['q'] = $searchQuery;
+        }
 
-        $this->render('manager/vet_services', [
-            'title' => "Services · $unitName",
-            'activeTab' => 'services',
+        return [
             'unitId' => $unitId,
             'unitName' => $unitName,
             'isSuper' => $isSuper,
-            'allUnits' => $isSuper ? Units::all() : [],
             'services' => $services,
+            'pagination' => $pagination,
+            'paginationBasePath' => $basePath,
+            'paginationQuery' => $paginationQuery,
             'selectedStatus' => $selectedStatus,
             'searchQuery' => $searchQuery,
             'statusCounts' => $statusCounts,
-            'errors' => $errors,
-            'old' => $old,
+        ];
+    }
+
+    private function servicesRedirectUrl(int $unitId, bool $isSuper, ?int $routeUnitId): string
+    {
+        if ($isSuper && $routeUnitId !== null) {
+            return "/manager/units/{$unitId}/services";
+        }
+        if ($isSuper && (int)$unitId === Units::vetClinicId()) {
+            return "/manager/services?unit_id={$unitId}";
+        }
+        return '/manager/services';
+    }
+
+    private function emitServiceMutationSuccess(
+        int $unitId,
+        string $unitName,
+        bool $isSuper,
+        ?int $routeUnitId,
+        string $message,
+        int $serviceId
+    ): never {
+        $currentQuery = AsyncContext::currentQueryParams('/manager');
+        if ((int)$unitId === Units::vetClinicId()) {
+            $pageData = $this->loadVetServicesPageData($unitId, $unitName, $isSuper, $routeUnitId, $currentQuery);
+            $regionHtml = $this->renderPartialToString('manager/_vet_services_results', $pageData);
+            $stats = [
+                'matching' => (int)$pageData['pagination']['total'],
+                'total' => (int)$pageData['statusCounts']['total'],
+                'active' => (int)$pageData['statusCounts']['active'],
+                'inactive' => (int)$pageData['statusCounts']['inactive'],
+            ];
+        } else {
+            $pageData = $this->loadGroomingServicesPageData($unitId, $unitName, $isSuper, $routeUnitId, $currentQuery);
+            $regionHtml = $this->renderPartialToString('manager/_grooming_services_results', $pageData);
+            $stats = [
+                'matching' => (int)$pageData['pagination']['total'],
+            ];
+        }
+
+        $this->respondJsonPayload([
+            'ok' => true,
+            'message' => $message,
+            'toast_type' => 'success',
+            'region' => 'manager-services-results',
+            'region_html' => $regionHtml,
+            'stats' => $stats,
+            'focus_selector' => '#service-row-' . $serviceId . ' button',
         ]);
     }
 
@@ -1702,16 +1875,19 @@ final class ManagerController extends Controller
      */
     public function storeService(?int $routeUnitId = null): void
     {
-        [$uid, , $unitId, , $isSuper] = $this->checkBusinessManager($routeUnitId);
+        [$uid, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
         if ($isSuper && (int)$unitId === Units::petStoreId()) {
             $unitId = Units::groomingId();
+            $unit = Units::find($unitId);
+            $unitName = $unit ? (string)$unit['business_unit_name'] : $unitName;
         }
         if ((int)$unitId === Units::petStoreId()) {
             $this->forbidden('Services catalog management is not available to Pet Store.');
         }
         CSRF::check();
 
-        $redirectUrl = ($isSuper && $routeUnitId) ? "/manager/units/$unitId/services" : '/manager/services';
+        $isJson = $this->isAsyncJsonRequest();
+        $redirectUrl = $this->servicesRedirectUrl($unitId, $isSuper, $routeUnitId);
 
         if ((int)$unitId === Units::vetClinicId()) {
             $name = trim((string)($_POST['service_name'] ?? ''));
@@ -1738,8 +1914,17 @@ final class ManagerController extends Controller
             }
 
             if (!empty($errors)) {
+                if ($isJson) {
+                    $this->respondJsonPayload([
+                        'ok' => false,
+                        'code' => 'validation_error',
+                        'error' => (string)reset($errors),
+                        'errors' => $errors,
+                    ], 422);
+                }
                 Session::set('service_errors', $errors);
                 Session::set('old_service_input', $_POST);
+                Session::set('service_error_modal_id', 'create-service-modal');
                 $this->flash('error', reset($errors));
                 $this->redirect($redirectUrl);
             }
@@ -1759,7 +1944,11 @@ final class ManagerController extends Controller
 
             Audit::log('service.create', "Created Medical service '$name' (#$newId, Base Price: ₱$basePriceRaw)", $unitId, 'service', $newId, $uid);
 
-            $this->flash('success', "Medical service '$name' created successfully.");
+            $msg = "Medical service '$name' created successfully.";
+            if ($isJson) {
+                $this->emitServiceMutationSuccess($unitId, $unitName, $isSuper, $routeUnitId, $msg, $newId);
+            }
+            $this->flash('success', $msg);
             $this->redirect($redirectUrl);
             return;
         }
@@ -1812,8 +2001,17 @@ final class ManagerController extends Controller
         }
 
         if (!empty($errors)) {
+            if ($isJson) {
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => 'validation_error',
+                    'error' => (string)reset($errors),
+                    'errors' => $errors,
+                ], 422);
+            }
             Session::set('service_errors', $errors);
             Session::set('old_service_input', $_POST);
+            Session::set('service_error_modal_id', 'create-service-modal');
             $this->flash('error', reset($errors));
             $this->redirect($redirectUrl);
         }
@@ -1837,7 +2035,11 @@ final class ManagerController extends Controller
 
         Audit::log('service.create', "Created Grooming service '$name' (#$newId, Category: $category, Base Price: ₱$basePriceRaw, Max Duration: {$maxDurationRaw}m)", $unitId, 'service', $newId, $uid);
 
-        $this->flash('success', "Service '$name' created successfully.");
+        $msg = "Service '$name' created successfully.";
+        if ($isJson) {
+            $this->emitServiceMutationSuccess($unitId, $unitName, $isSuper, $routeUnitId, $msg, $newId);
+        }
+        $this->flash('success', $msg);
         $this->redirect($redirectUrl);
     }
 
@@ -1846,22 +2048,32 @@ final class ManagerController extends Controller
      */
     public function updateService(int $id, ?int $routeUnitId = null): void
     {
-        [$uid, , $unitId, , $isSuper] = $this->checkBusinessManager($routeUnitId);
+        [$uid, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
         if ($isSuper && (int)$unitId === Units::petStoreId()) {
             $unitId = Units::groomingId();
+            $unit = Units::find($unitId);
+            $unitName = $unit ? (string)$unit['business_unit_name'] : $unitName;
         }
         if ((int)$unitId === Units::petStoreId()) {
             $this->forbidden('Services catalog management is not available to Pet Store.');
         }
         CSRF::check();
 
-        $redirectUrl = ($isSuper && $routeUnitId) ? "/manager/units/$unitId/services" : '/manager/services';
+        $isJson = $this->isAsyncJsonRequest();
+        $redirectUrl = $this->servicesRedirectUrl($unitId, $isSuper, $routeUnitId);
 
         if ((int)$unitId === Units::vetClinicId()) {
             $srvStmt = $this->db->prepare('SELECT * FROM service WHERE service_id = ? AND service_category = "medical"');
             $srvStmt->execute([$id]);
             $srv = $srvStmt->fetch();
             if (!$srv) {
+                if ($isJson) {
+                    $this->respondJsonPayload([
+                        'ok' => false,
+                        'code' => 'not_found',
+                        'error' => 'Medical service not found.',
+                    ], 404);
+                }
                 $this->flash('error', 'Medical service not found.');
                 $this->redirect($redirectUrl);
             }
@@ -1890,8 +2102,17 @@ final class ManagerController extends Controller
             }
 
             if (!empty($errors)) {
+                if ($isJson) {
+                    $this->respondJsonPayload([
+                        'ok' => false,
+                        'code' => 'validation_error',
+                        'error' => (string)reset($errors),
+                        'errors' => $errors,
+                    ], 422);
+                }
                 Session::set('service_errors', $errors);
                 Session::set('old_service_input', $_POST);
+                Session::set('service_error_modal_id', 'edit-service-modal-' . $id);
                 $this->flash('error', reset($errors));
                 $this->redirect($redirectUrl);
             }
@@ -1913,7 +2134,11 @@ final class ManagerController extends Controller
 
             Audit::log('service.update', "Updated Medical service #$id '$name' (Base Price: ₱$basePriceRaw)", $unitId, 'service', $id, $uid);
 
-            $this->flash('success', "Medical service '$name' updated successfully.");
+            $msg = "Medical service '$name' updated successfully.";
+            if ($isJson) {
+                $this->emitServiceMutationSuccess($unitId, $unitName, $isSuper, $routeUnitId, $msg, $id);
+            }
+            $this->flash('success', $msg);
             $this->redirect($redirectUrl);
             return;
         }
@@ -1926,6 +2151,13 @@ final class ManagerController extends Controller
         $srvStmt->execute([$id]);
         $srv = $srvStmt->fetch();
         if (!$srv) {
+            if ($isJson) {
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => 'not_found',
+                    'error' => 'Grooming service not found.',
+                ], 404);
+            }
             $this->flash('error', 'Grooming service not found.');
             $this->redirect($redirectUrl);
         }
@@ -1974,8 +2206,17 @@ final class ManagerController extends Controller
         }
 
         if (!empty($errors)) {
+            if ($isJson) {
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => 'validation_error',
+                    'error' => (string)reset($errors),
+                    'errors' => $errors,
+                ], 422);
+            }
             Session::set('service_errors', $errors);
             Session::set('old_service_input', $_POST);
+            Session::set('service_error_modal_id', 'edit-service-modal-' . $id);
             $this->flash('error', reset($errors));
             $this->redirect($redirectUrl);
         }
@@ -2006,7 +2247,11 @@ final class ManagerController extends Controller
 
         Audit::log('service.update', "Updated Grooming service #$id '$name' (Category: $category, Base Price: ₱$basePriceRaw, Max Duration: {$maxDurationRaw}m). Existing confirmed appointment snapshots preserved.", $unitId, 'service', $id, $uid);
 
-        $this->flash('success', "Service '$name' updated successfully. Settings apply to future bookings.");
+        $msg = "Service '$name' updated successfully. Settings apply to future bookings.";
+        if ($isJson) {
+            $this->emitServiceMutationSuccess($unitId, $unitName, $isSuper, $routeUnitId, $msg, $id);
+        }
+        $this->flash('success', $msg);
         $this->redirect($redirectUrl);
     }
 
@@ -2020,23 +2265,34 @@ final class ManagerController extends Controller
      */
     public function toggleServiceStatus(int $id, ?int $routeUnitId = null): void
     {
-        [$uid, , $unitId, , $isSuper] = $this->checkBusinessManager($routeUnitId);
+        [$uid, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
         if ($isSuper && (int)$unitId === Units::petStoreId()) {
             $unitId = Units::groomingId();
+            $unit = Units::find($unitId);
+            $unitName = $unit ? (string)$unit['business_unit_name'] : $unitName;
         }
         if ((int)$unitId === Units::petStoreId()) {
             $this->forbidden('Services catalog management is not available to Pet Store.');
         }
         CSRF::check();
 
-        $redirectUrl = ($isSuper && $routeUnitId) ? "/manager/units/$unitId/services" : '/manager/services';
+        $isJson = $this->isAsyncJsonRequest();
+        $redirectUrl = $this->servicesRedirectUrl($unitId, $isSuper, $routeUnitId);
 
         $expectedCat = ((int)$unitId === Units::vetClinicId()) ? 'medical' : 'grooming';
         $srvStmt = $this->db->prepare('SELECT service_id, service_name, service_status FROM service WHERE service_id = ? AND service_category = ?');
         $srvStmt->execute([$id, $expectedCat]);
         $srv = $srvStmt->fetch();
         if (!$srv) {
-            $this->flash('error', ucfirst($expectedCat) . ' service not found.');
+            $errMsg = ucfirst($expectedCat) . ' service not found.';
+            if ($isJson) {
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => 'not_found',
+                    'error' => $errMsg,
+                ], 404);
+            }
+            $this->flash('error', $errMsg);
             $this->redirect($redirectUrl);
         }
 
@@ -2051,7 +2307,11 @@ final class ManagerController extends Controller
         $statusLabel = ($newStatus === 'active') ? 'Available' : 'Unavailable';
         Audit::log('service.status_toggle', "Marked " . ucfirst($expectedCat) . " service #$id '{$srv['service_name']}' as $statusLabel ($newStatus). Existing appointment records preserved intact.", $unitId, 'service', $id, $uid);
 
-        $this->flash('success', "Service '{$srv['service_name']}' marked as $statusLabel. Existing booking history remains intact.");
+        $msg = "Service '{$srv['service_name']}' marked as $statusLabel. Existing booking history remains intact.";
+        if ($isJson) {
+            $this->emitServiceMutationSuccess($unitId, $unitName, $isSuper, $routeUnitId, $msg, $id);
+        }
+        $this->flash('success', $msg);
         $this->redirect($redirectUrl);
     }
 
@@ -2845,40 +3105,101 @@ final class ManagerController extends Controller
             $this->forbidden('Sales and refunds management is exclusively available to Pet Store.');
         }
 
-        $q = trim((string)($_GET['q'] ?? ''));
-        $statusFilter = strtolower(trim((string)($_GET['status'] ?? '')));
+        $partialRegion = $this->requestedAsyncRegion(['manager-refunds-results']);
+        $pageData = $this->loadRefundsPageData($unitId, $unitName, $isSuper, $routeUnitId, $_GET);
+
+        if ($partialRegion !== null) {
+            $this->renderPartialView($partialRegion, 'manager/_refunds_results', $pageData);
+        }
+
+        $this->render('manager/refunds', array_merge($pageData, [
+            'title' => "Refunds · $unitName",
+            'activeTab' => 'refunds',
+            'allUnits' => $isSuper ? Units::all() : [],
+        ]));
+    }
+
+    /**
+     * Load paginated Pet Store refund requests with batched line-item hydration (zero N+1 queries).
+     *
+     * @param array<string, mixed> $querySource
+     * @return array<string, mixed>
+     */
+    private function loadRefundsPageData(
+        int $unitId,
+        string $unitName,
+        bool $isSuper,
+        ?int $routeUnitId,
+        array $querySource
+    ): array {
+        $q = trim((string)($querySource['q'] ?? ''));
+        $statusFilter = strtolower(trim((string)($querySource['status'] ?? '')));
         if (!in_array($statusFilter, ['pending', 'approved', 'rejected'], true)) {
             $statusFilter = '';
         }
 
-        $sortSpec = $this->resolveRefundSort((string)($_GET['sort'] ?? 'default'), (string)($_GET['dir'] ?? ''));
-        $viewId = isset($_GET['view']) && ctype_digit((string)$_GET['view']) ? (int)$_GET['view'] : null;
+        $sortSpec = $this->resolveRefundSort(
+            (string)($querySource['sort'] ?? 'default'),
+            (string)($querySource['dir'] ?? '')
+        );
+        $viewId = isset($querySource['view']) && ctype_digit((string)$querySource['view'])
+            ? (int)$querySource['view']
+            : null;
+        $hasExplicitPage = isset($querySource['page']) && ctype_digit((string)$querySource['page']);
+        $requestedPage = $hasExplicitPage ? Pagination::parsePage($querySource['page']) : 1;
+        $perPage = Pagination::DEFAULT_PER_PAGE;
 
-        $refundRequests = $this->fetchRefundRequests($unitId, $q, $statusFilter, $sortSpec['order_by']);
+        $result = $this->fetchRefundRequestsPaginated(
+            $unitId,
+            $q,
+            $statusFilter,
+            $sortSpec['order_by'],
+            $requestedPage,
+            $perPage,
+            (!$hasExplicitPage && $viewId !== null) ? $viewId : null
+        );
 
-        $pendingCntStmt = $this->db->prepare("SELECT COUNT(*) FROM refund_request WHERE business_unit_id = ? AND request_status = 'pending'");
-        $pendingCntStmt->execute([$unitId]);
-        $pendingRefundsCount = (int)$pendingCntStmt->fetchColumn();
+        $summaryStmt = $this->db->prepare(
+            "SELECT COUNT(*) AS total_cnt,
+                    COALESCE(SUM(CASE WHEN request_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt
+             FROM refund_request
+             WHERE business_unit_id = ?"
+        );
+        $summaryStmt->execute([$unitId]);
+        $summary = $summaryStmt->fetch() ?: ['total_cnt' => 0, 'pending_cnt' => 0];
 
-        $totalCntStmt = $this->db->prepare("SELECT COUNT(*) FROM refund_request WHERE business_unit_id = ?");
-        $totalCntStmt->execute([$unitId]);
-        $totalRefundsCount = (int)$totalCntStmt->fetchColumn();
+        $basePath = ($isSuper && $routeUnitId !== null)
+            ? "/manager/units/{$unitId}/refunds"
+            : '/manager/refunds';
+        $paginationQuery = [];
+        if ($isSuper && $routeUnitId === null) {
+            $paginationQuery['unit_id'] = $unitId;
+        }
+        if ($q !== '') {
+            $paginationQuery['q'] = $q;
+        }
+        if ($statusFilter !== '') {
+            $paginationQuery['status'] = $statusFilter;
+        }
+        if ($sortSpec['key'] !== 'default') {
+            $paginationQuery['sort'] = $sortSpec['key'];
+        }
 
-        $this->render('manager/refunds', [
-            'title' => "Refunds · $unitName",
-            'activeTab' => 'refunds',
+        return [
             'unitId' => $unitId,
             'unitName' => $unitName,
             'isSuper' => $isSuper,
-            'allUnits' => $isSuper ? Units::all() : [],
-            'refundRequests' => $refundRequests,
-            'pendingRefundsCount' => $pendingRefundsCount,
-            'totalRefundsCount' => $totalRefundsCount,
+            'refundRequests' => $result['rows'],
+            'pagination' => $result['pagination'],
+            'paginationBasePath' => $basePath,
+            'paginationQuery' => $paginationQuery,
+            'pendingRefundsCount' => (int)$summary['pending_cnt'],
+            'totalRefundsCount' => (int)$summary['total_cnt'],
             'searchQuery' => $q,
             'statusFilter' => $statusFilter,
             'sortKey' => $sortSpec['key'],
             'viewId' => $viewId,
-        ]);
+        ];
     }
 
     /**
@@ -3096,12 +3417,76 @@ final class ManagerController extends Controller
     }
 
     /**
-     * Fetch Pet Store refund requests across all statuses with search (customer name/ID, order ID, ref) and sort.
+     * Fetch paginated Pet Store refund requests with search, status filter, deterministic sort,
+     * optional ?view={id} page resolution, and batched line-item hydration (at most 2 IN queries).
      *
-     * @return array<int, array<string, mixed>>
+     * @return array{rows: array<int, array<string, mixed>>, pagination: array<string, mixed>}
      */
-    private function fetchRefundRequests(int $unitId, string $q, string $statusFilter, string $orderByClause): array
-    {
+    private function fetchRefundRequestsPaginated(
+        int $unitId,
+        string $q,
+        string $statusFilter,
+        string $orderByClause,
+        int $requestedPage,
+        int $perPage = Pagination::DEFAULT_PER_PAGE,
+        ?int $resolvePageForViewId = null
+    ): array {
+        $fromJoins = "FROM refund_request rr
+                   JOIN customer c ON c.customer_id = rr.customer_id
+                   LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
+                   LEFT JOIN employee emp ON emp.employee_id = rr.decided_by_employee_id
+                   LEFT JOIN customer_order co ON co.order_id = rr.order_id
+                   LEFT JOIN sale s ON s.sale_id = rr.sale_id";
+        $whereSql = "WHERE rr.business_unit_id = ?";
+        $refParams = [$unitId];
+
+        if ($q !== '') {
+            $cleanQ = ltrim($q, '#');
+            if (str_starts_with(strtoupper($cleanQ), 'ORD-')) {
+                $cleanQ = substr($cleanQ, 4);
+            } elseif (str_starts_with(strtoupper($cleanQ), 'CUST-')) {
+                $cleanQ = substr($cleanQ, 5);
+            }
+            $numId = ctype_digit($cleanQ) ? (int)$cleanQ : 0;
+            $whereSql .= " AND (rr.refund_reference LIKE ? OR c.first_name LIKE ? OR c.last_name LIKE ? OR CONCAT(c.first_name, ' ', c.last_name) LIKE ? OR ua.email LIKE ? OR rr.customer_id = ? OR rr.order_id = ? OR rr.sale_id = ?)";
+            $refParams[] = "%$q%";
+            $refParams[] = "%$q%";
+            $refParams[] = "%$q%";
+            $refParams[] = "%$q%";
+            $refParams[] = "%$q%";
+            $refParams[] = $numId;
+            $refParams[] = $numId;
+            $refParams[] = $numId;
+        }
+        if ($statusFilter !== '' && in_array($statusFilter, ['pending', 'approved', 'rejected'], true)) {
+            $whereSql .= " AND rr.request_status = ?";
+            $refParams[] = $statusFilter;
+        }
+
+        $cntStmt = $this->db->prepare("SELECT COUNT(*) {$fromJoins} {$whereSql}");
+        $cntStmt->execute($refParams);
+        $total = (int)$cntStmt->fetchColumn();
+
+        if ($resolvePageForViewId !== null && $total > $perPage) {
+            $posStmt = $this->db->prepare(
+                "SELECT pos FROM (
+                     SELECT rr.refund_request_id,
+                            ROW_NUMBER() OVER (ORDER BY {$orderByClause}) AS pos
+                     {$fromJoins}
+                     {$whereSql}
+                 ) ranked
+                 WHERE ranked.refund_request_id = ?
+                 LIMIT 1"
+            );
+            $posStmt->execute(array_merge($refParams, [$resolvePageForViewId]));
+            $pos = (int)$posStmt->fetchColumn();
+            if ($pos > 0) {
+                $requestedPage = (int)ceil($pos / $perPage);
+            }
+        }
+
+        $pagination = Pagination::resolve($total, $requestedPage, $perPage);
+
         $refSql = "SELECT rr.*,
                           CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
                           c.phone AS customer_phone,
@@ -3116,73 +3501,78 @@ final class ManagerController extends Controller
                           CASE WHEN rr.channel = 'online' THEN co.order_date
                                ELSE s.sale_date END AS original_transaction_date,
                           CASE WHEN rr.channel = 'online' THEN 'Online Order' ELSE 'Walk-in Sale' END AS channel_label
-                   FROM refund_request rr
-                   JOIN customer c ON c.customer_id = rr.customer_id
-                   LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
-                   LEFT JOIN employee emp ON emp.employee_id = rr.decided_by_employee_id
-                   LEFT JOIN customer_order co ON co.order_id = rr.order_id
-                   LEFT JOIN sale s ON s.sale_id = rr.sale_id
-                   WHERE rr.business_unit_id = ?";
-        $refParams = [$unitId];
-        if ($q !== '') {
-            $cleanQ = ltrim($q, '#');
-            if (str_starts_with(strtoupper($cleanQ), 'ORD-')) {
-                $cleanQ = substr($cleanQ, 4);
-            } elseif (str_starts_with(strtoupper($cleanQ), 'CUST-')) {
-                $cleanQ = substr($cleanQ, 5);
-            }
-            $numId = ctype_digit($cleanQ) ? (int)$cleanQ : 0;
-            $refSql .= " AND (rr.refund_reference LIKE ? OR c.first_name LIKE ? OR c.last_name LIKE ? OR CONCAT(c.first_name, ' ', c.last_name) LIKE ? OR ua.email LIKE ? OR rr.customer_id = ? OR rr.order_id = ? OR rr.sale_id = ?)";
-            $refParams[] = "%$q%";
-            $refParams[] = "%$q%";
-            $refParams[] = "%$q%";
-            $refParams[] = "%$q%";
-            $refParams[] = "%$q%";
-            $refParams[] = $numId;
-            $refParams[] = $numId;
-            $refParams[] = $numId;
-        }
-        if ($statusFilter !== '' && in_array($statusFilter, ['pending', 'approved', 'rejected'], true)) {
-            $refSql .= " AND rr.request_status = ?";
-            $refParams[] = $statusFilter;
-        }
-        $refSql .= " ORDER BY {$orderByClause}";
+                   {$fromJoins}
+                   {$whereSql}
+                   ORDER BY {$orderByClause}
+                   LIMIT " . (int)$pagination['per_page'] . ' OFFSET ' . (int)$pagination['offset'];
         $rStmt = $this->db->prepare($refSql);
         $rStmt->execute($refParams);
         $refundRequests = $rStmt->fetchAll();
 
-        $ordItStmt = $this->db->prepare(
-            "SELECT oi.order_item_id AS line_item_id, oi.quantity, oi.unit_price,
-                    p.product_name, p.sku
-             FROM order_item oi
-             JOIN business_product bp ON bp.business_product_id = oi.business_product_id
-             JOIN product p ON p.product_id = bp.product_id
-             WHERE oi.order_id = ?
-             ORDER BY oi.order_item_id"
-        );
-        $saleItStmt = $this->db->prepare(
-            "SELECT si.sale_item_id AS line_item_id, si.quantity, si.unit_price,
-                    p.product_name, p.sku
-             FROM sale_item si
-             JOIN business_product bp ON bp.business_product_id = si.business_product_id
-             JOIN product p ON p.product_id = bp.product_id
-             WHERE si.sale_id = ?
-             ORDER BY si.sale_item_id"
-        );
+        // Batch hydrate order_item and sale_item rows for the current page only (eliminating N+1 queries)
+        $orderIds = [];
+        $saleIds = [];
+        foreach ($refundRequests as $rf) {
+            if (!empty($rf['order_id'])) {
+                $orderIds[(int)$rf['order_id']] = (int)$rf['order_id'];
+            } elseif (!empty($rf['sale_id'])) {
+                $saleIds[(int)$rf['sale_id']] = (int)$rf['sale_id'];
+            }
+        }
+
+        $itemsByOrderId = [];
+        if ($orderIds !== []) {
+            $ordIdList = array_values($orderIds);
+            $ph = implode(',', array_fill(0, count($ordIdList), '?'));
+            $ordItStmt = $this->db->prepare(
+                "SELECT oi.order_id, oi.order_item_id AS line_item_id, oi.quantity, oi.unit_price,
+                        p.product_name, p.sku
+                 FROM order_item oi
+                 JOIN business_product bp ON bp.business_product_id = oi.business_product_id
+                 JOIN product p ON p.product_id = bp.product_id
+                 WHERE oi.order_id IN ({$ph})
+                 ORDER BY oi.order_item_id"
+            );
+            $ordItStmt->execute($ordIdList);
+            foreach ($ordItStmt->fetchAll() as $itRow) {
+                $itemsByOrderId[(int)$itRow['order_id']][] = $itRow;
+            }
+        }
+
+        $itemsBySaleId = [];
+        if ($saleIds !== []) {
+            $saleIdList = array_values($saleIds);
+            $ph = implode(',', array_fill(0, count($saleIdList), '?'));
+            $saleItStmt = $this->db->prepare(
+                "SELECT si.sale_id, si.sale_item_id AS line_item_id, si.quantity, si.unit_price,
+                        p.product_name, p.sku
+                 FROM sale_item si
+                 JOIN business_product bp ON bp.business_product_id = si.business_product_id
+                 JOIN product p ON p.product_id = bp.product_id
+                 WHERE si.sale_id IN ({$ph})
+                 ORDER BY si.sale_item_id"
+            );
+            $saleItStmt->execute($saleIdList);
+            foreach ($saleItStmt->fetchAll() as $itRow) {
+                $itemsBySaleId[(int)$itRow['sale_id']][] = $itRow;
+            }
+        }
 
         foreach ($refundRequests as &$rf) {
-            $rf['items'] = [];
             if (!empty($rf['order_id'])) {
-                $ordItStmt->execute([(int)$rf['order_id']]);
-                $rf['items'] = $ordItStmt->fetchAll();
+                $rf['items'] = $itemsByOrderId[(int)$rf['order_id']] ?? [];
             } elseif (!empty($rf['sale_id'])) {
-                $saleItStmt->execute([(int)$rf['sale_id']]);
-                $rf['items'] = $saleItStmt->fetchAll();
+                $rf['items'] = $itemsBySaleId[(int)$rf['sale_id']] ?? [];
+            } else {
+                $rf['items'] = [];
             }
         }
         unset($rf);
 
-        return $refundRequests;
+        return [
+            'rows' => $refundRequests,
+            'pagination' => $pagination,
+        ];
     }
 
     public function approveRefund(int $id): void
@@ -3207,70 +3597,152 @@ final class ManagerController extends Controller
 
     private function handleRefundDecision(int $id, string $decision, ?int $routeUnitId = null): void
     {
-        [$uid, $employeeId, $unitId] = $this->checkBusinessManager($routeUnitId);
+        [$uid, $employeeId, $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        if ((int)$unitId !== Units::petStoreId()) {
+            $this->forbidden('Sales and refunds management is exclusively available to Pet Store.');
+        }
         CSRF::check();
 
-        $stmt = $this->db->prepare(
-            "SELECT * FROM refund_request WHERE refund_request_id = ? AND business_unit_id = ?"
-        );
-        $stmt->execute([$id, $unitId]);
-        $req = $stmt->fetch();
-
+        $isJson = $this->isAsyncJsonRequest();
         $redirectQuery = !empty($routeUnitId) ? "?unit_id=$routeUnitId" : "";
         $viewQuery = !empty($redirectQuery) ? "{$redirectQuery}&view=$id" : "?view=$id";
 
-        if (!$req) {
-            $this->flash('error', 'Refund request not found or does not belong to your business unit.');
-            $this->redirect("/manager/refunds" . $redirectQuery);
-        }
-
-        // Prevent duplicate approval/rejection or modification of already finalized decisions
-        if ($req['request_status'] !== 'pending') {
-            $this->flash('error', "This refund request has already been finalized as " . ucfirst((string)$req['request_status']) . ".");
-            $this->redirect("/manager/refunds{$viewQuery}");
-        }
-
-        if ($decision === 'approved') {
-            $approvedAmount = (float)$req['requested_amount'];
-            if (isset($_POST['approved_amount']) && is_numeric($_POST['approved_amount']) && (float)$_POST['approved_amount'] > 0) {
-                $approvedAmount = min((float)$_POST['approved_amount'], (float)$req['requested_amount']);
-            }
-
-            $upd = $this->db->prepare(
-                "UPDATE refund_request
-                 SET request_status = 'approved',
-                     approved_amount = ?,
-                     decided_by_employee_id = ?,
-                     decided_at = NOW()
-                 WHERE refund_request_id = ? AND request_status = 'pending'"
-            );
-            $upd->execute([$approvedAmount, $employeeId ?: null, $id]);
-
-            Audit::log('refund_request.approve', "Approved refund request {$req['refund_reference']} for amount " . number_format($approvedAmount, 2), $unitId, null, null, $uid);
-
-            $this->flash('success', "Refund request {$req['refund_reference']} has been approved for " . peso($approvedAmount) . ". Original transaction is preserved. Payment reversal and stock inspection follow separate workflows.");
-        } elseif ($decision === 'rejected') {
+        $reason = '';
+        if ($decision === 'rejected') {
             $reason = trim((string)($_POST['rejection_reason'] ?? ''));
             if ($reason === '') {
-                $this->flash('error', 'A rejection reason is required before rejecting a refund request.');
+                $errMsg = 'A rejection reason is required before rejecting a refund request.';
+                if ($isJson) {
+                    $this->respondJsonPayload([
+                        'ok' => false,
+                        'code' => 'validation_error',
+                        'error' => $errMsg,
+                        'errors' => ['rejection_reason' => $errMsg],
+                    ], 422);
+                }
+                $this->flash('error', $errMsg);
+                $this->redirect("/manager/refunds{$viewQuery}");
+            }
+        }
+
+        $successMessage = '';
+        $this->db->beginTransaction();
+        try {
+            $stmt = $this->db->prepare(
+                "SELECT * FROM refund_request WHERE refund_request_id = ? AND business_unit_id = ? FOR UPDATE"
+            );
+            $stmt->execute([$id, $unitId]);
+            $req = $stmt->fetch();
+
+            if (!$req) {
+                $this->db->rollBack();
+                $errMsg = 'Refund request not found or does not belong to your business unit.';
+                if ($isJson) {
+                    $this->respondJsonPayload([
+                        'ok' => false,
+                        'code' => 'not_found',
+                        'error' => $errMsg,
+                    ], 404);
+                }
+                $this->flash('error', $errMsg);
+                $this->redirect("/manager/refunds" . $redirectQuery);
+            }
+
+            // Prevent duplicate approval/rejection or modification of already finalized decisions
+            if ($req['request_status'] !== 'pending') {
+                $this->db->rollBack();
+                $errMsg = "This refund request has already been finalized as " . ucfirst((string)$req['request_status']) . ".";
+                if ($isJson) {
+                    $this->respondJsonPayload([
+                        'ok' => false,
+                        'code' => 'conflict',
+                        'error' => $errMsg,
+                    ], 409);
+                }
+                $this->flash('error', $errMsg);
                 $this->redirect("/manager/refunds{$viewQuery}");
             }
 
-            $upd = $this->db->prepare(
-                "UPDATE refund_request
-                 SET request_status = 'rejected',
-                     rejection_reason = ?,
-                     decided_by_employee_id = ?,
-                     decided_at = NOW()
-                 WHERE refund_request_id = ? AND request_status = 'pending'"
-            );
-            $upd->execute([$reason, $employeeId ?: null, $id]);
+            if ($decision === 'approved') {
+                $approvedAmount = (float)$req['requested_amount'];
+                if (isset($_POST['approved_amount']) && is_numeric($_POST['approved_amount']) && (float)$_POST['approved_amount'] > 0) {
+                    $approvedAmount = min((float)$_POST['approved_amount'], (float)$req['requested_amount']);
+                }
 
-            Audit::log('refund_request.reject', "Rejected refund request {$req['refund_reference']}. Reason: $reason", $unitId, null, null, $uid);
+                $upd = $this->db->prepare(
+                    "UPDATE refund_request
+                     SET request_status = 'approved',
+                         approved_amount = ?,
+                         decided_by_employee_id = ?,
+                         decided_at = NOW()
+                     WHERE refund_request_id = ? AND request_status = 'pending'"
+                );
+                $upd->execute([$approvedAmount, $employeeId ?: null, $id]);
 
-            $this->flash('success', "Refund request {$req['refund_reference']} has been rejected.");
+                Audit::record(
+                    $this->db,
+                    'refund_request.approve',
+                    "Approved refund request {$req['refund_reference']} for amount " . number_format($approvedAmount, 2),
+                    $unitId,
+                    $uid,
+                    null,
+                    'pending',
+                    'approved',
+                    'refund_request',
+                    $id
+                );
+
+                $successMessage = "Refund request {$req['refund_reference']} has been approved for " . peso($approvedAmount) . ". Original transaction is preserved. Payment reversal and stock inspection follow separate workflows.";
+            } elseif ($decision === 'rejected') {
+                $upd = $this->db->prepare(
+                    "UPDATE refund_request
+                     SET request_status = 'rejected',
+                         rejection_reason = ?,
+                         decided_by_employee_id = ?,
+                         decided_at = NOW()
+                     WHERE refund_request_id = ? AND request_status = 'pending'"
+                );
+                $upd->execute([$reason, $employeeId ?: null, $id]);
+
+                Audit::record(
+                    $this->db,
+                    'refund_request.reject',
+                    "Rejected refund request {$req['refund_reference']}. Reason: $reason",
+                    $unitId,
+                    $uid,
+                    null,
+                    'pending',
+                    'rejected',
+                    'refund_request',
+                    $id
+                );
+
+                $successMessage = "Refund request {$req['refund_reference']} has been rejected.";
+            }
+
+            $this->db->commit();
+        } catch (\Throwable $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $e;
         }
 
+        if ($isJson) {
+            $currentQuery = AsyncContext::currentQueryParams('/manager');
+            unset($currentQuery['view']);
+            $pageData = $this->loadRefundsPageData($unitId, $unitName, $isSuper, $routeUnitId, $currentQuery);
+            $this->respondJsonPayload([
+                'ok' => true,
+                'message' => $successMessage,
+                'toast_type' => 'success',
+                'region' => 'manager-refunds-results',
+                'region_html' => $this->renderPartialToString('manager/_refunds_results', $pageData),
+                'focus_selector' => '[data-modal-open="refund-modal-' . $id . '"]',
+            ]);
+        }
+
+        $this->flash('success', $successMessage);
         $this->redirect("/manager/refunds{$viewQuery}");
     }
 
