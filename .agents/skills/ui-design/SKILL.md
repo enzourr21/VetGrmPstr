@@ -17,6 +17,7 @@ Use this skill for all frontend design, implementation, refinement, motion engin
 
 - **The brief and established truth win.** Honor explicit product requirements, surface constraints, and PawCariño's established design tokens even when they conflict with generic pattern warnings. Missing `DESIGN.md` does not make a surface greenfield; inspect the live CSS, views, and JS first.
 - **Refinement preserves; redesign replaces.** When refining an existing page or component, preserve its identity, behavior, and verified copy outside the requested scope. Ask before replacing factual copy or adding claims. When doing a full redesign, keep product truth and constraints while replacing the discarded look cleanly rather than polishing half-measures.
+- **Don't narrate obvious interactions.** Avoid explaining what every button, action, or control does when its label, placement, and context already make its purpose clear. Add concise guidance only for non-obvious consequences, important restrictions, or decisions that genuinely need explanation. Prefer intuitive interaction design over explanatory paragraphs, and remove copy that merely repeats what the interface already communicates.
 - **Scale ambition to the surface mode.** Choose the mode per surface, not per product:
   - **Persuade** *(landing pages, unit showcases, CTAs)*: earn attention and action with strong hierarchy and domain-authentic visual identity.
   - **Operate** *(dashboards, admin/manager/receptionist/delivery workspaces, forms, carts, checkout, bookings)*: prioritize scanability, consistency, speed, and task completion; brand lives in precise details.
@@ -32,7 +33,7 @@ Use this skill for all frontend design, implementation, refinement, motion engin
 - **Customer vs Staff Surfaces:**
   - Customer/public navigation (`/`, `/products`, `/services`, `/staffs`, `/appointments`, `/pets`, `/orders`, `/profile`) includes scenic rails ([app/Views/partials/scenic_rails.php](../../../app/Views/partials/scenic_rails.php)) outside auth sign-in/out and calendar views.
   - Staff workspaces (`/super-admin`, `/sysadmin`, `/manager`, `/petstore/receptionist`, `/grooming/receptionist`, `/vetclinic/receptionist`, `/delivery`, `/staff`) require dense operational clarity, unit-specific navigation, and the Switch Interface profile menu.
-- **View & Security Hygiene:** Always escape dynamic output with `e()`, include `<?= \App\Core\CSRF::field() ?>` in POST forms, respect `prefers-reduced-motion` and touch/hover pointer boundaries, and keep Medical vs Grooming UI flows strictly separated.
+- **View & Security Hygiene:** Always escape dynamic output with `e()`, include `<?= \\App\\Core\\CSRF::field() ?>` in POST forms, respect `prefers-reduced-motion` and touch/hover pointer boundaries, and keep Medical vs Grooming UI flows strictly separated.
 
 ## Mandatory Reference Consultation
 
