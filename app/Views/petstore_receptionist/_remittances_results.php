@@ -1,8 +1,10 @@
 <?php
 $q = $searchQuery ?? '';
-$isReceptionist = !empty($isReceptionist);
+$readOnlyMode = !empty($readOnlyMode);
+$isReceptionist = !$readOnlyMode && !empty($isReceptionist);
 $empId = (int)($empId ?? 0);
 $batches = $remittanceBatches ?? [];
+$emptyRemittancesLabel = $emptyRemittancesLabel ?? 'No courier COD remittance records found';
 
 $batchStatusMeta = static function (string $st): array {
     return match ($st) {
@@ -26,7 +28,7 @@ $allocStateMeta = static function (string $hs, string $vs): array {
 <?php if (empty($batches)): ?>
   <section class="card rmt-empty-card">
     <p class="muted" style="margin: 0;">
-      No courier COD remittance records found<?= $q !== '' ? ' matching "' . e($q) . '"' : '' ?>.
+      <?= e($emptyRemittancesLabel) ?><?= $q !== '' ? ' matching "' . e($q) . '"' : '' ?>.
     </p>
   </section>
 <?php else: ?>
@@ -78,7 +80,9 @@ $allocStateMeta = static function (string $hs, string $vs): array {
                 <th>Customer</th>
                 <th class="right">Subtotal</th>
                 <th>Status</th>
-                <th class="right">Action</th>
+                <?php if (!$readOnlyMode): ?>
+                  <th class="right">Action</th>
+                <?php endif; ?>
               </tr>
             </thead>
             <tbody>
@@ -94,7 +98,7 @@ $allocStateMeta = static function (string $hs, string $vs): array {
                 $ordDateLabel = $ordTs !== false ? date('M j, Y', $ordTs) : (string)$alloc['order_date'];
               ?>
                 <tr id="allocation-row-<?= $allocId ?>">
-                  <td class="tabular">
+                  <td class="tabular dlv-order-id">
                     <div class="dlv-cell-primary">#ORD-<?= $ordId ?></div>
                     <div class="caption muted"><?= e($ordDateLabel) ?></div>
                   </td>
@@ -125,29 +129,31 @@ $allocStateMeta = static function (string $hs, string $vs): array {
                       <?php endif; ?>
                     </div>
                   </td>
-                  <td class="right">
-                    <?php if ($stateMeta['state'] === 'awaiting_handover'): ?>
-                      <?php if (!$isReceptionist): ?>
-                        <span class="caption muted">Read-only</span>
-                      <?php elseif ($isOwnCourierBatch): ?>
-                        <span class="caption muted" title="Assigned courier cannot complete own handover">Self-handover blocked</span>
+                  <?php if (!$readOnlyMode): ?>
+                    <td class="right">
+                      <?php if ($stateMeta['state'] === 'awaiting_handover'): ?>
+                        <?php if (!$isReceptionist): ?>
+                          <span class="caption muted">Read-only</span>
+                        <?php elseif ($isOwnCourierBatch): ?>
+                          <span class="caption muted" title="Assigned courier cannot complete own handover">Self-handover blocked</span>
+                        <?php else: ?>
+                          <form method="post"
+                                action="/petstore/receptionist/remittances/allocations/<?= $allocId ?>/complete"
+                                data-async-mutate
+                                data-async-target="receptionist-remittances-results"
+                                data-async-pending="Completing..."
+                                style="margin: 0; display: inline-block;">
+                            <?= \App\Core\CSRF::field() ?>
+                            <button type="submit" class="btn primary btn-sm">Complete Handover</button>
+                          </form>
+                        <?php endif; ?>
+                      <?php elseif ($stateMeta['state'] === 'awaiting_verification'): ?>
+                        <span class="caption muted">Pending manager verification</span>
                       <?php else: ?>
-                        <form method="post"
-                              action="/petstore/receptionist/remittances/allocations/<?= $allocId ?>/complete"
-                              data-async-mutate
-                              data-async-target="receptionist-remittances-results"
-                              data-async-pending="Completing..."
-                              style="margin: 0; display: inline-block;">
-                          <?= \App\Core\CSRF::field() ?>
-                          <button type="submit" class="btn primary btn-sm">Complete Handover</button>
-                        </form>
+                        <span class="caption muted">&mdash;</span>
                       <?php endif; ?>
-                    <?php elseif ($stateMeta['state'] === 'awaiting_verification'): ?>
-                      <span class="caption muted">Pending manager verification</span>
-                    <?php else: ?>
-                      <span class="caption muted">&mdash;</span>
-                    <?php endif; ?>
-                  </td>
+                    </td>
+                  <?php endif; ?>
                 </tr>
               <?php endforeach; ?>
             </tbody>

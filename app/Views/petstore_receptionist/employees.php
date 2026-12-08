@@ -2,6 +2,9 @@
 $title = $title ?? 'Employees · Pet Store Receptionist';
 $q = $searchQuery ?? '';
 $wsFilter = $workStatusFilter ?? '';
+$employeesBasePath = $employeesBasePath ?? '/petstore/receptionist/employees';
+$employeesSuggestUrl = $employeesSuggestUrl ?? ($employeesBasePath . '/suggestions');
+$employeesAsyncTarget = $employeesAsyncTarget ?? 'receptionist-employees-results';
 ?>
 
 <div class="page-head" style="margin-bottom: 1.5rem;">
@@ -15,11 +18,11 @@ $wsFilter = $workStatusFilter ?? '';
 <!-- Search & Filtering Bar -->
 <section class="card" style="margin-bottom: 1.5rem; padding: 1rem 1.25rem;">
   <form method="get"
-        action="/petstore/receptionist/employees"
+        action="<?= e($employeesBasePath) ?>"
         class="row"
         style="gap: 1rem; align-items: flex-end; flex-wrap: wrap;"
         data-async-form
-        data-async-target="receptionist-employees-results">
+        data-async-target="<?= e($employeesAsyncTarget) ?>">
     <div class="field" style="margin: 0; min-width: 240px; flex: 1;">
       <label for="emp-search" class="caption" style="display: block; margin-bottom: 0.25rem;">Search Name, Employee ID, Position, or Email</label>
       <div class="async-suggest-wrap">
@@ -33,7 +36,7 @@ $wsFilter = $workStatusFilter ?? '';
                  name="q"
                  value="<?= e($q) ?>"
                  data-default-value=""
-                 data-async-suggest-url="/petstore/receptionist/employees/suggestions"
+                 data-async-suggest-url="<?= e($employeesSuggestUrl) ?>"
                  autocomplete="off"
                  role="combobox"
                  aria-autocomplete="list"
@@ -59,7 +62,7 @@ $wsFilter = $workStatusFilter ?? '';
 
 <!-- Employee Roster Table (Read-Only) -->
 <section class="card">
-  <div id="receptionist-employees-results" data-async-region="receptionist-employees-results">
+  <div id="<?= e($employeesAsyncTarget) ?>" data-async-region="<?= e($employeesAsyncTarget) ?>">
     <?php require __DIR__ . '/_employees_results.php'; ?>
   </div>
 </section>

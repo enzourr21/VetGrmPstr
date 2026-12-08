@@ -65,31 +65,39 @@ $resolveDeliveryMeta = static function (array $row): array {
             $attemptText = "Attempt {$displayAttempt} of {$maxAttempts}";
             $attemptSubtext = 'Completed';
         } else {
-            $attemptText = 'Delivered';
+            $attemptText = '';
             $attemptSubtext = '';
         }
     } else {
-        $attemptText = $displayAttempt > 0 ? "Attempt {$displayAttempt} of {$maxAttempts}" : '—';
+        $attemptText = $displayAttempt > 0 ? "Attempt {$displayAttempt} of {$maxAttempts}" : '';
         $attemptSubtext = '';
     }
 
+    $payMethodNorm = strtolower(trim((string)($row['payment_method'] ?? '')));
     $payMethodRaw = strtoupper(trim((string)($row['payment_method'] ?? '')));
-    $payMethodLabel = match (strtolower(trim((string)($row['payment_method'] ?? '')))) {
-        'cod', 'cash' => 'Cash on Delivery',
+    $payMethodLabel = match ($payMethodNorm) {
+        'cod', 'cash', 'cash on delivery' => 'Cash on Delivery',
         'gcash' => 'GCash',
         'maya' => 'Maya',
         default => $payMethodRaw !== '' ? $payMethodRaw : 'Pending',
     };
+    $payMethodShort = match ($payMethodNorm) {
+        'cod', 'cash', 'cash on delivery' => 'COD',
+        'gcash' => 'GCash',
+        'maya' => 'Maya',
+        default => $payMethodRaw,
+    };
 
     if (!empty($row['is_refunded'])) {
-        $payBadgeText = 'Refunded';
+        $payBadgeText = $payMethodShort !== '' ? "{$payMethodShort} (Refunded)" : 'Refunded';
         $payBadgeClass = 'err';
     } elseif (!empty($row['payment_status'])) {
-        $pSt = strtolower((string)$row['payment_status']);
-        $payBadgeText = ucfirst($pSt) . ' · ' . $payMethodLabel;
+        $pSt = strtolower(trim((string)$row['payment_status']));
+        $pStatusLabel = ucfirst($pSt);
+        $payBadgeText = $payMethodShort !== '' ? "{$payMethodShort} ({$pStatusLabel})" : $pStatusLabel;
         $payBadgeClass = $pSt === 'completed' ? 'ok' : (!empty($row['payment_eligible']) ? 'warn' : 'err');
     } else {
-        $payBadgeText = 'Unverified';
+        $payBadgeText = $payMethodShort !== '' ? "{$payMethodShort} (Unverified)" : 'Unverified';
         $payBadgeClass = 'warn';
     }
 
@@ -134,27 +142,19 @@ $resolveDeliveryMeta = static function (array $row): array {
         <?php foreach ($orders as $o):
           $ordId = (int)$o['order_id'];
           $m = $resolveDeliveryMeta($o);
-          $orderDateTs = strtotime((string)$o['order_date']);
-          $orderDateShort = $orderDateTs !== false ? date('M j, Y', $orderDateTs) : (string)$o['order_date'];
-          $destLine2 = implode(', ', array_filter([$o['delivery_city'] ?? '', $o['delivery_province'] ?? '', $o['delivery_postal_code'] ?? '']));
         ?>
           <tr class="clickable-row order-table-row"
               data-modal-open="delivery-modal-<?= $ordId ?>"
               tabindex="0"
               aria-label="Open details for Order #ORD-<?= $ordId ?>">
-            <td class="tabular">
+            <td class="tabular dlv-order-id">
               <div class="dlv-cell-primary">#ORD-<?= $ordId ?></div>
-              <div class="caption muted"><?= e($orderDateShort) ?></div>
             </td>
             <td>
               <div class="dlv-cell-primary"><?= e((string)$o['customer_name']) ?></div>
-              <div class="caption muted"><?= e($o['customer_phone'] ?: $o['customer_email'] ?: 'No contact') ?></div>
             </td>
             <td>
               <div class="dlv-dest-primary"><?= e((string)($o['delivery_address_line1'] ?? '')) ?></div>
-              <?php if ($destLine2 !== ''): ?>
-                <div class="caption muted"><?= e($destLine2) ?></div>
-              <?php endif; ?>
             </td>
             <td>
               <span class="status <?= e($m['payBadgeClass']) ?>"><?= e($m['payBadgeText']) ?></span>
@@ -163,12 +163,7 @@ $resolveDeliveryMeta = static function (array $row): array {
               ₱<?= number_format((float)$o['total_amount'], 2) ?>
             </td>
             <td>
-              <div class="dlv-status-cell">
-                <span class="status <?= e($m['badgeClass']) ?>"><?= e($m['statusLabel']) ?></span>
-                <div class="caption muted tabular dlv-attempt-meta">
-                  <?= e($m['attemptText']) ?><?php if ($m['attemptSubtext'] !== ''): ?> &middot; <?= e($m['attemptSubtext']) ?><?php endif; ?>
-                </div>
-              </div>
+              <span class="status <?= e($m['badgeClass']) ?>"><?= e($m['statusLabel']) ?></span>
             </td>
           </tr>
         <?php endforeach; ?>
@@ -254,21 +249,31 @@ if (!empty($selectedOrder)) {
   $awaitingReschedule = !empty($orderModal['awaiting_reschedule']);
   $rescheduledFuture = !empty($orderModal['rescheduled_future']);
 
+  $isHistoryTab = ($activeTab === 'history');
+
   $canDispatch = $isCourier
+      && !$isHistoryTab
       && $st === 'processing'
       && !empty($orderModal['payment_eligible'])
       && $attemptCount === 0;
   $canRetryDispatch = $isCourier
+      && !$isHistoryTab
       && $st === 'delivery_failed'
       && !empty($orderModal['can_retry_now'])
       && !empty($orderModal['payment_eligible']);
   $assignedEmpId = (int)($orderModal['delivery_employee_id'] ?? 0);
   $canCompleteOrFail = $isCourier
+      && !$isHistoryTab
       && $st === 'out_for_delivery'
       && ($assignedEmpId === (int)($empId ?? 0) || $assignedEmpId === 0 || !empty($isSuper));
   $isPendingCod = empty($orderModal['is_refunded'])
       && in_array(strtolower(trim((string)($orderModal['payment_method'] ?? ''))), ['cod', 'cash'], true)
       && (string)($orderModal['payment_status'] ?? '') === 'pending';
+  $hasCompletedCodAction = ($st === 'completed') && $isPendingCod;
+  $hasCourierActionCard = ($st === 'processing')
+      || ($st === 'delivery_failed')
+      || $canCompleteOrFail
+      || $hasCompletedCodAction;
 
   $orderDateTs = strtotime((string)$orderModal['order_date']);
   $orderDateLabel = $orderDateTs !== false ? date('M j, Y · g:i A', $orderDateTs) : (string)$orderModal['order_date'];
@@ -311,15 +316,30 @@ if (!empty($selectedOrder)) {
               <h4 class="od-section-title">Delivery status</h4>
               <span class="status <?= e($m['badgeClass']) ?> od-status-pill"><?= e($m['statusLabel']) ?></span>
             </div>
-            <div class="dlv-status-meta-row tabular">
-              <span><strong><?= e($m['attemptText']) ?></strong><?php if ($m['attemptSubtext'] !== ''): ?> &middot; <?= e($m['attemptSubtext']) ?><?php endif; ?></span>
-              <?php if (!empty($orderModal['delivery_employee_name'])): ?>
-                <span>&middot; <?= $st === 'out_for_delivery' ? 'Courier:' : 'Last courier:' ?> <strong><?= e((string)$orderModal['delivery_employee_name']) ?></strong></span>
-              <?php endif; ?>
-              <?php if (!empty($orderModal['rescheduled_date'])): ?>
-                <span>&middot; Scheduled (PH): <strong><?= date('M j, Y', strtotime((string)$orderModal['rescheduled_date'])) ?></strong></span>
-              <?php endif; ?>
-            </div>
+            <?php
+            $statusMetaParts = [];
+            if ($m['attemptText'] !== '') {
+                $metaPart = '<strong>' . e($m['attemptText']) . '</strong>';
+                if ($m['attemptSubtext'] !== '') {
+                    $metaPart .= ' &middot; ' . e($m['attemptSubtext']);
+                }
+                $statusMetaParts[] = $metaPart;
+            }
+            if (!empty($orderModal['delivery_employee_name'])) {
+                $courierRoleLabel = $st === 'out_for_delivery' ? 'Courier:' : 'Last courier:';
+                $statusMetaParts[] = $courierRoleLabel . ' <strong>' . e((string)$orderModal['delivery_employee_name']) . '</strong>';
+            }
+            if (!empty($orderModal['rescheduled_date'])) {
+                $statusMetaParts[] = 'Scheduled (PH): <strong>' . date('M j, Y', strtotime((string)$orderModal['rescheduled_date'])) . '</strong>';
+            }
+            ?>
+            <?php if ($statusMetaParts !== []): ?>
+              <div class="dlv-status-meta-row tabular">
+                <?php foreach ($statusMetaParts as $idx => $metaPart): ?>
+                  <span><?= $idx > 0 ? '&middot; ' : '' ?><?= $metaPart ?></span>
+                <?php endforeach; ?>
+              </div>
+            <?php endif; ?>
           </div>
 
           <?php if ($st === 'delivery_failed'): ?>
@@ -348,7 +368,22 @@ if (!empty($selectedOrder)) {
         </section>
 
         <!-- Section 2: Courier Actions (Directly Accessible) -->
-        <?php if ($isCourier): ?>
+        <?php if ($isCourier && $isHistoryTab && $st !== 'completed'): ?>
+          <section class="card dlv-actions-card" aria-label="Read-only history notice">
+            <p class="caption muted" style="margin: 0;">
+              <strong>Read-only history view:</strong>
+              <?php if ($st === 'delivery_failed' && $attemptCount < $maxAttempts): ?>
+                Open this order in <strong>Dispatch Queue</strong> to re-dispatch.
+              <?php elseif ($st === 'processing'): ?>
+                Open this order in <strong>Dispatch Queue</strong> to claim and dispatch.
+              <?php elseif ($st === 'out_for_delivery'): ?>
+                Manage active deliveries from <strong>My Deliveries</strong>.
+              <?php else: ?>
+                Order progression actions are not available from Delivery History.
+              <?php endif; ?>
+            </p>
+          </section>
+        <?php elseif ($isCourier && $hasCourierActionCard): ?>
           <section class="card dlv-actions-card" aria-label="Courier actions">
             <h4 class="od-section-title" style="margin-bottom: 0.85rem;">Delivery actions</h4>
 
@@ -452,42 +487,17 @@ if (!empty($selectedOrder)) {
                 </form>
               </div>
 
-            <?php elseif ($st === 'completed'): ?>
-              <?php
-              $isUnremittedCod = empty($orderModal['is_refunded'])
-                  && in_array(strtolower(trim((string)($orderModal['payment_method'] ?? ''))), ['cod', 'cash'], true)
-                  && (string)($orderModal['payment_status'] ?? '') === 'completed'
-                  && (string)($orderModal['collection_channel'] ?? '') === 'courier_cod'
-                  && empty($orderModal['active_remittance_reference'])
-                  && !empty($orderModal['payment_id']);
-              ?>
+            <?php elseif ($hasCompletedCodAction): ?>
               <div class="dlv-completed-row">
-                <span class="status ok">Delivery completed</span>
-                <?php if ($isPendingCod): ?>
-                  <form method="post" action="/delivery/orders/<?= $ordId ?>/collect-cod" data-async-mutate data-async-target="delivery-orders-results" data-async-pending="Confirming COD..." style="margin: 0;">
-                    <div class="async-form-errors" data-async-form-errors hidden></div>
-                    <?= \App\Core\CSRF::field() ?>
-                    <button type="submit" class="btn primary btn-sm">Confirm COD Cash Collected (₱<?= number_format((float)$orderModal['total_amount'], 2) ?>)</button>
-                  </form>
-                <?php elseif ($isUnremittedCod): ?>
-                  <form method="post" action="/delivery/remittances" data-async-mutate data-async-target="delivery-orders-results" data-async-pending="Submitting remittance..." style="margin: 0;">
-                    <div class="async-form-errors" data-async-form-errors hidden></div>
-                    <?= \App\Core\CSRF::field() ?>
-                    <input type="hidden" name="payment_ids[]" value="<?= (int)$orderModal['payment_id'] ?>">
-                    <button type="submit" class="btn primary btn-sm">Submit Remittance</button>
-                  </form>
-                <?php elseif (!empty($orderModal['active_remittance_reference'])): ?>
-                  <span class="caption muted tabular">
-                    Remittance <strong><?= e((string)$orderModal['active_remittance_reference']) ?></strong>
-                    (<?= e(ucfirst((string)($orderModal['active_remittance_status'] ?? 'submitted'))) ?>)
-                  </span>
-                <?php endif; ?>
+                <form method="post" action="/delivery/orders/<?= $ordId ?>/collect-cod" data-async-mutate data-async-target="delivery-orders-results" data-async-pending="Confirming COD..." style="margin: 0;">
+                  <div class="async-form-errors" data-async-form-errors hidden></div>
+                  <?= \App\Core\CSRF::field() ?>
+                  <button type="submit" class="btn primary btn-sm">Confirm COD Cash Collected (₱<?= number_format((float)$orderModal['total_amount'], 2) ?>)</button>
+                </form>
               </div>
-            <?php else: ?>
-              <p class="caption muted" style="margin: 0;">No courier actions available for this order.</p>
             <?php endif; ?>
           </section>
-        <?php else: ?>
+        <?php elseif (!$isCourier): ?>
           <section class="card dlv-actions-card" aria-label="Read-only oversight notice">
             <p class="caption muted" style="margin: 0;">
               <strong>Read-only oversight view:</strong> Sign in with an active Pet Store Delivery Personnel account to perform courier actions on this order.

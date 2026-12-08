@@ -503,6 +503,7 @@ final class DeliveryAttemptService
 
             // 3. Delivery Personnel may initiate retries (Attempts #2-#4) independently
             //    without requiring prior Receptionist rescheduling.
+            $rescheduledDate = trim((string)($order['rescheduled_date'] ?? ''));
 
             // 4. Lock all prior delivery_attempt rows for this order to serialize attempt numbering.
             $attStmt = $this->db->prepare(
@@ -534,6 +535,17 @@ final class DeliveryAttemptService
                 $legacyCourierId = (int)($order['delivery_employee_id'] ?? 0) > 0
                     ? (int)$order['delivery_employee_id']
                     : $courierEmployeeId;
+                $legacyDispatchedByUserId = $actorUserId;
+                if ($legacyCourierId !== $courierEmployeeId) {
+                    $empUserStmt = $this->db->prepare(
+                        "SELECT user_account_id FROM employee WHERE employee_id = ? LIMIT 1"
+                    );
+                    $empUserStmt->execute([$legacyCourierId]);
+                    $empUserId = (int)($empUserStmt->fetchColumn() ?: 0);
+                    if ($empUserId > 0) {
+                        $legacyDispatchedByUserId = $empUserId;
+                    }
+                }
                 $legacyFailedAt = trim((string)($order['delivery_failed_at'] ?? '')) !== ''
                     ? (string)$order['delivery_failed_at']
                     : self::utcNowString($now);
@@ -542,11 +554,19 @@ final class DeliveryAttemptService
                     : 'Customer unavailable';
                 $bfStmt = $this->db->prepare(
                     "INSERT INTO delivery_attempt
-                        (order_id, business_unit_id, attempt_number, courier_employee_id, outcome,
-                         failure_reason, dispatched_at, failed_at, created_at, updated_at)
-                     VALUES (?, ?, 1, ?, 'failed', ?, NULL, ?, NOW(), NOW())"
+                        (order_id, business_unit_id, attempt_number, courier_employee_id,
+                         dispatched_by_user_id, outcome, failure_reason, dispatched_at, failed_at,
+                         created_at, updated_at)
+                     VALUES (?, ?, 1, ?, ?, 'failed', ?, NULL, ?, NOW(), NOW())"
                 );
-                $bfStmt->execute([$orderId, $businessUnitId, $legacyCourierId, $legacyReason, $legacyFailedAt]);
+                $bfStmt->execute([
+                    $orderId,
+                    $businessUnitId,
+                    $legacyCourierId,
+                    $legacyDispatchedByUserId,
+                    $legacyReason,
+                    $legacyFailedAt,
+                ]);
                 $maxAttempt = 1;
             }
             if ($maxAttempt >= self::MAX_ATTEMPTS) {
@@ -625,11 +645,12 @@ final class DeliveryAttemptService
                 );
             }
 
+            $scheduleSuffix = $rescheduledDate !== '' ? "; scheduled {$rescheduledDate}" : '';
             Audit::record(
                 $this->db,
                 'delivery.redispatched',
                 "Re-dispatched delivery order #ORD-{$orderId} for attempt #{$nextAttempt} of " . self::MAX_ATTEMPTS
-                . " (courier employee #{$courierEmployeeId}; 3-point accuracy confirmation verified; scheduled {$rescheduledDate}).",
+                . " (courier employee #{$courierEmployeeId}; 3-point accuracy confirmation verified{$scheduleSuffix}).",
                 $businessUnitId,
                 $actorUserId,
                 $courierEmployeeId,

@@ -546,26 +546,38 @@ final class OrderReservationService
             }
             $lockedBatches = $batchInvIds ? $this->lockInventoryBatchesByInventories(array_values($batchInvIds)) : [];
             $settlementMode = 'in_transit';
-            if ($isUnassignedLegacy) {
-                try {
-                    $inTransitReservations = $this->lockCompleteInTransitReservations($orderId, $businessUnitId, $orderItems, $metaByBpId);
-                } catch (RuntimeException) {
-                    // Legacy / receptionist-dispatched out_for_delivery orders may still hold 'active' reservations or none at all
-                    $oiIds = array_map(static fn($it) => (int)$it['order_item_id'], $orderItems);
-                    $oiPh = implode(',', array_fill(0, count($oiIds), '?'));
-                    $legStmt = $this->db->prepare(
-                        "SELECT reservation_id, order_item_id, inventory_id, batch_id, reserved_quantity, reservation_status
-                         FROM inventory_reservation
-                         WHERE order_item_id IN ({$oiPh}) AND reservation_status = 'active'
-                         ORDER BY reservation_id ASC
-                         FOR UPDATE"
-                    );
-                    $legStmt->execute($oiIds);
-                    $inTransitReservations = $legStmt->fetchAll(PDO::FETCH_ASSOC);
-                    $settlementMode = $inTransitReservations !== [] ? 'active' : 'none';
-                }
+            $oiIds = array_map(static fn($it) => (int)$it['order_item_id'], $orderItems);
+            $oiPh = implode(',', array_fill(0, count($oiIds), '?'));
+            $probeStmt = $this->db->prepare(
+                "SELECT reservation_id, order_item_id, inventory_id, batch_id, reserved_quantity, reservation_status
+                 FROM inventory_reservation
+                 WHERE order_item_id IN ({$oiPh}) AND reservation_status <> 'cancelled'
+                 ORDER BY reservation_id ASC
+                 FOR UPDATE"
+            );
+            $probeStmt->execute($oiIds);
+            $existingNonCancelled = $probeStmt->fetchAll(PDO::FETCH_ASSOC);
+
+            if ($existingNonCancelled === []) {
+                // Legacy / unreserved delivery orders (e.g. re-dispatched pre-reservation orders) have no
+                // inventory_reservation rows; allow completion without requiring an in_transit reservation.
+                $inTransitReservations = [];
+                $settlementMode = 'none';
             } else {
-                $inTransitReservations = $this->lockCompleteInTransitReservations($orderId, $businessUnitId, $orderItems, $metaByBpId);
+                $allActive = true;
+                foreach ($existingNonCancelled as $resRow) {
+                    if ((string)$resRow['reservation_status'] !== 'active') {
+                        $allActive = false;
+                        break;
+                    }
+                }
+                if ($allActive) {
+                    // Legacy / receptionist-dispatched out_for_delivery orders whose reservations remained 'active'
+                    $inTransitReservations = $existingNonCancelled;
+                    $settlementMode = 'active';
+                } else {
+                    $inTransitReservations = $this->lockCompleteInTransitReservations($orderId, $businessUnitId, $orderItems, $metaByBpId);
+                }
             }
 
             // Lock the single active ('in_progress') delivery attempt before performing any state mutation.
@@ -670,7 +682,7 @@ final class OrderReservationService
 
                 $updBatchStmt = $this->db->prepare(
                     "UPDATE inventory_batch
-                     SET quantity_remaining = GREATEST(0, quantity_remaining - ?), updated_at = NOW()
+                     SET quantity = GREATEST(0, quantity - ?), updated_at = NOW()
                      WHERE batch_id = ?"
                 );
                 foreach ($inTransitReservations as $res) {

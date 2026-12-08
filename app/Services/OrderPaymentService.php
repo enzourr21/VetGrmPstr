@@ -2167,6 +2167,155 @@ final class OrderPaymentService
     /**
      * Pure-PHP integer-cent formatter producing exact 2-decimal SQL strings.
      */
+    /**
+     * Read-only query for submitted COD remittance batches and their active per-order allocations.
+     * Reused across Pet Store Receptionist (all couriers) and Delivery Personnel (logged-in courier only).
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function fetchRemittanceBatches(
+        int $businessUnitId,
+        string $searchQuery = '',
+        ?int $courierEmployeeId = null
+    ): array {
+        if ($courierEmployeeId !== null && $courierEmployeeId <= 0) {
+            return [];
+        }
+
+        $q = trim($searchQuery);
+        $batchSql = "SELECT r.remittance_id, r.remittance_reference, r.business_unit_id,
+                            r.courier_employee_id, r.expected_total, r.remitted_total,
+                            r.verified_total, r.remittance_status, r.submitted_at,
+                            r.verified_by_employee_id, r.verified_at, r.notes,
+                            CONCAT(ce.first_name, ' ', ce.last_name) AS courier_name
+                     FROM courier_cod_remittance r
+                     JOIN employee ce ON ce.employee_id = r.courier_employee_id
+                     WHERE r.business_unit_id = ?
+                       AND r.remittance_status IN ('submitted', 'completed', 'verified')
+                       AND EXISTS (
+                           SELECT 1
+                           FROM courier_cod_remittance_allocation a_ex
+                           JOIN payment p_ex ON p_ex.payment_id = a_ex.payment_id
+                           JOIN customer_order co_ex ON co_ex.order_id = a_ex.order_id
+                                                    AND co_ex.business_unit_id = a_ex.business_unit_id
+                           WHERE a_ex.remittance_id = r.remittance_id
+                             AND a_ex.allocation_status = 'active'
+                             AND LOWER(TRIM(p_ex.payment_method)) IN ('cod', 'cash')
+                             AND co_ex.fulfillment_method = 'delivery'
+                             AND co_ex.order_status = 'completed'
+                       )";
+        $batchParams = [$businessUnitId];
+
+        if ($courierEmployeeId !== null) {
+            $batchSql .= ' AND r.courier_employee_id = ?';
+            $batchParams[] = $courierEmployeeId;
+        }
+
+        if ($q !== '') {
+            $cleanQ = ltrim($q, '#');
+            if (str_starts_with(strtoupper($cleanQ), 'ORD-')) {
+                $cleanQ = substr($cleanQ, 4);
+            }
+            $numId = ctype_digit($cleanQ) ? (int)$cleanQ : 0;
+            $likeQ = "%{$q}%";
+            $batchSql .= " AND (
+                r.remittance_reference LIKE ?
+                OR ce.first_name LIKE ?
+                OR ce.last_name LIKE ?
+                OR CONCAT(ce.first_name, ' ', ce.last_name) LIKE ?
+                OR EXISTS (
+                    SELECT 1
+                    FROM courier_cod_remittance_allocation a_q
+                    JOIN customer_order co_q ON co_q.order_id = a_q.order_id
+                                            AND co_q.business_unit_id = a_q.business_unit_id
+                    JOIN customer c_q ON c_q.customer_id = co_q.customer_id
+                    WHERE a_q.remittance_id = r.remittance_id
+                      AND a_q.allocation_status = 'active'
+                      AND (
+                          a_q.order_id = ?
+                          OR c_q.first_name LIKE ?
+                          OR c_q.last_name LIKE ?
+                          OR CONCAT(c_q.first_name, ' ', c_q.last_name) LIKE ?
+                      )
+                )
+            )";
+            array_push($batchParams, $likeQ, $likeQ, $likeQ, $likeQ, $numId, $likeQ, $likeQ, $likeQ);
+        }
+
+        $batchSql .= " ORDER BY CASE r.remittance_status
+                                    WHEN 'submitted' THEN 0
+                                    WHEN 'completed' THEN 1
+                                    ELSE 2
+                                END ASC,
+                                r.submitted_at DESC,
+                                r.remittance_id DESC";
+
+        $batchStmt = $this->db->prepare($batchSql);
+        $batchStmt->execute($batchParams);
+        $batches = $batchStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+        if (!$batches) {
+            return [];
+        }
+
+        $batchIds = array_map(static fn(array $b): int => (int)$b['remittance_id'], $batches);
+        $placeholders = implode(',', array_fill(0, count($batchIds), '?'));
+
+        $allocStmt = $this->db->prepare(
+            "SELECT a.allocation_id, a.remittance_id, a.payment_id, a.order_id, a.business_unit_id,
+                    a.expected_amount, a.allocated_amount, a.allocation_status,
+                    a.handover_status, a.completed_by_employee_id, a.completed_at,
+                    a.verification_status, a.verified_by_employee_id, a.verified_at, a.verification_mode,
+                    co.order_date, co.subtotal_amount, co.delivery_fee, co.total_amount,
+                    CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
+                    CONCAT(ec.first_name, ' ', ec.last_name) AS completed_by_name,
+                    CONCAT(ev.first_name, ' ', ev.last_name) AS verified_by_name
+             FROM courier_cod_remittance_allocation a
+             JOIN payment p ON p.payment_id = a.payment_id
+             JOIN customer_order co ON co.order_id = a.order_id AND co.business_unit_id = a.business_unit_id
+             JOIN customer c ON c.customer_id = co.customer_id
+             LEFT JOIN employee ec ON ec.employee_id = a.completed_by_employee_id
+             LEFT JOIN employee ev ON ev.employee_id = a.verified_by_employee_id
+             WHERE a.remittance_id IN ({$placeholders})
+               AND a.business_unit_id = ?
+               AND a.allocation_status = 'active'
+               AND LOWER(TRIM(p.payment_method)) IN ('cod', 'cash')
+               AND co.fulfillment_method = 'delivery'
+               AND co.order_status = 'completed'
+             ORDER BY a.allocation_id ASC"
+        );
+        $allocStmt->execute([...$batchIds, $businessUnitId]);
+        $allocsByBatch = [];
+        foreach ($allocStmt->fetchAll(PDO::FETCH_ASSOC) as $aRow) {
+            $allocsByBatch[(int)$aRow['remittance_id']][] = $aRow;
+        }
+
+        foreach ($batches as &$b) {
+            $bAllocs = $allocsByBatch[(int)$b['remittance_id']] ?? [];
+            $b['allocations'] = $bAllocs;
+            $b['allocation_count'] = count($bAllocs);
+            $awaitingCnt = 0;
+            $completedCnt = 0;
+            $verifiedCnt = 0;
+            foreach ($bAllocs as $al) {
+                if ((string)$al['handover_status'] === 'submitted') {
+                    $awaitingCnt++;
+                } else {
+                    $completedCnt++;
+                }
+                if ((string)$al['verification_status'] === 'verified') {
+                    $verifiedCnt++;
+                }
+            }
+            $b['awaiting_handover_count'] = $awaitingCnt;
+            $b['completed_handover_count'] = $completedCnt;
+            $b['verified_count'] = $verifiedCnt;
+        }
+        unset($b);
+
+        return $batches;
+    }
+
     private function formatCents(int $cents): string
     {
         $sign = $cents < 0 ? '-' : '';

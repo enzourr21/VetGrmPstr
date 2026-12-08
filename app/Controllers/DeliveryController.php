@@ -8,6 +8,7 @@ use App\Core\Controller;
 use App\Core\CSRF;
 use App\Core\Session;
 use App\Models\Audit;
+use App\Models\EmployeeDirectory;
 use App\Models\Units;
 use App\Services\DeliveryAttemptService;
 use App\Services\OrderPaymentService;
@@ -38,11 +39,11 @@ final class DeliveryController extends Controller
      *
      * @return array{uid:int, emp_id:int, unit_id:int, is_courier:bool, is_super:bool}
      */
-    private function requireDeliveryViewer(): array
+    private function requireDeliveryViewer(string $returnPath = '/delivery/orders'): array
     {
         $uid = Session::get('user_id');
         if (!$uid) {
-            $this->redirectUnauthenticated('/delivery/orders');
+            $this->redirectUnauthenticated($returnPath);
         }
 
         $baseContext = Session::get('base_context', Session::get('employee_id') ? 'employee' : 'customer');
@@ -242,6 +243,91 @@ final class DeliveryController extends Controller
         }
 
         $this->render('delivery/orders', $viewData);
+    }
+
+    /**
+     * Strictly read-only COD Remittances view for the logged-in Delivery Personnel courier.
+     * Shows only the logged-in courier's submitted COD remittance records and statuses.
+     */
+    public function remittances(): void
+    {
+        $auth = $this->requireDeliveryViewer('/delivery/remittances');
+        $partialTarget = $this->requestedAsyncRegion(['delivery-remittances-results']);
+        $q = trim((string)($_GET['q'] ?? ''));
+
+        $empId = (int)$auth['emp_id'];
+        $paymentService = new OrderPaymentService($this->db);
+        $remittanceBatches = $empId > 0
+            ? $paymentService->fetchRemittanceBatches(self::PET_STORE_UNIT_ID, $q, $empId)
+            : [];
+
+        $viewData = [
+            'title' => 'Remittances · Pet Store Delivery',
+            'unitId' => self::PET_STORE_UNIT_ID,
+            'unitName' => Units::PET_STORE,
+            'isCourier' => $auth['is_courier'],
+            'isSuper' => $auth['is_super'],
+            'empId' => $empId,
+            'remittanceBatches' => $remittanceBatches,
+            'searchQuery' => $q,
+            'readOnlyMode' => true,
+        ];
+
+        if ($partialTarget === 'delivery-remittances-results') {
+            $this->renderPartialView('delivery-remittances-results', 'delivery/_remittances_results', $viewData);
+        }
+
+        $this->render('delivery/remittances', $viewData);
+    }
+
+    /**
+     * Read-only Pet Store Employees directory for Delivery Personnel, reusing the shared directory view.
+     */
+    public function employees(): void
+    {
+        $auth = $this->requireDeliveryViewer('/delivery/employees');
+        $partialTarget = $this->requestedAsyncRegion(['delivery-employees-results']);
+
+        $q = trim((string)($_GET['q'] ?? ''));
+        $posFilter = trim((string)($_GET['position'] ?? ''));
+        $wsFilter = trim((string)($_GET['work_status'] ?? ''));
+        $employees = EmployeeDirectory::listByUnit($this->db, self::PET_STORE_UNIT_ID, $q, $posFilter, $wsFilter);
+
+        $viewData = [
+            'title' => 'Employees · Pet Store Delivery',
+            'unitId' => self::PET_STORE_UNIT_ID,
+            'unitName' => Units::PET_STORE,
+            'isSuper' => $auth['is_super'],
+            'employees' => $employees,
+            'searchQuery' => $q,
+            'positionFilter' => $posFilter,
+            'workStatusFilter' => $wsFilter,
+            'employeesBasePath' => '/delivery/employees',
+            'employeesSuggestUrl' => '/delivery/employees/suggestions',
+            'employeesAsyncTarget' => 'delivery-employees-results',
+        ];
+
+        if ($partialTarget === 'delivery-employees-results') {
+            $this->renderPartialView('delivery-employees-results', 'petstore_receptionist/_employees_results', $viewData);
+        }
+
+        $viewData['positions'] = EmployeeDirectory::distinctPositionsByUnit($this->db, self::PET_STORE_UNIT_ID);
+
+        $this->render('petstore_receptionist/employees', $viewData);
+    }
+
+    /**
+     * Autocomplete suggestions for the Delivery Personnel Employees directory.
+     */
+    public function employeeSuggestions(): void
+    {
+        $this->requireDeliveryViewer('/delivery/employees');
+        $q = trim((string)($_GET['q'] ?? ''));
+
+        $this->respondJsonPayload([
+            'ok' => true,
+            'suggestions' => EmployeeDirectory::suggestByUnit($this->db, self::PET_STORE_UNIT_ID, $q),
+        ], 200);
     }
 
     /**
@@ -730,35 +816,8 @@ final class DeliveryController extends Controller
     public function submitRemittance(): void
     {
         CSRF::check();
-        $auth = $this->requireCourierOperator();
-        $uid = $auth['uid'];
-        $empId = $auth['emp_id'];
-
-        $rawTotal = trim((string)($_POST['remitted_total'] ?? ''));
-        $declaredTotal = $rawTotal !== '' ? $rawTotal : null;
-        $notes = trim((string)($_POST['notes'] ?? ''));
-
-        try {
-            $paymentIds = $this->extractSubmittedRemittancePaymentIds();
-            $paymentService = new OrderPaymentService($this->db);
-            $result = $paymentService->submitCourierCodRemittance(
-                self::PET_STORE_UNIT_ID,
-                $empId,
-                $uid,
-                $paymentIds,
-                $declaredTotal,
-                $notes !== '' ? $notes : null
-            );
-            $this->respondDeliveryMutationSuccess(
-                $auth,
-                "Submitted COD remittance {$result['remittance_reference']} ({$result['allocations_created']} payment(s), ₱"
-                . $result['remitted_total'] . "). Pending staff remittance verification.",
-                '/delivery/orders?tab=history'
-            );
-        } catch (RuntimeException $e) {
-            $this->handleServiceException($e, '/delivery/orders?tab=history');
-            return;
-        }
+        $this->requireDeliveryViewer('/delivery/remittances');
+        $this->forbidden('Delivery Personnel cannot submit, edit, verify, or delete remittance records.');
     }
 
     /**

@@ -13248,6 +13248,10 @@ dialog.modal.modal-detail-sheet .modal-body {
   line-height: 1.35;
 }
 
+.dlv-order-id {
+  white-space: nowrap;
+}
+
 .dlv-dest-primary {
   color: var(--ink);
   line-height: 1.35;
@@ -13581,6 +13585,194 @@ body.is-wide-workspace main {
   }
 
   .rmt-batch-total {
+    text-align: left;
+  }
+}
+
+/* Delivery Personnel Read-Only Remittance Cards */
+.dlv-rmt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.dlv-rmt-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.dlv-rmt-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.85rem 1.5rem;
+  padding: 1.2rem 1.45rem 1.1rem;
+  background: var(--surface);
+}
+
+.dlv-rmt-primary {
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.dlv-rmt-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem 0.7rem;
+}
+
+.dlv-rmt-ref {
+  margin: 0;
+  font-size: 1.04rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--ink-strong);
+  white-space: nowrap;
+}
+
+.dlv-rmt-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.45rem;
+  margin-top: 0.4rem;
+  line-height: 1.4;
+}
+
+.dlv-rmt-courier {
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.dlv-rmt-sep {
+  opacity: 0.55;
+}
+
+.dlv-rmt-notes {
+  margin: 0.4rem 0 0;
+  max-width: 68ch;
+}
+
+.dlv-rmt-amount-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.12rem;
+  flex-shrink: 0;
+}
+
+.dlv-rmt-amount {
+  font-size: 1.32rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  color: var(--brand);
+}
+
+.dlv-rmt-amount-label {
+  font-size: 0.75rem;
+  line-height: 1.2;
+}
+
+.dlv-rmt-orders {
+  border-top: 1px solid var(--line);
+  background: var(--surface-raised);
+}
+
+.dlv-rmt-order-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  padding: 0.85rem 1.45rem;
+}
+
+.dlv-rmt-order-row + .dlv-rmt-order-row {
+  border-top: 1px solid var(--line);
+}
+
+.dlv-rmt-order-main {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.dlv-rmt-order-id-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.65rem;
+}
+
+.dlv-rmt-order-id {
+  font-weight: 650;
+  color: var(--ink-strong);
+  white-space: nowrap;
+}
+
+.dlv-rmt-order-customer {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.dlv-rmt-order-date {
+  white-space: nowrap;
+}
+
+.dlv-rmt-order-sub {
+  margin-top: 0.2rem;
+}
+
+.dlv-rmt-order-trail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.45rem 0.9rem;
+  flex-shrink: 0;
+}
+
+.dlv-rmt-order-figures {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.08rem;
+}
+
+.dlv-rmt-order-amt {
+  font-weight: 650;
+  color: var(--ink-strong);
+}
+
+.dlv-rmt-order-notes {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.12rem;
+  text-align: right;
+}
+
+@media (max-width: 680px) {
+  .dlv-rmt-head {
+    padding: 1rem 1.1rem 0.95rem;
+  }
+
+  .dlv-rmt-amount-block {
+    align-items: flex-start;
+  }
+
+  .dlv-rmt-order-row {
+    padding: 0.8rem 1.1rem;
+    align-items: flex-start;
+  }
+
+  .dlv-rmt-order-trail,
+  .dlv-rmt-order-figures,
+  .dlv-rmt-order-notes {
+    align-items: flex-start;
+    justify-content: flex-start;
     text-align: left;
   }
 }

@@ -138,7 +138,8 @@ if ($isSignedIn && $baseContext === 'employee' && $switcherCtx !== null) {
 $inStaffWorkspace = $isSignedIn && $baseContext === 'employee' && $activeContext === 'employee' && $isWorkspaceRoute;
 $showCustomerNav = $isSignedIn && ((bool)\App\Core\Session::get('customer_id') || $activeContext === 'customer' || !$isWorkspaceRoute);
 $isAuthSignInOrOut = str_starts_with($curPath, '/login') || str_starts_with($curPath, '/staff/login') || str_starts_with($curPath, '/logout');
-$isWideWorkspace = str_starts_with($curPath, '/petstore/receptionist/remittances');
+$isWideWorkspace = str_starts_with($curPath, '/petstore/receptionist/remittances')
+    || str_starts_with($curPath, '/delivery/remittances');
 $isCalendarView = str_starts_with($curPath, '/grooming/receptionist/appointments')
     || str_starts_with($curPath, '/vetclinic/receptionist/appointments')
     || str_starts_with($curPath, '/vetclinic/vet')
@@ -560,6 +561,8 @@ if ($isVetWorkspace) {
       ))
   ): ?>
       <a href="/delivery/orders" class="<?= str_starts_with($curPath, '/delivery/orders') ? 'is-current' : '' ?>">Delivery Orders</a>
+      <a href="/delivery/remittances" class="<?= str_starts_with($curPath, '/delivery/remittances') ? 'is-current' : '' ?>">Remittances</a>
+      <a href="/delivery/employees" class="<?= str_starts_with($curPath, '/delivery/employees') ? 'is-current' : '' ?>">Employees</a>
       <?php if (!$isSuperAdmin): ?>
       <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
       <?php endif; ?>

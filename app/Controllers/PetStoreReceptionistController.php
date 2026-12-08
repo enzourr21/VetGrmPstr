@@ -8,6 +8,7 @@ use App\Core\Controller;
 use App\Core\CSRF;
 use App\Core\Session;
 use App\Models\Audit;
+use App\Models\EmployeeDirectory;
 use App\Models\Units;
 use App\Services\DeliveryAttemptService;
 use App\Services\OrderCancellationService;
@@ -1234,62 +1235,9 @@ final class PetStoreReceptionistController extends Controller
         [, , $unitId] = $this->checkPetStoreReceptionist();
         $q = trim((string)($_GET['q'] ?? ''));
 
-        $whereSql = 'WHERE e.business_unit_id = ?';
-        $params = [$unitId];
-
-        if ($q !== '') {
-            $cleanQ = strtoupper(ltrim($q, '#'));
-            if (str_starts_with($cleanQ, 'EMP-')) {
-                $cleanQ = ltrim(substr($cleanQ, 4), '0');
-            }
-            $numId = ($cleanQ !== '' && ctype_digit($cleanQ)) ? (int)$cleanQ : 0;
-            $likeQ = "%{$q}%";
-            $clauses = [
-                'e.first_name LIKE ?',
-                'e.last_name LIKE ?',
-                "CONCAT(e.first_name, ' ', e.last_name) LIKE ?",
-                'ua.email LIKE ?',
-                'e.position LIKE ?',
-                "CONCAT('EMP-', LPAD(e.employee_id, 4, '0')) LIKE ?",
-            ];
-            array_push($params, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ);
-            if ($numId > 0) {
-                $clauses[] = 'e.employee_id = ?';
-                $params[] = $numId;
-            }
-            $whereSql .= ' AND (' . implode(' OR ', $clauses) . ')';
-        }
-
-        $stmt = $this->db->prepare(
-            "SELECT e.employee_id, e.first_name, e.last_name, e.position, ua.email,
-                    COALESCE(ews.work_status, 'Free') AS work_status
-             FROM employee e
-             JOIN user_account ua ON ua.user_account_id = e.user_account_id
-             LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
-             {$whereSql}
-             ORDER BY e.last_name ASC, e.first_name ASC, e.employee_id ASC
-             LIMIT 8"
-        );
-        $stmt->execute($params);
-        $rows = $stmt->fetchAll();
-
-        $suggestions = [];
-        foreach ($rows as $row) {
-            $fullName = trim((string)$row['first_name'] . ' ' . (string)$row['last_name']);
-            $code = 'EMP-' . str_pad((string)$row['employee_id'], 4, '0', STR_PAD_LEFT);
-            $suggestions[] = [
-                'employee_id' => (int)$row['employee_id'],
-                'code' => $code,
-                'label' => $fullName,
-                'value' => $fullName,
-                'sub' => trim((string)$row['position']) . ' · ' . trim((string)$row['email']),
-                'work_status' => (string)$row['work_status'],
-            ];
-        }
-
         $this->respondJsonPayload([
             'ok' => true,
-            'suggestions' => $suggestions,
+            'suggestions' => EmployeeDirectory::suggestByUnit($this->db, $unitId, $q),
         ], 200);
     }
 
@@ -1301,51 +1249,7 @@ final class PetStoreReceptionistController extends Controller
         $q = trim((string)($_GET['q'] ?? ''));
         $posFilter = trim((string)($_GET['position'] ?? ''));
         $wsFilter = trim((string)($_GET['work_status'] ?? ''));
-
-        $sql = "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.phone, e.employee_status, e.created_at,
-                       ua.email,
-                       COALESCE(ews.work_status, 'Free') AS work_status
-                FROM employee e
-                JOIN user_account ua ON ua.user_account_id = e.user_account_id
-                LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
-                WHERE e.business_unit_id = ?";
-        $params = [$unitId];
-
-        if ($q !== '') {
-            $cleanQ = strtoupper(ltrim($q, '#'));
-            if (str_starts_with($cleanQ, 'EMP-')) {
-                $cleanQ = ltrim(substr($cleanQ, 4), '0');
-            }
-            $numId = ($cleanQ !== '' && ctype_digit($cleanQ)) ? (int)$cleanQ : 0;
-            $likeQ = "%{$q}%";
-            $clauses = [
-                'e.first_name LIKE ?',
-                'e.last_name LIKE ?',
-                "CONCAT(e.first_name, ' ', e.last_name) LIKE ?",
-                'ua.email LIKE ?',
-                'e.position LIKE ?',
-                "CONCAT('EMP-', LPAD(e.employee_id, 4, '0')) LIKE ?",
-            ];
-            array_push($params, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ);
-            if ($numId > 0) {
-                $clauses[] = 'e.employee_id = ?';
-                $params[] = $numId;
-            }
-            $sql .= ' AND (' . implode(' OR ', $clauses) . ')';
-        }
-        if ($posFilter !== '') {
-            $sql .= " AND e.position = ?";
-            $params[] = $posFilter;
-        }
-        if ($wsFilter !== '') {
-            $sql .= " AND COALESCE(ews.work_status, 'Free') = ?";
-            $params[] = $wsFilter;
-        }
-
-        $sql .= " ORDER BY e.last_name ASC, e.first_name ASC";
-        $stmt = $this->db->prepare($sql);
-        $stmt->execute($params);
-        $employees = $stmt->fetchAll();
+        $employees = EmployeeDirectory::listByUnit($this->db, $unitId, $q, $posFilter, $wsFilter);
 
         $viewData = [
             'title' => 'Employees · Pet Store Receptionist',
@@ -1362,12 +1266,7 @@ final class PetStoreReceptionistController extends Controller
             $this->renderPartialView('receptionist-employees-results', 'petstore_receptionist/_employees_results', $viewData);
         }
 
-        // Fetch distinct positions for filtering
-        $posStmt = $this->db->prepare(
-            "SELECT DISTINCT position FROM employee WHERE business_unit_id = ? AND position IS NOT NULL AND position != '' ORDER BY position ASC"
-        );
-        $posStmt->execute([$unitId]);
-        $viewData['positions'] = $posStmt->fetchAll(PDO::FETCH_COLUMN);
+        $viewData['positions'] = EmployeeDirectory::distinctPositionsByUnit($this->db, $unitId);
 
         $this->render('petstore_receptionist/employees', $viewData);
     }
@@ -1512,120 +1411,10 @@ final class PetStoreReceptionistController extends Controller
     {
         $unitId = $auth['unit_id'];
         $unitName = $auth['unit_name'];
-
         $q = trim((string)($querySource['q'] ?? ''));
 
-        $batchSql = "SELECT r.remittance_id, r.remittance_reference, r.business_unit_id,
-                            r.courier_employee_id, r.expected_total, r.remitted_total,
-                            r.verified_total, r.remittance_status, r.submitted_at,
-                            r.verified_by_employee_id, r.verified_at, r.notes,
-                            CONCAT(ce.first_name, ' ', ce.last_name) AS courier_name
-                     FROM courier_cod_remittance r
-                     JOIN employee ce ON ce.employee_id = r.courier_employee_id
-                     WHERE r.business_unit_id = ?
-                       AND r.remittance_status IN ('submitted', 'completed', 'verified')
-                       AND EXISTS (
-                           SELECT 1
-                           FROM courier_cod_remittance_allocation a_ex
-                           JOIN payment p_ex ON p_ex.payment_id = a_ex.payment_id
-                           WHERE a_ex.remittance_id = r.remittance_id
-                             AND a_ex.allocation_status = 'active'
-                             AND LOWER(p_ex.payment_method) IN ('cod', 'cash')
-                       )";
-        $batchParams = [$unitId];
-
-        if ($q !== '') {
-            $cleanQ = ltrim($q, '#');
-            if (str_starts_with(strtoupper($cleanQ), 'ORD-')) {
-                $cleanQ = substr($cleanQ, 4);
-            }
-            $numId = ctype_digit($cleanQ) ? (int)$cleanQ : 0;
-            $batchSql .= " AND (
-                r.remittance_reference LIKE ?
-                OR ce.first_name LIKE ?
-                OR ce.last_name LIKE ?
-                OR CONCAT(ce.first_name, ' ', ce.last_name) LIKE ?
-                OR EXISTS (
-                    SELECT 1
-                    FROM courier_cod_remittance_allocation a_q
-                    WHERE a_q.remittance_id = r.remittance_id
-                      AND a_q.allocation_status = 'active'
-                      AND a_q.order_id = ?
-                )
-            )";
-            $batchParams[] = "%$q%";
-            $batchParams[] = "%$q%";
-            $batchParams[] = "%$q%";
-            $batchParams[] = "%$q%";
-            $batchParams[] = $numId;
-        }
-
-        $batchSql .= " ORDER BY CASE r.remittance_status
-                                    WHEN 'submitted' THEN 0
-                                    WHEN 'completed' THEN 1
-                                    ELSE 2
-                                END ASC,
-                                r.submitted_at DESC,
-                                r.remittance_id DESC";
-
-        $batchStmt = $this->db->prepare($batchSql);
-        $batchStmt->execute($batchParams);
-        $batches = $batchStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
-
-        if ($batches) {
-            $batchIds = array_map(static fn(array $b): int => (int)$b['remittance_id'], $batches);
-            $placeholders = implode(',', array_fill(0, count($batchIds), '?'));
-
-            $allocStmt = $this->db->prepare(
-                "SELECT a.allocation_id, a.remittance_id, a.payment_id, a.order_id, a.business_unit_id,
-                        a.expected_amount, a.allocated_amount, a.allocation_status,
-                        a.handover_status, a.completed_by_employee_id, a.completed_at,
-                        a.verification_status, a.verified_by_employee_id, a.verified_at, a.verification_mode,
-                        co.order_date, co.subtotal_amount, co.delivery_fee, co.total_amount,
-                        CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
-                        CONCAT(ec.first_name, ' ', ec.last_name) AS completed_by_name,
-                        CONCAT(ev.first_name, ' ', ev.last_name) AS verified_by_name
-                 FROM courier_cod_remittance_allocation a
-                 JOIN payment p ON p.payment_id = a.payment_id
-                 JOIN customer_order co ON co.order_id = a.order_id AND co.business_unit_id = a.business_unit_id
-                 JOIN customer c ON c.customer_id = co.customer_id
-                 LEFT JOIN employee ec ON ec.employee_id = a.completed_by_employee_id
-                 LEFT JOIN employee ev ON ev.employee_id = a.verified_by_employee_id
-                 WHERE a.remittance_id IN ({$placeholders})
-                   AND a.business_unit_id = ?
-                   AND a.allocation_status = 'active'
-                   AND LOWER(p.payment_method) IN ('cod', 'cash')
-                 ORDER BY a.allocation_id ASC"
-            );
-            $allocStmt->execute([...$batchIds, $unitId]);
-            $allocsByBatch = [];
-            foreach ($allocStmt->fetchAll(PDO::FETCH_ASSOC) as $aRow) {
-                $allocsByBatch[(int)$aRow['remittance_id']][] = $aRow;
-            }
-
-            foreach ($batches as &$b) {
-                $bAllocs = $allocsByBatch[(int)$b['remittance_id']] ?? [];
-                $b['allocations'] = $bAllocs;
-                $b['allocation_count'] = count($bAllocs);
-                $awaitingCnt = 0;
-                $completedCnt = 0;
-                $verifiedCnt = 0;
-                foreach ($bAllocs as $al) {
-                    if ((string)$al['handover_status'] === 'submitted') {
-                        $awaitingCnt++;
-                    } else {
-                        $completedCnt++;
-                    }
-                    if ((string)$al['verification_status'] === 'verified') {
-                        $verifiedCnt++;
-                    }
-                }
-                $b['awaiting_handover_count'] = $awaitingCnt;
-                $b['completed_handover_count'] = $completedCnt;
-                $b['verified_count'] = $verifiedCnt;
-            }
-            unset($b);
-        }
+        $paymentService = new OrderPaymentService($this->db);
+        $batches = $paymentService->fetchRemittanceBatches($unitId, $q, null);
 
         return [
             'title' => 'Remittances · Pet Store Receptionist',
