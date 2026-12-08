@@ -33,7 +33,7 @@ Use this skill for all frontend design, implementation, refinement, motion engin
 - **Customer vs Staff Surfaces:**
   - Customer/public navigation (`/`, `/products`, `/services`, `/staffs`, `/appointments`, `/pets`, `/orders`, `/profile`) includes scenic rails ([app/Views/partials/scenic_rails.php](../../../app/Views/partials/scenic_rails.php)) outside auth sign-in/out and calendar views.
   - Staff workspaces (`/super-admin`, `/sysadmin`, `/manager`, `/petstore/receptionist`, `/grooming/receptionist`, `/vetclinic/receptionist`, `/delivery`, `/staff`) require dense operational clarity, unit-specific navigation, and the Switch Interface profile menu.
-- **View & Security Hygiene:** Always escape dynamic output with `e()`, include `<?= \\App\\Core\\CSRF::field() ?>` in POST forms, respect `prefers-reduced-motion` and touch/hover pointer boundaries, and keep Medical vs Grooming UI flows strictly separated.
+- **View & Security Hygiene:** Always escape dynamic output with `e()`, include `<?= \App\Core\CSRF::field() ?>` in POST forms, respect `prefers-reduced-motion` and touch/hover pointer boundaries, and keep Medical vs Grooming UI flows strictly separated.
 
 ## Mandatory Reference Consultation
 
