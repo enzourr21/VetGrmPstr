@@ -138,6 +138,7 @@ if ($isSignedIn && $baseContext === 'employee' && $switcherCtx !== null) {
 $inStaffWorkspace = $isSignedIn && $baseContext === 'employee' && $activeContext === 'employee' && $isWorkspaceRoute;
 $showCustomerNav = $isSignedIn && ((bool)\App\Core\Session::get('customer_id') || $activeContext === 'customer' || !$isWorkspaceRoute);
 $isAuthSignInOrOut = str_starts_with($curPath, '/login') || str_starts_with($curPath, '/staff/login') || str_starts_with($curPath, '/logout');
+$isWideWorkspace = str_starts_with($curPath, '/petstore/receptionist/remittances');
 $isCalendarView = str_starts_with($curPath, '/grooming/receptionist/appointments')
     || str_starts_with($curPath, '/vetclinic/receptionist/appointments')
     || str_starts_with($curPath, '/vetclinic/vet')
@@ -303,6 +304,9 @@ $isVetWorkspace = str_starts_with($curPath, '/vetclinic/vet');
 $bodyClasses = [];
 if (!empty($isCalendarView)) {
     $bodyClasses[] = 'has-calendar-view';
+}
+if (!empty($isWideWorkspace)) {
+    $bodyClasses[] = 'is-wide-workspace';
 }
 if ($isVetWorkspace) {
     $bodyClasses[] = 'is-vet-workspace';
@@ -646,7 +650,7 @@ if ($isVetWorkspace) {
     </nav>
   </div>
 </header>
-<?php if (!$isAuthSignInOrOut && empty($isCalendarView)): ?>
+<?php if (!$isAuthSignInOrOut && empty($isCalendarView) && empty($isWideWorkspace)): ?>
   <?php require APP_ROOT . '/app/Views/partials/scenic_rails.php'; ?>
 <?php endif; ?>
 <main id="main">

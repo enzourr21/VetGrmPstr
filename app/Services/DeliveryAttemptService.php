@@ -743,16 +743,17 @@ final class DeliveryAttemptService
                 $activeAttempt = self::lockActiveAttemptInTransaction($this->db, $orderId, $businessUnitId, $effectiveCourierId);
             } catch (RuntimeException $e) {
                 if ($assignedEmpId === 0 || $isSuperAdmin) {
-                    $seededId = self::insertInitialAttemptInTransaction(
+                    $seeded = self::insertInitialAttemptInTransaction(
                         $this->db,
                         $orderId,
                         $businessUnitId,
                         $effectiveCourierId,
-                        $nowUtc
+                        $actorUserId,
+                        $now
                     );
                     $activeAttempt = [
-                        'attempt_id' => $seededId,
-                        'attempt_number' => 1,
+                        'attempt_id' => (int)$seeded['attempt_id'],
+                        'attempt_number' => (int)$seeded['attempt_number'],
                         'courier_employee_id' => $effectiveCourierId,
                     ];
                 } else {

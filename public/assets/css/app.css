@@ -13456,3 +13456,299 @@ dialog.modal.modal-detail-sheet .modal-body {
     padding: 1rem 1.1rem;
   }
 }
+
+/* ========================================================================= */
+/* Wide Workspace & Pet Store Receptionist COD Remittances                   */
+/* ========================================================================= */
+body.is-wide-workspace main {
+  max-width: 1180px;
+}
+
+.rmt-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.rmt-header {
+  margin-bottom: 0;
+  align-items: center;
+}
+
+.rmt-toolbar-card {
+  padding: 0.9rem 1.15rem;
+}
+
+.rmt-search-form {
+  margin: 0;
+  max-width: 440px;
+}
+
+.rmt-empty-card {
+  padding: 3rem 1.5rem;
+  text-align: center;
+}
+
+.rmt-batch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.rmt-batch-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.rmt-batch-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem 1.5rem;
+  padding: 1.2rem 1.4rem 1.05rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.rmt-batch-identity {
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.rmt-batch-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.rmt-batch-ref {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--ink-strong);
+}
+
+.rmt-batch-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.5rem;
+  margin-top: 0.35rem;
+}
+
+.rmt-batch-notes {
+  margin: 0.35rem 0 0;
+}
+
+.rmt-batch-total {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.rmt-total-label {
+  display: block;
+  margin-bottom: 0.1rem;
+}
+
+.rmt-total-amount {
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--brand);
+}
+
+.rmt-table-wrap {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.rmt-table th,
+.rmt-table td {
+  vertical-align: middle;
+}
+
+.rmt-alloc-amt {
+  font-weight: 650;
+  color: var(--ink-strong);
+}
+
+@media (max-width: 680px) {
+  .rmt-batch-head {
+    padding: 1rem 1.1rem;
+  }
+
+  .rmt-batch-total {
+    text-align: left;
+  }
+}
+
+/* ========================================================================= */
+/* Pet Store COD Remittance Verification Setting                             */
+/* ========================================================================= */
+.cod-verify-section {
+  margin-top: 1.75rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--line);
+}
+
+.cod-verify-head {
+  margin-bottom: 1rem;
+}
+
+.cod-verify-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--ink-strong);
+}
+
+.cod-verify-subtitle {
+  margin: 0.25rem 0 0;
+  line-height: 1.45;
+}
+
+.cod-verify-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.cod-verify-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+.cod-verify-option {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 0.75rem;
+  padding: 1rem 1.15rem;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cod-verify-option:not(.is-disabled):hover {
+    border-color: var(--brand-border);
+    background: var(--surface-raised);
+  }
+}
+
+.cod-verify-option:has(.cod-verify-radio:checked) {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  box-shadow: 0 0 0 3px var(--brand-ring);
+}
+
+.cod-verify-option:focus-within {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.cod-verify-option.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
+.cod-verify-radio {
+  width: 1.1rem;
+  height: 1.1rem;
+  min-width: 1.1rem;
+  margin: 0.15rem 0 0;
+  flex: 0 0 auto;
+  accent-color: var(--brand);
+  cursor: inherit;
+}
+
+.cod-verify-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.cod-verify-option-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.cod-verify-option-title {
+  font-size: 0.94rem;
+  font-weight: 650;
+  color: var(--ink-strong);
+  line-height: 1.3;
+}
+
+.cod-verify-default-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.45rem;
+  border-radius: var(--radius-pill);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--brand-text);
+  background: var(--surface);
+  border: 1px solid var(--brand-border);
+}
+
+.cod-verify-option-desc {
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.cod-verify-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.75rem 0.95rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+  color: var(--muted);
+}
+
+.cod-verify-note-icon {
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+  color: var(--brand);
+}
+
+.cod-verify-note-text {
+  margin: 0;
+  font-size: 0.83rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.cod-verify-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+[data-theme="dark"] .cod-verify-option:has(.cod-verify-radio:checked) {
+  background: rgba(16, 185, 129, 0.12);
+}
+
+@media (max-width: 720px) {
+  .cod-verify-options {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cod-verify-option {
+    transition: none;
+  }
+}

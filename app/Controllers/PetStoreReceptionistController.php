@@ -591,35 +591,8 @@ final class PetStoreReceptionistController extends Controller
                 $sql .= " AND co.fulfillment_method = 'pickup'";
             }
         } else {
-            $sql .= " AND co.order_status <> 'void'
-                  AND (
-                      (co.order_date >= ? AND co.order_date < ?)
-                      OR (
-                          co.fulfillment_method = 'delivery'
-                          AND (
-                              co.order_status = 'delivery_failed'
-                              OR (
-                                  (co.delivery_failed_at IS NOT NULL OR co.delivery_failure_reason IS NOT NULL)
-                                  AND co.order_status IN ('processing', 'out_for_delivery')
-                                  AND co.updated_at >= ? AND co.updated_at < ?
-                                  AND (co.rescheduled_date IS NULL OR co.rescheduled_date <= ?)
-                              )
-                          )
-                      )
-                      OR (
-                          co.order_status = 'completed'
-                          AND co.order_completed_at IS NOT NULL
-                          AND co.order_completed_at >= ? AND co.order_completed_at < ?
-                          AND NOT EXISTS (
-                              SELECT 1
-                              FROM refund_request rr
-                              LEFT JOIN payment rp ON rp.payment_id = rr.payment_id
-                              WHERE rr.order_id = co.order_id
-                                 OR (rr.payment_id IS NOT NULL AND rp.order_id = co.order_id)
-                          )
-                      )
-                  )";
-            $params = [$unitId, $dayStartUtc, $dayEndUtc, $dayStartUtc, $dayEndUtc, $todayPh, $dayStartUtc, $dayEndUtc];
+            $sql .= " AND co.order_status <> 'void'";
+            $params = [$unitId];
 
             if ($tab === 'delivery') {
                 $sql .= " AND co.fulfillment_method = 'delivery'";
@@ -1554,8 +1527,10 @@ final class PetStoreReceptionistController extends Controller
                        AND EXISTS (
                            SELECT 1
                            FROM courier_cod_remittance_allocation a_ex
+                           JOIN payment p_ex ON p_ex.payment_id = a_ex.payment_id
                            WHERE a_ex.remittance_id = r.remittance_id
                              AND a_ex.allocation_status = 'active'
+                             AND LOWER(p_ex.payment_method) IN ('cod', 'cash')
                        )";
         $batchParams = [$unitId];
 
@@ -1611,6 +1586,7 @@ final class PetStoreReceptionistController extends Controller
                         CONCAT(ec.first_name, ' ', ec.last_name) AS completed_by_name,
                         CONCAT(ev.first_name, ' ', ev.last_name) AS verified_by_name
                  FROM courier_cod_remittance_allocation a
+                 JOIN payment p ON p.payment_id = a.payment_id
                  JOIN customer_order co ON co.order_id = a.order_id AND co.business_unit_id = a.business_unit_id
                  JOIN customer c ON c.customer_id = co.customer_id
                  LEFT JOIN employee ec ON ec.employee_id = a.completed_by_employee_id
@@ -1618,6 +1594,7 @@ final class PetStoreReceptionistController extends Controller
                  WHERE a.remittance_id IN ({$placeholders})
                    AND a.business_unit_id = ?
                    AND a.allocation_status = 'active'
+                   AND LOWER(p.payment_method) IN ('cod', 'cash')
                  ORDER BY a.allocation_id ASC"
             );
             $allocStmt->execute([...$batchIds, $unitId]);
@@ -1669,7 +1646,9 @@ final class PetStoreReceptionistController extends Controller
     {
         CSRF::check();
         $auth = $this->requireReceptionistOperator();
-        $this->requireAttendanceForBusinessAction((int)$auth['emp_id'], (int)$auth['unit_id']);
+        if (empty($auth['is_super'])) {
+            $this->requireAttendanceForBusinessAction((int)$auth['emp_id'], (int)$auth['unit_id']);
+        }
 
         if ($allocationId <= 0) {
             if ($this->isAsyncJsonRequest()) {

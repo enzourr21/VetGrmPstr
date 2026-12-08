@@ -7,139 +7,130 @@ $batches = $remittanceBatches ?? [];
 $batchStatusMeta = static function (string $st): array {
     return match ($st) {
         'submitted' => ['label' => 'Awaiting Handover', 'badge' => 'warn'],
-        'completed' => ['label' => 'Handover Completed', 'badge' => 'info'],
+        'completed' => ['label' => 'Awaiting Verification', 'badge' => 'info'],
         'verified'  => ['label' => 'Verified', 'badge' => 'ok'],
         default     => ['label' => ucfirst($st), 'badge' => 'neutral'],
     };
 };
 
-$allocHandoverMeta = static function (string $hs): array {
-    return $hs === 'completed'
-        ? ['label' => 'Handover Completed', 'badge' => 'info']
-        : ['label' => 'Awaiting Handover', 'badge' => 'warn'];
-};
-
-$allocVerificationMeta = static function (string $hs, string $vs): array {
+$allocStateMeta = static function (string $hs, string $vs): array {
     if ($vs === 'verified') {
-        return ['label' => 'Verified', 'badge' => 'ok'];
+        return ['label' => 'Verified', 'badge' => 'ok', 'state' => 'verified'];
     }
     if ($hs === 'completed') {
-        return ['label' => 'Handover Completed', 'badge' => 'info'];
+        return ['label' => 'Awaiting Verification', 'badge' => 'info', 'state' => 'awaiting_verification'];
     }
-    return ['label' => 'Awaiting Handover', 'badge' => 'warn'];
+    return ['label' => 'Awaiting Handover', 'badge' => 'warn', 'state' => 'awaiting_handover'];
 };
 ?>
 <?php if (empty($batches)): ?>
-  <section class="card">
-    <div class="empty" style="padding: 3rem 1rem; text-align: center;">
-      <p style="margin: 0; font-size: 1rem; color: var(--color-muted, #6b7280);">
-        No courier COD remittance batches found<?= $q !== '' ? ' matching "' . e($q) . '"' : '' ?>.
-      </p>
-    </div>
+  <section class="card rmt-empty-card">
+    <p class="muted" style="margin: 0;">
+      No courier COD remittance records found<?= $q !== '' ? ' matching "' . e($q) . '"' : '' ?>.
+    </p>
   </section>
 <?php else: ?>
-  <div style="display: grid; gap: 1.5rem; margin-bottom: 2rem;">
-    <?php foreach ($batches as $batch): ?>
-      <?php
+  <div class="rmt-batch-list">
+    <?php foreach ($batches as $batch):
       $remitId = (int)$batch['remittance_id'];
       $bStatus = (string)$batch['remittance_status'];
       $bMeta = $batchStatusMeta($bStatus);
       $courierEmpId = (int)$batch['courier_employee_id'];
-      $isOwnCourierBatch = $isReceptionist && $empId > 0 && $courierEmpId === $empId;
+      $isOwnCourierBatch = $isReceptionist && empty($isSuper) && $empId > 0 && $courierEmpId === $empId;
       $allocations = $batch['allocations'] ?? [];
       $totalAllocs = (int)($batch['allocation_count'] ?? count($allocations));
       $completedAllocs = (int)($batch['completed_handover_count'] ?? 0);
-      ?>
-      <section class="card" id="remittance-batch-<?= $remitId ?>" style="padding: 1.25rem;">
-        <div class="row" style="justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; padding-bottom: 1rem; border-bottom: 1px solid var(--color-border, #e5e7eb); margin-bottom: 1rem;">
-          <div>
-            <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
-              <h2 style="margin: 0; font-size: 1.15rem; font-family: var(--font-mono, monospace);">
-                <?= e((string)$batch['remittance_reference']) ?>
-              </h2>
+      $submittedTs = strtotime((string)$batch['submitted_at']);
+      $submittedLabel = $submittedTs !== false ? date('M j, Y · g:i A', $submittedTs) . ' UTC' : (string)$batch['submitted_at'];
+    ?>
+      <section class="card rmt-batch-card" id="remittance-batch-<?= $remitId ?>">
+        <header class="rmt-batch-head">
+          <div class="rmt-batch-identity">
+            <div class="rmt-batch-title-row">
+              <h2 class="rmt-batch-ref tabular"><?= e((string)$batch['remittance_reference']) ?></h2>
               <span class="status <?= e($bMeta['badge']) ?>"><?= e($bMeta['label']) ?></span>
             </div>
-            <div class="caption muted" style="margin-top: 0.35rem; display: flex; gap: 1rem; flex-wrap: wrap;">
-              <span>Courier: <strong><?= e((string)$batch['courier_name']) ?></strong> (ID #<?= $courierEmpId ?>)</span>
-              <span>Submitted: <strong><?= e(date('M j, Y g:i A', strtotime((string)$batch['submitted_at']))) ?> UTC</strong></span>
-              <span>Progress: <strong><?= $completedAllocs ?> / <?= $totalAllocs ?> handed over</strong></span>
+            <div class="rmt-batch-meta caption muted">
+              <span>Courier: <strong><?= e((string)$batch['courier_name']) ?></strong></span>
+              <span aria-hidden="true">&middot;</span>
+              <span class="tabular"><?= e($submittedLabel) ?></span>
+              <?php if ($totalAllocs > 1): ?>
+                <span aria-hidden="true">&middot;</span>
+                <span class="tabular"><?= $completedAllocs ?> of <?= $totalAllocs ?> handed over</span>
+              <?php endif; ?>
             </div>
             <?php if (!empty($batch['notes'])): ?>
-              <div class="caption muted" style="margin-top: 0.25rem;">
-                Notes: <?= e((string)$batch['notes']) ?>
-              </div>
+              <p class="caption muted rmt-batch-notes"><?= e((string)$batch['notes']) ?></p>
             <?php endif; ?>
           </div>
 
-          <div style="text-align: right;">
-            <span class="caption muted" style="display: block; text-transform: uppercase; font-weight: 600;">Expected Remittance Total (Subtotal)</span>
-            <strong style="font-size: 1.25rem; color: var(--color-primary, #047857);">
-              ₱<?= number_format((float)$batch['expected_total'], 2) ?>
-            </strong>
+          <div class="rmt-batch-total">
+            <span class="rmt-total-label caption muted">Remittable subtotal</span>
+            <strong class="rmt-total-amount price tabular">₱<?= number_format((float)$batch['expected_total'], 2) ?></strong>
           </div>
-        </div>
+        </header>
 
-        <div style="overflow-x: auto; width: 100%;">
-          <table style="width: 100%; border-collapse: collapse;">
+        <div class="table-wrap rmt-table-wrap">
+          <table class="rmt-table">
             <thead>
-              <tr style="border-bottom: 1px solid var(--color-border, #e5e7eb); text-align: left; background: var(--color-bg-subtle, #f9fafb);">
-                <th style="padding: 0.65rem 0.85rem; font-size: 0.78rem; font-weight: 600; text-transform: uppercase;">Order Ref</th>
-                <th style="padding: 0.65rem 0.85rem; font-size: 0.78rem; font-weight: 600; text-transform: uppercase;">Customer</th>
-                <th style="padding: 0.65rem 0.85rem; font-size: 0.78rem; font-weight: 600; text-transform: uppercase; text-align: right;">Allocation Amount (Subtotal)</th>
-                <th style="padding: 0.65rem 0.85rem; font-size: 0.78rem; font-weight: 600; text-transform: uppercase; text-align: center;">Handover Status</th>
-                <th style="padding: 0.65rem 0.85rem; font-size: 0.78rem; font-weight: 600; text-transform: uppercase; text-align: center;">Verification Status</th>
-                <th style="padding: 0.65rem 0.85rem; font-size: 0.78rem; font-weight: 600; text-transform: uppercase; text-align: right;">Action</th>
+              <tr>
+                <th>Order</th>
+                <th>Customer</th>
+                <th class="right">Subtotal</th>
+                <th>Status</th>
+                <th class="right">Action</th>
               </tr>
             </thead>
             <tbody>
-              <?php foreach ($allocations as $alloc): ?>
-                <?php
+              <?php foreach ($allocations as $alloc):
                 $allocId = (int)$alloc['allocation_id'];
                 $ordId = (int)$alloc['order_id'];
                 $hStatus = (string)$alloc['handover_status'];
                 $vStatus = (string)$alloc['verification_status'];
-                $hMeta = $allocHandoverMeta($hStatus);
-                $vMeta = $allocVerificationMeta($hStatus, $vStatus);
+                $stateMeta = $allocStateMeta($hStatus, $vStatus);
                 $allocAmt = (float)$alloc['allocated_amount'];
                 $delivFee = (float)($alloc['delivery_fee'] ?? 0.0);
-                ?>
-                <tr id="allocation-row-<?= $allocId ?>" style="border-bottom: 1px solid var(--color-border, #f3f4f6);">
-                  <td style="padding: 0.75rem 0.85rem; font-family: var(--font-mono, monospace); font-weight: 600;">
-                    #ORD-<?= $ordId ?>
-                    <div class="caption muted" style="font-weight: 400;">Allocation #<?= $allocId ?></div>
+                $ordTs = strtotime((string)$alloc['order_date']);
+                $ordDateLabel = $ordTs !== false ? date('M j, Y', $ordTs) : (string)$alloc['order_date'];
+              ?>
+                <tr id="allocation-row-<?= $allocId ?>">
+                  <td class="tabular">
+                    <div class="dlv-cell-primary">#ORD-<?= $ordId ?></div>
+                    <div class="caption muted"><?= e($ordDateLabel) ?></div>
                   </td>
-                  <td style="padding: 0.75rem 0.85rem;">
-                    <div style="font-weight: 500;"><?= e((string)$alloc['customer_name']) ?></div>
-                    <div class="caption muted"><?= e(date('M j, Y', strtotime((string)$alloc['order_date']))) ?></div>
+                  <td>
+                    <div class="dlv-cell-primary"><?= e((string)$alloc['customer_name']) ?></div>
                   </td>
-                  <td style="padding: 0.75rem 0.85rem; text-align: right;">
-                    <strong style="font-size: 0.95rem;">₱<?= number_format($allocAmt, 2) ?></strong>
+                  <td class="right tabular">
+                    <div class="rmt-alloc-amt price">₱<?= number_format($allocAmt, 2) ?></div>
                     <?php if ($delivFee > 0): ?>
-                      <div class="caption muted">Excludes ₱<?= number_format($delivFee, 2) ?> delivery fee</div>
+                      <div class="caption muted">Excl. ₱<?= number_format($delivFee, 2) ?> fee</div>
                     <?php endif; ?>
                   </td>
-                  <td style="padding: 0.75rem 0.85rem; text-align: center;">
-                    <span class="status <?= e($hMeta['badge']) ?>"><?= e($hMeta['label']) ?></span>
-                    <?php if ($hStatus === 'completed' && !empty($alloc['completed_by_name'])): ?>
-                      <div class="caption muted" style="margin-top: 0.2rem;">
-                        by <?= e((string)$alloc['completed_by_name']) ?>
-                      </div>
-                    <?php endif; ?>
+                  <td>
+                    <div class="dlv-status-cell">
+                      <span class="status <?= e($stateMeta['badge']) ?>"><?= e($stateMeta['label']) ?></span>
+                      <?php if ($stateMeta['state'] === 'awaiting_verification' && !empty($alloc['completed_by_name'])): ?>
+                        <div class="caption muted">Received by <?= e((string)$alloc['completed_by_name']) ?></div>
+                      <?php elseif ($stateMeta['state'] === 'verified'): ?>
+                        <div class="caption muted">
+                          <?php if (($alloc['verification_mode'] ?? '') === 'auto_setting'): ?>
+                            Auto-verified
+                          <?php elseif (!empty($alloc['verified_by_name'])): ?>
+                            Verified by <?= e((string)$alloc['verified_by_name']) ?>
+                          <?php elseif (!empty($alloc['completed_by_name'])): ?>
+                            Received by <?= e((string)$alloc['completed_by_name']) ?>
+                          <?php endif; ?>
+                        </div>
+                      <?php endif; ?>
+                    </div>
                   </td>
-                  <td style="padding: 0.75rem 0.85rem; text-align: center;">
-                    <span class="status <?= e($vMeta['badge']) ?>"><?= e($vMeta['label']) ?></span>
-                    <?php if ($vStatus === 'verified' && !empty($alloc['verification_mode'])): ?>
-                      <div class="caption muted" style="margin-top: 0.2rem;">
-                        <?= $alloc['verification_mode'] === 'auto_setting' ? 'Auto-Verified' : e(ucwords(str_replace('_', ' ', (string)$alloc['verification_mode']))) ?>
-                      </div>
-                    <?php endif; ?>
-                  </td>
-                  <td style="padding: 0.75rem 0.85rem; text-align: right;">
-                    <?php if ($hStatus === 'submitted'): ?>
+                  <td class="right">
+                    <?php if ($stateMeta['state'] === 'awaiting_handover'): ?>
                       <?php if (!$isReceptionist): ?>
-                        <span class="caption muted">Read-only oversight</span>
+                        <span class="caption muted">Read-only</span>
                       <?php elseif ($isOwnCourierBatch): ?>
-                        <span class="meta-label" title="Assigned courier cannot complete own handover">Self-handover blocked</span>
+                        <span class="caption muted" title="Assigned courier cannot complete own handover">Self-handover blocked</span>
                       <?php else: ?>
                         <form method="post"
                               action="/petstore/receptionist/remittances/allocations/<?= $allocId ?>/complete"
@@ -151,8 +142,10 @@ $allocVerificationMeta = static function (string $hs, string $vs): array {
                           <button type="submit" class="btn primary btn-sm">Complete Handover</button>
                         </form>
                       <?php endif; ?>
+                    <?php elseif ($stateMeta['state'] === 'awaiting_verification'): ?>
+                      <span class="caption muted">Pending manager verification</span>
                     <?php else: ?>
-                      <span class="caption muted">✓ <?= $vStatus === 'verified' ? 'Verified' : 'Handover Completed' ?></span>
+                      <span class="caption muted">&mdash;</span>
                     <?php endif; ?>
                   </td>
                 </tr>

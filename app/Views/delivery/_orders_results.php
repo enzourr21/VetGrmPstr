@@ -177,83 +177,48 @@ $resolveDeliveryMeta = static function (array $row): array {
   </div>
 <?php endif; ?>
 
-<?php if (!empty($isCourier) && ($activeTab ?? '') === 'history'): ?>
+<?php if (!empty($isCourier) && ($activeTab ?? '') === 'history' && !empty($courierRemittances)): ?>
   <div class="dlv-remittance-stack">
     <section class="card dlv-remittance-card">
-      <h3 class="od-section-title" style="margin-bottom: 0.75rem;">Unremitted Courier COD Collections</h3>
-      <?php if (empty($unremittedCodPayments)): ?>
-        <p class="caption muted" style="margin: 0;">All confirmed courier COD collections have been submitted for remittance.</p>
-      <?php else: ?>
-        <form method="post" action="/delivery/remittances" data-async-mutate data-async-target="delivery-orders-results" data-async-pending="Submitting..." style="margin: 0;">
-          <div class="async-form-errors" data-async-form-errors hidden></div>
-          <?= \App\Core\CSRF::field() ?>
-          <div class="table-wrap" style="margin-bottom: 0.85rem;">
-            <table>
-              <thead>
-                <tr>
-                  <th>Include</th>
-                  <th>Order</th>
-                  <th>Customer</th>
-                  <th>Collected (UTC)</th>
-                  <th class="right">Collected</th>
-                  <th class="right">Delivery fee</th>
-                  <th class="right">Remittable</th>
-                </tr>
-              </thead>
-              <tbody>
-                <?php foreach ($unremittedCodPayments as $up): ?>
-                  <tr>
-                    <td><input type="checkbox" name="payment_ids[]" value="<?= (int)$up['payment_id'] ?>" checked></td>
-                    <td class="tabular"><strong>#ORD-<?= (int)$up['order_id'] ?></strong></td>
-                    <td><?= e((string)$up['customer_name']) ?></td>
-                    <td class="caption muted tabular"><?= e((string)$up['collected_at']) ?></td>
-                    <td class="right tabular">₱<?= number_format((float)$up['amount'], 2) ?></td>
-                    <td class="right caption muted tabular">₱<?= number_format((float)($up['delivery_fee'] ?? 0), 2) ?></td>
-                    <td class="right price tabular">
-                      <?= $up['subtotal_amount'] !== null ? '₱' . number_format((float)$up['subtotal_amount'], 2) : 'Invalid' ?>
-                    </td>
-                  </tr>
-                <?php endforeach; ?>
-              </tbody>
-            </table>
-          </div>
-          <div class="dlv-inline-form-row">
-            <input type="text" name="notes" maxlength="500" placeholder="Optional remittance batch notes" class="dlv-text-input">
-            <button type="submit" class="btn primary btn-sm">Submit COD Remittance Batch</button>
-          </div>
-        </form>
-      <?php endif; ?>
-    </section>
-
-    <?php if (!empty($courierRemittances)): ?>
-      <section class="card dlv-remittance-card">
-        <h3 class="od-section-title" style="margin-bottom: 0.75rem;">Submitted COD Remittance Batches</h3>
-        <div class="table-wrap">
-          <table>
-            <thead>
+      <h3 class="od-section-title" style="margin-bottom: 0.75rem;">COD Remittance Records</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Reference</th>
+              <th>Created (UTC)</th>
+              <th class="right">Orders</th>
+              <th class="right">Remittable Subtotal</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($courierRemittances as $rmt):
+              $rmtSt = strtolower((string)($rmt['remittance_status'] ?? 'submitted'));
+              $rmtBadge = match ($rmtSt) {
+                  'verified' => 'ok',
+                  'completed' => 'info',
+                  default => 'warn',
+              };
+              $rmtLabel = match ($rmtSt) {
+                  'submitted' => 'Awaiting Handover',
+                  'completed' => 'Handover Completed',
+                  'verified' => 'Verified',
+                  default => ucfirst($rmtSt),
+              };
+            ?>
               <tr>
-                <th>Reference</th>
-                <th>Submitted (UTC)</th>
-                <th class="right">Orders</th>
-                <th class="right">Total Remitted</th>
-                <th>Status</th>
+                <td class="tabular"><strong><?= e((string)$rmt['remittance_reference']) ?></strong></td>
+                <td class="caption muted tabular"><?= e((string)$rmt['submitted_at']) ?></td>
+                <td class="right tabular"><?= (int)$rmt['payment_count'] ?></td>
+                <td class="right price tabular">₱<?= number_format((float)$rmt['remitted_total'], 2) ?></td>
+                <td><span class="status <?= $rmtBadge ?>"><?= e($rmtLabel) ?></span></td>
               </tr>
-            </thead>
-            <tbody>
-              <?php foreach ($courierRemittances as $rmt): ?>
-                <tr>
-                  <td class="tabular"><strong><?= e((string)$rmt['remittance_reference']) ?></strong></td>
-                  <td class="caption muted tabular"><?= e((string)$rmt['submitted_at']) ?></td>
-                  <td class="right tabular"><?= (int)$rmt['payment_count'] ?></td>
-                  <td class="right price tabular">₱<?= number_format((float)$rmt['remitted_total'], 2) ?></td>
-                  <td><span class="status info"><?= e(ucfirst((string)$rmt['remittance_status'])) ?></span></td>
-                </tr>
-              <?php endforeach; ?>
-            </tbody>
-          </table>
-        </div>
-      </section>
-    <?php endif; ?>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+    </section>
   </div>
 <?php endif; ?>
 
@@ -488,6 +453,14 @@ if (!empty($selectedOrder)) {
               </div>
 
             <?php elseif ($st === 'completed'): ?>
+              <?php
+              $isUnremittedCod = empty($orderModal['is_refunded'])
+                  && in_array(strtolower(trim((string)($orderModal['payment_method'] ?? ''))), ['cod', 'cash'], true)
+                  && (string)($orderModal['payment_status'] ?? '') === 'completed'
+                  && (string)($orderModal['collection_channel'] ?? '') === 'courier_cod'
+                  && empty($orderModal['active_remittance_reference'])
+                  && !empty($orderModal['payment_id']);
+              ?>
               <div class="dlv-completed-row">
                 <span class="status ok">Delivery completed</span>
                 <?php if ($isPendingCod): ?>
@@ -496,6 +469,18 @@ if (!empty($selectedOrder)) {
                     <?= \App\Core\CSRF::field() ?>
                     <button type="submit" class="btn primary btn-sm">Confirm COD Cash Collected (₱<?= number_format((float)$orderModal['total_amount'], 2) ?>)</button>
                   </form>
+                <?php elseif ($isUnremittedCod): ?>
+                  <form method="post" action="/delivery/remittances" data-async-mutate data-async-target="delivery-orders-results" data-async-pending="Submitting remittance..." style="margin: 0;">
+                    <div class="async-form-errors" data-async-form-errors hidden></div>
+                    <?= \App\Core\CSRF::field() ?>
+                    <input type="hidden" name="payment_ids[]" value="<?= (int)$orderModal['payment_id'] ?>">
+                    <button type="submit" class="btn primary btn-sm">Submit Remittance</button>
+                  </form>
+                <?php elseif (!empty($orderModal['active_remittance_reference'])): ?>
+                  <span class="caption muted tabular">
+                    Remittance <strong><?= e((string)$orderModal['active_remittance_reference']) ?></strong>
+                    (<?= e(ucfirst((string)($orderModal['active_remittance_status'] ?? 'submitted'))) ?>)
+                  </span>
                 <?php endif; ?>
               </div>
             <?php else: ?>

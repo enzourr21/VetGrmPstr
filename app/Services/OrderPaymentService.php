@@ -320,7 +320,7 @@ final class OrderPaymentService
                 if (!in_array(strtolower(trim((string)$pay['payment_method'])), ['cod', 'cash'], true)) {
                     throw new RuntimeException("Payment #{$pid} is not a COD/cash payment.", self::ERR_UNPROCESSABLE);
                 }
-                if ((int)($pay['collected_by_employee_id'] ?? 0) !== $courierEmployeeId) {
+                if ((int)($pay['collected_by_employee_id'] ?? 0) !== $courierEmployeeId && !$this->isActiveSuperAdminUser($actorUserId)) {
                     throw new RuntimeException(
                         "Courier #{$courierEmployeeId} cannot remit payment #{$pid} collected by another employee.",
                         self::ERR_FORBIDDEN
@@ -1154,7 +1154,8 @@ final class OrderPaymentService
 
         $collectorEmpId = (int)($payment['collected_by_employee_id'] ?? 0);
         $deliveryEmpId = (int)($order['delivery_employee_id'] ?? 0);
-        if ($actorEmployeeId === $courierEmpId || $actorEmployeeId === $collectorEmpId || $actorEmployeeId === $deliveryEmpId) {
+        $actorIsSuper = $this->isActiveSuperAdminEmployee($actorEmployeeId);
+        if (!$actorIsSuper && ($actorEmployeeId === $courierEmpId || $actorEmployeeId === $collectorEmpId || $actorEmployeeId === $deliveryEmpId)) {
             throw new RuntimeException(
                 "Employee #{$actorEmployeeId} is the courier assigned to Order #ORD-{$orderId} and cannot complete or verify its COD remittance allocation.",
                 self::ERR_FORBIDDEN
@@ -1628,7 +1629,8 @@ final class OrderPaymentService
     ): array {
         // 1. Lock customer_order row and verify unit, fulfillment method, ownership, and completion status.
         $ordStmt = $this->db->prepare(
-            "SELECT order_id, business_unit_id, fulfillment_method, order_status, delivery_employee_id, total_amount
+            "SELECT order_id, business_unit_id, fulfillment_method, order_status, delivery_employee_id,
+                    subtotal_amount, delivery_fee, total_amount
              FROM customer_order
              WHERE order_id = ? AND business_unit_id = ?
              FOR UPDATE"
@@ -1646,7 +1648,7 @@ final class OrderPaymentService
             );
         }
         $assignedEmpId = (int)($order['delivery_employee_id'] ?? 0);
-        if ($requireAssignedCourier && $assignedEmpId !== $collectorEmployeeId) {
+        if ($requireAssignedCourier && $assignedEmpId !== $collectorEmployeeId && !$this->isActiveSuperAdminUser($actorUserId)) {
             throw new RuntimeException(
                 "Only the assigned courier may confirm COD collection for Order #ORD-{$orderId}.",
                 self::ERR_FORBIDDEN
@@ -1746,6 +1748,16 @@ final class OrderPaymentService
             $paymentId
         );
 
+        $autoRemittance = null;
+        if ($collectionChannel === 'courier_cod' && $businessUnitId === self::PET_STORE_UNIT_ID) {
+            $autoRemittance = $this->createAutoCourierCodRemittanceInTransaction(
+                $order,
+                $paymentId,
+                $collectorEmployeeId,
+                $actorUserId
+            );
+        }
+
         return [
             'payment_id' => $paymentId,
             'order_id' => $orderId,
@@ -1753,6 +1765,99 @@ final class OrderPaymentService
             'payment_status' => 'completed',
             'collection_channel' => $collectionChannel,
             'collected_by_employee_id' => $collectorEmployeeId,
+            'remittance_id' => $autoRemittance['remittance_id'] ?? null,
+            'remittance_reference' => $autoRemittance['remittance_reference'] ?? null,
+        ];
+    }
+
+    /**
+     * Automatically create an outstanding courier COD remittance record & active allocation
+     * inside the same transaction as confirmed courier_cod cash collection for a completed
+     * Pet Store delivery order. Strictly idempotent per payment_id.
+     *
+     * @param array<string, mixed> $order
+     * @return array{remittance_id:int, remittance_reference:string, remitted_total:string}|null
+     */
+    private function createAutoCourierCodRemittanceInTransaction(
+        array $order,
+        int $paymentId,
+        int $courierEmployeeId,
+        int $actorUserId
+    ): ?array {
+        $orderId = (int)$order['order_id'];
+        $businessUnitId = (int)$order['business_unit_id'];
+
+        $existingStmt = $this->db->prepare(
+            "SELECT remittance_id
+             FROM courier_cod_remittance_allocation
+             WHERE payment_id = ? AND allocation_status = 'active'
+             LIMIT 1
+             FOR UPDATE"
+        );
+        $existingStmt->execute([$paymentId]);
+        if ($existingStmt->fetchColumn() !== false) {
+            return null;
+        }
+
+        $deliveryFee = (float)($order['delivery_fee'] ?? 0.0);
+        $subtotal = isset($order['subtotal_amount']) && $order['subtotal_amount'] !== null && (float)$order['subtotal_amount'] > 0
+            ? (float)$order['subtotal_amount']
+            : max(0.0, (float)$order['total_amount'] - $deliveryFee);
+        if ($subtotal <= 0.0) {
+            $subtotal = max(0.0, (float)$order['total_amount']);
+        }
+        $remittableFormatted = number_format($subtotal, 2, '.', '');
+
+        $reference = 'RMT-' . gmdate('YmdHis') . '-' . strtoupper(bin2hex(random_bytes(4)));
+
+        $insHeader = $this->db->prepare(
+            "INSERT INTO courier_cod_remittance
+             (remittance_reference, business_unit_id, courier_employee_id, expected_total, remitted_total, verified_total,
+              remittance_status, submitted_at, verified_by_employee_id, verified_at, notes)
+             VALUES (?, ?, ?, ?, ?, NULL, 'submitted', UTC_TIMESTAMP(), NULL, NULL, ?)"
+        );
+        $insHeader->execute([
+            $reference,
+            $businessUnitId,
+            $courierEmployeeId,
+            $remittableFormatted,
+            $remittableFormatted,
+            null,
+        ]);
+        $remittanceId = (int)$this->db->lastInsertId();
+
+        $insAlloc = $this->db->prepare(
+            "INSERT INTO courier_cod_remittance_allocation
+             (remittance_id, payment_id, order_id, business_unit_id, expected_amount, allocated_amount, allocation_status)
+             VALUES (?, ?, ?, ?, ?, ?, 'active')"
+        );
+        $insAlloc->execute([
+            $remittanceId,
+            $paymentId,
+            $orderId,
+            $businessUnitId,
+            $remittableFormatted,
+            $remittableFormatted,
+        ]);
+
+        $auditTargetId = $remittanceId <= 4294967295 ? $remittanceId : null;
+        Audit::record(
+            $this->db,
+            'courier.cod_remittance_submitted',
+            "Automatically created COD remittance {$reference} for Order #ORD-{$orderId} totaling {$remittableFormatted} upon courier cash collection.",
+            $businessUnitId,
+            $actorUserId,
+            $courierEmployeeId,
+            'remittance:none',
+            "remittance:{$reference}; status:submitted; total:{$remittableFormatted}",
+            'courier_cod_remittance',
+            $auditTargetId
+        );
+
+        return [
+            'remittance_id' => $remittanceId,
+            'remittance_reference' => $reference,
+            'remitted_total' => $remittableFormatted,
         ];
     }
 
@@ -1897,7 +2002,8 @@ final class OrderPaymentService
 
         $empStmt = $this->db->prepare(
             "SELECT e.employee_id, e.user_account_id, e.business_unit_id, e.employee_status,
-                    ua.account_status, bu.business_unit_status
+                    ua.account_status, COALESCE(ua.is_super_admin, 0) AS is_super_admin,
+                    bu.business_unit_status
              FROM employee e
              LEFT JOIN user_account ua ON ua.user_account_id = e.user_account_id
              LEFT JOIN business_unit bu ON bu.business_unit_id = e.business_unit_id
@@ -1923,6 +2029,13 @@ final class OrderPaymentService
             throw new RuntimeException("User account #{$actorUserId} is inactive or suspended.", self::ERR_FORBIDDEN);
         }
 
+        if (!empty($emp['is_super_admin'])) {
+            if (!$this->isBusinessUnitActive($businessUnitId)) {
+                throw new RuntimeException("Business unit #{$businessUnitId} is inactive.", self::ERR_FORBIDDEN);
+            }
+            return;
+        }
+
         $empBuId = $emp['business_unit_id'] !== null ? (int)$emp['business_unit_id'] : 0;
         if ($empBuId !== $businessUnitId) {
             throw new RuntimeException("Employee #{$employeeId} does not belong to business unit #{$businessUnitId}.", self::ERR_FORBIDDEN);
@@ -1938,6 +2051,37 @@ final class OrderPaymentService
                 self::ERR_FORBIDDEN
             );
         }
+    }
+
+    private function isActiveSuperAdminUser(int $userId): bool
+    {
+        if ($userId <= 0) {
+            return false;
+        }
+        $stmt = $this->db->prepare(
+            "SELECT 1 FROM user_account WHERE user_account_id = ? AND account_status = 'active' AND is_super_admin = 1 LIMIT 1"
+        );
+        $stmt->execute([$userId]);
+        return $stmt->fetchColumn() !== false;
+    }
+
+    private function isActiveSuperAdminEmployee(int $employeeId): bool
+    {
+        if ($employeeId <= 0) {
+            return false;
+        }
+        $stmt = $this->db->prepare(
+            "SELECT 1
+             FROM employee e
+             JOIN user_account ua ON ua.user_account_id = e.user_account_id
+             WHERE e.employee_id = ?
+               AND e.employee_status = 'active'
+               AND ua.account_status = 'active'
+               AND ua.is_super_admin = 1
+             LIMIT 1"
+        );
+        $stmt->execute([$employeeId]);
+        return $stmt->fetchColumn() !== false;
     }
 
     private function userHasUnitRole(int $userId, int $businessUnitId, string $roleName): bool

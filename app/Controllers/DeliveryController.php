@@ -699,7 +699,7 @@ final class DeliveryController extends Controller
             $reservationService->completeDeliveryOrder($orderId, self::PET_STORE_UNIT_ID, $empId, $uid, $onCompleted);
 
             $msg = $confirmCodCollected
-                ? "Order #ORD-{$orderId} marked as Completed and COD cash collection confirmed."
+                ? "Order #ORD-{$orderId} marked as Completed, COD cash collected, and remittance created for receptionist handover."
                 : "Order #ORD-{$orderId} marked as Completed.";
             $this->respondDeliveryMutationSuccess($auth, $msg, '/delivery/orders?tab=history&view=' . $orderId);
         } catch (RuntimeException $e) {
@@ -719,7 +719,7 @@ final class DeliveryController extends Controller
             $result = $paymentService->confirmDeliveryCodCollection($orderId, self::PET_STORE_UNIT_ID, $empId, $uid);
             $this->respondDeliveryMutationSuccess(
                 $auth,
-                "Confirmed COD cash collection (₱" . number_format((float)$result['amount'], 2) . ") for Order #ORD-{$orderId}.",
+                "Confirmed COD cash collection (₱" . number_format((float)$result['amount'], 2) . ") for Order #ORD-{$orderId} and created remittance for receptionist handover.",
                 '/delivery/orders?tab=history&view=' . $orderId
             );
         } catch (RuntimeException $e) {
@@ -797,31 +797,6 @@ final class DeliveryController extends Controller
      */
     private function loadCourierCodRemittanceState(int $empId): array
     {
-        $unremStmt = $this->db->prepare(
-            "SELECT p.payment_id, p.order_id, p.amount, p.collected_at,
-                    co.order_date, co.subtotal_amount, co.delivery_fee, co.total_amount,
-                    CONCAT(c.first_name, ' ', c.last_name) AS customer_name
-             FROM payment p
-             JOIN customer_order co ON co.order_id = p.order_id
-             JOIN customer c ON c.customer_id = co.customer_id
-             LEFT JOIN courier_cod_remittance_allocation a ON a.active_payment_id = p.payment_id
-             WHERE co.business_unit_id = ?
-               AND co.fulfillment_method = 'delivery'
-               AND co.order_status = 'completed'
-               AND p.payment_type = 'payment'
-               AND p.payment_status = 'completed'
-               AND p.collection_channel = 'courier_cod'
-               AND p.collected_by_employee_id = ?
-               AND a.allocation_id IS NULL
-               AND NOT EXISTS (
-                   SELECT 1 FROM payment pr
-                   WHERE pr.original_payment_id = p.payment_id AND pr.payment_type = 'refund' AND pr.payment_status = 'completed'
-               )
-             ORDER BY p.collected_at DESC, p.payment_id DESC"
-        );
-        $unremStmt->execute([self::PET_STORE_UNIT_ID, $empId]);
-        $unremitted = $unremStmt->fetchAll() ?: [];
-
         $batchStmt = $this->db->prepare(
             "SELECT r.remittance_id, r.remittance_reference, r.expected_total, r.remitted_total,
                     r.remittance_status, r.submitted_at, r.notes,
@@ -836,7 +811,7 @@ final class DeliveryController extends Controller
         $batchStmt->execute([self::PET_STORE_UNIT_ID, $empId]);
         $batches = $batchStmt->fetchAll() ?: [];
 
-        return ['unremitted' => $unremitted, 'batches' => $batches];
+        return ['unremitted' => [], 'batches' => $batches];
     }
 
     public function fail(int $orderId): void

@@ -578,15 +578,16 @@ final class OrderReservationService
                 );
             } catch (RuntimeException $e) {
                 if ($isUnassignedLegacy || $isSuperAdmin) {
-                    $seededAttemptId = DeliveryAttemptService::insertInitialAttemptInTransaction(
+                    $seeded = DeliveryAttemptService::insertInitialAttemptInTransaction(
                         $this->db,
                         $orderId,
                         $businessUnitId,
-                        $effectiveCourierId
+                        $effectiveCourierId,
+                        $actorUserId
                     );
                     $activeAttempt = [
-                        'attempt_id' => $seededAttemptId,
-                        'attempt_number' => 1,
+                        'attempt_id' => (int)$seeded['attempt_id'],
+                        'attempt_number' => (int)$seeded['attempt_number'],
                         'courier_employee_id' => $effectiveCourierId,
                     ];
                 } else {
