@@ -263,7 +263,10 @@ final class InterfaceSwitcherService
                     'key' => 'petstore-receptionist',
                     'name' => 'Receptionist',
                     'url' => '/switch-interface?target=petstore-receptionist',
-                    'active' => str_starts_with($curPath, '/petstore/receptionist') && $activeContext !== 'customer',
+                    'active' => $activeContext !== 'customer' && (
+                        str_starts_with($curPath, '/petstore/receptionist')
+                        || (str_starts_with($curPath, '/staff/attendance') && $activeWorkspaceInterface === 'petstore-receptionist')
+                    ),
                 ];
             }
             if (self::canAccessDelivery($ctx)) {
@@ -272,7 +275,10 @@ final class InterfaceSwitcherService
                     'key' => 'petstore-delivery',
                     'name' => 'Delivery Personnel',
                     'url' => '/switch-interface?target=delivery',
-                    'active' => str_starts_with($curPath, '/delivery') && $activeContext !== 'customer',
+                    'active' => $activeContext !== 'customer' && (
+                        str_starts_with($curPath, '/delivery')
+                        || (str_starts_with($curPath, '/staff/attendance') && $activeWorkspaceInterface === 'delivery-personnel')
+                    ),
                 ];
             }
 
@@ -299,7 +305,10 @@ final class InterfaceSwitcherService
                     'key' => 'vetclinic-receptionist',
                     'name' => 'Receptionist',
                     'url' => '/switch-interface?target=vetclinic-receptionist',
-                    'active' => str_starts_with($curPath, '/vetclinic/receptionist') && $activeContext !== 'customer',
+                    'active' => $activeContext !== 'customer' && (
+                        str_starts_with($curPath, '/vetclinic/receptionist')
+                        || (str_starts_with($curPath, '/staff/attendance') && $activeWorkspaceInterface === 'vetclinic-receptionist')
+                    ),
                 ];
             }
 
@@ -378,7 +387,10 @@ final class InterfaceSwitcherService
                     'key' => 'grooming-receptionist',
                     'name' => 'Receptionist',
                     'url' => '/switch-interface?target=grooming-receptionist',
-                    'active' => str_starts_with($curPath, '/grooming/receptionist') && $activeContext !== 'customer',
+                    'active' => $activeContext !== 'customer' && (
+                        str_starts_with($curPath, '/grooming/receptionist')
+                        || (str_starts_with($curPath, '/staff/attendance') && $activeWorkspaceInterface === 'grooming-receptionist')
+                    ),
                 ];
             }
 

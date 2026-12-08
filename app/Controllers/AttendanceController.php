@@ -75,6 +75,73 @@ final class AttendanceController extends Controller
     }
 
     /**
+     * Resolve an active System Administrator's operational attendance context for the interface
+     * they are currently operating (e.g. Delivery Personnel, Receptionist, Veterinarian, Salon Worker).
+     * Never attributes attendance to 'System Administrator'.
+     *
+     * @return array{uid:int, employee_id:int, business_unit_id:int, business_unit_name:string, first_name:string, last_name:string, position:string, email:string, interface_key:string, attributed_role:string}|null
+     */
+    private function resolveSystemAdminOperationalContext(int $uid, ?string $preferredInterface = null): ?array
+    {
+        $baseContext = Session::get('base_context', Session::get('employee_id') ? 'employee' : 'customer');
+        $activeContext = Session::get('active_context', $baseContext);
+        $authMethod = Session::get('auth_method', 'email');
+        if ($baseContext !== 'employee' || $activeContext === 'customer' || $authMethod === 'username') {
+            $this->forbidden('An email-authenticated employee session is required to access attendance.');
+        }
+
+        $this->requireInvitationAcceptedForSession(
+            $uid,
+            'Your employee account must complete invitation activation before accessing attendance.'
+        );
+
+        $iface = EmployeeAttendanceService::resolveOperationalInterface($preferredInterface);
+        if ($iface === null) {
+            $iface = EmployeeAttendanceService::resolveOperationalInterface(
+                (string)Session::get('active_workspace_interface', '')
+            );
+        }
+        if ($iface === null) {
+            return null;
+        }
+
+        $targetUnitId = $iface['business_unit_id'];
+        $stmt = $this->db->prepare(
+            "SELECT ua.user_account_id, ua.email,
+                    e.employee_id, e.first_name, e.last_name,
+                    bu.business_unit_id, bu.business_unit_name
+             FROM user_account ua
+             JOIN employee e ON e.user_account_id = ua.user_account_id
+                              AND e.employee_status = 'active'
+             JOIN business_unit bu ON bu.business_unit_id = ?
+                                   AND bu.business_unit_status = 'active'
+             WHERE ua.user_account_id = ?
+               AND ua.account_status = 'active'
+               AND ua.is_super_admin = 1
+             ORDER BY (e.business_unit_id = ?) DESC, e.employee_id ASC
+             LIMIT 1"
+        );
+        $stmt->execute([$targetUnitId, $uid, $targetUnitId]);
+        $row = $stmt->fetch();
+        if (!$row) {
+            return null;
+        }
+
+        return [
+            'uid' => (int)$row['user_account_id'],
+            'employee_id' => (int)$row['employee_id'],
+            'business_unit_id' => (int)$row['business_unit_id'],
+            'business_unit_name' => (string)$row['business_unit_name'],
+            'first_name' => (string)$row['first_name'],
+            'last_name' => (string)$row['last_name'],
+            'position' => $iface['role_label'],
+            'email' => (string)$row['email'],
+            'interface_key' => $iface['interface_key'],
+            'attributed_role' => $iface['role_label'],
+        ];
+    }
+
+    /**
      * Authorize a Business Manager (or global System Administrator) for attendance management.
      *
      * @return array{0:int, 1:int, 2:int, 3:string, 4:bool}
@@ -95,14 +162,35 @@ final class AttendanceController extends Controller
         }
 
         if ($this->isSuperAdmin()) {
+            $queryIface = isset($_GET['interface']) ? trim((string)$_GET['interface']) : null;
+            $sysCtx = $this->resolveSystemAdminOperationalContext((int)$uid, $queryIface);
+            if ($sysCtx === null) {
+                $this->render('staff/attendance', [
+                    'title' => 'My Attendance · System Administrator',
+                    'emp' => [
+                        'business_unit_name' => 'System Administration',
+                    ],
+                    'snapshot' => [],
+                    'isUnitBusinessManager' => false,
+                    'isSystemAdminExempt' => true,
+                    'isSystemAdminOperational' => false,
+                ]);
+                return;
+            }
+
+            Session::set('active_workspace_interface', $sysCtx['interface_key']);
+            $service = new EmployeeAttendanceService($this->db);
+            $snapshot = $service->getEmployeeAttendanceSnapshot($sysCtx['employee_id'], $sysCtx['business_unit_id']);
+
             $this->render('staff/attendance', [
-                'title' => 'My Attendance · System Administrator',
-                'emp' => [
-                    'business_unit_name' => 'System Administration',
-                ],
-                'snapshot' => [],
+                'title' => 'Attendance · ' . $sysCtx['attributed_role'] . ' · ' . $sysCtx['business_unit_name'],
+                'emp' => $sysCtx,
+                'snapshot' => $snapshot,
                 'isUnitBusinessManager' => false,
-                'isSystemAdminExempt' => true,
+                'isSystemAdminExempt' => false,
+                'isSystemAdminOperational' => true,
+                'submittedInterfaceKey' => $sysCtx['interface_key'],
+                'attributedRoleLabel' => $sysCtx['attributed_role'],
             ]);
             return;
         }
@@ -118,6 +206,7 @@ final class AttendanceController extends Controller
             'snapshot' => $snapshot,
             'isUnitBusinessManager' => $isUnitBm,
             'isSystemAdminExempt' => false,
+            'isSystemAdminOperational' => false,
         ]);
     }
 
@@ -127,12 +216,50 @@ final class AttendanceController extends Controller
     public function submitRequest(): void
     {
         CSRF::check();
+        $uid = Session::get('user_id');
+        if (!$uid) {
+            $this->redirectUnauthenticated('/staff/login', true, '/staff/attendance');
+        }
+
+        $note = trim((string)($_POST['request_note'] ?? ''));
+
         if ($this->isSuperAdmin()) {
-            $this->flash('info', 'System Administrators using Switch Interface are exempt from daily attendance submission.');
+            $postedInterface = trim((string)($_POST['submitted_interface'] ?? ''));
+            $sysCtx = $this->resolveSystemAdminOperationalContext(
+                (int)$uid,
+                $postedInterface !== '' ? $postedInterface : null
+            );
+            if ($sysCtx === null) {
+                $this->flash('error', 'Switch to an operational interface (such as Delivery Personnel or Receptionist) before submitting an attendance request.');
+                $this->redirect('/staff/attendance');
+            }
+            Session::set('active_workspace_interface', $sysCtx['interface_key']);
+
+            try {
+                $service = new EmployeeAttendanceService($this->db);
+                $res = $service->submitCheckInRequest(
+                    $sysCtx['employee_id'],
+                    $sysCtx['uid'],
+                    $sysCtx['business_unit_id'],
+                    $note !== '' ? $note : null,
+                    null,
+                    $sysCtx['interface_key']
+                );
+                $this->flash(
+                    'success',
+                    "Attendance check-in request submitted for {$res['attendance_date']} under {$sysCtx['attributed_role']}. Your status remains Not Checked-in until approved by the Business Manager."
+                );
+            } catch (RuntimeException $e) {
+                if ($e->getCode() === EmployeeAttendanceService::ERR_FORBIDDEN) {
+                    $this->forbidden($e->getMessage());
+                }
+                $this->flash('error', $e->getMessage());
+            }
+
             $this->redirect('/staff/attendance');
         }
+
         $emp = $this->requireActiveEmployeeForAttendance();
-        $note = trim((string)($_POST['request_note'] ?? ''));
 
         try {
             $service = new EmployeeAttendanceService($this->db);

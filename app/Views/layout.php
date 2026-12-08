@@ -31,6 +31,24 @@ $adminInitials = 'SA';
 $customerInitials = 'CU';
 $activeWorkspaceInterface = (string)\App\Core\Session::get('active_workspace_interface', '');
 
+// Keep active operational interface synchronized when visiting operational routes directly
+if ($isSignedIn && $baseContext === 'employee' && $activeContext === 'employee') {
+    $detectedOperationalInterface = null;
+    if (str_starts_with($curPath, '/delivery')) {
+        $detectedOperationalInterface = 'delivery-personnel';
+    } elseif (str_starts_with($curPath, '/petstore/receptionist')) {
+        $detectedOperationalInterface = 'petstore-receptionist';
+    } elseif (str_starts_with($curPath, '/grooming/receptionist')) {
+        $detectedOperationalInterface = 'grooming-receptionist';
+    } elseif (str_starts_with($curPath, '/vetclinic/receptionist')) {
+        $detectedOperationalInterface = 'vetclinic-receptionist';
+    }
+    if ($detectedOperationalInterface !== null && $activeWorkspaceInterface !== $detectedOperationalInterface) {
+        $activeWorkspaceInterface = $detectedOperationalInterface;
+        \App\Core\Session::set('active_workspace_interface', $detectedOperationalInterface);
+    }
+}
+
 if ($isSignedIn && $baseContext === 'employee') {
     $uid = (int)\App\Core\Session::get('user_id');
     $db = \App\Core\Database::pdo();
@@ -73,14 +91,23 @@ if ($isSignedIn && $baseContext === 'employee') {
 }
 
 // Active Business Unit identification
-if (str_starts_with($curPath, '/petstore/receptionist') || str_starts_with($curPath, '/delivery')) {
+if (
+    str_starts_with($curPath, '/petstore/receptionist')
+    || str_starts_with($curPath, '/delivery')
+    || (str_starts_with($curPath, '/staff/attendance') && in_array($activeWorkspaceInterface, ['petstore-receptionist', 'delivery-personnel'], true))
+) {
     $activeUnitId = 1;
-} elseif (str_starts_with($curPath, '/vetclinic/receptionist') || str_starts_with($curPath, '/vetclinic/vet')) {
+} elseif (
+    str_starts_with($curPath, '/vetclinic/receptionist')
+    || str_starts_with($curPath, '/vetclinic/vet')
+    || (str_starts_with($curPath, '/staff/attendance') && str_starts_with($activeWorkspaceInterface, 'vetclinic-'))
+) {
     $activeUnitId = 2;
 } elseif (
     str_starts_with($curPath, '/grooming/receptionist')
     || str_starts_with($curPath, '/staff/appointments')
     || str_starts_with($curPath, '/staff/overview')
+    || (str_starts_with($curPath, '/staff/attendance') && in_array($activeWorkspaceInterface, ['grooming-receptionist', 'grooming-salon-worker'], true))
     || ($activeWorkspaceInterface === 'grooming-salon-worker' && (str_starts_with($curPath, '/staff') || $isEmployeeProfileRoute))
 ) {
     $activeUnitId = 3;
@@ -499,34 +526,98 @@ if ($isVetWorkspace) {
       str_starts_with($curPath, '/petstore/receptionist')
       || (str_starts_with($curPath, '/staff/attendance') && (
           $activeWorkspaceInterface === 'petstore-receptionist'
-          || (!$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_PET_STORE, ['RECEPTIONIST']))
+          || ($activeWorkspaceInterface === '' && !$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_PET_STORE, ['RECEPTIONIST']))
       ))
   ): ?>
-      <a href="/petstore/receptionist/overview" class="<?= ($curPath === '/petstore/receptionist' || str_starts_with($curPath, '/petstore/receptionist/overview') || str_starts_with($curPath, '/petstore/receptionist/sales')) ? 'is-current' : '' ?>">Overview</a>
-      <a href="/petstore/receptionist/orders" class="<?= str_starts_with($curPath, '/petstore/receptionist/orders') ? 'is-current' : '' ?>">Orders</a>
-      <a href="/petstore/receptionist/remittances" class="<?= str_starts_with($curPath, '/petstore/receptionist/remittances') ? 'is-current' : '' ?>">Remittances</a>
-      <a href="/petstore/receptionist/employees" class="<?= str_starts_with($curPath, '/petstore/receptionist/employees') ? 'is-current' : '' ?>">Employees</a>
-      <?php if (!$isSuperAdmin): ?>
-      <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
-      <?php endif; ?>
+      <a href="/petstore/receptionist/overview" class="has-nav-icon <?= ($curPath === '/petstore/receptionist' || str_starts_with($curPath, '/petstore/receptionist/overview') || str_starts_with($curPath, '/petstore/receptionist/sales')) ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"></rect><rect x="14" y="3" width="7" height="5" rx="1.5"></rect><rect x="14" y="12" width="7" height="9" rx="1.5"></rect><rect x="3" y="16" width="7" height="5" rx="1.5"></rect></svg>
+        <span>Overview</span>
+      </a>
+      <a href="/petstore/receptionist/orders" class="has-nav-icon <?= str_starts_with($curPath, '/petstore/receptionist/orders') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+        <span>Orders</span>
+      </a>
+      <a href="/petstore/receptionist/remittances" class="has-nav-icon <?= str_starts_with($curPath, '/petstore/receptionist/remittances') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line></svg>
+        <span>Remittances</span>
+      </a>
+      <a href="/petstore/receptionist/employees" class="has-nav-icon <?= str_starts_with($curPath, '/petstore/receptionist/employees') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+        <span>Employees</span>
+      </a>
+      <a href="/staff/attendance" class="has-nav-icon <?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+        <span>Attendance</span>
+      </a>
 
-  <?php elseif (str_starts_with($curPath, '/grooming/receptionist')): ?>
-      <a href="/grooming/receptionist/overview" class="<?= str_starts_with($curPath, '/grooming/receptionist/overview') ? 'is-current' : '' ?>">Overview</a>
-      <a href="/grooming/receptionist/appointments" class="<?= str_starts_with($curPath, '/grooming/receptionist/appointments') ? 'is-current' : '' ?>">Appointments</a>
-      <a href="/grooming/receptionist/billing" class="<?= str_starts_with($curPath, '/grooming/receptionist/billing') ? 'is-current' : '' ?>">Billing</a>
-      <a href="/grooming/receptionist/records" class="<?= str_starts_with($curPath, '/grooming/receptionist/records') ? 'is-current' : '' ?>">Records</a>
-      <a href="/grooming/receptionist/employees" class="<?= str_starts_with($curPath, '/grooming/receptionist/employees') ? 'is-current' : '' ?>">Employees</a>
-      <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
+  <?php elseif (
+      str_starts_with($curPath, '/grooming/receptionist')
+      || (str_starts_with($curPath, '/staff/attendance') && (
+          $activeWorkspaceInterface === 'grooming-receptionist'
+          || ($activeWorkspaceInterface === '' && !$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_GROOMING, ['RECEPTIONIST']))
+      ))
+  ): ?>
+      <a href="/grooming/receptionist/overview" class="has-nav-icon <?= str_starts_with($curPath, '/grooming/receptionist/overview') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"></rect><rect x="14" y="3" width="7" height="5" rx="1.5"></rect><rect x="14" y="12" width="7" height="9" rx="1.5"></rect><rect x="3" y="16" width="7" height="5" rx="1.5"></rect></svg>
+        <span>Overview</span>
+      </a>
+      <a href="/grooming/receptionist/appointments" class="has-nav-icon <?= str_starts_with($curPath, '/grooming/receptionist/appointments') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+        <span>Appointments</span>
+      </a>
+      <a href="/grooming/receptionist/billing" class="has-nav-icon <?= str_starts_with($curPath, '/grooming/receptionist/billing') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+        <span>Billing</span>
+      </a>
+      <a href="/grooming/receptionist/records" class="has-nav-icon <?= str_starts_with($curPath, '/grooming/receptionist/records') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+        <span>Records</span>
+      </a>
+      <a href="/grooming/receptionist/employees" class="has-nav-icon <?= str_starts_with($curPath, '/grooming/receptionist/employees') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+        <span>Employees</span>
+      </a>
+      <a href="/staff/attendance" class="has-nav-icon <?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+        <span>Attendance</span>
+      </a>
 
-  <?php elseif (str_starts_with($curPath, '/vetclinic/receptionist')): ?>
-      <a href="/vetclinic/receptionist/overview" class="<?= str_starts_with($curPath, '/vetclinic/receptionist/overview') ? 'is-current' : '' ?>">Overview</a>
-      <a href="/vetclinic/receptionist/appointments" class="<?= str_starts_with($curPath, '/vetclinic/receptionist/appointments') ? 'is-current' : '' ?>">Appointments</a>
-      <a href="/vetclinic/receptionist/billing" class="<?= str_starts_with($curPath, '/vetclinic/receptionist/billing') ? 'is-current' : '' ?>">Billing</a>
-      <a href="/vetclinic/receptionist/records" class="<?= str_starts_with($curPath, '/vetclinic/receptionist/records') ? 'is-current' : '' ?>">Records</a>
-      <a href="/vetclinic/receptionist/employees" class="<?= str_starts_with($curPath, '/vetclinic/receptionist/employees') ? 'is-current' : '' ?>">Employees</a>
-      <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
+  <?php elseif (
+      str_starts_with($curPath, '/vetclinic/receptionist')
+      || (str_starts_with($curPath, '/staff/attendance') && (
+          $activeWorkspaceInterface === 'vetclinic-receptionist'
+          || ($activeWorkspaceInterface === '' && !$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_VET_CLINIC, ['RECEPTIONIST']))
+      ))
+  ): ?>
+      <a href="/vetclinic/receptionist/overview" class="has-nav-icon <?= str_starts_with($curPath, '/vetclinic/receptionist/overview') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"></rect><rect x="14" y="3" width="7" height="5" rx="1.5"></rect><rect x="14" y="12" width="7" height="9" rx="1.5"></rect><rect x="3" y="16" width="7" height="5" rx="1.5"></rect></svg>
+        <span>Overview</span>
+      </a>
+      <a href="/vetclinic/receptionist/appointments" class="has-nav-icon <?= str_starts_with($curPath, '/vetclinic/receptionist/appointments') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+        <span>Appointments</span>
+      </a>
+      <a href="/vetclinic/receptionist/billing" class="has-nav-icon <?= str_starts_with($curPath, '/vetclinic/receptionist/billing') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+        <span>Billing</span>
+      </a>
+      <a href="/vetclinic/receptionist/records" class="has-nav-icon <?= str_starts_with($curPath, '/vetclinic/receptionist/records') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+        <span>Records</span>
+      </a>
+      <a href="/vetclinic/receptionist/employees" class="has-nav-icon <?= str_starts_with($curPath, '/vetclinic/receptionist/employees') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+        <span>Employees</span>
+      </a>
+      <a href="/staff/attendance" class="has-nav-icon <?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+        <span>Attendance</span>
+      </a>
 
-  <?php elseif (str_starts_with($curPath, '/vetclinic/vet')): ?>
+  <?php elseif (
+      str_starts_with($curPath, '/vetclinic/vet')
+      || (str_starts_with($curPath, '/staff/attendance') && in_array($activeWorkspaceInterface, ['vetclinic-lead-vet', 'vetclinic-associate-vet'], true))
+  ): ?>
       <a href="/vetclinic/vet/overview" class="has-nav-icon <?= ($curPath === '/vetclinic/vet' || str_starts_with($curPath, '/vetclinic/vet/overview')) ? 'is-current' : '' ?>">
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"></rect><rect x="14" y="3" width="7" height="5" rx="1.5"></rect><rect x="14" y="12" width="7" height="9" rx="1.5"></rect><rect x="3" y="16" width="7" height="5" rx="1.5"></rect></svg>
         <span>Overview</span>
@@ -551,21 +642,34 @@ if ($isVetWorkspace) {
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"></path><path d="m8.5 8.5 7 7"></path></svg>
         <span>Prescriptions</span>
       </a>
-      <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
+      <a href="/staff/attendance" class="has-nav-icon <?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+        <span>Attendance</span>
+      </a>
 
   <?php elseif (
       str_starts_with($curPath, '/delivery')
       || (str_starts_with($curPath, '/staff/attendance') && (
           $activeWorkspaceInterface === 'delivery-personnel'
-          || (!$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_PET_STORE, ['DELIVERY_PERSONNEL']))
+          || ($activeWorkspaceInterface === '' && !$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_PET_STORE, ['DELIVERY_PERSONNEL']))
       ))
   ): ?>
-      <a href="/delivery/orders" class="<?= str_starts_with($curPath, '/delivery/orders') ? 'is-current' : '' ?>">Delivery Orders</a>
-      <a href="/delivery/remittances" class="<?= str_starts_with($curPath, '/delivery/remittances') ? 'is-current' : '' ?>">Remittances</a>
-      <a href="/delivery/employees" class="<?= str_starts_with($curPath, '/delivery/employees') ? 'is-current' : '' ?>">Employees</a>
-      <?php if (!$isSuperAdmin): ?>
-      <a href="/staff/attendance" class="<?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">Attendance</a>
-      <?php endif; ?>
+      <a href="/delivery/orders" class="has-nav-icon <?= str_starts_with($curPath, '/delivery/orders') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="3" width="15" height="13"></rect><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon><circle cx="5.5" cy="18.5" r="2.5"></circle><circle cx="18.5" cy="18.5" r="2.5"></circle></svg>
+        <span>Delivery Orders</span>
+      </a>
+      <a href="/delivery/remittances" class="has-nav-icon <?= str_starts_with($curPath, '/delivery/remittances') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line></svg>
+        <span>Remittances</span>
+      </a>
+      <a href="/delivery/employees" class="has-nav-icon <?= str_starts_with($curPath, '/delivery/employees') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+        <span>Employees</span>
+      </a>
+      <a href="/staff/attendance" class="has-nav-icon <?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+        <span>Attendance</span>
+      </a>
 
   <?php elseif (str_starts_with($curPath, '/staff') || $curPath === '/workspace'): ?>
       <?php

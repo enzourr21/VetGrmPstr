@@ -16,15 +16,27 @@ $statusBadgeClass = match ($currentStatus) {
     \App\Services\EmployeeAttendanceService::STATUS_OCCUPIED_ON_DUTY => 'info',
     default => 'warn',
 };
+$isSystemAdminOperational = !empty($isSystemAdminOperational);
+$submittedInterfaceKey = (string)($submittedInterfaceKey ?? '');
+$attributedRoleLabel = (string)($attributedRoleLabel ?? '');
 ?>
 
 <div class="page-head" style="margin-bottom: 1.5rem; display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 1rem;">
   <div>
-    <p class="eyebrow"><?= e((string)($emp['business_unit_name'] ?? 'Employee Workspace')) ?> Attendance</p>
+    <p class="eyebrow">
+      <?= e((string)($emp['business_unit_name'] ?? 'Employee Workspace')) ?>
+      <?php if ($isSystemAdminOperational && $attributedRoleLabel !== ''): ?>
+        &middot; <?= e($attributedRoleLabel) ?>
+      <?php endif; ?>
+      Attendance
+    </p>
     <h1>My Attendance</h1>
     <p class="muted">
       <?php if (!empty($isSystemAdminExempt)): ?>
-        System Administrator sessions using Switch Interface are exempt from daily attendance submission.
+        Switch to an operational interface (such as Delivery Personnel, Receptionist, Veterinarian, or Salon Worker) to submit an operational attendance request.
+      <?php elseif ($isSystemAdminOperational && $attributedRoleLabel !== ''): ?>
+        Submit a daily check-in request attributed to <strong><?= e($attributedRoleLabel) ?></strong> for
+        <strong><?= e((string)($emp['business_unit_name'] ?? '')) ?></strong>.
       <?php else: ?>
         Submit your daily check-in request and track manager approval and attendance status for
         <strong><?= e((string)($emp['business_unit_name'] ?? '')) ?></strong>.
@@ -41,7 +53,7 @@ $statusBadgeClass = match ($currentStatus) {
 <?php if (!empty($isSystemAdminExempt)): ?>
   <section class="card">
     <div class="alert alert-info" style="margin: 0;">
-      <strong>System Administrator Access:</strong> Daily employee attendance check-in is not required when operating an interface via Switch Interface as a System Administrator.
+      <strong>System Administrator Access:</strong> Select an operational interface via Switch Interface to submit an attendance request attributed to that interface.
     </div>
   </section>
   <?php return; ?>
@@ -144,6 +156,9 @@ $statusBadgeClass = match ($currentStatus) {
     <?php elseif ($canSubmitToday): ?>
       <form method="post" action="/staff/attendance/request" style="margin-top: 0.75rem; display: flex; flex-direction: column; gap: 0.75rem;">
         <?= \App\Core\CSRF::field() ?>
+        <?php if ($isSystemAdminOperational && $submittedInterfaceKey !== ''): ?>
+          <input type="hidden" name="submitted_interface" value="<?= e($submittedInterfaceKey) ?>">
+        <?php endif; ?>
         <div class="field" style="margin: 0;">
           <label for="attendance-request-note" class="caption" style="display: block; margin-bottom: 0.25rem;">Optional Note for Business Manager</label>
           <input type="text"
@@ -188,7 +203,12 @@ $statusBadgeClass = match ($currentStatus) {
               $rCls = $rSt === 'approved' ? 'ok' : ($rSt === 'rejected' ? 'err' : 'warn');
               ?>
               <tr>
-                <td><strong><?= e((string)$req['attendance_date']) ?></strong></td>
+                <td>
+                  <strong><?= e((string)$req['attendance_date']) ?></strong>
+                  <?php if (!empty($req['attributed_role'])): ?>
+                    <div class="caption muted"><?= e((string)$req['attributed_role']) ?></div>
+                  <?php endif; ?>
+                </td>
                 <td><span class="status <?= $rCls ?>"><?= e(ucfirst($rSt)) ?></span></td>
                 <td class="caption muted"><?= e((string)$req['requested_at']) ?></td>
                 <td class="caption">
@@ -232,7 +252,12 @@ $statusBadgeClass = match ($currentStatus) {
               $aCls = $aSt === 'free' ? 'ok' : 'info';
               ?>
               <tr>
-                <td><strong><?= e((string)$att['attendance_date']) ?></strong></td>
+                <td>
+                  <strong><?= e((string)$att['attendance_date']) ?></strong>
+                  <?php if (!empty($att['attributed_role'])): ?>
+                    <div class="caption muted"><?= e((string)$att['attributed_role']) ?></div>
+                  <?php endif; ?>
+                </td>
                 <td><span class="status <?= $aCls ?>"><?= e(\App\Services\EmployeeAttendanceService::statusLabel($aSt)) ?></span></td>
                 <td class="caption muted"><?= e((string)$att['checked_in_at']) ?></td>
                 <td class="caption"><?= e((string)($att['approved_by_name'] ?? 'Business Manager')) ?></td>

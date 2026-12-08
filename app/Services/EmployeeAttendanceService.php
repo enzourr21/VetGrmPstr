@@ -47,6 +47,70 @@ final class EmployeeAttendanceService
     public const ERR_CONFLICT = 409;
     public const ERR_UNPROCESSABLE = 422;
 
+    /**
+     * Canonical operational interfaces that can be attributed on attendance requests/records
+     * when a System Administrator submits attendance while operating an interface.
+     *
+     * @var array<string, array{business_unit_id:int, role_label:string}>
+     */
+    public const OPERATIONAL_INTERFACES = [
+        'delivery-personnel' => [
+            'business_unit_id' => 1,
+            'role_label' => 'Delivery Personnel',
+        ],
+        'petstore-receptionist' => [
+            'business_unit_id' => 1,
+            'role_label' => 'Receptionist',
+        ],
+        'vetclinic-receptionist' => [
+            'business_unit_id' => 2,
+            'role_label' => 'Receptionist',
+        ],
+        'vetclinic-lead-vet' => [
+            'business_unit_id' => 2,
+            'role_label' => 'Lead Vet',
+        ],
+        'vetclinic-associate-vet' => [
+            'business_unit_id' => 2,
+            'role_label' => 'Associate Vet',
+        ],
+        'vetclinic-vet-nurse' => [
+            'business_unit_id' => 2,
+            'role_label' => 'Vet Nurse',
+        ],
+        'vetclinic-vet-assistant' => [
+            'business_unit_id' => 2,
+            'role_label' => 'Vet Assistant',
+        ],
+        'grooming-receptionist' => [
+            'business_unit_id' => 3,
+            'role_label' => 'Receptionist',
+        ],
+        'grooming-salon-worker' => [
+            'business_unit_id' => 3,
+            'role_label' => 'Salon Worker',
+        ],
+    ];
+
+    /**
+     * Resolve a canonical operational interface key to its business unit and attributed role label.
+     *
+     * @return array{interface_key:string, business_unit_id:int, role_label:string}|null
+     */
+    public static function resolveOperationalInterface(?string $interfaceKey): ?array
+    {
+        $clean = strtolower(trim((string)$interfaceKey));
+        if ($clean === '' || !isset(self::OPERATIONAL_INTERFACES[$clean])) {
+            return null;
+        }
+        $meta = self::OPERATIONAL_INTERFACES[$clean];
+        return [
+            'interface_key' => $clean,
+            'business_unit_id' => (int)$meta['business_unit_id'],
+            'role_label' => (string)$meta['role_label'],
+        ];
+    }
+
     private PDO $db;
 
     public function __construct(?PDO $db = null)
@@ -266,15 +330,36 @@ final class EmployeeAttendanceService
         int $actorUserId,
         int $businessUnitId,
         ?string $requestNote = null,
-        ?DateTimeImmutable $now = null
+        ?DateTimeImmutable $now = null,
+        ?string $submittedInterface = null
     ): array {
         $cleanNote = self::normalizeOptionalNote($requestNote, 'Check-in request note');
+        $resolvedInterface = null;
+        if ($submittedInterface !== null) {
+            $resolvedInterface = self::resolveOperationalInterface($submittedInterface);
+            if ($resolvedInterface === null || $resolvedInterface['business_unit_id'] !== $businessUnitId) {
+                throw new RuntimeException(
+                    'A valid operational interface for this business unit is required to submit attendance.',
+                    self::ERR_UNPROCESSABLE
+                );
+            }
+        }
+        $interfaceKey = $resolvedInterface !== null ? $resolvedInterface['interface_key'] : null;
+        $attributedRole = $resolvedInterface !== null ? $resolvedInterface['role_label'] : null;
+
         $this->assertTopLevelTransaction('Attendance check-in request submission');
 
         $this->db->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
         $this->db->beginTransaction();
         try {
-            $this->assertEligibleEmployeeRequesterInTransaction($employeeId, $actorUserId, $businessUnitId);
+            $isSysAdminOperational = $interfaceKey !== null
+                && $this->isActiveSystemAdminAccountInTransaction($actorUserId);
+
+            if ($isSysAdminOperational) {
+                $this->assertEligibleSystemAdminRequesterInTransaction($employeeId, $actorUserId, $businessUnitId);
+            } else {
+                $this->assertEligibleEmployeeRequesterInTransaction($employeeId, $actorUserId, $businessUnitId);
+            }
 
             $window = self::resolveBusinessUnitWindow($this->db, $businessUnitId, $now);
             if (!$window['valid'] || $window['business_date'] === null) {
@@ -284,19 +369,33 @@ final class EmployeeAttendanceService
             $utcNow = $window['utc_now'];
 
             // Lock employee row to serialize concurrent submissions for the same employee/day.
-            $lockEmp = $this->db->prepare(
-                'SELECT employee_id FROM employee WHERE employee_id = ? AND business_unit_id = ? FOR UPDATE'
-            );
-            $lockEmp->execute([$employeeId, $businessUnitId]);
+            if ($isSysAdminOperational) {
+                $lockEmp = $this->db->prepare(
+                    'SELECT employee_id FROM employee WHERE employee_id = ? FOR UPDATE'
+                );
+                $lockEmp->execute([$employeeId]);
+            } else {
+                $lockEmp = $this->db->prepare(
+                    'SELECT employee_id FROM employee WHERE employee_id = ? AND business_unit_id = ? FOR UPDATE'
+                );
+                $lockEmp->execute([$employeeId, $businessUnitId]);
+            }
             if ($lockEmp->fetchColumn() === false) {
                 throw new RuntimeException('Active employee record not found for this business unit.', self::ERR_FORBIDDEN);
             }
 
-            // Reject if already checked in for this business date.
-            $attChk = $this->db->prepare(
-                'SELECT attendance_id, attendance_status FROM employee_attendance WHERE employee_id = ? AND attendance_date = ? FOR UPDATE'
-            );
-            $attChk->execute([$employeeId, $businessDate]);
+            // Reject if already checked in for this business date (scoped to unit for cross-unit System Admin sessions).
+            if ($isSysAdminOperational) {
+                $attChk = $this->db->prepare(
+                    'SELECT attendance_id, attendance_status FROM employee_attendance WHERE employee_id = ? AND business_unit_id = ? AND attendance_date = ? FOR UPDATE'
+                );
+                $attChk->execute([$employeeId, $businessUnitId, $businessDate]);
+            } else {
+                $attChk = $this->db->prepare(
+                    'SELECT attendance_id, attendance_status FROM employee_attendance WHERE employee_id = ? AND attendance_date = ? FOR UPDATE'
+                );
+                $attChk->execute([$employeeId, $businessDate]);
+            }
             if ($attChk->fetch(PDO::FETCH_ASSOC)) {
                 throw new RuntimeException(
                     "Your attendance for {$businessDate} is already confirmed.",
@@ -305,10 +404,17 @@ final class EmployeeAttendanceService
             }
 
             // Reject duplicate pending requests and block same-day re-submission after rejection/approval.
-            $reqChk = $this->db->prepare(
-                'SELECT request_id, request_status FROM employee_attendance_request WHERE employee_id = ? AND attendance_date = ? FOR UPDATE'
-            );
-            $reqChk->execute([$employeeId, $businessDate]);
+            if ($isSysAdminOperational) {
+                $reqChk = $this->db->prepare(
+                    'SELECT request_id, request_status FROM employee_attendance_request WHERE employee_id = ? AND business_unit_id = ? AND attendance_date = ? FOR UPDATE'
+                );
+                $reqChk->execute([$employeeId, $businessUnitId, $businessDate]);
+            } else {
+                $reqChk = $this->db->prepare(
+                    'SELECT request_id, request_status FROM employee_attendance_request WHERE employee_id = ? AND attendance_date = ? FOR UPDATE'
+                );
+                $reqChk->execute([$employeeId, $businessDate]);
+            }
             $existingReq = $reqChk->fetch(PDO::FETCH_ASSOC);
             if ($existingReq) {
                 $st = (string)$existingReq['request_status'];
@@ -330,14 +436,26 @@ final class EmployeeAttendanceService
                 );
             }
 
-            $ins = $this->db->prepare(
-                "INSERT INTO employee_attendance_request (
-                    employee_id, business_unit_id, attendance_date, request_status,
-                    requested_by_user_id, requested_at, request_note
-                 ) VALUES (?, ?, ?, 'pending', ?, ?, ?)"
-            );
+            if ($interfaceKey !== null && $attributedRole !== null) {
+                $ins = $this->db->prepare(
+                    "INSERT INTO employee_attendance_request (
+                        employee_id, business_unit_id, attendance_date, request_status,
+                        requested_by_user_id, requested_at, request_note,
+                        submitted_interface, attributed_role
+                     ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?)"
+                );
+                $insParams = [$employeeId, $businessUnitId, $businessDate, $actorUserId, $utcNow, $cleanNote, $interfaceKey, $attributedRole];
+            } else {
+                $ins = $this->db->prepare(
+                    "INSERT INTO employee_attendance_request (
+                        employee_id, business_unit_id, attendance_date, request_status,
+                        requested_by_user_id, requested_at, request_note
+                     ) VALUES (?, ?, ?, 'pending', ?, ?, ?)"
+                );
+                $insParams = [$employeeId, $businessUnitId, $businessDate, $actorUserId, $utcNow, $cleanNote];
+            }
             try {
-                $ins->execute([$employeeId, $businessUnitId, $businessDate, $actorUserId, $utcNow, $cleanNote]);
+                $ins->execute($insParams);
             } catch (PDOException $e) {
                 if (self::isDuplicateKeyException($e)) {
                     throw new RuntimeException(
@@ -350,15 +468,21 @@ final class EmployeeAttendanceService
             }
             $requestId = (int)$this->db->lastInsertId();
 
+            $actorSummary = $attributedRole !== null
+                ? "{$attributedRole} (employee #{$employeeId})"
+                : "Employee #{$employeeId}";
+            $newAuditVal = "request:{$requestId}; status:pending; date:{$businessDate}"
+                . ($interfaceKey !== null ? "; interface:{$interfaceKey}; attributed_role:{$attributedRole}" : '');
+
             Audit::record(
                 $this->db,
                 'attendance.request_submitted',
-                "Employee #{$employeeId} submitted attendance check-in request #{$requestId} for {$businessDate} (status remains Not Checked-in pending manager approval).",
+                "{$actorSummary} submitted attendance check-in request #{$requestId} for {$businessDate} (status remains Not Checked-in pending manager approval).",
                 $businessUnitId,
                 $actorUserId,
                 $employeeId,
                 'attendance:not_checked_in',
-                "request:{$requestId}; status:pending; date:{$businessDate}",
+                $newAuditVal,
                 'employee_attendance_request',
                 $requestId <= 4294967295 ? $requestId : null
             );
@@ -373,6 +497,8 @@ final class EmployeeAttendanceService
                 'request_status' => self::REQ_PENDING,
                 'requested_at' => $utcNow,
                 'attendance_status' => self::STATUS_NOT_CHECKED_IN,
+                'submitted_interface' => $interfaceKey,
+                'attributed_role' => $attributedRole,
             ];
         } catch (Throwable $e) {
             if ($this->db->inTransaction()) {
@@ -498,7 +624,8 @@ final class EmployeeAttendanceService
                 );
             }
 
-            // 4. Verify target employee & account remain active and belong to this business unit.
+            // 4. Verify target employee & account remain active and belong to this business unit
+            //    (global System Administrators may have submitted from an operational interface in another active unit).
             $empStmt = $this->db->prepare(
                 "SELECT e.employee_id, e.business_unit_id, e.employee_status, ua.account_status
                  FROM employee e
@@ -508,9 +635,19 @@ final class EmployeeAttendanceService
             );
             $empStmt->execute([$targetEmpId]);
             $targetEmp = $empStmt->fetch(PDO::FETCH_ASSOC);
+            $targetUnitMatches = $targetEmp && (int)$targetEmp['business_unit_id'] === $businessUnitId;
+            $targetIsActiveSysAdmin = false;
+            if (
+                $targetEmp
+                && !$targetUnitMatches
+                && (string)$targetEmp['employee_status'] === 'active'
+                && (string)$targetEmp['account_status'] === 'active'
+            ) {
+                $targetIsActiveSysAdmin = $this->isActiveSystemAdminAccountInTransaction($requestedByUid);
+            }
             if (
                 !$targetEmp
-                || (int)$targetEmp['business_unit_id'] !== $businessUnitId
+                || (!$targetUnitMatches && !$targetIsActiveSysAdmin)
                 || (string)$targetEmp['employee_status'] !== 'active'
                 || (string)$targetEmp['account_status'] !== 'active'
             ) {
@@ -519,6 +656,8 @@ final class EmployeeAttendanceService
                     self::ERR_CONFLICT
                 );
             }
+
+            [$reqSubmittedInterface, $reqAttributedRole] = $this->fetchRequestInterfaceAttribution($requestId);
 
             // 5. Enforce business-unit timezone, open day, and operating-hours window (fail closed).
             $window = self::resolveBusinessUnitWindow($this->db, $businessUnitId, $now);
@@ -580,10 +719,17 @@ final class EmployeeAttendanceService
 
             if ($decision === self::REQ_APPROVED) {
                 // Guard against duplicate daily attendance record.
-                $attChk = $this->db->prepare(
-                    'SELECT attendance_id FROM employee_attendance WHERE employee_id = ? AND attendance_date = ? FOR UPDATE'
-                );
-                $attChk->execute([$targetEmpId, $reqDate]);
+                if ($reqSubmittedInterface !== null) {
+                    $attChk = $this->db->prepare(
+                        'SELECT attendance_id FROM employee_attendance WHERE employee_id = ? AND business_unit_id = ? AND attendance_date = ? FOR UPDATE'
+                    );
+                    $attChk->execute([$targetEmpId, $businessUnitId, $reqDate]);
+                } else {
+                    $attChk = $this->db->prepare(
+                        'SELECT attendance_id FROM employee_attendance WHERE employee_id = ? AND attendance_date = ? FOR UPDATE'
+                    );
+                    $attChk->execute([$targetEmpId, $reqDate]);
+                }
                 if ($attChk->fetchColumn() !== false) {
                     throw new RuntimeException(
                         "Employee #{$targetEmpId} already has an approved attendance record for {$reqDate}.",
@@ -591,14 +737,33 @@ final class EmployeeAttendanceService
                     );
                 }
 
-                $insAtt = $this->db->prepare(
-                    "INSERT INTO employee_attendance (
-                        employee_id, business_unit_id, attendance_date, attendance_status,
-                        source, request_id, checked_in_at, approved_by_user_id, approved_by_employee_id
-                     ) VALUES (?, ?, ?, 'free', 'manager_approved', ?, ?, ?, ?)"
-                );
-                try {
-                    $insAtt->execute([
+                if ($reqSubmittedInterface !== null && $reqAttributedRole !== null) {
+                    $insAtt = $this->db->prepare(
+                        "INSERT INTO employee_attendance (
+                            employee_id, business_unit_id, attendance_date, attendance_status,
+                            source, request_id, submitted_interface, attributed_role,
+                            checked_in_at, approved_by_user_id, approved_by_employee_id
+                         ) VALUES (?, ?, ?, 'free', 'manager_approved', ?, ?, ?, ?, ?, ?)"
+                    );
+                    $insAttParams = [
+                        $targetEmpId,
+                        $businessUnitId,
+                        $reqDate,
+                        $requestId,
+                        $reqSubmittedInterface,
+                        $reqAttributedRole,
+                        $utcNow,
+                        $actorUserId,
+                        $deciderEmpId,
+                    ];
+                } else {
+                    $insAtt = $this->db->prepare(
+                        "INSERT INTO employee_attendance (
+                            employee_id, business_unit_id, attendance_date, attendance_status,
+                            source, request_id, checked_in_at, approved_by_user_id, approved_by_employee_id
+                         ) VALUES (?, ?, ?, 'free', 'manager_approved', ?, ?, ?, ?)"
+                    );
+                    $insAttParams = [
                         $targetEmpId,
                         $businessUnitId,
                         $reqDate,
@@ -606,7 +771,10 @@ final class EmployeeAttendanceService
                         $utcNow,
                         $actorUserId,
                         $deciderEmpId,
-                    ]);
+                    ];
+                }
+                try {
+                    $insAtt->execute($insAttParams);
                 } catch (PDOException $e) {
                     if (self::isDuplicateKeyException($e)) {
                         throw new RuntimeException(
@@ -620,29 +788,33 @@ final class EmployeeAttendanceService
                 $attendanceId = (int)$this->db->lastInsertId();
                 $resultingStatus = self::STATUS_FREE;
 
+                $attrNote = $reqAttributedRole !== null ? " ({$reqAttributedRole})" : '';
+                $attrVal = $reqSubmittedInterface !== null ? "; interface:{$reqSubmittedInterface}; attributed_role:{$reqAttributedRole}" : '';
                 Audit::record(
                     $this->db,
                     'attendance.request_approved',
-                    "Approved attendance check-in request #{$requestId} for employee #{$targetEmpId} on {$reqDate}; daily status set to Free.",
+                    "Approved attendance check-in request #{$requestId} for employee #{$targetEmpId}{$attrNote} on {$reqDate}; daily status set to Free.",
                     $businessUnitId,
                     $actorUserId,
                     $targetEmpId,
                     "request:{$requestId}; status:pending",
-                    "request:{$requestId}; status:approved; attendance:free",
+                    "request:{$requestId}; status:approved; attendance:free{$attrVal}",
                     'employee_attendance_request',
                     $requestId <= 4294967295 ? $requestId : null
                 );
             } else {
+                $attrNote = $reqAttributedRole !== null ? " ({$reqAttributedRole})" : '';
+                $attrVal = $reqSubmittedInterface !== null ? "; interface:{$reqSubmittedInterface}; attributed_role:{$reqAttributedRole}" : '';
                 Audit::record(
                     $this->db,
                     'attendance.request_rejected',
-                    "Rejected attendance check-in request #{$requestId} for employee #{$targetEmpId} on {$reqDate}; status remains Not Checked-in."
+                    "Rejected attendance check-in request #{$requestId} for employee #{$targetEmpId}{$attrNote} on {$reqDate}; status remains Not Checked-in."
                     . ($cleanNote !== null ? " Note: {$cleanNote}" : ''),
                     $businessUnitId,
                     $actorUserId,
                     $targetEmpId,
                     "request:{$requestId}; status:pending",
-                    "request:{$requestId}; status:rejected; attendance:not_checked_in",
+                    "request:{$requestId}; status:rejected; attendance:not_checked_in{$attrVal}",
                     'employee_attendance_request',
                     $requestId <= 4294967295 ? $requestId : null
                 );
@@ -935,6 +1107,9 @@ final class EmployeeAttendanceService
         $pendingToday = [];
         $stalePending = [];
         foreach ($allPending as $p) {
+            $p['display_position'] = !empty($p['attributed_role'])
+                ? (string)$p['attributed_role']
+                : (string)($p['position'] ?? '');
             if ($businessDate !== null && (string)$p['attendance_date'] === $businessDate) {
                 $pendingToday[] = $p;
             } else {
@@ -959,6 +1134,12 @@ final class EmployeeAttendanceService
         );
         $recentDecidedStmt->execute([$businessUnitId]);
         $recentDecided = $recentDecidedStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        foreach ($recentDecided as &$decRow) {
+            $decRow['display_position'] = !empty($decRow['attributed_role'])
+                ? (string)$decRow['attributed_role']
+                : (string)($decRow['position'] ?? '');
+        }
+        unset($decRow);
 
         // Active employees belonging to this business unit with today's derived attendance status
         // (employees with no attendance history cleanly show as Not Checked-in).
@@ -1034,6 +1215,84 @@ final class EmployeeAttendanceService
                 'Attendance check-in requires an active account and active employee assignment in this business unit.',
                 self::ERR_FORBIDDEN
             );
+        }
+    }
+
+    private function isActiveSystemAdminAccountInTransaction(int $actorUserId): bool
+    {
+        if ($actorUserId <= 0) {
+            return false;
+        }
+        try {
+            $stmt = $this->db->prepare(
+                "SELECT 1
+                 FROM user_account
+                 WHERE user_account_id = ?
+                   AND account_status = 'active'
+                   AND is_super_admin = 1
+                 LIMIT 1"
+            );
+            $stmt->execute([$actorUserId]);
+            return $stmt->fetchColumn() !== false;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    private function assertEligibleSystemAdminRequesterInTransaction(
+        int $employeeId,
+        int $actorUserId,
+        int $businessUnitId
+    ): void {
+        if ($employeeId <= 0 || $actorUserId <= 0 || $businessUnitId <= 0) {
+            throw new RuntimeException('An active employee profile and active business unit are required.', self::ERR_FORBIDDEN);
+        }
+
+        $stmt = $this->db->prepare(
+            "SELECT e.employee_id
+             FROM user_account ua
+             JOIN employee e ON e.user_account_id = ua.user_account_id
+                              AND e.employee_id = ?
+                              AND e.employee_status = 'active'
+             JOIN business_unit bu ON bu.business_unit_id = ?
+                                   AND bu.business_unit_status = 'active'
+             WHERE ua.user_account_id = ?
+               AND ua.account_status = 'active'
+               AND ua.is_super_admin = 1
+             LIMIT 1"
+        );
+        $stmt->execute([$employeeId, $businessUnitId, $actorUserId]);
+        if ($stmt->fetchColumn() === false) {
+            throw new RuntimeException(
+                'An active System Administrator account with an active employee profile and active target business unit is required.',
+                self::ERR_FORBIDDEN
+            );
+        }
+    }
+
+    /**
+     * @return array{0:?string, 1:?string}
+     */
+    private function fetchRequestInterfaceAttribution(int $requestId): array
+    {
+        try {
+            $stmt = $this->db->prepare(
+                'SELECT submitted_interface, attributed_role FROM employee_attendance_request WHERE request_id = ? LIMIT 1'
+            );
+            $stmt->execute([$requestId]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($row)) {
+                return [null, null];
+            }
+            $iface = isset($row['submitted_interface']) && trim((string)$row['submitted_interface']) !== ''
+                ? trim((string)$row['submitted_interface'])
+                : null;
+            $role = isset($row['attributed_role']) && trim((string)$row['attributed_role']) !== ''
+                ? trim((string)$row['attributed_role'])
+                : null;
+            return [$iface, $role];
+        } catch (Throwable) {
+            return [null, null];
         }
     }
 

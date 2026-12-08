@@ -99,7 +99,7 @@ $actionBase = !empty($isSuper)
                 <strong><?= e((string)$req['first_name'] . ' ' . (string)$req['last_name']) ?></strong>
                 <div class="caption muted">EMP-<?= str_pad((string)$req['employee_id'], 4, '0', STR_PAD_LEFT) ?> &middot; <?= e((string)$req['employee_email']) ?></div>
               </td>
-              <td><?= e((string)$req['position']) ?></td>
+              <td><?= e((string)($req['display_position'] ?? $req['position'])) ?></td>
               <td class="caption muted"><?= e((string)$req['requested_at']) ?></td>
               <td class="caption"><?= e((string)($req['request_note'] ?: '—')) ?></td>
               <td>
@@ -202,7 +202,7 @@ $actionBase = !empty($isSuper)
             <tr>
               <td><strong><?= e((string)$sp['attendance_date']) ?></strong></td>
               <td><?= e((string)$sp['first_name'] . ' ' . (string)$sp['last_name']) ?></td>
-              <td><?= e((string)$sp['position']) ?></td>
+              <td><?= e((string)($sp['display_position'] ?? $sp['position'])) ?></td>
               <td class="caption muted"><?= e((string)$sp['requested_at']) ?></td>
               <td><span class="status neutral">Pending (Expired)</span></td>
             </tr>
@@ -236,7 +236,12 @@ $actionBase = !empty($isSuper)
             <?php $dSt = (string)$dec['request_status']; ?>
             <tr>
               <td><strong><?= e((string)$dec['attendance_date']) ?></strong></td>
-              <td><?= e((string)$dec['first_name'] . ' ' . (string)$dec['last_name']) ?></td>
+              <td>
+                <?= e((string)$dec['first_name'] . ' ' . (string)$dec['last_name']) ?>
+                <?php if (!empty($dec['attributed_role'])): ?>
+                  <div class="caption muted"><?= e((string)$dec['attributed_role']) ?></div>
+                <?php endif; ?>
+              </td>
               <td><span class="status <?= $dSt === 'approved' ? 'ok' : 'err' ?>"><?= e(ucfirst($dSt)) ?></span></td>
               <td class="caption"><?= e((string)($dec['decided_by_name'] ?? 'Business Manager')) ?></td>
               <td class="caption muted"><?= e((string)($dec['decided_at'] ?? '—')) ?></td>

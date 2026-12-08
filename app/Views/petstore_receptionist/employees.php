@@ -5,13 +5,18 @@ $wsFilter = $workStatusFilter ?? '';
 $employeesBasePath = $employeesBasePath ?? '/petstore/receptionist/employees';
 $employeesSuggestUrl = $employeesSuggestUrl ?? ($employeesBasePath . '/suggestions');
 $employeesAsyncTarget = $employeesAsyncTarget ?? 'receptionist-employees-results';
+$showDirectoryIntro = $showDirectoryIntro ?? true;
 ?>
 
 <div class="page-head" style="margin-bottom: 1.5rem;">
   <div>
-    <p class="eyebrow"><?= e($unitName) ?> Personnel</p>
+    <?php if ($showDirectoryIntro): ?>
+      <p class="eyebrow"><?= e($unitName) ?> Personnel</p>
+    <?php endif; ?>
     <h1>Employees</h1>
-    <p class="muted">Read-only personnel directory for <?= e($unitName) ?> staff, work presence, and active store coverage.</p>
+    <?php if ($showDirectoryIntro): ?>
+      <p class="muted">Read-only personnel directory for <?= e($unitName) ?> staff, work presence, and active store coverage.</p>
+    <?php endif; ?>
   </div>
 </div>
 

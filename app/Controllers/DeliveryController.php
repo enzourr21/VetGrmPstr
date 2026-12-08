@@ -305,6 +305,7 @@ final class DeliveryController extends Controller
             'employeesBasePath' => '/delivery/employees',
             'employeesSuggestUrl' => '/delivery/employees/suggestions',
             'employeesAsyncTarget' => 'delivery-employees-results',
+            'showDirectoryIntro' => false,
         ];
 
         if ($partialTarget === 'delivery-employees-results') {
