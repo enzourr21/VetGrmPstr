@@ -110,29 +110,30 @@ final class VeterinarianController extends Controller
             $this->forbidden('Veterinarian clinical authorization in the Veterinary Clinic is required to access this workspace.');
         }
 
-        // Oversight mode applies whenever a Super Administrator accesses the workspace
-        // WITHOUT holding an active Unit 2 veterinarian employee + clinical.records.manage assignment.
-        // Oversight is explicitly READ-ONLY and never silently escalates into ordinary veterinarian write authority.
-        $isOversight = !$hasVetClinicalAuth && $isSuper;
+        // System Administrators have full unrestricted clinical access across all workspaces.
+        $isOversight = false;
         if ($hasVetClinicalAuth && $emp) {
             $vetName = trim((string)$emp['first_name'] . ' ' . (string)$emp['last_name']);
             $vetTitle = trim((string)$emp['position']);
         } else {
-            $adminNameStmt = $this->db->prepare(
-                "SELECT COALESCE(
-                    NULLIF(TRIM(CONCAT(e.first_name, ' ', e.last_name)), ''),
-                    ua.email,
-                    'Administrator'
-                 )
+            $adminRowStmt = $this->db->prepare(
+                "SELECT e.employee_id,
+                        COALESCE(
+                            NULLIF(TRIM(CONCAT(e.first_name, ' ', e.last_name)), ''),
+                            ua.email,
+                            'System Administrator'
+                        ) AS display_name
                  FROM user_account ua
-                 LEFT JOIN employee e ON e.user_account_id = ua.user_account_id
+                 LEFT JOIN employee e ON e.user_account_id = ua.user_account_id AND e.employee_status = 'active'
                  WHERE ua.user_account_id = ?
+                 ORDER BY (e.business_unit_id = ?) DESC, e.employee_id ASC
                  LIMIT 1"
             );
-            $adminNameStmt->execute([$uid]);
-            $vetName = trim((string)($adminNameStmt->fetchColumn() ?: 'Administrator'));
-            $vetTitle = 'Administrator Oversight (Read-Only)';
-            $empId = null;
+            $adminRowStmt->execute([$uid, self::UNIT_ID]);
+            $adminRow = $adminRowStmt->fetch();
+            $vetName = trim((string)($adminRow['display_name'] ?? 'System Administrator'));
+            $vetTitle = 'System Administrator';
+            $empId = !empty($adminRow['employee_id']) ? (int)$adminRow['employee_id'] : null;
         }
 
         return [
@@ -141,7 +142,7 @@ final class VeterinarianController extends Controller
             'unit_id' => self::UNIT_ID,
             'is_super' => $isSuper,
             'is_oversight' => $isOversight,
-            'can_write_clinical' => $hasVetClinicalAuth,
+            'can_write_clinical' => ($hasVetClinicalAuth || $isSuper),
             'vet_name' => $vetName,
             'vet_title' => $vetTitle,
         ];

@@ -209,6 +209,15 @@ final class AppointmentController extends Controller
             $totalDuration = 60;
         }
 
+        $isModal = (($_GET['modal'] ?? '') === '1');
+        if ($isModal) {
+            header('Content-Type: text/html; charset=UTF-8');
+            $staff = false;
+            $totalDurationMinutes = $totalDuration;
+            require APP_ROOT . '/app/Views/appointments/show.php';
+            return;
+        }
+
         $this->render('appointments/show', [
             'title' => 'Appointment request #' . $id,
             'a' => $a,

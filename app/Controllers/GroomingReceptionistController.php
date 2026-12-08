@@ -376,11 +376,16 @@ final class GroomingReceptionistController extends Controller
         [$uid] = $this->checkGroomingReceptionist();
         CSRF::check();
 
+        $assignedTime = trim((string)$this->post('scheduled_time'));
+
         $res = GroomingWorkflowService::confirmGroomingAppointment(
             $this->db,
             $id,
             $uid,
-            'receptionist'
+            'receptionist',
+            null,
+            null,
+            $assignedTime !== '' ? $assignedTime : null
         );
 
         if (!$res['ok']) {

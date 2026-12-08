@@ -91,9 +91,11 @@ $activeTab = (($activeTab ?? 'confirmed') === 'pending') ? 'pending' : 'confirme
             $stClass = in_array($stLower, ['completed', 'delivered', 'picked_up'], true)
                 ? 'ok'
                 : ($stLower === 'cancelled' ? 'err' : 'warn');
+            $orderId = (int)$o['order_id'];
+            $orderHref = '/orders/' . $orderId;
           ?>
-            <tr>
-              <td class="tabular"><a href="/orders/<?= (int)$o['order_id'] ?>">#<?= (int)$o['order_id'] ?></a></td>
+            <tr class="clickable-row" data-detail-modal-url="<?= e($orderHref . '?modal=1') ?>" data-detail-modal-fallback="<?= e($orderHref) ?>" data-detail-modal-title="Order #<?= $orderId ?>" tabindex="0">
+              <td class="tabular"><a href="<?= e($orderHref) ?>" data-detail-modal-trigger>#<?= $orderId ?></a></td>
               <td><strong><?= e($o['business_unit_name']) ?></strong></td>
               <td class="tabular caption"><?= e($o['order_date']) ?></td>
               <td><?= e(ucfirst((string)$o['fulfillment_method'])) ?></td>
@@ -154,10 +156,11 @@ $activeTab = (($activeTab ?? 'confirmed') === 'pending') ? 'pending' : 'confirme
             $secs = max(0, (int)($att['seconds_remaining'] ?? 0));
             $isRecon = ((string)($att['attempt_status'] ?? '')) === 'reconciliation_required';
             $itemCnt = max(0, (int)($att['item_count'] ?? 0));
+            $attHref = '/checkout/attempts/' . $attId;
           ?>
-            <tr>
+            <tr class="clickable-row" data-row-href="<?= e($attHref) ?>" tabindex="0">
               <td>
-                <a href="/checkout/attempts/<?= $attId ?>" class="tabular"><strong>Session #<?= $attId ?></strong></a>
+                <a href="<?= e($attHref) ?>" class="tabular"><strong>Session #<?= $attId ?></strong></a>
                 <?php if ($itemCnt > 0): ?>
                   <br><span class="caption tabular"><?= $itemCnt ?> item<?= $itemCnt === 1 ? '' : 's' ?></span>
                 <?php endif; ?>
@@ -185,16 +188,18 @@ $activeTab = (($activeTab ?? 'confirmed') === 'pending') ? 'pending' : 'confirme
             $payMethod = !empty($po['payment_method'])
                 ? \App\Services\Payment\SimulatedOrderPaymentService::formatMethodLabel((string)$po['payment_method'], $po['provider_name'] ?? null)
                 : 'Online Payment';
+            $poId = (int)$po['order_id'];
+            $poHref = '/orders/' . $poId;
           ?>
-            <tr>
-              <td class="tabular"><a href="/orders/<?= (int)$po['order_id'] ?>"><strong>Order #<?= (int)$po['order_id'] ?></strong></a></td>
+            <tr class="clickable-row" data-detail-modal-url="<?= e($poHref . '?modal=1') ?>" data-detail-modal-fallback="<?= e($poHref) ?>" data-detail-modal-title="Order #<?= $poId ?>" tabindex="0">
+              <td class="tabular"><a href="<?= e($poHref) ?>" data-detail-modal-trigger><strong>Order #<?= $poId ?></strong></a></td>
               <td><strong><?= e($po['business_unit_name']) ?></strong></td>
               <td><?= e(ucfirst((string)$po['fulfillment_method'])) ?></td>
               <td><span class="meta-label"><?= e($payMethod) ?></span></td>
               <td><span class="status warn">Pending payment</span></td>
               <td class="right price tabular"><?= money($po['total_amount']) ?></td>
               <td class="right">
-                <a class="btn secondary btn-sm" href="/orders/<?= (int)$po['order_id'] ?>">View order</a>
+                <a class="btn secondary btn-sm" href="<?= e($poHref) ?>" data-detail-modal-trigger>View order</a>
               </td>
             </tr>
           <?php endforeach; ?>
@@ -204,3 +209,11 @@ $activeTab = (($activeTab ?? 'confirmed') === 'pending') ? 'pending' : 'confirme
     <?php endif; ?>
   </section>
 </div>
+
+<dialog class="modal modal-detail-sheet" id="customer-detail-modal" aria-labelledby="customer-detail-modal-title">
+  <div class="modal-head">
+    <h3 id="customer-detail-modal-title" data-detail-modal-title-el>Details</h3>
+    <button type="button" class="btn ghost btn-sm" data-modal-close aria-label="Close details">&times;</button>
+  </div>
+  <div class="modal-body" data-detail-modal-body></div>
+</dialog>

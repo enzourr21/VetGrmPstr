@@ -99,6 +99,40 @@ final class DeliveryAttemptService
         return $instant->format('Y-m-d H:i:s');
     }
 
+    /** Canonical delivery failure reasons matching the courier dropdown. */
+    public const ALLOWED_FAILURE_REASONS = [
+        'Customer unavailable',
+        'Address or location issue',
+        'COD payment issue',
+    ];
+
+    /**
+     * Normalize a stored or legacy delivery failure reason to one of the exact dropdown labels.
+     */
+    public static function normalizeFailureReason(?string $raw): string
+    {
+        $clean = trim((string)$raw);
+        if ($clean === '') {
+            return 'Not specified';
+        }
+        foreach (self::ALLOWED_FAILURE_REASONS as $allowed) {
+            if (strcasecmp($clean, $allowed) === 0) {
+                return $allowed;
+            }
+        }
+        $lower = strtolower($clean);
+        if (str_contains($lower, 'unavailable') || str_contains($lower, 'unreachable') || str_contains($lower, 'not home') || str_contains($lower, 'no answer')) {
+            return 'Customer unavailable';
+        }
+        if (str_contains($lower, 'cod') || str_contains($lower, 'payment') || str_contains($lower, 'cash')) {
+            return 'COD payment issue';
+        }
+        if (str_contains($lower, 'address') || str_contains($lower, 'location') || str_contains($lower, 'access')) {
+            return 'Address or location issue';
+        }
+        return $clean;
+    }
+
     /**
      * Validate a rescheduled delivery date (YYYY-MM-DD) against the Asia/Manila window [today, today + 2 days].
      */
@@ -467,22 +501,8 @@ final class DeliveryAttemptService
                 );
             }
 
-            // 3. Enforce mandatory Receptionist rescheduling and Asia/Manila scheduled-date gate.
-            $rescheduledDate = trim((string)($order['rescheduled_date'] ?? ''));
-            if ($rescheduledDate === '' || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $rescheduledDate)) {
-                throw new RuntimeException(
-                    "Order #ORD-{$orderId} must be rescheduled by the Pet Store Receptionist before another delivery attempt can be dispatched.",
-                    self::ERR_CONFLICT
-                );
-            }
-
-            $todayManila = self::philippineTodayDate($now);
-            if ($rescheduledDate > $todayManila) {
-                throw new RuntimeException(
-                    "Order #ORD-{$orderId} is rescheduled for {$rescheduledDate} (Asia/Manila) and cannot be re-dispatched before that date.",
-                    self::ERR_CONFLICT
-                );
-            }
+            // 3. Delivery Personnel may initiate retries (Attempts #2-#4) independently
+            //    without requiring prior Receptionist rescheduling.
 
             // 4. Lock all prior delivery_attempt rows for this order to serialize attempt numbering.
             $attStmt = $this->db->prepare(
@@ -510,10 +530,24 @@ final class DeliveryAttemptService
             }
 
             if ($maxAttempt < 1) {
-                throw new RuntimeException(
-                    "Order #ORD-{$orderId} has no prior delivery attempt history and cannot be re-dispatched safely.",
-                    self::ERR_CONFLICT
+                // Backfill legacy failed Attempt #1 (dispatched_at = NULL) for pre-lifecycle delivery_failed orders
+                $legacyCourierId = (int)($order['delivery_employee_id'] ?? 0) > 0
+                    ? (int)$order['delivery_employee_id']
+                    : $courierEmployeeId;
+                $legacyFailedAt = trim((string)($order['delivery_failed_at'] ?? '')) !== ''
+                    ? (string)$order['delivery_failed_at']
+                    : self::utcNowString($now);
+                $legacyReason = trim((string)($order['delivery_failure_reason'] ?? '')) !== ''
+                    ? self::normalizeFailureReason((string)$order['delivery_failure_reason'])
+                    : 'Customer unavailable';
+                $bfStmt = $this->db->prepare(
+                    "INSERT INTO delivery_attempt
+                        (order_id, business_unit_id, attempt_number, courier_employee_id, outcome,
+                         failure_reason, dispatched_at, failed_at, created_at, updated_at)
+                     VALUES (?, ?, 1, ?, 'failed', ?, NULL, ?, NOW(), NOW())"
                 );
+                $bfStmt->execute([$orderId, $businessUnitId, $legacyCourierId, $legacyReason, $legacyFailedAt]);
+                $maxAttempt = 1;
             }
             if ($maxAttempt >= self::MAX_ATTEMPTS) {
                 throw new RuntimeException(
@@ -657,10 +691,13 @@ final class DeliveryAttemptService
         $cleanReason = trim($failureReason);
         if ($cleanReason === '' || mb_strlen($cleanReason) > 255) {
             throw new RuntimeException(
-                'Please enter a valid delivery failure reason (1–255 characters).',
+                'Please select a valid delivery failure reason.',
                 self::ERR_UNPROCESSABLE
             );
         }
+        $canonicalReason = self::normalizeFailureReason($cleanReason);
+        $reasonToStore = $canonicalReason;
+        $reasonAuditLabel = $canonicalReason;
 
         $this->assertTopLevelTransaction('Delivery failure recording');
 
@@ -677,7 +714,9 @@ final class DeliveryAttemptService
                 );
             }
 
-            if ((int)($order['delivery_employee_id'] ?? 0) !== $courierEmployeeId) {
+            $assignedEmpId = (int)($order['delivery_employee_id'] ?? 0);
+            $isSuperAdmin = $this->isActiveSuperAdmin($actorUserId);
+            if (!$isSuperAdmin && $assignedEmpId > 0 && $assignedEmpId !== $courierEmployeeId) {
                 throw new RuntimeException(
                     'Only the assigned courier may report a delivery failure for this order.',
                     self::ERR_FORBIDDEN
@@ -698,10 +737,30 @@ final class DeliveryAttemptService
                 );
             }
 
-            $activeAttempt = self::lockActiveAttemptInTransaction($this->db, $orderId, $businessUnitId, $courierEmployeeId);
+            $nowUtc = self::utcNowString($now);
+            $effectiveCourierId = $assignedEmpId > 0 ? $assignedEmpId : $courierEmployeeId;
+            try {
+                $activeAttempt = self::lockActiveAttemptInTransaction($this->db, $orderId, $businessUnitId, $effectiveCourierId);
+            } catch (RuntimeException $e) {
+                if ($assignedEmpId === 0 || $isSuperAdmin) {
+                    $seededId = self::insertInitialAttemptInTransaction(
+                        $this->db,
+                        $orderId,
+                        $businessUnitId,
+                        $effectiveCourierId,
+                        $nowUtc
+                    );
+                    $activeAttempt = [
+                        'attempt_id' => $seededId,
+                        'attempt_number' => 1,
+                        'courier_employee_id' => $effectiveCourierId,
+                    ];
+                } else {
+                    throw $e;
+                }
+            }
             $attemptId = $activeAttempt['attempt_id'];
             $attemptNumber = $activeAttempt['attempt_number'];
-            $nowUtc = self::utcNowString($now);
 
             // Close ONLY the currently active attempt row; previous attempt rows remain immutable.
             $updAtt = $this->db->prepare(
@@ -716,7 +775,7 @@ final class DeliveryAttemptService
                    AND courier_employee_id = ?
                    AND outcome = 'in_progress'"
             );
-            $updAtt->execute([$cleanReason, $nowUtc, $attemptId, $orderId, $businessUnitId, $courierEmployeeId]);
+            $updAtt->execute([$reasonToStore, $nowUtc, $attemptId, $orderId, $businessUnitId, $effectiveCourierId]);
             if ($updAtt->rowCount() !== 1) {
                 throw new RuntimeException(
                     "Active delivery attempt #{$attemptNumber} for Order #ORD-{$orderId} could not be closed as failed.",
@@ -748,7 +807,7 @@ final class DeliveryAttemptService
                        AND order_status = 'out_for_delivery'"
                 );
                 $updOrd->execute([
-                    $cleanReason,
+                    $reasonToStore,
                     $nowUtc,
                     $nowUtc,
                     $actorUserId,
@@ -767,12 +826,12 @@ final class DeliveryAttemptService
                     $this->db,
                     'delivery.voided',
                     "Delivery attempt #{$attemptNumber} of " . self::MAX_ATTEMPTS
-                    . " failed for order #ORD-{$orderId}; order automatically transitioned to void. Reason: {$cleanReason}",
+                    . " failed for order #ORD-{$orderId}; order automatically transitioned to void. Reason: {$reasonAuditLabel}",
                     $businessUnitId,
                     $actorUserId,
                     $courierEmployeeId,
                     "status:out_for_delivery; courier:{$courierEmployeeId}; attempt:{$attemptNumber}",
-                    "status:void; courier:{$courierEmployeeId}; attempt:{$attemptNumber}; reason:{$cleanReason}",
+                    "status:void; courier:{$courierEmployeeId}; attempt:{$attemptNumber}; reason:{$reasonAuditLabel}",
                     'customer_order',
                     $orderId
                 );
@@ -789,7 +848,7 @@ final class DeliveryAttemptService
                        AND order_status = 'out_for_delivery'"
                 );
                 $updOrd->execute([
-                    $cleanReason,
+                    $reasonToStore,
                     $nowUtc,
                     $orderId,
                     $businessUnitId,
@@ -805,12 +864,12 @@ final class DeliveryAttemptService
                     $this->db,
                     'delivery.failed',
                     "Reported delivery failure for order #ORD-{$orderId} (attempt #{$attemptNumber} of " . self::MAX_ATTEMPTS
-                    . "): {$cleanReason}",
+                    . "): {$reasonAuditLabel}",
                     $businessUnitId,
                     $actorUserId,
                     $courierEmployeeId,
                     "status:out_for_delivery; courier:{$courierEmployeeId}; attempt:{$attemptNumber}",
-                    "status:delivery_failed; courier:{$courierEmployeeId}; attempt:{$attemptNumber}; reason:{$cleanReason}",
+                    "status:delivery_failed; courier:{$courierEmployeeId}; attempt:{$attemptNumber}; reason:{$reasonAuditLabel}",
                     'customer_order',
                     $orderId
                 );
@@ -1095,6 +1154,9 @@ final class DeliveryAttemptService
         if ($userId <= 0 || $businessUnitId <= 0) {
             return false;
         }
+        if ($this->isActiveSuperAdmin($userId)) {
+            return true;
+        }
         $stmt = $this->db->prepare(
             "SELECT e.employee_id
              FROM user_account ua
@@ -1195,17 +1257,19 @@ final class DeliveryAttemptService
             }
         }
 
+        if ($status === 'delivery_failed' && $maxAttempt === 0) {
+            $maxAttempt = 1;
+        }
+
         $nextAttempt = $maxAttempt < self::MAX_ATTEMPTS ? $maxAttempt + 1 : null;
         $remaining = max(0, self::MAX_ATTEMPTS - $maxAttempt);
-        $awaitingReschedule = ($status === 'delivery_failed' && $rescheduledDate === '');
-        $rescheduledFuture = ($status === 'delivery_failed' && $rescheduledDate !== '' && $rescheduledDate > $todayManila);
+        $awaitingReschedule = false;
+        $rescheduledFuture = false;
         $canRetryNow = (
             $status === 'delivery_failed'
             && $activeAttemptNumber === null
             && $maxAttempt >= 1
             && $maxAttempt < self::MAX_ATTEMPTS
-            && $rescheduledDate !== ''
-            && $rescheduledDate <= $todayManila
         );
 
         return [
@@ -1262,12 +1326,40 @@ final class DeliveryAttemptService
      *   A future attendance verification check may be added here without changing attempt schema
      *   or order status transitions.
      */
+    private function isActiveSuperAdmin(int $actorUserId): bool
+    {
+        if ($actorUserId <= 0) {
+            return false;
+        }
+        $stmt = $this->db->prepare(
+            "SELECT 1
+             FROM user_account
+             WHERE user_account_id = ?
+               AND account_status = 'active'
+               AND is_super_admin = 1
+             LIMIT 1"
+        );
+        $stmt->execute([$actorUserId]);
+        return $stmt->fetchColumn() !== false;
+    }
+
     private function assertEligibleCourierEmployeeInTransaction(
         int $courierEmployeeId,
         int $actorUserId,
         int $businessUnitId
     ): void {
-        if ($courierEmployeeId <= 0 || $actorUserId <= 0 || $businessUnitId <= 0) {
+        if ($actorUserId <= 0 || $businessUnitId <= 0) {
+            throw new RuntimeException(
+                'Operational courier actions require an active Pet Store Delivery Personnel role assignment.',
+                self::ERR_FORBIDDEN
+            );
+        }
+
+        if ($this->isActiveSuperAdmin($actorUserId)) {
+            return;
+        }
+
+        if ($courierEmployeeId <= 0) {
             throw new RuntimeException(
                 'Operational courier actions require an active Pet Store Delivery Personnel role assignment.',
                 self::ERR_FORBIDDEN
@@ -1316,6 +1408,18 @@ final class DeliveryAttemptService
                 'Only an authorized Pet Store Business Manager may remove a voided order from the interface.',
                 self::ERR_FORBIDDEN
             );
+        }
+
+        if ($this->isActiveSuperAdmin($actorUserId)) {
+            $saEmp = $this->db->prepare(
+                "SELECT e.employee_id
+                 FROM employee e
+                 WHERE e.user_account_id = ? AND e.employee_status = 'active'
+                 ORDER BY (e.business_unit_id = ?) DESC, e.employee_id ASC
+                 LIMIT 1"
+            );
+            $saEmp->execute([$actorUserId, $businessUnitId]);
+            return (int)($saEmp->fetchColumn() ?: 0);
         }
 
         $stmt = $this->db->prepare(

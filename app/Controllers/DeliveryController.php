@@ -87,11 +87,21 @@ final class DeliveryController extends Controller
         }
 
         if ($isSuper) {
+            $superEmpStmt = $this->db->prepare(
+                "SELECT e.employee_id
+                 FROM employee e
+                 WHERE e.user_account_id = ? AND e.employee_status = 'active'
+                 ORDER BY (e.business_unit_id = ?) DESC, e.employee_id ASC
+                 LIMIT 1"
+            );
+            $superEmpStmt->execute([(int)$uid, self::PET_STORE_UNIT_ID]);
+            $superEmpId = (int)($superEmpStmt->fetchColumn() ?: 0);
+
             return [
                 'uid' => (int)$uid,
-                'emp_id' => 0,
+                'emp_id' => $superEmpId,
                 'unit_id' => self::PET_STORE_UNIT_ID,
-                'is_courier' => false,
+                'is_courier' => true,
                 'is_super' => true,
             ];
         }
@@ -101,13 +111,16 @@ final class DeliveryController extends Controller
 
     /**
      * Authorize operational courier mutations (dispatch, complete, fail).
-     * Never grants mutation rights solely via Super Administrator status.
+     * Permits active Pet Store DELIVERY_PERSONNEL and System Administrators.
      *
      * @return array{uid:int, emp_id:int, unit_id:int, is_courier:bool, is_super:bool}
      */
     private function requireCourierOperator(): array
     {
         $auth = $this->requireDeliveryViewer();
+        if (!empty($auth['is_super'])) {
+            return $auth;
+        }
         if (!$auth['is_courier'] || $auth['emp_id'] <= 0) {
             $this->forbidden('Operational courier actions require an active Pet Store Delivery Personnel role assignment.');
         }
@@ -243,6 +256,7 @@ final class DeliveryController extends Controller
     {
         $empId = $auth['emp_id'];
         $isCourier = $auth['is_courier'];
+        $isSuper = !empty($auth['is_super']);
 
         $tab = strtolower(trim((string)($querySource['tab'] ?? 'queue')));
         if (!in_array($tab, ['queue', 'active', 'history'], true)) {
@@ -293,16 +307,14 @@ final class DeliveryController extends Controller
                   AND co.order_status <> 'void'";
         $params = [self::PET_STORE_UNIT_ID];
 
-        if ($isCourier) {
+        if ($isCourier && !$isSuper) {
             if ($tab === 'queue') {
-                // Unclaimed prepared orders + rescheduled failed deliveries eligible for retry today (Asia/Manila)
-                // by any active Pet Store DELIVERY_PERSONNEL employee.
+                // Unclaimed prepared orders + failed deliveries with remaining attempts (< MAX_ATTEMPTS)
+                // available for independent re-dispatch by any active Pet Store DELIVERY_PERSONNEL employee.
                 $sql .= " AND (
                             (co.order_status = 'processing' AND co.delivery_employee_id IS NULL)
                             OR (
                                 co.order_status = 'delivery_failed'
-                                AND co.rescheduled_date IS NOT NULL
-                                AND co.rescheduled_date <= ?
                                 AND (
                                     SELECT COALESCE(MAX(da_q.attempt_number), 0)
                                     FROM delivery_attempt da_q
@@ -311,10 +323,9 @@ final class DeliveryController extends Controller
                                 ) < ?
                             )
                           )";
-                $params[] = $todayDate;
                 $params[] = DeliveryAttemptService::MAX_ATTEMPTS;
             } elseif ($tab === 'active') {
-                $sql .= " AND co.order_status = 'out_for_delivery' AND co.delivery_employee_id = ?";
+                $sql .= " AND co.order_status = 'out_for_delivery' AND (co.delivery_employee_id = ? OR co.delivery_employee_id IS NULL)";
                 $params[] = $empId;
             } else {
                 // Completed orders handled by this courier (final or earlier attempt) + open failed deliveries (< 4 attempts).
@@ -349,8 +360,6 @@ final class DeliveryController extends Controller
                             co.order_status = 'processing'
                             OR (
                                 co.order_status = 'delivery_failed'
-                                AND co.rescheduled_date IS NOT NULL
-                                AND co.rescheduled_date <= ?
                                 AND (
                                     SELECT COALESCE(MAX(da_q.attempt_number), 0)
                                     FROM delivery_attempt da_q
@@ -359,7 +368,6 @@ final class DeliveryController extends Controller
                                 ) < ?
                             )
                           )";
-                $params[] = $todayDate;
                 $params[] = DeliveryAttemptService::MAX_ATTEMPTS;
             } elseif ($tab === 'active') {
                 $sql .= " AND co.order_status = 'out_for_delivery'";
@@ -399,7 +407,7 @@ final class DeliveryController extends Controller
         if ($orderIds !== []) {
             $ph = implode(',', array_fill(0, count($orderIds), '?'));
             $batchItStmt = $this->db->prepare(
-                "SELECT oi.order_id, oi.order_item_id, oi.quantity, oi.unit_price, p.product_name, p.sku
+                "SELECT oi.order_id, oi.order_item_id, oi.quantity, oi.unit_price, p.product_name, p.product_category, p.image_url, p.sku
                  FROM order_item oi
                  JOIN business_product bp ON bp.business_product_id = oi.business_product_id
                  JOIN product p ON p.product_id = bp.product_id
@@ -418,7 +426,7 @@ final class DeliveryController extends Controller
                 $o['items'] = $preloadedItems;
             } else {
                 $itStmt = $this->db->prepare(
-                    "SELECT oi.order_item_id, oi.quantity, oi.unit_price, p.product_name, p.sku
+                    "SELECT oi.order_item_id, oi.quantity, oi.unit_price, p.product_name, p.product_category, p.image_url, p.sku
                      FROM order_item oi
                      JOIN business_product bp ON bp.business_product_id = oi.business_product_id
                      JOIN product p ON p.product_id = bp.product_id
@@ -515,10 +523,10 @@ final class DeliveryController extends Controller
                             break;
                         }
                     }
-                    $allowedView = !$isCourier
+                    $allowedView = !$isCourier || $isSuper
                         || ($candEmp === null && $candStatus === 'processing')
                         || ($candStatus === 'delivery_failed')
-                        || ($candEmp === $empId && $candStatus === 'out_for_delivery')
+                        || (($candEmp === $empId || $candEmp === null) && $candStatus === 'out_for_delivery')
                         || ($candStatus === 'completed' && ($candEmp === $empId || $courierParticipated));
                     if ($allowedView) {
                         $selectedOrder = $hydrateOrder($candidate, $candAttempts);
@@ -864,7 +872,7 @@ final class DeliveryController extends Controller
             $this->respondDeliveryMutationSuccess(
                 $auth,
                 "Order #ORD-{$orderId} marked as Delivery Failed (Attempt {$attNum} of "
-                . DeliveryAttemptService::MAX_ATTEMPTS . "; {$remaining} retry attempt(s) remaining). Receptionist must reschedule before re-dispatch.",
+                . DeliveryAttemptService::MAX_ATTEMPTS . "; {$remaining} retry attempt(s) remaining).",
                 '/delivery/orders?tab=history&view=' . $orderId
             );
         } catch (RuntimeException $e) {

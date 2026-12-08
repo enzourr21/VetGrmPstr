@@ -17,9 +17,12 @@
 <table>
   <thead><tr><th>#</th><th>Service Unit</th><th>Pets</th><th>Preferred</th><th>Submitted</th><th>Status</th></tr></thead>
   <tbody>
-  <?php foreach ($rows as $r): ?>
-    <tr>
-      <td class="tabular"><a href="/appointments/<?= (int)$r['appointment_id'] ?>">#<?= (int)$r['appointment_id'] ?></a></td>
+  <?php foreach ($rows as $r):
+    $apptId = (int)$r['appointment_id'];
+    $apptHref = '/appointments/' . $apptId;
+  ?>
+    <tr class="clickable-row" data-detail-modal-url="<?= e($apptHref . '?modal=1') ?>" data-detail-modal-fallback="<?= e($apptHref) ?>" data-detail-modal-title="Appointment request #<?= $apptId ?>" tabindex="0">
+      <td class="tabular"><a href="<?= e($apptHref) ?>" data-detail-modal-trigger>#<?= $apptId ?></a></td>
       <td><span class="meta-label"><?= e($r['business_unit_name'] ?? (($r['appointment_type'] ?? '') === 'medical' ? 'Veterinary Clinic' : 'Grooming Services')) ?></span></td>
       <td><strong><?= e($r['pets']) ?></strong></td>
       <td class="tabular"><?= e($r['preferred_date']) ?> <?= e($r['preferred_time'] ? substr($r['preferred_time'], 0, 5) : '') ?></td>
@@ -31,3 +34,11 @@
 </table>
 </div>
 <?php endif; ?>
+
+<dialog class="modal modal-detail-sheet" id="customer-detail-modal" aria-labelledby="customer-detail-modal-title">
+  <div class="modal-head">
+    <h3 id="customer-detail-modal-title" data-detail-modal-title-el>Details</h3>
+    <button type="button" class="btn ghost btn-sm" data-modal-close aria-label="Close details">&times;</button>
+  </div>
+  <div class="modal-body" data-detail-modal-body></div>
+</dialog>

@@ -70,7 +70,8 @@ $unitImageById = [
   $basePath = rtrim((string)parse_url($_SERVER['REQUEST_URI'] ?? '/products', PHP_URL_PATH), '/') ?: '/products';
   $pageHref = static fn(int $p): string => $basePath . '?page=' . $p . '#all-available-products';
 ?>
-<div class="row" id="all-available-products" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem; scroll-margin-top: 5.5rem;">
+<section id="all-available-products" style="scroll-margin-top: 5.5rem;">
+<div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
   <h2 style="margin: 0;">All Available Products</h2>
   <span class="caption tabular">Showing <?= $startNum ?>&ndash;<?= $endNum ?> of <?= $totalProducts ?></span>
 </div>
@@ -154,6 +155,7 @@ $unitImageById = [
     <?php endif; ?>
   </nav>
 <?php endif; ?>
+</section>
 <?php endif; ?>
 
 <?php require APP_ROOT . '/app/Views/partials/product_detail_modal.php'; ?>

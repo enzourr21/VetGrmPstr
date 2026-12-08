@@ -22,18 +22,24 @@ $prefTime = (string)($a['preferred_time'] ?? '');
 $prefDateLabel = $prefDate !== '' ? date('F j, Y', strtotime($prefDate)) : '—';
 $prefTimeLabel = $prefTime !== '' ? date('g:i A', strtotime($prefTime)) : 'Time not specified';
 $isConfirmedSchedule = !empty($a['appointment_begin']);
+$isModal = !empty($isModal);
+$createdRaw = (string)($a['created_at'] ?? '');
+$createdTs = $createdRaw !== '' ? strtotime($createdRaw) : false;
+$createdLabel = $createdTs !== false ? date('M j, Y · g:i A', $createdTs) : $createdRaw;
 ?>
+<?php if (!$isModal): ?>
 <a class="breadcrumb-link" href="/appointments"><span class="arrow-back" aria-hidden="true">&larr;</span> Back to my requests</a>
 <div class="page-header">
   <div>
     <h1>Appointment request #<?= $apptId ?></h1>
-    <p class="muted tabular">
-      <?= $canAccept ? 'Proposed' : ($isConfirmedSchedule ? 'Scheduled' : 'Preferred') ?>:
-      <?= e($prefDate) ?> <?= e($prefTime !== '' ? substr($prefTime, 0, 5) : '') ?> · Submitted: <?= e((string)$a['created_at']) ?>
-    </p>
+    <p class="muted tabular">Submitted <?= e($createdLabel) ?></p>
   </div>
-  <span class="status <?= e($statusClass) ?>"><?= e($statusName) ?></span>
 </div>
+<?php else: ?>
+<div class="appt-modal-meta">
+  <p class="muted tabular" style="margin: 0;">Submitted <?= e($createdLabel) ?></p>
+</div>
+<?php endif; ?>
 
 <?php if ($canAccept): ?>
 <section class="card" style="margin-bottom: 1.5rem; border: 1.5px solid var(--brand, #0e8a75); background: var(--surface, #fff);" aria-labelledby="proposed-schedule-title" data-proposal-card>
@@ -71,7 +77,7 @@ $isConfirmedSchedule = !empty($a['appointment_begin']);
   <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem;">
     <p class="caption muted" style="margin: 0;">Availability is verified when you confirm or send a different time.</p>
     <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
-      <button type="button" class="btn secondary" id="toggle-counter-propose-btn" aria-expanded="false" aria-controls="counter-propose-panel" onclick="toggleCounterProposePanel()">
+      <button type="button" class="btn secondary" id="toggle-counter-propose-btn" data-toggle-counter-propose aria-expanded="false" aria-controls="counter-propose-panel" onclick="toggleCounterProposePanel()">
         Propose a Different Time
       </button>
       <form method="post" action="/appointments/<?= $apptId ?>/accept-proposal" id="accept-proposal-form" style="margin: 0;">
@@ -103,7 +109,7 @@ $isConfirmedSchedule = !empty($a['appointment_begin']);
       </div>
 
       <div style="display: flex; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap;">
-        <button type="button" class="btn ghost btn-sm" onclick="toggleCounterProposePanel(false)">Cancel</button>
+        <button type="button" class="btn ghost btn-sm" data-toggle-counter-propose="false" onclick="toggleCounterProposePanel(false)">Cancel</button>
         <button type="submit" class="btn primary btn-sm" id="counter-propose-submit-btn">Send Proposed Time</button>
       </div>
     </form>
@@ -152,38 +158,47 @@ document.addEventListener('DOMContentLoaded', function() {
 </script>
 <?php endif; ?>
 
+<?php if (!$canAccept || $customerNotes !== ''): ?>
 <div class="card" style="margin-bottom: 1.5rem;">
-  <p style="margin-top: 0;">Status: <span class="status <?= e($statusClass) ?>"><?= e($statusName) ?></span></p>
-  <?php if ($isConfirmedSchedule): ?>
-    <p class="tabular" style="margin-bottom: 0.5rem;">
-      <strong>Confirmed Schedule:</strong>
-      <?= e(date('F j, Y', strtotime((string)$a['appointment_begin']))) ?> ·
-      <?= e(date('g:i A', strtotime((string)$a['appointment_begin']))) ?>
-      <?php if (!empty($a['appointment_end'])): ?>
-        – <?= e(date('g:i A', strtotime((string)$a['appointment_end']))) ?>
-      <?php endif; ?>
-    </p>
+  <?php if (!$canAccept): ?>
+    <p style="margin-top: 0; margin-bottom: 0.5rem;">Status: <span class="status <?= e($statusClass) ?>"><?= e($statusName) ?></span></p>
+    <?php if ($isConfirmedSchedule): ?>
+      <p class="tabular" style="margin: 0 0 <?= $customerNotes !== '' ? '0.5rem' : '0' ?> 0;">
+        <strong>Confirmed Schedule:</strong>
+        <?= e(date('F j, Y', strtotime((string)$a['appointment_begin']))) ?> ·
+        <?= e(date('g:i A', strtotime((string)$a['appointment_begin']))) ?>
+        <?php if (!empty($a['appointment_end'])): ?>
+          – <?= e(date('g:i A', strtotime((string)$a['appointment_end']))) ?>
+        <?php endif; ?>
+      </p>
+    <?php elseif ($prefDate !== ''): ?>
+      <p class="tabular" style="margin: 0 0 0.5rem 0;">
+        <strong>Preferred Schedule:</strong>
+        <?= e($prefDateLabel) ?> · <?= e($prefTimeLabel) ?>
+      </p>
+    <?php endif; ?>
   <?php endif; ?>
   <?php if ($customerNotes !== ''): ?>
-    <p class="muted" style="white-space: pre-line;">Notes: <?= e($customerNotes) ?></p>
+    <p class="muted" style="white-space: pre-line; margin: <?= $canAccept ? '0' : '0.5rem 0 0 0' ?>;"><strong>Notes:</strong> <?= e($customerNotes) ?></p>
   <?php endif; ?>
   <?php if ($statusName === 'Rejected' && $decline && $decline['reason'] !== ''): ?>
-    <p class="muted" style="margin-bottom: 0;"><strong>Receptionist note:</strong> <?= e($decline['reason']) ?></p>
+    <p class="muted" style="margin: 0.5rem 0 0 0;"><strong>Receptionist note:</strong> <?= e($decline['reason']) ?></p>
   <?php elseif ($statusName === 'Pending' && !$isConfirmedSchedule): ?>
     <?php if ($counterProposal): ?>
-      <p class="notice" style="margin-bottom:0">
+      <p class="notice" style="margin: 0.75rem 0 0 0;">
         Your proposed schedule (<?= e($prefDateLabel) ?> at <?= e($prefTimeLabel) ?>) has been sent to the receptionist for review.
         <?php if ($counterProposal['note'] !== '' && $counterProposal['note'] !== 'Customer suggested a different schedule'): ?>
           Note: <?= e($counterProposal['note']) ?>
         <?php endif; ?>
       </p>
     <?php else: ?>
-      <p class="notice" style="margin-bottom:0">This is a request, not a confirmed appointment. The receptionist will review it.</p>
+      <p class="notice" style="margin: 0.75rem 0 0 0;">This is a request, not a confirmed appointment. The receptionist will review it.</p>
     <?php endif; ?>
   <?php elseif ($statusName === 'Awaiting Customer Response' && !$canAccept): ?>
-    <p class="notice" style="margin-bottom:0">The receptionist proposed an alternative schedule. Please contact the clinic to confirm.</p>
+    <p class="notice" style="margin: 0.75rem 0 0 0;">The receptionist proposed an alternative schedule. Please contact the clinic to confirm.</p>
   <?php endif; ?>
 </div>
+<?php endif; ?>
 
 <h2>Pets and services</h2>
 <table>

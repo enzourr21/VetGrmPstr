@@ -668,7 +668,7 @@ final class PetStoreReceptionistController extends Controller
             $ph = implode(',', array_fill(0, count($allOrderIds), '?'));
             $batchItStmt = $this->db->prepare(
                 "SELECT oi.order_id, oi.order_item_id, oi.quantity, oi.unit_price,
-                        p.product_name, p.sku
+                        p.product_name, p.product_category, p.image_url, p.sku
                  FROM order_item oi
                  JOIN business_product bp ON bp.business_product_id = oi.business_product_id
                  JOIN product p ON p.product_id = bp.product_id
@@ -722,7 +722,7 @@ final class PetStoreReceptionistController extends Controller
                 if ($selectedOrder) {
                     $itStmt = $this->db->prepare(
                         "SELECT oi.order_item_id, oi.quantity, oi.unit_price,
-                                p.product_name, p.sku
+                                p.product_name, p.product_category, p.image_url, p.sku
                          FROM order_item oi
                          JOIN business_product bp ON bp.business_product_id = oi.business_product_id
                          JOIN product p ON p.product_id = bp.product_id
@@ -863,7 +863,7 @@ final class PetStoreReceptionistController extends Controller
 
         $itStmt = $this->db->prepare(
             "SELECT oi.order_item_id, oi.quantity, oi.unit_price,
-                    p.product_name, p.sku
+                    p.product_name, p.product_category, p.image_url, p.sku
              FROM order_item oi
              JOIN business_product bp ON bp.business_product_id = oi.business_product_id
              JOIN product p ON p.product_id = bp.product_id
@@ -1444,12 +1444,22 @@ final class PetStoreReceptionistController extends Controller
                 $this->forbidden('Access denied: active account and business unit are required.');
             }
 
+            $saEmpStmt = $this->db->prepare(
+                "SELECT e.employee_id
+                 FROM employee e
+                 WHERE e.user_account_id = ? AND e.employee_status = 'active'
+                 ORDER BY (e.business_unit_id = ?) DESC, e.employee_id ASC
+                 LIMIT 1"
+            );
+            $saEmpStmt->execute([(int)$uid, self::PET_STORE_UNIT_ID]);
+            $saEmpId = (int)($saEmpStmt->fetchColumn() ?: 0);
+
             return [
                 'uid' => (int)$uid,
-                'emp_id' => 0,
+                'emp_id' => $saEmpId,
                 'unit_id' => self::PET_STORE_UNIT_ID,
                 'unit_name' => Units::PET_STORE,
-                'is_receptionist' => false,
+                'is_receptionist' => true,
                 'is_super' => true,
             ];
         }
@@ -1493,7 +1503,10 @@ final class PetStoreReceptionistController extends Controller
     private function requireReceptionistOperator(): array
     {
         $auth = $this->requireReceptionistRemittanceViewer();
-        if ($auth['is_super'] || !$auth['is_receptionist'] || $auth['emp_id'] <= 0) {
+        if (!empty($auth['is_super'])) {
+            return $auth;
+        }
+        if (!$auth['is_receptionist'] || $auth['emp_id'] <= 0) {
             $this->forbidden('Operational remittance handover actions require an active Pet Store Receptionist role assignment.');
         }
         return $auth;

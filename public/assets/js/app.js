@@ -5042,13 +5042,13 @@
         });
       });
 
-      productsRoot.querySelectorAll('[data-product-card]').forEach(function (card) {
-        card.addEventListener('click', function (ev) {
-          if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
-          ev.preventDefault();
-          var trigger = ev.target && ev.target.closest ? (ev.target.closest('[data-product-open]') || card) : card;
-          openProductDetailModal(card, trigger);
-        });
+      productsRoot.addEventListener('click', function (ev) {
+        if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+        var card = ev.target && ev.target.closest ? ev.target.closest('[data-product-card]') : null;
+        if (!card || !productsRoot.contains(card)) return;
+        ev.preventDefault();
+        var trigger = ev.target && ev.target.closest ? (ev.target.closest('[data-product-open]') || card) : card;
+        openProductDetailModal(card, trigger);
       });
 
       if (pdForm) {
@@ -5162,10 +5162,11 @@
     }
 
     // Add-to-Cart inside modals and product grid (legacy fallback forms if any)
-    productsRoot.querySelectorAll('[data-unit-add-cart-form]').forEach(function (form) {
-      form.addEventListener('submit', function (ev) {
-        ev.preventDefault();
-        if (form._submitting) return;
+    productsRoot.addEventListener('submit', function (ev) {
+      var form = ev.target && ev.target.closest ? ev.target.closest('[data-unit-add-cart-form]') : null;
+      if (!form || !productsRoot.contains(form)) return;
+      ev.preventDefault();
+      if (form._submitting) return;
 
         var unitId = parseInt(form.getAttribute('data-unit-id') || '0', 10);
         var submitBtn = form.querySelector('button[type="submit"]');
@@ -5257,7 +5258,6 @@
             submitBtn.disabled = false;
             showUnitFeedback(unitId, 'Network error while updating your cart. Please try again.', true);
           });
-      });
     });
   }
 
@@ -8069,5 +8069,277 @@
         applyStats: applyStats
       };
     }
+  })();
+
+  // ---- Clickable Table Rows (tr[data-row-href]) ---------------------------
+  (function initClickableTableRows() {
+    document.addEventListener('click', function (ev) {
+      if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+      var row = ev.target && ev.target.closest ? ev.target.closest('tr[data-row-href]') : null;
+      if (!row) return;
+      if (ev.target.closest('a, button, input, select, textarea, label')) return;
+      var sel = window.getSelection ? window.getSelection() : null;
+      if (sel && sel.type === 'Range' && String(sel).trim() !== '') return;
+      var href = row.getAttribute('data-row-href');
+      if (href) {
+        window.location.href = href;
+      }
+    });
+
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      var row = ev.target && ev.target.matches && ev.target.matches('tr[data-row-href]') ? ev.target : null;
+      if (!row) return;
+      var href = row.getAttribute('data-row-href');
+      if (!href) return;
+      ev.preventDefault();
+      window.location.href = href;
+    });
+  })();
+
+  // ---- Customer Appointment & Order Detail Modal --------------------------
+  (function initCustomerDetailModal() {
+    var activeAbort = null;
+
+    if (typeof window.toggleCounterProposePanel !== 'function') {
+      window.toggleCounterProposePanel = function (forceState) {
+        var panel = document.getElementById('counter-propose-panel');
+        var btn = document.getElementById('toggle-counter-propose-btn');
+        if (!panel || !btn) return;
+        var shouldOpen = (typeof forceState === 'boolean') ? forceState : panel.hasAttribute('hidden');
+        if (shouldOpen) {
+          panel.removeAttribute('hidden');
+          btn.setAttribute('aria-expanded', 'true');
+          var dateInput = document.getElementById('counter_proposed_date');
+          if (dateInput) dateInput.focus();
+        } else {
+          panel.setAttribute('hidden', '');
+          btn.setAttribute('aria-expanded', 'false');
+        }
+      };
+    }
+
+    function openDetailModal(row, triggerEl) {
+      var dlg = document.getElementById('customer-detail-modal');
+      var url = row.getAttribute('data-detail-modal-url') || '';
+      var fallbackUrl = row.getAttribute('data-detail-modal-fallback') || url.replace(/[?&]modal=1\b/, '');
+      if (!dlg || !url || typeof dlg.showModal !== 'function') {
+        if (fallbackUrl) window.location.href = fallbackUrl;
+        return;
+      }
+
+      var titleEl = dlg.querySelector('[data-detail-modal-title-el]');
+      var bodyEl = dlg.querySelector('[data-detail-modal-body]');
+      if (!bodyEl) {
+        if (fallbackUrl) window.location.href = fallbackUrl;
+        return;
+      }
+
+      if (titleEl) {
+        titleEl.textContent = row.getAttribute('data-detail-modal-title') || 'Details';
+      }
+      bodyEl.innerHTML = '<div class="detail-modal-loading" role="status">Loading details&hellip;</div>';
+
+      if (activeAbort && typeof activeAbort.abort === 'function') {
+        activeAbort.abort();
+      }
+      activeAbort = typeof AbortController === 'function' ? new AbortController() : null;
+
+      dlg._triggerBtn = triggerEl || row;
+      if (!dlg.open) {
+        document.body.classList.add('has-modal-open');
+        dlg.showModal();
+      }
+      bodyEl.scrollTop = 0;
+
+      fetch(url, {
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'same-origin',
+        signal: activeAbort ? activeAbort.signal : undefined
+      })
+        .then(function (resp) {
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          return resp.text();
+        })
+        .then(function (html) {
+          bodyEl.innerHTML = html;
+          bodyEl.scrollTop = 0;
+        })
+        .catch(function (err) {
+          if (err && err.name === 'AbortError') return;
+          if (dlg.open) dlg.close();
+          if (fallbackUrl) window.location.href = fallbackUrl;
+        });
+    }
+
+    document.addEventListener('click', function (ev) {
+      if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+      var row = ev.target && ev.target.closest ? ev.target.closest('[data-detail-modal-url]') : null;
+      if (!row) return;
+      var interactive = ev.target.closest('a, button, input, select, textarea, label');
+      if (interactive && !interactive.hasAttribute('data-detail-modal-trigger')) return;
+      var sel = window.getSelection ? window.getSelection() : null;
+      if (!interactive && sel && sel.type === 'Range' && String(sel).trim() !== '') return;
+      ev.preventDefault();
+      openDetailModal(row, interactive || row);
+    });
+
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      var row = ev.target && ev.target.matches && ev.target.matches('[data-detail-modal-url]') ? ev.target : null;
+      if (!row) return;
+      ev.preventDefault();
+      openDetailModal(row, row);
+    });
+
+    document.addEventListener('submit', function (ev) {
+      var form = ev.target;
+      if (!form || !form.id) return;
+      if (form.id === 'accept-proposal-form') {
+        var btn = form.querySelector('#accept-proposal-btn');
+        if (form._submitting) { ev.preventDefault(); return; }
+        form._submitting = true;
+        if (btn) {
+          btn.setAttribute('disabled', 'disabled');
+          btn.textContent = 'Confirming Schedule...';
+        }
+      } else if (form.id === 'counter-propose-form') {
+        var cbtn = form.querySelector('#counter-propose-submit-btn');
+        if (form._submitting) { ev.preventDefault(); return; }
+        form._submitting = true;
+        if (cbtn) {
+          cbtn.setAttribute('disabled', 'disabled');
+          cbtn.textContent = 'Sending Proposal...';
+        }
+      }
+    });
+  })();
+
+  // ---- Delivery Re-Dispatch Accuracy Checklist Toggle ---------------------
+  (function initDeliveryRedispatchToggle() {
+    function syncConfirmBtn(form) {
+      if (!form) return;
+      var panel = form.querySelector('[data-dlv-redispatch-panel]');
+      var submitBtn = form.querySelector('[data-dlv-confirm-redispatch]');
+      if (!panel || !submitBtn) return;
+      var checks = panel.querySelectorAll('input[type="checkbox"][required]');
+      var allChecked = checks.length > 0;
+      for (var i = 0; i < checks.length; i++) {
+        if (!checks[i].checked) {
+          allChecked = false;
+          break;
+        }
+      }
+      submitBtn.disabled = !allChecked;
+    }
+
+    document.addEventListener('change', function (ev) {
+      var chk = ev.target && ev.target.matches && ev.target.matches('[data-dlv-redispatch-panel] input[type="checkbox"]') ? ev.target : null;
+      if (!chk) return;
+      syncConfirmBtn(chk.closest('[data-dlv-redispatch-form]'));
+    });
+
+    document.addEventListener('click', function (ev) {
+      var openBtn = ev.target && ev.target.closest ? ev.target.closest('[data-dlv-open-redispatch]') : null;
+      if (openBtn) {
+        var form = openBtn.closest('[data-dlv-redispatch-form]');
+        if (!form) return;
+        var trig = form.querySelector('[data-dlv-redispatch-trigger]');
+        var panel = form.querySelector('[data-dlv-redispatch-panel]');
+        if (trig) trig.setAttribute('hidden', '');
+        if (panel) {
+          panel.removeAttribute('hidden');
+          syncConfirmBtn(form);
+          var firstChk = panel.querySelector('input[type="checkbox"]');
+          if (firstChk && typeof firstChk.focus === 'function') firstChk.focus();
+        }
+        return;
+      }
+
+      var cancelBtn = ev.target && ev.target.closest ? ev.target.closest('[data-dlv-cancel-redispatch]') : null;
+      if (cancelBtn) {
+        var cForm = cancelBtn.closest('[data-dlv-redispatch-form]');
+        if (!cForm) return;
+        var cTrig = cForm.querySelector('[data-dlv-redispatch-trigger]');
+        var cPanel = cForm.querySelector('[data-dlv-redispatch-panel]');
+        if (cPanel) {
+          cPanel.querySelectorAll('input[type="checkbox"]').forEach(function (chk) { chk.checked = false; });
+          cPanel.setAttribute('hidden', '');
+        }
+        syncConfirmBtn(cForm);
+        if (cTrig) cTrig.removeAttribute('hidden');
+      }
+    });
+  })();
+
+  // ---- Delivery Failure Reason Pop-up Modal -------------------------------
+  (function initDeliveryFailModal() {
+    function syncFailSubmitBtn(dlg) {
+      if (!dlg) return;
+      var select = dlg.querySelector('#delivery-fail-reason-select');
+      var submitBtn = dlg.querySelector('[data-dlv-fail-submit]');
+      if (!select || !submitBtn) return;
+      submitBtn.disabled = (select.value.trim() === '');
+    }
+
+    document.addEventListener('click', function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest('[data-dlv-open-fail-modal]') : null;
+      if (!btn) return;
+      var dlg = document.getElementById('delivery-fail-modal');
+      var form = document.getElementById('delivery-fail-form');
+      if (!dlg || !form) return;
+
+      var ordId = btn.getAttribute('data-order-id') || '';
+      var attNum = btn.getAttribute('data-fail-attempt') || '1';
+      var maxAtt = btn.getAttribute('data-fail-max') || '4';
+      var isFinal = btn.getAttribute('data-fail-final') === '1';
+
+      form.setAttribute('action', '/delivery/orders/' + ordId + '/fail');
+      var errBox = form.querySelector('[data-async-form-errors]');
+      if (errBox) {
+        errBox.textContent = '';
+        errBox.setAttribute('hidden', '');
+      }
+
+      var subtitle = dlg.querySelector('[data-dlv-fail-subtitle]');
+      if (subtitle) {
+        subtitle.textContent = 'Select a failure reason for Order #ORD-' + ordId + ' (Attempt ' + attNum + ' of ' + maxAtt + ').';
+      }
+
+      var finalWarn = dlg.querySelector('[data-dlv-fail-final-warning]');
+      if (finalWarn) {
+        if (isFinal) finalWarn.removeAttribute('hidden');
+        else finalWarn.setAttribute('hidden', '');
+      }
+
+      var select = dlg.querySelector('#delivery-fail-reason-select');
+      if (select) {
+        select.value = '';
+      }
+      syncFailSubmitBtn(dlg);
+
+      bindDialogModalsIn(dlg.parentElement || document);
+      dlg._triggerBtn = btn;
+      document.body.classList.add('has-modal-open');
+      if (!dlg.open && typeof dlg.showModal === 'function') {
+        dlg.showModal();
+      }
+      if (select && typeof select.focus === 'function') {
+        setTimeout(function () { select.focus(); }, 40);
+      }
+    });
+
+    document.addEventListener('change', function (ev) {
+      var select = ev.target && ev.target.id === 'delivery-fail-reason-select' ? ev.target : null;
+      if (!select) return;
+      syncFailSubmitBtn(select.closest('dialog'));
+    });
+
+    document.addEventListener('pawcarino:paginated', function () {
+      var dlg = document.getElementById('delivery-fail-modal');
+      if (dlg && dlg.open) {
+        dlg.close();
+      }
+    });
   })();
 })();

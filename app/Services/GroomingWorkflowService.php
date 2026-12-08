@@ -1598,7 +1598,8 @@ final class GroomingWorkflowService
         int $actorUserId,
         string $actorRole = 'receptionist',
         ?int $customerId = null,
-        ?DateTimeImmutable $now = null
+        ?DateTimeImmutable $now = null,
+        ?string $assignedTime = null
     ): array {
         if ($appointmentId <= 0) {
             return ['ok' => false, 'code' => 404, 'error' => 'Appointment not found.'];
@@ -1681,6 +1682,7 @@ final class GroomingWorkflowService
 
             $targetDate = trim((string)($appt['preferred_date'] ?? ''));
             $rawTime = trim((string)($appt['preferred_time'] ?? ''));
+            $needsPreferredTimeWrite = false;
             if ($role === 'customer') {
                 $dObj = DateTimeImmutable::createFromFormat('!Y-m-d', $targetDate, $tz);
                 if (!$dObj || $dObj->format('Y-m-d') !== $targetDate) {
@@ -1694,7 +1696,15 @@ final class GroomingWorkflowService
                 }
                 $targetTime = strlen($rawTime) === 5 ? $rawTime . ':00' : $rawTime;
             } else {
-                $targetTime = $rawTime !== '' ? (strlen($rawTime) === 5 ? $rawTime . ':00' : $rawTime) : '09:00:00';
+                $effectiveTime = $rawTime !== '' ? $rawTime : trim((string)($assignedTime ?? ''));
+                if ($effectiveTime === '' || !preg_match('/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/', $effectiveTime)) {
+                    return $abortWith(
+                        422,
+                        'Please set a valid start time before accepting this appointment request.'
+                    );
+                }
+                $targetTime = strlen($effectiveTime) === 5 ? $effectiveTime . ':00' : $effectiveTime;
+                $needsPreferredTimeWrite = ($rawTime === '');
             }
 
             $durationMinutes = self::calculateAppointmentDurationMinutes($db, $appointmentId);
@@ -1729,40 +1739,80 @@ final class GroomingWorkflowService
             $beginDt = $valResult['start_dt']->format('Y-m-d H:i:s');
             $endDt = $valResult['end_dt']->format('Y-m-d H:i:s');
 
-            if ($hasCols) {
-                $upStmt = $db->prepare(
-                    "UPDATE appointment
-                     SET appointment_status_id = ?,
-                         appointment_begin = ?,
-                         appointment_end = ?,
-                         confirmed_at = COALESCE(confirmed_at, UTC_TIMESTAMP()),
-                         updated_at = NOW()
-                     WHERE appointment_id = ?
-                       AND business_unit_id = ?
-                       AND appointment_status_id = ?
-                       AND appointment_begin IS NULL"
-                );
+            if ($needsPreferredTimeWrite) {
+                if ($hasCols) {
+                    $upStmt = $db->prepare(
+                        "UPDATE appointment
+                         SET appointment_status_id = ?,
+                             preferred_time = ?,
+                             appointment_begin = ?,
+                             appointment_end = ?,
+                             confirmed_at = COALESCE(confirmed_at, UTC_TIMESTAMP()),
+                             updated_at = NOW()
+                         WHERE appointment_id = ?
+                           AND business_unit_id = ?
+                           AND appointment_status_id = ?
+                           AND appointment_begin IS NULL"
+                    );
+                } else {
+                    $upStmt = $db->prepare(
+                        "UPDATE appointment
+                         SET appointment_status_id = ?,
+                             preferred_time = ?,
+                             appointment_begin = ?,
+                             appointment_end = ?,
+                             updated_at = NOW()
+                         WHERE appointment_id = ?
+                           AND business_unit_id = ?
+                           AND appointment_status_id = ?
+                           AND appointment_begin IS NULL"
+                    );
+                }
+                $upStmt->execute([
+                    $confirmedStatusId,
+                    $targetTime,
+                    $beginDt,
+                    $endDt,
+                    $appointmentId,
+                    self::UNIT_ID,
+                    $currentStatusId,
+                ]);
             } else {
-                $upStmt = $db->prepare(
-                    "UPDATE appointment
-                     SET appointment_status_id = ?,
-                         appointment_begin = ?,
-                         appointment_end = ?,
-                         updated_at = NOW()
-                     WHERE appointment_id = ?
-                       AND business_unit_id = ?
-                       AND appointment_status_id = ?
-                       AND appointment_begin IS NULL"
-                );
+                if ($hasCols) {
+                    $upStmt = $db->prepare(
+                        "UPDATE appointment
+                         SET appointment_status_id = ?,
+                             appointment_begin = ?,
+                             appointment_end = ?,
+                             confirmed_at = COALESCE(confirmed_at, UTC_TIMESTAMP()),
+                             updated_at = NOW()
+                         WHERE appointment_id = ?
+                           AND business_unit_id = ?
+                           AND appointment_status_id = ?
+                           AND appointment_begin IS NULL"
+                    );
+                } else {
+                    $upStmt = $db->prepare(
+                        "UPDATE appointment
+                         SET appointment_status_id = ?,
+                             appointment_begin = ?,
+                             appointment_end = ?,
+                             updated_at = NOW()
+                         WHERE appointment_id = ?
+                           AND business_unit_id = ?
+                           AND appointment_status_id = ?
+                           AND appointment_begin IS NULL"
+                    );
+                }
+                $upStmt->execute([
+                    $confirmedStatusId,
+                    $beginDt,
+                    $endDt,
+                    $appointmentId,
+                    self::UNIT_ID,
+                    $currentStatusId,
+                ]);
             }
-            $upStmt->execute([
-                $confirmedStatusId,
-                $beginDt,
-                $endDt,
-                $appointmentId,
-                self::UNIT_ID,
-                $currentStatusId,
-            ]);
 
             if ($upStmt->rowCount() !== 1) {
                 return $abortWith(409, 'This appointment was already confirmed or updated by another request. Please refresh.');

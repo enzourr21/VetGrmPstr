@@ -6205,12 +6205,22 @@ final class ManagerController extends Controller
                 $this->forbidden('Access denied: active account and business unit are required.');
             }
 
+            $saEmpStmt = $this->db->prepare(
+                "SELECT e.employee_id
+                 FROM employee e
+                 WHERE e.user_account_id = ? AND e.employee_status = 'active'
+                 ORDER BY (e.business_unit_id = ?) DESC, e.employee_id ASC
+                 LIMIT 1"
+            );
+            $saEmpStmt->execute([(int)$uid, $petStoreUnitId]);
+            $saEmpId = (int)($saEmpStmt->fetchColumn() ?: 0);
+
             return [
                 'uid' => (int)$uid,
-                'emp_id' => 0,
+                'emp_id' => $saEmpId,
                 'unit_id' => $petStoreUnitId,
                 'unit_name' => Units::PET_STORE,
-                'is_manager_operator' => false,
+                'is_manager_operator' => true,
                 'is_super' => true,
             ];
         }

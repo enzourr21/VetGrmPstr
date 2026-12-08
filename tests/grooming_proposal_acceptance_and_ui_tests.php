@@ -337,7 +337,28 @@ final class ProposalFakePdo extends PDO
             return ['affected' => 0];
         }
 
-        // 9. Optimistic UPDATE appointment to Confirmed
+        // 9. Optimistic UPDATE appointment to Confirmed (with or without setting preferred_time)
+        if (str_starts_with($norm, 'UPDATE appointment SET appointment_status_id = ?, preferred_time = ?, appointment_begin = ?, appointment_end = ?')) {
+            [$confId, $prefTime, $beginDt, $endDt, $aid, $unitId, $curStId] = [
+                (int)$params[0], (string)$params[1], (string)$params[2], (string)$params[3],
+                (int)$params[4], (int)$params[5], (int)$params[6],
+            ];
+            $a = $this->appointments[$aid] ?? null;
+            if (
+                $a
+                && (int)$a['business_unit_id'] === $unitId
+                && (int)$a['appointment_status_id'] === $curStId
+                && empty($a['appointment_begin'])
+            ) {
+                $this->appointments[$aid]['appointment_status_id'] = $confId;
+                $this->appointments[$aid]['preferred_time'] = $prefTime;
+                $this->appointments[$aid]['appointment_begin'] = $beginDt;
+                $this->appointments[$aid]['appointment_end'] = $endDt;
+                $this->appointments[$aid]['confirmed_at'] = '2026-12-03 15:30:00';
+                return ['affected' => 1];
+            }
+            return ['affected' => 0];
+        }
         if (str_starts_with($norm, 'UPDATE appointment SET appointment_status_id = ?, appointment_begin = ?, appointment_end = ?')) {
             [$confId, $beginDt, $endDt, $aid, $unitId, $curStId] = [
                 (int)$params[0], (string)$params[1], (string)$params[2],
@@ -595,6 +616,28 @@ assertSame(true, $recRes['ok'], 'Receptionist can still accept Pending request v
 assertSame('2026-12-07 10:00:00', $recRes['appointment_begin'], 'Receptionist acceptance computes appointment_begin');
 assertSame('2026-12-07 11:30:00', $recRes['appointment_end'], 'Receptionist acceptance computes appointment_end (90 min)');
 assertSame('grooming.appointment.accept', $db->auditLogs[0]['action_code'], 'Receptionist acceptance logs grooming.appointment.accept');
+
+// Receptionist cannot directly accept a Pending request with unspecified preferred_time without setting a time
+$dbNoTime = makeProposalPdo();
+$dbNoTime->appointments[11]['preferred_time'] = null;
+$noTimeRes = GroomingWorkflowService::confirmGroomingAppointment($dbNoTime, 11, 211, 'receptionist', null, $now);
+assertSame(false, $noTimeRes['ok'], 'Receptionist direct acceptance is rejected when preferred_time is unspecified and no time is set');
+assertSame(422, $noTimeRes['code'], 'Unspecified preferred_time without assignedTime returns 422');
+assertSame(1, $dbNoTime->appointments[11]['appointment_status_id'], 'Unspecified preferred_time request stays Pending after rejected direct accept');
+assertSame(null, $dbNoTime->appointments[11]['appointment_begin'], 'Unspecified preferred_time request keeps appointment_begin NULL');
+
+// Receptionist sets start time while accepting a Pending request with unspecified preferred_time -> Confirmed directly
+$setTimeRes = GroomingWorkflowService::confirmGroomingAppointment($dbNoTime, 11, 211, 'receptionist', null, $now, '14:30');
+assertSame(true, $setTimeRes['ok'], 'Receptionist can accept unspecified-time request by setting a valid start time');
+assertSame(200, $setTimeRes['code'], 'Receptionist set-time acceptance returns 200');
+assertSame(3, $dbNoTime->appointments[11]['appointment_status_id'], 'Receptionist set-time acceptance directly confirms the appointment');
+assertSame('14:30:00', $dbNoTime->appointments[11]['preferred_time'], 'Receptionist set-time acceptance persists preferred_time');
+assertSame('2026-12-07 14:30:00', $setTimeRes['appointment_begin'], 'Receptionist set-time acceptance computes appointment_begin');
+assertSame('2026-12-07 16:00:00', $setTimeRes['appointment_end'], 'Receptionist set-time acceptance computes appointment_end (90 min)');
+
+$grApptViewSrc = file_get_contents(APP_ROOT . '/app/Views/grooming_receptionist/appointments.php') ?: '';
+assertTrue(str_contains($grApptViewSrc, 'openAcceptSetTimeModal(') && str_contains($grApptViewSrc, 'name="scheduled_time"'), 'Grooming receptionist requests view opens set-time modal on Accept Schedule when preferred_time is unspecified');
+assertTrue(str_contains($grApptViewSrc, 'disabled aria-disabled="true"'), 'Grooming receptionist requests view disables Propose Alternative Time when preferred_time is unspecified');
 
 // =========================================================================
 // 4b. Customer Counter-Proposal (Propose a Different Time)

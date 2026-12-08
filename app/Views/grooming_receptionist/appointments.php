@@ -136,19 +136,32 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
             </div>
 
             <!-- Action Controls: Accept / Propose Alternative / Decline -->
+            <?php $hasPreferredTime = trim((string)($req['preferred_time'] ?? '')) !== ''; ?>
             <div style="margin-top: 1.25rem; display: flex; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap;">
-              <!-- Accept Schedule Form -->
-              <form method="post" action="/grooming/receptionist/appointments/requests/<?= (int)$req['appointment_id'] ?>/accept" onsubmit="return confirm('Accept and confirm Grooming request #<?= (int)$req['appointment_id'] ?> for the requested schedule?');">
-                <?= \App\Core\CSRF::field() ?>
-                <button type="submit" class="btn primary btn-sm">
+              <!-- Accept Schedule -->
+              <?php if ($hasPreferredTime): ?>
+                <form method="post" action="/grooming/receptionist/appointments/requests/<?= (int)$req['appointment_id'] ?>/accept" onsubmit="return confirm('Accept and confirm Grooming request #<?= (int)$req['appointment_id'] ?> for the requested schedule?');">
+                  <?= \App\Core\CSRF::field() ?>
+                  <button type="submit" class="btn primary btn-sm">
+                    ✓ Accept Schedule
+                  </button>
+                </form>
+              <?php else: ?>
+                <button type="button" class="btn primary btn-sm" onclick="openAcceptSetTimeModal(<?= (int)$req['appointment_id'] ?>, '<?= e(date('M j, Y', strtotime((string)$req['preferred_date']))) ?>')">
                   ✓ Accept Schedule
                 </button>
-              </form>
+              <?php endif; ?>
 
-              <!-- Propose Alternative Button (Opens Modal) -->
-              <button type="button" class="btn ghost btn-sm" onclick="openProposeModal(<?= (int)$req['appointment_id'] ?>, '<?= e($req['preferred_date']) ?>', '<?= e($req['preferred_time'] ? substr($req['preferred_time'], 0, 5) : '09:00') ?>')">
-                ⏱ Propose Alternative Time
-              </button>
+              <!-- Propose Alternative Button (Disabled when customer did not specify a preferred time) -->
+              <?php if ($hasPreferredTime): ?>
+                <button type="button" class="btn ghost btn-sm" onclick="openProposeModal(<?= (int)$req['appointment_id'] ?>, '<?= e($req['preferred_date']) ?>', '<?= e(substr((string)$req['preferred_time'], 0, 5)) ?>')">
+                  ⏱ Propose Alternative Time
+                </button>
+              <?php else: ?>
+                <button type="button" class="btn ghost btn-sm" disabled aria-disabled="true" title="Customer did not specify a preferred time. Use Accept Schedule to set a start time.">
+                  ⏱ Propose Alternative Time
+                </button>
+              <?php endif; ?>
 
               <!-- Decline Form -->
               <form method="post" action="/grooming/receptionist/appointments/requests/<?= (int)$req['appointment_id'] ?>/reject" onsubmit="return confirm('Decline Grooming appointment request #<?= (int)$req['appointment_id'] ?>?');">
@@ -660,6 +673,35 @@ function closeRecCancelDialog() {
   </div>
 </dialog>
 
+<!-- ========================================================================= -->
+<!-- MODAL: SET START TIME & ACCEPT (FOR UNSPECIFIED PREFERRED TIME REQUESTS)  -->
+<!-- ========================================================================= -->
+<dialog class="modal" id="accept-set-time-modal" aria-labelledby="accept-set-time-title" style="max-width: 440px;">
+  <div class="modal-head">
+    <h3 id="accept-set-time-title" style="margin: 0; font-size: 1.15rem;">Set Appointment Start Time</h3>
+    <button type="button" class="btn ghost btn-sm" data-modal-close onclick="closeAcceptSetTimeModal()" aria-label="Close dialog">&times;</button>
+  </div>
+
+  <div class="modal-body" style="padding: 1.5rem;">
+    <form method="post" id="accept-set-time-form" action="">
+      <?= \App\Core\CSRF::field() ?>
+      <p class="caption muted" style="margin: 0 0 1rem 0;">
+        The customer did not specify a preferred time for <strong id="accept-set-time-date-label"></strong>. Set the start time below to accept and confirm this appointment.
+      </p>
+
+      <div class="field" style="margin-bottom: 1.1rem;">
+        <label for="accept-scheduled-time" class="caption" style="display: block; font-weight: 600; margin-bottom: 0.25rem;">Appointment Start Time *</label>
+        <input type="time" id="accept-scheduled-time" name="scheduled_time" required style="width: 100%;">
+      </div>
+
+      <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+        <button type="button" class="btn ghost btn-sm" onclick="closeAcceptSetTimeModal()">Cancel</button>
+        <button type="submit" class="btn primary btn-sm">✓ Confirm &amp; Accept Schedule</button>
+      </div>
+    </form>
+  </div>
+</dialog>
+
 <script>
 // Catalog of active Grooming services available in JavaScript
 var GROOMING_SERVICES = <?= json_encode($svcs, JSON_UNESCAPED_SLASHES) ?>;
@@ -713,6 +755,44 @@ function openProposeModal(apptId, curDate, curTime) {
 
 function closeProposeModal() {
   var dlg = document.getElementById('propose-modal');
+  if (dlg) {
+    if (typeof dlg.close === 'function') {
+      dlg.close();
+    } else {
+      dlg.removeAttribute('open');
+    }
+    document.body.classList.remove('has-modal-open');
+  }
+}
+
+function openAcceptSetTimeModal(apptId, dateLabel) {
+  var form = document.getElementById('accept-set-time-form');
+  form.action = '/grooming/receptionist/appointments/requests/' + apptId + '/accept';
+  var dateEl = document.getElementById('accept-set-time-date-label');
+  if (dateEl) {
+    dateEl.textContent = dateLabel || 'the requested date';
+  }
+  var timeEl = document.getElementById('accept-scheduled-time');
+  if (timeEl) {
+    timeEl.value = '';
+  }
+
+  var dlg = document.getElementById('accept-set-time-modal');
+  if (dlg) {
+    document.body.classList.add('has-modal-open');
+    if (typeof dlg.showModal === 'function') {
+      dlg.showModal();
+    } else {
+      dlg.setAttribute('open', '');
+    }
+    if (timeEl && typeof timeEl.focus === 'function') {
+      setTimeout(function () { timeEl.focus(); }, 40);
+    }
+  }
+}
+
+function closeAcceptSetTimeModal() {
+  var dlg = document.getElementById('accept-set-time-modal');
   if (dlg) {
     if (typeof dlg.close === 'function') {
       dlg.close();

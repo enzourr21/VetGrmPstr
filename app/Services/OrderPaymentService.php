@@ -1543,15 +1543,16 @@ final class OrderPaymentService
 
         $empStmt = $this->db->prepare(
             "SELECT e.employee_id, e.user_account_id, e.business_unit_id, e.employee_status,
-                    ua.account_status, bu.business_unit_status
+                    ua.account_status, COALESCE(ua.is_super_admin, 0) AS is_super_admin,
+                    bu.business_unit_status
              FROM employee e
              LEFT JOIN user_account ua ON ua.user_account_id = e.user_account_id
              LEFT JOIN business_unit bu ON bu.business_unit_id = e.business_unit_id
              WHERE e.user_account_id = ?
-             ORDER BY e.employee_id ASC
+             ORDER BY (e.business_unit_id = ?) DESC, e.employee_id ASC
              FOR UPDATE"
         );
-        $empStmt->execute([$actorUserId]);
+        $empStmt->execute([$actorUserId, $businessUnitId]);
         $empRows = $empStmt->fetchAll(PDO::FETCH_ASSOC);
 
         if (!$empRows) {
@@ -1561,11 +1562,20 @@ final class OrderPaymentService
             );
         }
 
+        $isSuper = !empty($empRows[0]['is_super_admin']);
         $matchedEmp = null;
         foreach ($empRows as $row) {
             if ((int)($row['business_unit_id'] ?? 0) === $businessUnitId && (string)($row['employee_status'] ?? '') === 'active') {
                 $matchedEmp = $row;
                 break;
+            }
+        }
+        if (!$matchedEmp && $isSuper) {
+            foreach ($empRows as $row) {
+                if ((string)($row['employee_status'] ?? '') === 'active') {
+                    $matchedEmp = $row;
+                    break;
+                }
             }
         }
 
@@ -1578,6 +1588,13 @@ final class OrderPaymentService
 
         if ((string)($matchedEmp['account_status'] ?? '') !== 'active') {
             throw new RuntimeException("User account #{$actorUserId} is inactive or suspended.", self::ERR_FORBIDDEN);
+        }
+
+        if ($isSuper) {
+            if (!$this->isBusinessUnitActive($businessUnitId)) {
+                throw new RuntimeException("Business unit #{$businessUnitId} is inactive.", self::ERR_FORBIDDEN);
+            }
+            return (int)$matchedEmp['employee_id'];
         }
 
         if ((string)($matchedEmp['business_unit_status'] ?? '') !== 'active') {
@@ -1786,6 +1803,14 @@ final class OrderPaymentService
 
         $empBuId = $emp['business_unit_id'] !== null ? (int)$emp['business_unit_id'] : 0;
 
+        $isSuper = !empty($emp['is_super_admin']);
+        if ($isSuper) {
+            if (!$this->isBusinessUnitActive($businessUnitId)) {
+                throw new RuntimeException("Business unit #{$businessUnitId} is inactive.", self::ERR_FORBIDDEN);
+            }
+            return;
+        }
+
         if ($collectionChannel === 'courier_cod') {
             if ($empBuId !== $businessUnitId) {
                 throw new RuntimeException("Employee #{$employeeId} does not belong to business unit #{$businessUnitId}.", self::ERR_FORBIDDEN);
@@ -1798,14 +1823,6 @@ final class OrderPaymentService
                     "Operational courier COD collection requires an active Delivery Personnel role assignment in business unit #{$businessUnitId}.",
                     self::ERR_FORBIDDEN
                 );
-            }
-            return;
-        }
-
-        $isSuper = !empty($emp['is_super_admin']);
-        if ($isSuper) {
-            if (!$this->isBusinessUnitActive($businessUnitId)) {
-                throw new RuntimeException("Business unit #{$businessUnitId} is inactive.", self::ERR_FORBIDDEN);
             }
             return;
         }

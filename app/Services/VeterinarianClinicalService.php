@@ -230,7 +230,23 @@ final class VeterinarianClinicalService
      */
     public static function assertAuthorizedVeterinarianActor(PDO $db, int $actorUserId, ?int $vetEmpId): array
     {
-        if ($actorUserId <= 0 || $vetEmpId === null || $vetEmpId <= 0) {
+        if ($actorUserId <= 0) {
+            return [
+                'ok' => false,
+                'code' => 403,
+                'error' => 'Active Veterinary Clinic veterinarian authorization is required to perform clinical actions.',
+            ];
+        }
+
+        $saStmt = $db->prepare(
+            "SELECT 1 FROM user_account WHERE user_account_id = ? AND account_status = 'active' AND is_super_admin = 1 LIMIT 1"
+        );
+        $saStmt->execute([$actorUserId]);
+        if ($saStmt->fetchColumn() !== false) {
+            return ['ok' => true, 'code' => 200, 'error' => null];
+        }
+
+        if ($vetEmpId === null || $vetEmpId <= 0) {
             return [
                 'ok' => false,
                 'code' => 403,

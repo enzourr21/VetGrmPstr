@@ -503,9 +503,19 @@ final class OrderReservationService
             // 1. Lock order exclusively and enforce scope, fulfillment method, courier ownership, and state.
             $order = $this->lockDeliveryOrder($orderId, $businessUnitId);
             $assignedEmpId = (int)($order['delivery_employee_id'] ?? 0);
-            if ($assignedEmpId !== $courierEmployeeId) {
+            $isSuperAdmin = false;
+            if ($actorUserId > 0) {
+                $saStmt = $this->db->prepare(
+                    "SELECT 1 FROM user_account WHERE user_account_id = ? AND account_status = 'active' AND is_super_admin = 1 LIMIT 1"
+                );
+                $saStmt->execute([$actorUserId]);
+                $isSuperAdmin = ($saStmt->fetchColumn() !== false);
+            }
+            $isUnassignedLegacy = ($assignedEmpId === 0);
+            if (!$isSuperAdmin && $assignedEmpId > 0 && $assignedEmpId !== $courierEmployeeId) {
                 throw new RuntimeException('Only the assigned courier may complete this delivery.', self::ERR_FORBIDDEN);
             }
+            $effectiveCourierId = $assignedEmpId > 0 ? $assignedEmpId : $courierEmployeeId;
 
             $currentStatus = (string)$order['order_status'];
             if ($currentStatus === 'void') {
@@ -535,15 +545,54 @@ final class OrderReservationService
                 }
             }
             $lockedBatches = $batchInvIds ? $this->lockInventoryBatchesByInventories(array_values($batchInvIds)) : [];
-            $inTransitReservations = $this->lockCompleteInTransitReservations($orderId, $businessUnitId, $orderItems, $metaByBpId);
+            $settlementMode = 'in_transit';
+            if ($isUnassignedLegacy) {
+                try {
+                    $inTransitReservations = $this->lockCompleteInTransitReservations($orderId, $businessUnitId, $orderItems, $metaByBpId);
+                } catch (RuntimeException) {
+                    // Legacy / receptionist-dispatched out_for_delivery orders may still hold 'active' reservations or none at all
+                    $oiIds = array_map(static fn($it) => (int)$it['order_item_id'], $orderItems);
+                    $oiPh = implode(',', array_fill(0, count($oiIds), '?'));
+                    $legStmt = $this->db->prepare(
+                        "SELECT reservation_id, order_item_id, inventory_id, batch_id, reserved_quantity, reservation_status
+                         FROM inventory_reservation
+                         WHERE order_item_id IN ({$oiPh}) AND reservation_status = 'active'
+                         ORDER BY reservation_id ASC
+                         FOR UPDATE"
+                    );
+                    $legStmt->execute($oiIds);
+                    $inTransitReservations = $legStmt->fetchAll(PDO::FETCH_ASSOC);
+                    $settlementMode = $inTransitReservations !== [] ? 'active' : 'none';
+                }
+            } else {
+                $inTransitReservations = $this->lockCompleteInTransitReservations($orderId, $businessUnitId, $orderItems, $metaByBpId);
+            }
 
             // Lock the single active ('in_progress') delivery attempt before performing any state mutation.
-            $activeAttempt = DeliveryAttemptService::lockActiveAttemptInTransaction(
-                $this->db,
-                $orderId,
-                $businessUnitId,
-                $courierEmployeeId
-            );
+            try {
+                $activeAttempt = DeliveryAttemptService::lockActiveAttemptInTransaction(
+                    $this->db,
+                    $orderId,
+                    $businessUnitId,
+                    $effectiveCourierId
+                );
+            } catch (RuntimeException $e) {
+                if ($isUnassignedLegacy || $isSuperAdmin) {
+                    $seededAttemptId = DeliveryAttemptService::insertInitialAttemptInTransaction(
+                        $this->db,
+                        $orderId,
+                        $businessUnitId,
+                        $effectiveCourierId
+                    );
+                    $activeAttempt = [
+                        'attempt_id' => $seededAttemptId,
+                        'attempt_number' => 1,
+                        'courier_employee_id' => $effectiveCourierId,
+                    ];
+                } else {
+                    throw $e;
+                }
+            }
 
             // 3. Aggregate per-inventory settlement totals and verify in_transit / committed balances.
             $invSettleQty = [];
@@ -569,43 +618,74 @@ final class OrderReservationService
                 }
             }
 
-            foreach ($invSettleQty as $invId => $settleQty) {
-                $inv = $lockedInventory[$invId] ?? null;
-                if (!$inv) {
-                    throw new RuntimeException("Inventory record #{$invId} could not be locked.", self::ERR_UNPROCESSABLE);
-                }
-                $committed = (int)$inv['committed'];
-                $inTransit = (int)$inv['in_transit'];
+            if ($settlementMode === 'in_transit') {
+                foreach ($invSettleQty as $invId => $settleQty) {
+                    $inv = $lockedInventory[$invId] ?? null;
+                    if (!$inv) {
+                        throw new RuntimeException("Inventory record #{$invId} could not be locked.", self::ERR_UNPROCESSABLE);
+                    }
+                    $committed = (int)$inv['committed'];
+                    $inTransit = (int)$inv['in_transit'];
 
-                if ($inTransit < $settleQty) {
-                    throw new RuntimeException(
-                        "Insufficient in-transit stock for inventory #{$invId} during completion (in_transit: {$inTransit}, settle: {$settleQty}).",
-                        self::ERR_UNPROCESSABLE
-                    );
+                    if ($inTransit < $settleQty) {
+                        throw new RuntimeException(
+                            "Insufficient in-transit stock for inventory #{$invId} during completion (in_transit: {$inTransit}, settle: {$settleQty}).",
+                            self::ERR_UNPROCESSABLE
+                        );
+                    }
+                    if ($committed < $settleQty || ($committed - $settleQty) < ($inTransit - $settleQty)) {
+                        throw new RuntimeException(
+                            "Insufficient committed stock for inventory #{$invId} during completion (committed: {$committed}, in_transit: {$inTransit}, settle: {$settleQty}).",
+                            self::ERR_UNPROCESSABLE
+                        );
+                    }
                 }
-                if ($committed < $settleQty || ($committed - $settleQty) < ($inTransit - $settleQty)) {
-                    throw new RuntimeException(
-                        "Insufficient committed stock for inventory #{$invId} during completion (committed: {$committed}, in_transit: {$inTransit}, settle: {$settleQty}).",
-                        self::ERR_UNPROCESSABLE
-                    );
+
+                // 4. Decrease inventory.in_transit and inventory.committed only (on_hand and batches were already deducted at dispatch).
+                $updInvStmt = $this->db->prepare(
+                    "UPDATE inventory
+                     SET in_transit = in_transit - ?, committed = committed - ?, updated_at = NOW()
+                     WHERE inventory_id = ?"
+                );
+                foreach ($invSettleQty as $invId => $settleQty) {
+                    $updInvStmt->execute([$settleQty, $settleQty, $invId]);
                 }
+
+                $updResStmt = $this->db->prepare(
+                    "UPDATE inventory_reservation
+                     SET reservation_status = 'fulfilled', updated_at = NOW()
+                     WHERE reservation_id = ? AND reservation_status = 'in_transit'"
+                );
+            } elseif ($settlementMode === 'active') {
+                // Legacy/receptionist-dispatched orders whose reservations remained 'active': deduct on_hand & committed now.
+                $updInvStmt = $this->db->prepare(
+                    "UPDATE inventory
+                     SET on_hand = GREATEST(0, on_hand - ?), committed = GREATEST(0, committed - ?), updated_at = NOW()
+                     WHERE inventory_id = ?"
+                );
+                foreach ($invSettleQty as $invId => $settleQty) {
+                    $updInvStmt->execute([$settleQty, $settleQty, $invId]);
+                }
+
+                $updBatchStmt = $this->db->prepare(
+                    "UPDATE inventory_batch
+                     SET quantity_remaining = GREATEST(0, quantity_remaining - ?), updated_at = NOW()
+                     WHERE batch_id = ?"
+                );
+                foreach ($inTransitReservations as $res) {
+                    if ($res['batch_id'] !== null) {
+                        $updBatchStmt->execute([(int)$res['reserved_quantity'], (int)$res['batch_id']]);
+                    }
+                }
+
+                $updResStmt = $this->db->prepare(
+                    "UPDATE inventory_reservation
+                     SET reservation_status = 'fulfilled', updated_at = NOW()
+                     WHERE reservation_id = ? AND reservation_status = 'active'"
+                );
+            } else {
+                $updResStmt = null;
             }
-
-            // 4. Decrease inventory.in_transit and inventory.committed only (on_hand and batches were already deducted at dispatch).
-            $updInvStmt = $this->db->prepare(
-                "UPDATE inventory
-                 SET in_transit = in_transit - ?, committed = committed - ?, updated_at = NOW()
-                 WHERE inventory_id = ?"
-            );
-            foreach ($invSettleQty as $invId => $settleQty) {
-                $updInvStmt->execute([$settleQty, $settleQty, $invId]);
-            }
-
-            $updResStmt = $this->db->prepare(
-                "UPDATE inventory_reservation
-                 SET reservation_status = 'fulfilled', updated_at = NOW()
-                 WHERE reservation_id = ? AND reservation_status = 'in_transit'"
-            );
             $movStmt = $this->db->prepare(
                 "INSERT INTO inventory_movement (inventory_id, batch_id, sale_item_id, reservation_id, movement_type, quantity, notes)
                  VALUES (?, ?, NULL, ?, 'order_fulfillment', ?, ?)"
@@ -613,6 +693,9 @@ final class OrderReservationService
             $movementsCreated = 0;
 
             foreach ($inTransitReservations as $res) {
+                if ($updResStmt === null) {
+                    break;
+                }
                 $resId = (int)$res['reservation_id'];
                 $invId = (int)$res['inventory_id'];
                 $batchId = $res['batch_id'] !== null ? (int)$res['batch_id'] : null;
@@ -631,14 +714,26 @@ final class OrderReservationService
                 $movementsCreated++;
             }
 
-            $updOrdStmt = $this->db->prepare(
-                "UPDATE customer_order
-                 SET order_status = 'completed',
-                     order_completed_at = COALESCE(order_completed_at, NOW()),
-                     updated_at = NOW()
-                 WHERE order_id = ? AND order_status = 'out_for_delivery'"
-            );
-            $updOrdStmt->execute([$orderId]);
+            if ($isUnassignedLegacy) {
+                $updOrdStmt = $this->db->prepare(
+                    "UPDATE customer_order
+                     SET order_status = 'completed',
+                         delivery_employee_id = ?,
+                         order_completed_at = COALESCE(order_completed_at, NOW()),
+                         updated_at = NOW()
+                     WHERE order_id = ? AND order_status = 'out_for_delivery'"
+                );
+                $updOrdStmt->execute([$courierEmployeeId, $orderId]);
+            } else {
+                $updOrdStmt = $this->db->prepare(
+                    "UPDATE customer_order
+                     SET order_status = 'completed',
+                         order_completed_at = COALESCE(order_completed_at, NOW()),
+                         updated_at = NOW()
+                     WHERE order_id = ? AND order_status = 'out_for_delivery'"
+                );
+                $updOrdStmt->execute([$orderId]);
+            }
             if ($updOrdStmt->rowCount() !== 1) {
                 throw new RuntimeException("Order #ORD-{$orderId} could not be transitioned to completed.", self::ERR_CONFLICT);
             }
@@ -648,7 +743,7 @@ final class OrderReservationService
                 $activeAttempt['attempt_id'],
                 $orderId,
                 $businessUnitId,
-                $courierEmployeeId
+                $effectiveCourierId
             );
 
             Audit::record(
