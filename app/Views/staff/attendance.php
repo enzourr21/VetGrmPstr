@@ -19,7 +19,217 @@ $statusBadgeClass = match ($currentStatus) {
 $isSystemAdminOperational = !empty($isSystemAdminOperational);
 $submittedInterfaceKey = (string)($submittedInterfaceKey ?? '');
 $attributedRoleLabel = (string)($attributedRoleLabel ?? '');
+$isReceptionistView = !empty($isReceptionistView);
+$approvedAttendanceDates = is_array($approvedAttendanceDates ?? null)
+    ? array_values(array_unique(array_filter(array_map('strval', $approvedAttendanceDates))))
+    : [];
 ?>
+
+<?php if ($isReceptionistView && empty($isSystemAdminExempt)): ?>
+  <?php
+  $approvedSet = array_flip($approvedAttendanceDates);
+  $hasValidBusinessDate = is_string($businessDate) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $businessDate) === 1;
+  $calYear = 0;
+  $calMonth = 0;
+  $calMonthLabel = '';
+  $calFirstDow = 0;
+  $calDaysInMonth = 0;
+  $calMonthApprovedCount = 0;
+  if ($hasValidBusinessDate) {
+      [$calYearStr, $calMonthStr] = explode('-', $businessDate);
+      $calYear = (int)$calYearStr;
+      $calMonth = (int)$calMonthStr;
+      $calFirstDt = \DateTimeImmutable::createFromFormat(
+          '!Y-m-d',
+          sprintf('%04d-%02d-01', $calYear, $calMonth),
+          new \DateTimeZone('UTC')
+      );
+      if ($calFirstDt instanceof \DateTimeImmutable) {
+          $calMonthLabel = $calFirstDt->format('F Y');
+          $calFirstDow = (int)$calFirstDt->format('w'); // 0 = Sun .. 6 = Sat
+          $calDaysInMonth = (int)$calFirstDt->format('t');
+          $monthPrefix = sprintf('%04d-%02d-', $calYear, $calMonth);
+          foreach ($approvedAttendanceDates as $ad) {
+              if (str_starts_with($ad, $monthPrefix)) {
+                  $calMonthApprovedCount++;
+              }
+          }
+      } else {
+          $hasValidBusinessDate = false;
+      }
+  }
+  ?>
+
+  <div class="att-rec-page">
+    <header class="att-rec-header">
+      <h1 class="att-rec-title">My Attendance</h1>
+      <div class="att-rec-header-actions">
+        <?php if (!empty($isUnitBusinessManager)): ?>
+          <a href="/manager/attendance" class="btn secondary btn-sm">Manager Attendance Console &rarr;</a>
+        <?php endif; ?>
+        <?php if ($todayRequest === null && $todayAttendance === null): ?>
+          <button type="button"
+                  class="btn primary btn-sm"
+                  data-modal-open="receptionist-checkin-request-modal">
+            Submit Check-In Request
+          </button>
+        <?php elseif ($todayRequest !== null): ?>
+          <?php
+          $reqStatus = (string)$todayRequest['request_status'];
+          $reqBadge = $reqStatus === 'approved' ? 'ok' : ($reqStatus === 'rejected' ? 'err' : 'warn');
+          ?>
+          <span class="status <?= $reqBadge ?>">Request <?= e(ucfirst($reqStatus)) ?></span>
+        <?php else: ?>
+          <span class="status <?= $statusBadgeClass ?>"><?= e($currentStatusLabel) ?></span>
+        <?php endif; ?>
+      </div>
+    </header>
+
+    <?php if ($todayRequest !== null): ?>
+      <?php $reqStatus = (string)$todayRequest['request_status']; ?>
+      <div class="att-rec-status-bar">
+        <?php if ($reqStatus === 'pending'): ?>
+          <span class="caption muted">
+            Today's check-in request is pending Business Manager approval (submitted <?= e((string)$todayRequest['requested_at']) ?> UTC).
+          </span>
+        <?php elseif ($reqStatus === 'approved'): ?>
+          <span class="caption muted">
+            Today's check-in was approved by <strong><?= e((string)($todayRequest['decided_by_name'] ?? 'Business Manager')) ?></strong>
+            at <?= e((string)($todayRequest['decided_at'] ?? '')) ?> UTC.
+          </span>
+        <?php else: ?>
+          <span class="caption att-rejected-note" style="margin: 0;">
+            Your check-in request for <?= e((string)$todayRequest['attendance_date']) ?> was rejected by
+            <strong><?= e((string)($todayRequest['decided_by_name'] ?? 'Business Manager')) ?></strong>.
+            <?php if (!empty($todayRequest['decision_note'])): ?>
+              Note: <?= e((string)$todayRequest['decision_note']) ?>
+            <?php endif; ?>
+          </span>
+        <?php endif; ?>
+      </div>
+    <?php endif; ?>
+
+    <?php if ($hasValidBusinessDate): ?>
+      <section class="att-cal att-cal-page"
+               aria-label="Attendance History Calendar"
+               data-att-calendar
+               data-business-date="<?= e($businessDate) ?>"
+               data-timezone="<?= e((string)($window['timezone_name'] ?? '')) ?>"
+               data-initial-year="<?= $calYear ?>"
+               data-initial-month="<?= $calMonth ?>">
+        <script type="application/json" data-att-approved-dates><?= json_encode($approvedAttendanceDates, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?></script>
+
+        <div class="att-cal-toolbar">
+          <div class="att-cal-heading" aria-live="polite">
+            <h2 class="att-cal-month-title" data-att-cal-month-label><?= e($calMonthLabel) ?></h2>
+          </div>
+          <div class="att-cal-nav-group">
+            <button type="button"
+                    class="btn ghost btn-sm att-cal-nav-btn"
+                    data-att-cal-prev
+                    aria-label="Previous month">&lsaquo;</button>
+            <button type="button"
+                    class="btn ghost btn-sm att-cal-nav-btn"
+                    data-att-cal-next
+                    aria-label="Next month">&rsaquo;</button>
+          </div>
+        </div>
+
+        <div class="att-cal-weekdays" aria-hidden="true">
+          <span>Sun</span>
+          <span>Mon</span>
+          <span>Tue</span>
+          <span>Wed</span>
+          <span>Thu</span>
+          <span>Fri</span>
+          <span>Sat</span>
+        </div>
+
+        <div class="att-cal-grid" role="grid" aria-label="Monthly attendance calendar" data-att-cal-grid>
+          <?php for ($i = 0; $i < $calFirstDow; $i++): ?>
+            <div class="att-cal-cell is-empty" aria-hidden="true"></div>
+          <?php endfor; ?>
+          <?php for ($day = 1; $day <= $calDaysInMonth; $day++): ?>
+            <?php
+            $isoDate = sprintf('%04d-%02d-%02d', $calYear, $calMonth, $day);
+            $isApproved = isset($approvedSet[$isoDate]);
+            $isToday = $isoDate === $businessDate;
+            $cellClasses = 'att-cal-cell';
+            if ($isApproved) {
+                $cellClasses .= ' is-attended';
+            }
+            if ($isToday) {
+                $cellClasses .= ' is-today';
+            }
+            $ariaLabel = $calMonthLabel !== ''
+                ? (explode(' ', $calMonthLabel)[0] . ' ' . $day . ', ' . $calYear . ($isApproved ? ' — Approved attendance' : ''))
+                : $isoDate;
+            ?>
+            <div class="<?= $cellClasses ?>"
+                 role="gridcell"
+                 data-date="<?= e($isoDate) ?>"
+                 aria-label="<?= e($ariaLabel) ?>">
+              <span><?= $day ?></span>
+            </div>
+          <?php endfor; ?>
+        </div>
+
+        <div class="att-cal-footer">
+          <div class="att-cal-legend">
+            <span class="att-cal-legend-item">
+              <span class="att-cal-swatch is-attended" aria-hidden="true"></span>
+              <span>Approved attendance</span>
+            </span>
+            <span class="att-cal-legend-item">
+              <span class="att-cal-swatch is-today" aria-hidden="true"></span>
+              <span>Today</span>
+            </span>
+          </div>
+        </div>
+      </section>
+    <?php else: ?>
+      <div class="alert alert-warning" style="margin: 0;">
+        Attendance history calendar is unavailable until the business unit timezone is configured.
+      </div>
+    <?php endif; ?>
+  </div>
+
+  <!-- Check-In Request Pop-Up Modal (Optional Note) -->
+  <?php if ($todayRequest === null && $todayAttendance === null): ?>
+    <dialog id="receptionist-checkin-request-modal"
+            class="modal att-checkin-modal"
+            aria-labelledby="att-checkin-modal-title">
+      <div class="modal-head">
+        <h3 id="att-checkin-modal-title">Submit Check-In Request</h3>
+        <button type="button"
+                class="btn ghost btn-sm"
+                data-modal-close
+                aria-label="Close check-in request modal">Close</button>
+      </div>
+      <div class="modal-body">
+        <form method="post" action="/staff/attendance/request" class="att-checkin-form">
+          <?= \App\Core\CSRF::field() ?>
+          <?php if ($isSystemAdminOperational && $submittedInterfaceKey !== ''): ?>
+            <input type="hidden" name="submitted_interface" value="<?= e($submittedInterfaceKey) ?>">
+          <?php endif; ?>
+          <div class="field" style="margin: 0;">
+            <label for="attendance-request-note" class="caption" style="display: block; margin-bottom: 0.25rem;">Optional Note for Business Manager</label>
+            <input type="text"
+                   id="attendance-request-note"
+                   name="request_note"
+                   maxlength="255"
+                   placeholder="e.g., On-site and ready for shift">
+          </div>
+          <div class="att-modal-actions">
+            <button type="button" class="btn ghost btn-sm" data-modal-close>Cancel</button>
+            <button type="submit" class="btn primary btn-sm">Submit Check-In Request</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+  <?php endif; ?>
+  <?php return; ?>
+<?php endif; ?>
 
 <div class="page-head" style="margin-bottom: 1.5rem; display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 1rem;">
   <div>

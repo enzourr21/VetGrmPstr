@@ -13944,3 +13944,239 @@ body.is-wide-workspace main {
     transition: none;
   }
 }
+
+/* ---- Receptionist Attendance Calendar-First Layout ---- */
+.att-rec-page {
+  max-width: 54rem;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.att-rec-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.att-rec-title {
+  margin: 0;
+}
+
+.att-rec-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.att-rec-status-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.6rem 0.85rem;
+  border-radius: var(--radius-sm, 0.5rem);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.att-checkin-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 0.25rem;
+}
+
+.att-rejected-note {
+  margin: 0.45rem 0 0 0;
+  color: var(--err, #991b1b);
+}
+
+.att-checkin-modal {
+  width: min(28rem, calc(100vw - 2rem));
+}
+
+.att-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.att-cal {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.att-cal-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.att-cal-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.att-cal-month-title {
+  margin: 0;
+  font-size: 1.2rem;
+  line-height: 1.25;
+}
+
+.att-cal-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.att-cal-nav-btn {
+  min-width: 2.25rem;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.5rem;
+  font-size: 1.2rem;
+  line-height: 1;
+  border: 1px solid var(--line);
+}
+
+.att-cal-weekdays,
+.att-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+.att-cal-weekdays span {
+  text-align: center;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+  padding-bottom: 0.2rem;
+}
+
+.att-cal-cell {
+  min-height: 3.6rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm, 0.5rem);
+  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  user-select: none;
+}
+
+.att-cal-cell.is-empty {
+  background: transparent;
+  border-color: transparent;
+}
+
+.att-cal-cell.is-attended {
+  background: var(--ok-bg);
+  color: var(--ok);
+  border-color: var(--ok-border);
+  font-weight: 700;
+}
+
+.att-cal-cell.is-today {
+  box-shadow: inset 0 0 0 2px var(--brand);
+  font-weight: 700;
+}
+
+.att-cal-cell.is-attended.is-today {
+  box-shadow: inset 0 0 0 2px var(--ok);
+}
+
+.att-cal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
+.att-cal-legend {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.att-cal-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.att-cal-swatch {
+  width: 0.85rem;
+  height: 0.85rem;
+  border-radius: 0.25rem;
+  display: inline-block;
+}
+
+.att-cal-swatch.is-attended {
+  background: var(--ok-bg);
+  border: 1px solid var(--ok-border);
+}
+
+.att-cal-swatch.is-today {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--brand);
+}
+
+[data-theme="dark"] .att-cal-cell {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+[data-theme="dark"] .att-cal-cell.is-empty {
+  background: transparent;
+  border-color: transparent;
+}
+
+[data-theme="dark"] .att-cal-cell.is-attended,
+[data-theme="dark"] .att-cal-swatch.is-attended {
+  background: rgba(34, 197, 94, 0.2);
+  color: #4ade80;
+  border-color: rgba(74, 222, 128, 0.45);
+}
+
+[data-theme="dark"] .att-cal-cell.is-today,
+[data-theme="dark"] .att-cal-swatch.is-today {
+  box-shadow: inset 0 0 0 2px var(--brand-emerald);
+}
+
+[data-theme="dark"] .att-cal-cell.is-attended.is-today {
+  box-shadow: inset 0 0 0 2px #4ade80;
+}
+
+@media (max-width: 600px) {
+  .att-cal-weekdays,
+  .att-cal-grid {
+    gap: 0.25rem;
+  }
+
+  .att-cal-cell {
+    min-height: 2.75rem;
+    font-size: 0.85rem;
+  }
+}

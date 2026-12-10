@@ -521,13 +521,13 @@ final class PetStoreReceptionistController extends Controller
         $partialTarget = $this->requestedAsyncRegion(['receptionist-orders-results']);
         $viewData = $this->loadOrdersData($uid, $unitId, $unitName, $isSuper, $_GET);
 
-        $tabLabels = [
-            'all' => 'All Orders',
-            'delivery' => 'Delivery Orders',
-            'pickup' => 'Pickup Orders',
-            'void' => 'Voided Orders',
+        $tabCounts = $viewData['tabCounts'] ?? ['all' => 0, 'delivery' => 0, 'pickup' => 0, 'void' => 0];
+        $asyncStats = [
+            'tab_count_all' => '(' . (int)($tabCounts['all'] ?? 0) . ')',
+            'tab_count_delivery' => '(' . (int)($tabCounts['delivery'] ?? 0) . ')',
+            'tab_count_pickup' => '(' . (int)($tabCounts['pickup'] ?? 0) . ')',
+            'tab_count_void' => '(' . (int)($tabCounts['void'] ?? 0) . ')',
         ];
-        $tabHeading = ($tabLabels[$viewData['activeTab']] ?? 'Pet Store Orders') . ' (' . count($viewData['orders']) . ')';
 
         if ($partialTarget === 'receptionist-orders-results') {
             $this->renderPartialView(
@@ -535,7 +535,7 @@ final class PetStoreReceptionistController extends Controller
                 'petstore_receptionist/_orders_results',
                 $viewData,
                 200,
-                ['tab_heading' => $tabHeading]
+                $asyncStats
             );
         }
 
@@ -626,6 +626,63 @@ final class PetStoreReceptionistController extends Controller
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
         $orders = $stmt->fetchAll();
+
+        $countParams = [];
+        if ($statusFilter === 'void') {
+            $nonVoidCond = "co.order_status = 'void' AND co.void_removed_at IS NULL";
+        } elseif ($statusFilter !== 'all') {
+            $nonVoidCond = "co.order_status <> 'void' AND co.order_status = ?";
+            $countParams[] = $statusFilter;
+            $countParams[] = $statusFilter;
+            $countParams[] = $statusFilter;
+        } else {
+            $nonVoidCond = "co.order_status <> 'void'";
+        }
+        $countSql = "SELECT
+                        COALESCE(SUM(CASE WHEN {$nonVoidCond} THEN 1 ELSE 0 END), 0) AS cnt_all,
+                        COALESCE(SUM(CASE WHEN {$nonVoidCond} AND co.fulfillment_method = 'delivery' THEN 1 ELSE 0 END), 0) AS cnt_delivery,
+                        COALESCE(SUM(CASE WHEN {$nonVoidCond} AND co.fulfillment_method = 'pickup' THEN 1 ELSE 0 END), 0) AS cnt_pickup,
+                        COALESCE(SUM(CASE WHEN co.order_status = 'void' AND co.void_removed_at IS NULL THEN 1 ELSE 0 END), 0) AS cnt_void
+                     FROM customer_order co
+                     JOIN customer c ON c.customer_id = co.customer_id
+                     LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
+                     WHERE co.business_unit_id = ?";
+        $countParams[] = $unitId;
+        if ($q !== '') {
+            $cleanQ = ltrim($q, '#');
+            if (str_starts_with(strtoupper($cleanQ), 'ORD-')) {
+                $cleanQ = substr($cleanQ, 4);
+            }
+            $isNum = ctype_digit($cleanQ);
+            $countSql .= " AND (co.order_id = ? OR c.first_name LIKE ? OR c.last_name LIKE ? OR CONCAT(c.first_name, ' ', c.last_name) LIKE ? OR ua.email LIKE ? OR c.phone LIKE ?)";
+            $countParams[] = $isNum ? (int)$cleanQ : 0;
+            $countParams[] = "%$q%";
+            $countParams[] = "%$q%";
+            $countParams[] = "%$q%";
+            $countParams[] = "%$q%";
+            $countParams[] = "%$q%";
+        }
+        $cntStmt = $this->db->prepare($countSql);
+        $cntStmt->execute($countParams);
+        $cntRow = $cntStmt->fetch() ?: [];
+        $tabCounts = [
+            'all' => (int)($cntRow['cnt_all'] ?? 0),
+            'delivery' => (int)($cntRow['cnt_delivery'] ?? 0),
+            'pickup' => (int)($cntRow['cnt_pickup'] ?? 0),
+            'void' => (int)($cntRow['cnt_void'] ?? 0),
+        ];
+
+        $totalOrdersCount = count($orders);
+        $perPage = 8;
+        $isAllOrdersPaginated = ($tab === 'all');
+        $totalPages = $isAllOrdersPaginated ? max(1, (int)ceil($totalOrdersCount / $perPage)) : 1;
+        $currentPage = $isAllOrdersPaginated ? max(1, (int)($querySource['page'] ?? 1)) : 1;
+        if ($currentPage > $totalPages) {
+            $currentPage = $totalPages;
+        }
+        if ($isAllOrdersPaginated) {
+            $orders = array_slice($orders, ($currentPage - 1) * $perPage, $perPage);
+        }
 
         $deliveryOrderIds = [];
         foreach ($orders as $row) {
@@ -762,6 +819,11 @@ final class PetStoreReceptionistController extends Controller
             'unitName' => $unitName,
             'isSuper' => $isSuper,
             'orders' => $orders,
+            'totalOrdersCount' => $totalOrdersCount,
+            'tabCounts' => $tabCounts,
+            'currentPage' => $currentPage,
+            'totalPages' => $totalPages,
+            'perPage' => $perPage,
             'activeTab' => $tab,
             'statusFilter' => $statusFilter,
             'searchQuery' => $q,
@@ -781,20 +843,19 @@ final class PetStoreReceptionistController extends Controller
             $queryParams = AsyncContext::currentQueryParams('/petstore/receptionist/orders');
             unset($queryParams['view']);
             $viewData = $this->loadOrdersData($uid, $unitId, $unitName, $isSuper, $queryParams);
-            $tabLabels = [
-                'all' => 'All Orders',
-                'delivery' => 'Delivery Orders',
-                'pickup' => 'Pickup Orders',
-                'void' => 'Voided Orders',
-            ];
-            $tabHeading = ($tabLabels[$viewData['activeTab']] ?? 'Pet Store Orders') . ' (' . count($viewData['orders']) . ')';
+            $tabCounts = $viewData['tabCounts'] ?? ['all' => 0, 'delivery' => 0, 'pickup' => 0, 'void' => 0];
             $regionHtml = $this->renderPartialToString('petstore_receptionist/_orders_results', $viewData);
             $this->respondJsonPayload([
                 'ok' => true,
                 'message' => $message,
                 'toast_type' => 'success',
                 'region_html' => $regionHtml,
-                'stats' => ['tab_heading' => $tabHeading],
+                'stats' => [
+                    'tab_count_all' => '(' . (int)($tabCounts['all'] ?? 0) . ')',
+                    'tab_count_delivery' => '(' . (int)($tabCounts['delivery'] ?? 0) . ')',
+                    'tab_count_pickup' => '(' . (int)($tabCounts['pickup'] ?? 0) . ')',
+                    'tab_count_void' => '(' . (int)($tabCounts['void'] ?? 0) . ')',
+                ],
             ], 200);
         }
         $this->flash('success', $message);

@@ -187,7 +187,7 @@ $verificationModeLabel = static function (?string $mode): string {
                     <?php endif; ?>
                   </td>
                   <td>
-                    <span class="status <?= $hMeta['status'] ?>"><?= e($hMeta['label']) ?></span>
+                    <span class="status <?= $hMeta['badge'] ?>"><?= e($hMeta['label']) ?></span>
                     <?php if ($hStatus === 'completed'): ?>
                       <div class="caption muted" style="margin-top: 0.25rem;">
                         <?= e((string)($alloc['completed_by_name'] ?? 'Staff')) ?>
@@ -198,7 +198,7 @@ $verificationModeLabel = static function (?string $mode): string {
                     <?php endif; ?>
                   </td>
                   <td>
-                    <span class="status <?= $vMeta['status'] ?>"><?= e($vMeta['label']) ?></span>
+                    <span class="status <?= $vMeta['badge'] ?>"><?= e($vMeta['label']) ?></span>
                     <?php if ($vStatus === 'verified'): ?>
                       <div class="caption muted" style="margin-top: 0.25rem;">
                         <?php if ($modeText !== ''): ?>

@@ -8,10 +8,17 @@ use App\Core\CSRF;
 use App\Core\Session;
 use App\Models\Units;
 use App\Services\EmployeeAttendanceService;
+use App\Services\InterfaceSwitcherService;
 use RuntimeException;
 
 final class AttendanceController extends Controller
 {
+    private const RECEPTIONIST_INTERFACES = [
+        'petstore-receptionist',
+        'vetclinic-receptionist',
+        'grooming-receptionist',
+    ];
+
     private function flash(string $type, string $message): void
     {
         Session::flash($type, $message);
@@ -152,6 +159,29 @@ final class AttendanceController extends Controller
     }
 
     /**
+     * Determine whether the current attendance page request is in a Receptionist workspace context
+     * (either an active Receptionist operational interface or a Receptionist employee navigating directly).
+     */
+    private function isReceptionistAttendanceContext(
+        int $uid,
+        int $businessUnitId,
+        bool $isUnitBm,
+        ?string $explicitInterface = null
+    ): bool {
+        $activeIface = strtolower(trim((string)($explicitInterface ?? Session::get('active_workspace_interface', ''))));
+        if ($activeIface !== '') {
+            return in_array($activeIface, self::RECEPTIONIST_INTERFACES, true);
+        }
+
+        if ($isUnitBm) {
+            return false;
+        }
+
+        $switcherCtx = InterfaceSwitcherService::loadContext($this->db, $uid);
+        return InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, $businessUnitId, ['RECEPTIONIST']);
+    }
+
+    /**
      * Employee Attendance View: current daily status, check-in request form, and history.
      */
     public function myAttendance(): void
@@ -174,6 +204,8 @@ final class AttendanceController extends Controller
                     'isUnitBusinessManager' => false,
                     'isSystemAdminExempt' => true,
                     'isSystemAdminOperational' => false,
+                    'isReceptionistView' => false,
+                    'approvedAttendanceDates' => [],
                 ]);
                 return;
             }
@@ -181,6 +213,10 @@ final class AttendanceController extends Controller
             Session::set('active_workspace_interface', $sysCtx['interface_key']);
             $service = new EmployeeAttendanceService($this->db);
             $snapshot = $service->getEmployeeAttendanceSnapshot($sysCtx['employee_id'], $sysCtx['business_unit_id']);
+            $isReceptionistView = in_array($sysCtx['interface_key'], self::RECEPTIONIST_INTERFACES, true);
+            $approvedAttendanceDates = $isReceptionistView
+                ? $service->getApprovedAttendanceDates($sysCtx['employee_id'], $sysCtx['business_unit_id'])
+                : [];
 
             $this->render('staff/attendance', [
                 'title' => 'Attendance · ' . $sysCtx['attributed_role'] . ' · ' . $sysCtx['business_unit_name'],
@@ -191,6 +227,8 @@ final class AttendanceController extends Controller
                 'isSystemAdminOperational' => true,
                 'submittedInterfaceKey' => $sysCtx['interface_key'],
                 'attributedRoleLabel' => $sysCtx['attributed_role'],
+                'isReceptionistView' => $isReceptionistView,
+                'approvedAttendanceDates' => $approvedAttendanceDates,
             ]);
             return;
         }
@@ -199,6 +237,10 @@ final class AttendanceController extends Controller
         $service = new EmployeeAttendanceService($this->db);
         $snapshot = $service->getEmployeeAttendanceSnapshot($emp['employee_id'], $emp['business_unit_id']);
         $isUnitBm = $service->userHasActiveBusinessManagerAssignment($emp['uid'], $emp['business_unit_id']);
+        $isReceptionistView = $this->isReceptionistAttendanceContext($emp['uid'], $emp['business_unit_id'], $isUnitBm);
+        $approvedAttendanceDates = $isReceptionistView
+            ? $service->getApprovedAttendanceDates($emp['employee_id'], $emp['business_unit_id'])
+            : [];
 
         $this->render('staff/attendance', [
             'title' => 'My Attendance · ' . $emp['business_unit_name'],
@@ -207,6 +249,8 @@ final class AttendanceController extends Controller
             'isUnitBusinessManager' => $isUnitBm,
             'isSystemAdminExempt' => false,
             'isSystemAdminOperational' => false,
+            'isReceptionistView' => $isReceptionistView,
+            'approvedAttendanceDates' => $approvedAttendanceDates,
         ]);
     }
 

@@ -8342,4 +8342,118 @@
       }
     });
   })();
+
+  // ---- Receptionist Attendance History Monthly Calendar Modal ----
+  (function initReceptionistAttendanceCalendar() {
+    var calRoot = document.querySelector('[data-att-calendar]');
+    if (!calRoot) return;
+
+    var gridEl = calRoot.querySelector('[data-att-cal-grid]');
+    var labelEl = calRoot.querySelector('[data-att-cal-month-label]');
+    var summaryEl = calRoot.querySelector('[data-att-cal-summary]');
+    var prevBtn = calRoot.querySelector('[data-att-cal-prev]');
+    var nextBtn = calRoot.querySelector('[data-att-cal-next]');
+    var dataEl = calRoot.querySelector('[data-att-approved-dates]');
+    if (!gridEl || !labelEl || !prevBtn || !nextBtn) return;
+
+    var businessDate = (calRoot.getAttribute('data-business-date') || '').trim();
+    var viewYear = parseInt(calRoot.getAttribute('data-initial-year') || '', 10);
+    var viewMonth = parseInt(calRoot.getAttribute('data-initial-month') || '', 10); // 1..12
+    if (!viewYear || !viewMonth || viewMonth < 1 || viewMonth > 12) return;
+
+    var approvedMap = Object.create(null);
+    if (dataEl) {
+      try {
+        var parsed = JSON.parse(dataEl.textContent || '[]');
+        if (Array.isArray(parsed)) {
+          parsed.forEach(function (d) {
+            if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)) {
+              approvedMap[d] = true;
+            }
+          });
+        }
+      } catch (e) {
+        // Keep empty map on malformed JSON
+      }
+    }
+
+    var monthNames = [
+      'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December'
+    ];
+
+    function pad2(n) {
+      return n < 10 ? '0' + n : '' + n;
+    }
+
+    function renderMonth(year, month1Based) {
+      var monthIdx = month1Based - 1;
+      // Use Date.UTC so weekday alignment and month length never drift with browser timezone
+      var firstDow = new Date(Date.UTC(year, monthIdx, 1)).getUTCDay();
+      var daysInMonth = new Date(Date.UTC(year, monthIdx + 1, 0)).getUTCDate();
+      var monthName = monthNames[monthIdx] || '';
+      var monthTitle = monthName + ' ' + year;
+
+      labelEl.textContent = monthTitle;
+
+      var frag = document.createDocumentFragment();
+      for (var blank = 0; blank < firstDow; blank++) {
+        var emptyCell = document.createElement('div');
+        emptyCell.className = 'att-cal-cell is-empty';
+        emptyCell.setAttribute('aria-hidden', 'true');
+        frag.appendChild(emptyCell);
+      }
+
+      var approvedCount = 0;
+      for (var day = 1; day <= daysInMonth; day++) {
+        var iso = year + '-' + pad2(month1Based) + '-' + pad2(day);
+        var isApproved = !!approvedMap[iso];
+        var isToday = businessDate !== '' && iso === businessDate;
+        if (isApproved) approvedCount++;
+
+        var cell = document.createElement('div');
+        var cls = 'att-cal-cell';
+        if (isApproved) cls += ' is-attended';
+        if (isToday) cls += ' is-today';
+        cell.className = cls;
+        cell.setAttribute('role', 'gridcell');
+        cell.setAttribute('data-date', iso);
+        cell.setAttribute(
+          'aria-label',
+          monthName + ' ' + day + ', ' + year + (isApproved ? ' — Approved attendance' : '')
+        );
+
+        var numSpan = document.createElement('span');
+        numSpan.textContent = String(day);
+        cell.appendChild(numSpan);
+        frag.appendChild(cell);
+      }
+
+      gridEl.textContent = '';
+      gridEl.appendChild(frag);
+
+      if (summaryEl) {
+        summaryEl.textContent =
+          approvedCount + ' approved ' + (approvedCount === 1 ? 'day' : 'days') + ' in ' + monthTitle;
+      }
+    }
+
+    prevBtn.addEventListener('click', function () {
+      viewMonth -= 1;
+      if (viewMonth < 1) {
+        viewMonth = 12;
+        viewYear -= 1;
+      }
+      renderMonth(viewYear, viewMonth);
+    });
+
+    nextBtn.addEventListener('click', function () {
+      viewMonth += 1;
+      if (viewMonth > 12) {
+        viewMonth = 1;
+        viewYear += 1;
+      }
+      renderMonth(viewYear, viewMonth);
+    });
+  })();
 })();

@@ -3,6 +3,9 @@ $activeTab = $activeTab ?? 'all';
 $statusFilter = $statusFilter ?? 'all';
 $q = $searchQuery ?? '';
 $orders = $orders ?? [];
+$totalOrdersCount = (int)($totalOrdersCount ?? count($orders));
+$currentPage = max(1, (int)($currentPage ?? 1));
+$totalPages = max(1, (int)($totalPages ?? 1));
 $voidedOrders = $voidedOrders ?? [];
 $canViewVoidedOrders = !empty($canViewVoidedOrders);
 $canRemoveVoidedOrders = !empty($canRemoveVoidedOrders);
@@ -143,6 +146,48 @@ $resolveOrderMeta = static function (array $row): array {
       </tbody>
     </table>
   </div>
+
+  <?php if ($activeTab === 'all' && $totalOrdersCount > 0): ?>
+    <?php
+    $buildOrdersPageUrl = static function (int $pageNum) use ($activeTab, $statusFilter, $q): string {
+        $params = ['tab' => $activeTab];
+        if ($statusFilter !== 'all' && $statusFilter !== '') {
+            $params['status'] = $statusFilter;
+        }
+        if ($q !== '') {
+            $params['q'] = $q;
+        }
+        $params['page'] = $pageNum;
+        return '/petstore/receptionist/orders?' . http_build_query($params);
+    };
+    ?>
+    <div class="pagination-bar" style="display: flex; justify-content: space-between; align-items: center; padding: 0.85rem 0.25rem 0.25rem; border-top: 1px solid var(--color-border, #e5e7eb); margin-top: 0.75rem; flex-wrap: wrap; gap: 0.75rem;">
+      <span class="caption muted">
+        Page <?= $currentPage ?> of <?= $totalPages ?> (<?= $totalOrdersCount ?> total orders)
+      </span>
+      <div style="display: flex; gap: 0.5rem; align-items: center;">
+        <?php if ($currentPage > 1): ?>
+          <a href="<?= e($buildOrdersPageUrl($currentPage - 1)) ?>"
+             class="btn secondary btn-sm"
+             id="orders-prev-btn"
+             data-async-link
+             data-async-target="receptionist-orders-results">&lsaquo; Previous</a>
+        <?php else: ?>
+          <button type="button" class="btn secondary btn-sm is-disabled" id="orders-prev-btn" disabled aria-disabled="true" style="opacity: 0.5; cursor: not-allowed;">&lsaquo; Previous</button>
+        <?php endif; ?>
+
+        <?php if ($currentPage < $totalPages): ?>
+          <a href="<?= e($buildOrdersPageUrl($currentPage + 1)) ?>"
+             class="btn secondary btn-sm"
+             id="orders-next-btn"
+             data-async-link
+             data-async-target="receptionist-orders-results">Next &rsaquo;</a>
+        <?php else: ?>
+          <button type="button" class="btn secondary btn-sm is-disabled" id="orders-next-btn" disabled aria-disabled="true" style="opacity: 0.5; cursor: not-allowed;">Next &rsaquo;</button>
+        <?php endif; ?>
+      </div>
+    </div>
+  <?php endif; ?>
 <?php endif; ?>
 
 <?php

@@ -1079,6 +1079,41 @@ final class EmployeeAttendanceService
     }
 
     /**
+     * Load all approved attendance dates (YYYY-MM-DD, newest first) for an employee
+     * within a business unit. Queries `employee_attendance` exclusively so pending
+     * and rejected requests are never counted as attendance.
+     *
+     * @return list<string>
+     */
+    public function getApprovedAttendanceDates(int $employeeId, int $businessUnitId): array
+    {
+        if ($employeeId <= 0 || $businessUnitId <= 0) {
+            return [];
+        }
+
+        $stmt = $this->db->prepare(
+            "SELECT attendance_date
+             FROM employee_attendance
+             WHERE employee_id = ?
+               AND business_unit_id = ?
+               AND attendance_status IN ('free', 'occupied_on_duty')
+             ORDER BY attendance_date DESC"
+        );
+        $stmt->execute([$employeeId, $businessUnitId]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+        $dates = [];
+        foreach ($rows as $row) {
+            $d = trim((string)($row['attendance_date'] ?? ''));
+            if ($d !== '') {
+                $dates[] = $d;
+            }
+        }
+
+        return $dates;
+    }
+
+    /**
      * Load a business unit's attendance overview for the Business Manager / System Administrator page.
      *
      * @return array<string,mixed>

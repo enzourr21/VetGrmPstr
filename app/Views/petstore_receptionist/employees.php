@@ -10,13 +10,7 @@ $showDirectoryIntro = $showDirectoryIntro ?? true;
 
 <div class="page-head" style="margin-bottom: 1.5rem;">
   <div>
-    <?php if ($showDirectoryIntro): ?>
-      <p class="eyebrow"><?= e($unitName) ?> Personnel</p>
-    <?php endif; ?>
     <h1>Employees</h1>
-    <?php if ($showDirectoryIntro): ?>
-      <p class="muted">Read-only personnel directory for <?= e($unitName) ?> staff, work presence, and active store coverage.</p>
-    <?php endif; ?>
   </div>
 </div>
 
@@ -29,7 +23,9 @@ $showDirectoryIntro = $showDirectoryIntro ?? true;
         data-async-form
         data-async-target="<?= e($employeesAsyncTarget) ?>">
     <div class="field" style="margin: 0; min-width: 240px; flex: 1;">
-      <label for="emp-search" class="caption" style="display: block; margin-bottom: 0.25rem;">Search Name, Employee ID, Position, or Email</label>
+      <?php if (!$showDirectoryIntro): ?>
+        <label for="emp-search" class="caption" style="display: block; margin-bottom: 0.25rem;">Search Name, Employee ID, Position, or Email</label>
+      <?php endif; ?>
       <div class="async-suggest-wrap">
         <div class="search-input-wrap">
           <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -46,6 +42,7 @@ $showDirectoryIntro = $showDirectoryIntro ?? true;
                  role="combobox"
                  aria-autocomplete="list"
                  aria-expanded="false"
+                 aria-label="Search Name, Employee ID, Position, or Email"
                  placeholder="Search by employee name, EMP ID, or email..."
                  class="search-input">
         </div>
@@ -54,8 +51,10 @@ $showDirectoryIntro = $showDirectoryIntro ?? true;
     </div>
 
     <div class="field" style="margin: 0; width: 170px;">
-      <label for="emp-ws" class="caption" style="display: block; margin-bottom: 0.25rem;">Work Status</label>
-      <select id="emp-ws" name="work_status" data-default-value="" style="width: 100%;">
+      <?php if (!$showDirectoryIntro): ?>
+        <label for="emp-ws" class="caption" style="display: block; margin-bottom: 0.25rem;">Work Status</label>
+      <?php endif; ?>
+      <select id="emp-ws" name="work_status" data-default-value="" aria-label="Work Status" style="width: 100%;">
         <option value="">All Statuses</option>
         <option value="On Duty" <?= $wsFilter === 'On Duty' ? 'selected' : '' ?>>On Duty</option>
         <option value="Free" <?= $wsFilter === 'Free' ? 'selected' : '' ?>>Free</option>

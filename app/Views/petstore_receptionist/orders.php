@@ -3,6 +3,7 @@ $title = $title ?? 'Orders · Pet Store Receptionist';
 $activeTab = $activeTab ?? 'all';
 $statusFilter = $statusFilter ?? 'all';
 $q = $searchQuery ?? '';
+$tabCounts = is_array($tabCounts ?? null) ? $tabCounts : [];
 
 $tabs = [
     'all' => 'All Orders',
@@ -25,9 +26,7 @@ $buildTabUrl = function (string $t) use ($statusFilter, $q): string {
 
 <div class="page-head" style="margin-bottom: 1.5rem;">
   <div>
-    <p class="eyebrow">Pet Store Workspace</p>
     <h1>Orders</h1>
-    <p class="muted">Manage over-the-counter customer pickup orders and coordinate delivery rescheduling with customers.</p>
   </div>
 </div>
 
@@ -41,28 +40,23 @@ $buildTabUrl = function (string $t) use ($statusFilter, $q): string {
        data-async-link
        data-async-target="receptionist-orders-results"
        data-async-tab="<?= e($tabKey) ?>">
-      <?= e($tabLabel) ?>
+      <?= e($tabLabel) ?> <span data-async-stat="tab_count_<?= e($tabKey) ?>">(<?= (int)($tabCounts[$tabKey] ?? 0) ?>)</span>
     </a>
   <?php endforeach; ?>
 </nav>
 
 <!-- Orders Table & Integrated Filter Bar -->
 <section class="card" style="margin-bottom: 2rem;">
-  <div class="row" style="justify-content: space-between; align-items: flex-end; gap: 1rem; margin-bottom: 1.25rem; flex-wrap: wrap;">
-    <div>
-      <h2 style="margin: 0; font-size: 1.25rem;" data-async-stat="tab_heading"><?= e(($tabs[$activeTab] ?? 'Pet Store Orders') . ' (' . count($orders) . ')') ?></h2>
-    </div>
-
+  <div class="row" style="justify-content: flex-end; align-items: center; gap: 1rem; margin-bottom: 1.25rem; flex-wrap: wrap;">
     <form method="get"
           action="/petstore/receptionist/orders"
           class="row"
-          style="gap: 0.75rem; align-items: flex-end; flex-wrap: wrap; flex: 1 1 420px; justify-content: flex-end;"
+          style="gap: 0.75rem; align-items: center; flex-wrap: wrap; flex: 1 1 420px; justify-content: flex-end;"
           data-async-form
           data-async-target="receptionist-orders-results">
       <input type="hidden" name="tab" value="<?= e($activeTab) ?>" data-async-tab-input>
 
       <div class="field" style="margin: 0; min-width: 240px; flex: 1; max-width: 340px;">
-        <label for="order-search" class="caption" style="display: block; margin-bottom: 0.25rem;">Search Order #, Customer, Phone, or Email</label>
         <div class="search-input-wrap">
           <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="11" cy="11" r="8"></circle>
@@ -73,14 +67,14 @@ $buildTabUrl = function (string $t) use ($statusFilter, $q): string {
                  name="q"
                  value="<?= e($q) ?>"
                  data-default-value=""
+                 aria-label="Search Order #, Customer, Phone, or Email"
                  placeholder="Search Order ID, Customer Name, Phone..."
                  class="search-input">
         </div>
       </div>
 
       <div class="field" style="margin: 0; width: 190px;">
-        <label for="status-filter" class="caption" style="display: block; margin-bottom: 0.25rem;">Filter by Status</label>
-        <select id="status-filter" name="status" data-default-value="all" style="width: 100%;">
+        <select id="status-filter" name="status" data-default-value="all" aria-label="Filter by Status" style="width: 100%;">
           <option value="all" <?= $statusFilter === 'all' ? 'selected' : '' ?>>All Statuses</option>
           <option value="pending" <?= $statusFilter === 'pending' ? 'selected' : '' ?>>Pending</option>
           <option value="confirmed" <?= $statusFilter === 'confirmed' ? 'selected' : '' ?>>Confirmed</option>

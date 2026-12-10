@@ -4,9 +4,7 @@ $title = $title ?? 'Overview · Pet Store Receptionist';
 
 <div class="page-head" style="margin-bottom: 1.5rem;">
   <div>
-    <p class="eyebrow">Pet Store Workspace</p>
     <h1>Overview</h1>
-    <p class="muted">Record point-of-sale customer transactions, oversee daily store sales, and monitor today's order fulfillments.</p>
   </div>
 </div>
 
@@ -23,9 +21,6 @@ $title = $title ?? 'Overview · Pet Store Receptionist';
         ₱<?= number_format($dailyTotalSales, 2) ?>
       </div>
     </div>
-    <p class="caption muted" style="margin: 0.65rem 0 0 0;">
-      Total value of successful sales completed today (<?= date('M j, Y') ?>). Excludes voided or unpaid transactions.
-    </p>
   </div>
 
   <!-- Card B: Orders Today Breakdown -->
@@ -56,9 +51,6 @@ $title = $title ?? 'Overview · Pet Store Receptionist';
         </div>
       </div>
     </div>
-    <p class="caption muted" style="margin: 0.65rem 0 0 0;">
-      Today's orders breakdown: pending, ready for pickup, and out for delivery.
-    </p>
   </div>
 </div>
 
