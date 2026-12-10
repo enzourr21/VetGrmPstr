@@ -116,7 +116,6 @@ SET @sql_d045_abort_av_restore = IF(
 PREPARE stmt_d045_abort_av_restore FROM @sql_d045_abort_av_restore;
 EXECUTE stmt_d045_abort_av_restore;
 DEALLOCATE PREPARE stmt_d045_abort_av_restore;
-DROP PROCEDURE IF EXISTS _p_down_045_preflight;
 
 -- 2. Restore Migration 025 lifecycle columns on courier_cod_remittance_allocation
 SET @d045_hs = (
@@ -231,6 +230,37 @@ SET @sql_d045_restore_legacy = IF(
 PREPARE stmt_d045_restore_legacy FROM @sql_d045_restore_legacy;
 EXECUTE stmt_d045_restore_legacy;
 DEALLOCATE PREPARE stmt_d045_restore_legacy;
+
+-- Verify every archived legacy lifecycle row matches its restored allocation columns before dropping archive
+SET @bad_down_045_legacy_restore = 0;
+SET @sql_d045_verify_legacy_restore = IF(
+    @has_down_045_archive_tbl > 0,
+    'SELECT COUNT(*) INTO @bad_down_045_legacy_restore
+     FROM courier_cod_remittance_legacy_lifecycle l
+     LEFT JOIN courier_cod_remittance_allocation a ON a.allocation_id = l.allocation_id
+     WHERE a.allocation_id IS NULL
+        OR a.handover_status <> l.legacy_handover_status
+        OR NOT (a.completed_by_employee_id <=> l.legacy_completed_by_employee_id)
+        OR NOT (a.completed_at <=> l.legacy_completed_at)
+        OR a.verification_status <> l.legacy_verification_status
+        OR NOT (a.verified_by_employee_id <=> l.legacy_verified_by_employee_id)
+        OR NOT (a.verified_at <=> l.legacy_verified_at)
+        OR NOT (a.verification_mode <=> l.legacy_verification_mode)',
+    'DO 0'
+);
+PREPARE stmt_d045_verify_legacy_restore FROM @sql_d045_verify_legacy_restore;
+EXECUTE stmt_d045_verify_legacy_restore;
+DEALLOCATE PREPARE stmt_d045_verify_legacy_restore;
+
+SET @sql_d045_abort_legacy_restore = IF(
+    @bad_down_045_legacy_restore > 0,
+    "CALL _p_down_045_preflight('Rollback 045 aborted: failed to restore archived legacy lifecycle rows.')",
+    'DO 0'
+);
+PREPARE stmt_d045_abort_legacy_restore FROM @sql_d045_abort_legacy_restore;
+EXECUTE stmt_d045_abort_legacy_restore;
+DEALLOCATE PREPARE stmt_d045_abort_legacy_restore;
+DROP PROCEDURE IF EXISTS _p_down_045_preflight;
 
 -- 4. Restore Migration 025 indexes, foreign keys, and CHECK constraints on courier_cod_remittance_allocation
 SET @d045_idx_lc = (

@@ -82,6 +82,7 @@ EXECUTE stmt_045_prereq_abort;
 DEALLOCATE PREPARE stmt_045_prereq_abort;
 
 -- 0.2 Detect legacy lifecycle columns on courier_cod_remittance_allocation (0 = already dropped, 7 = pre-045, 1..6 = partial)
+--     and retired business_settings.auto_verify_cod_remittance column BEFORE any DDL executes
 SET @c045_hs = (
     SELECT COUNT(*) FROM information_schema.COLUMNS
     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'courier_cod_remittance_allocation' AND COLUMN_NAME = 'handover_status'
@@ -117,15 +118,190 @@ SET @has_045_archive_tbl = (
     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'courier_cod_remittance_legacy_lifecycle'
 );
 
--- Abort if columns are partially dropped without the archive table already in place
-SET @sql_045_partial_abort = IF(
-    @c045_legacy_col_cnt BETWEEN 1 AND 6 AND @has_045_archive_tbl = 0,
-    "CALL _p_mig_045_preflight('Mig 045 preflight failed: partial legacy allocation columns without archive table.')",
+-- Fail closed whenever any legacy lifecycle column is already missing (0 or 1..6) without the archive table
+SET @sql_045_missing_archive_abort = IF(
+    @c045_legacy_col_cnt < 7 AND @has_045_archive_tbl = 0,
+    "CALL _p_mig_045_preflight('Mig 045 preflight failed: legacy allocation columns absent/partial without legacy lifecycle archive.')",
     'DO 0'
 );
-PREPARE stmt_045_partial_abort FROM @sql_045_partial_abort;
-EXECUTE stmt_045_partial_abort;
-DEALLOCATE PREPARE stmt_045_partial_abort;
+PREPARE stmt_045_missing_archive_abort FROM @sql_045_missing_archive_abort;
+EXECUTE stmt_045_missing_archive_abort;
+DEALLOCATE PREPARE stmt_045_missing_archive_abort;
+
+-- Fail closed on partial column states (1..6) that cannot come from an interrupted Step 3 drop sequence
+-- Step 3 drops strictly in reverse order: verification_mode -> verified_at -> verified_by_employee_id ->
+-- verification_status -> completed_at -> completed_by_employee_id -> handover_status.
+SET @c045_partial_monotonic = IF(
+    @c045_hs >= @c045_cbe
+    AND @c045_cbe >= @c045_ca
+    AND @c045_ca >= @c045_vs
+    AND @c045_vs >= @c045_vbe
+    AND @c045_vbe >= @c045_va
+    AND @c045_va >= @c045_vm,
+    1,
+    0
+);
+SET @sql_045_nonmono_abort = IF(
+    @c045_legacy_col_cnt BETWEEN 1 AND 6 AND @c045_partial_monotonic = 0,
+    "CALL _p_mig_045_preflight('Mig 045 preflight failed: non-monotonic partial legacy allocation columns detected.')",
+    'DO 0'
+);
+PREPARE stmt_045_nonmono_abort FROM @sql_045_nonmono_abort;
+EXECUTE stmt_045_nonmono_abort;
+DEALLOCATE PREPARE stmt_045_nonmono_abort;
+
+-- When legacy columns are absent or partially dropped (< 7) and the archive table exists,
+-- verify archive completeness against batch headers and every remaining legacy column before proceeding.
+SET @bad_045_arch_batch = 0;
+SET @sql_045_chk_arch_batch = IF(
+    @c045_legacy_col_cnt < 7 AND @has_045_archive_tbl = 1,
+    "SELECT COUNT(*) INTO @bad_045_arch_batch
+     FROM courier_cod_remittance_allocation a
+     JOIN courier_cod_remittance r ON r.remittance_id = a.remittance_id
+     LEFT JOIN courier_cod_remittance_legacy_lifecycle l ON l.allocation_id = a.allocation_id
+     WHERE r.remittance_status IN ('completed', 'verified', 'discrepancy')
+       AND (
+           l.allocation_id IS NULL
+           OR (r.remittance_status = 'verified' AND l.is_historically_closed <> 1)
+       )",
+    'DO 0'
+);
+PREPARE stmt_045_chk_arch_batch FROM @sql_045_chk_arch_batch;
+EXECUTE stmt_045_chk_arch_batch;
+DEALLOCATE PREPARE stmt_045_chk_arch_batch;
+
+SET @bad_045_arch_hs = 0;
+SET @sql_045_chk_arch_hs = IF(
+    @c045_legacy_col_cnt BETWEEN 1 AND 6 AND @has_045_archive_tbl = 1 AND @c045_hs > 0,
+    "SELECT COUNT(*) INTO @bad_045_arch_hs
+     FROM courier_cod_remittance_allocation a
+     LEFT JOIN courier_cod_remittance_legacy_lifecycle l ON l.allocation_id = a.allocation_id
+     WHERE (a.handover_status <> 'submitted' AND l.allocation_id IS NULL)
+        OR (l.allocation_id IS NOT NULL AND l.legacy_handover_status <> a.handover_status)",
+    'DO 0'
+);
+PREPARE stmt_045_chk_arch_hs FROM @sql_045_chk_arch_hs;
+EXECUTE stmt_045_chk_arch_hs;
+DEALLOCATE PREPARE stmt_045_chk_arch_hs;
+
+SET @bad_045_arch_cbe = 0;
+SET @sql_045_chk_arch_cbe = IF(
+    @c045_legacy_col_cnt BETWEEN 1 AND 6 AND @has_045_archive_tbl = 1 AND @c045_cbe > 0,
+    'SELECT COUNT(*) INTO @bad_045_arch_cbe
+     FROM courier_cod_remittance_allocation a
+     LEFT JOIN courier_cod_remittance_legacy_lifecycle l ON l.allocation_id = a.allocation_id
+     WHERE (a.completed_by_employee_id IS NOT NULL AND l.allocation_id IS NULL)
+        OR (l.allocation_id IS NOT NULL AND NOT (l.legacy_completed_by_employee_id <=> a.completed_by_employee_id))',
+    'DO 0'
+);
+PREPARE stmt_045_chk_arch_cbe FROM @sql_045_chk_arch_cbe;
+EXECUTE stmt_045_chk_arch_cbe;
+DEALLOCATE PREPARE stmt_045_chk_arch_cbe;
+
+SET @bad_045_arch_ca = 0;
+SET @sql_045_chk_arch_ca = IF(
+    @c045_legacy_col_cnt BETWEEN 1 AND 6 AND @has_045_archive_tbl = 1 AND @c045_ca > 0,
+    'SELECT COUNT(*) INTO @bad_045_arch_ca
+     FROM courier_cod_remittance_allocation a
+     LEFT JOIN courier_cod_remittance_legacy_lifecycle l ON l.allocation_id = a.allocation_id
+     WHERE (a.completed_at IS NOT NULL AND l.allocation_id IS NULL)
+        OR (l.allocation_id IS NOT NULL AND NOT (l.legacy_completed_at <=> a.completed_at))',
+    'DO 0'
+);
+PREPARE stmt_045_chk_arch_ca FROM @sql_045_chk_arch_ca;
+EXECUTE stmt_045_chk_arch_ca;
+DEALLOCATE PREPARE stmt_045_chk_arch_ca;
+
+SET @bad_045_arch_vs = 0;
+SET @sql_045_chk_arch_vs = IF(
+    @c045_legacy_col_cnt BETWEEN 1 AND 6 AND @has_045_archive_tbl = 1 AND @c045_vs > 0,
+    "SELECT COUNT(*) INTO @bad_045_arch_vs
+     FROM courier_cod_remittance_allocation a
+     LEFT JOIN courier_cod_remittance_legacy_lifecycle l ON l.allocation_id = a.allocation_id
+     WHERE (a.verification_status <> 'pending' AND l.allocation_id IS NULL)
+        OR (l.allocation_id IS NOT NULL AND (
+            l.legacy_verification_status <> a.verification_status
+            OR (a.verification_status = 'verified' AND l.is_historically_closed <> 1)
+        ))",
+    'DO 0'
+);
+PREPARE stmt_045_chk_arch_vs FROM @sql_045_chk_arch_vs;
+EXECUTE stmt_045_chk_arch_vs;
+DEALLOCATE PREPARE stmt_045_chk_arch_vs;
+
+SET @bad_045_arch_vbe = 0;
+SET @sql_045_chk_arch_vbe = IF(
+    @c045_legacy_col_cnt BETWEEN 1 AND 6 AND @has_045_archive_tbl = 1 AND @c045_vbe > 0,
+    'SELECT COUNT(*) INTO @bad_045_arch_vbe
+     FROM courier_cod_remittance_allocation a
+     LEFT JOIN courier_cod_remittance_legacy_lifecycle l ON l.allocation_id = a.allocation_id
+     WHERE (a.verified_by_employee_id IS NOT NULL AND l.allocation_id IS NULL)
+        OR (l.allocation_id IS NOT NULL AND NOT (l.legacy_verified_by_employee_id <=> a.verified_by_employee_id))',
+    'DO 0'
+);
+PREPARE stmt_045_chk_arch_vbe FROM @sql_045_chk_arch_vbe;
+EXECUTE stmt_045_chk_arch_vbe;
+DEALLOCATE PREPARE stmt_045_chk_arch_vbe;
+
+SET @bad_045_arch_va = 0;
+SET @sql_045_chk_arch_va = IF(
+    @c045_legacy_col_cnt BETWEEN 1 AND 6 AND @has_045_archive_tbl = 1 AND @c045_va > 0,
+    'SELECT COUNT(*) INTO @bad_045_arch_va
+     FROM courier_cod_remittance_allocation a
+     LEFT JOIN courier_cod_remittance_legacy_lifecycle l ON l.allocation_id = a.allocation_id
+     WHERE (a.verified_at IS NOT NULL AND l.allocation_id IS NULL)
+        OR (l.allocation_id IS NOT NULL AND NOT (l.legacy_verified_at <=> a.verified_at))',
+    'DO 0'
+);
+PREPARE stmt_045_chk_arch_va FROM @sql_045_chk_arch_va;
+EXECUTE stmt_045_chk_arch_va;
+DEALLOCATE PREPARE stmt_045_chk_arch_va;
+
+SET @bad_045_arch_vm = 0;
+SET @sql_045_chk_arch_vm = IF(
+    @c045_legacy_col_cnt BETWEEN 1 AND 6 AND @has_045_archive_tbl = 1 AND @c045_vm > 0,
+    'SELECT COUNT(*) INTO @bad_045_arch_vm
+     FROM courier_cod_remittance_allocation a
+     LEFT JOIN courier_cod_remittance_legacy_lifecycle l ON l.allocation_id = a.allocation_id
+     WHERE (a.verification_mode IS NOT NULL AND l.allocation_id IS NULL)
+        OR (l.allocation_id IS NOT NULL AND NOT (l.legacy_verification_mode <=> a.verification_mode))',
+    'DO 0'
+);
+PREPARE stmt_045_chk_arch_vm FROM @sql_045_chk_arch_vm;
+EXECUTE stmt_045_chk_arch_vm;
+DEALLOCATE PREPARE stmt_045_chk_arch_vm;
+
+SET @bad_045_partial_arch_total = (
+    @bad_045_arch_batch + @bad_045_arch_hs + @bad_045_arch_cbe + @bad_045_arch_ca
+    + @bad_045_arch_vs + @bad_045_arch_vbe + @bad_045_arch_va + @bad_045_arch_vm
+);
+SET @sql_045_partial_arch_abort = IF(
+    @bad_045_partial_arch_total > 0,
+    "CALL _p_mig_045_preflight('Mig 045 preflight failed: legacy lifecycle archive is incomplete or inconsistent with live rows.')",
+    'DO 0'
+);
+PREPARE stmt_045_partial_arch_abort FROM @sql_045_partial_arch_abort;
+EXECUTE stmt_045_partial_arch_abort;
+DEALLOCATE PREPARE stmt_045_partial_arch_abort;
+
+-- Fail closed if business_settings.auto_verify_cod_remittance is already missing without its archive table
+SET @col_045_bs_av = (
+    SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'business_settings'
+      AND COLUMN_NAME = 'auto_verify_cod_remittance'
+);
+SET @has_045_av_archive_tbl = (
+    SELECT COUNT(*) FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'courier_cod_remittance_legacy_auto_verify_setting'
+);
+SET @sql_045_missing_av_arch_abort = IF(
+    @col_045_bs_av = 0 AND @has_045_av_archive_tbl = 0,
+    "CALL _p_mig_045_preflight('Mig 045 preflight failed: auto_verify_cod_remittance missing without archive table.')",
+    'DO 0'
+);
+PREPARE stmt_045_missing_av_arch_abort FROM @sql_045_missing_av_arch_abort;
+EXECUTE stmt_045_missing_av_arch_abort;
+DEALLOCATE PREPARE stmt_045_missing_av_arch_abort;
 
 -- 0.3 If all 7 legacy columns exist, ensure all legacy employee references are valid before archiving
 SET @bad_045_legacy_emp_cnt = 0;
@@ -218,7 +394,7 @@ PREPARE stmt_045_archive_rows FROM @sql_045_archive_rows;
 EXECUTE stmt_045_archive_rows;
 DEALLOCATE PREPARE stmt_045_archive_rows;
 
--- Verify every non-default legacy allocation row is safely archived before any column drop
+-- Verify every non-default legacy allocation row is safely archived with matching values before any column drop
 SET @unarchived_045_cnt = 0;
 SET @sql_045_verify_archive = IF(
     @c045_legacy_col_cnt = 7,
@@ -236,7 +412,17 @@ SET @sql_045_verify_archive = IF(
          OR a.verification_mode IS NOT NULL
          OR r.remittance_status IN ('completed', 'verified', 'discrepancy')
      )
-       AND l.allocation_id IS NULL",
+       AND (
+           l.allocation_id IS NULL
+           OR l.legacy_handover_status <> a.handover_status
+           OR NOT (l.legacy_completed_by_employee_id <=> a.completed_by_employee_id)
+           OR NOT (l.legacy_completed_at <=> a.completed_at)
+           OR l.legacy_verification_status <> a.verification_status
+           OR NOT (l.legacy_verified_by_employee_id <=> a.verified_by_employee_id)
+           OR NOT (l.legacy_verified_at <=> a.verified_at)
+           OR NOT (l.legacy_verification_mode <=> a.verification_mode)
+           OR l.is_historically_closed <> IF(a.verification_status = 'verified' OR r.remittance_status = 'verified', 1, 0)
+       )",
     'DO 0'
 );
 PREPARE stmt_045_verify_archive FROM @sql_045_verify_archive;
