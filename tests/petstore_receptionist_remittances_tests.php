@@ -456,6 +456,41 @@ try {
          VALUES (?, ?, 1, 'completed', 'completed', ?, UTC_TIMESTAMP(), 'pending', NULL, NULL, NULL, 0)"
     )->execute([$allocLegPending, $remitLegPendingId, $recEmpId]);
 
+    // Second employee record (unit 2) linked to $dualUid to verify user_account_id-based self-receipt matching
+    $pdo->prepare(
+        'INSERT INTO employee (user_account_id, business_unit_id, first_name, last_name, position, phone, employee_status)
+         VALUES (?, 2, ?, ?, ?, ?, ?)'
+    )->execute([$dualUid, 'Remit', 'DualAlt', 'dual_alt', '0917-000-0001', 'active']);
+    $dualAltEmpId = (int)$pdo->lastInsertId();
+    $cleanup['employees'][] = $dualAltEmpId;
+
+    // Batch 8 (payment collector self-receipt case: batch courier & delivery assignee are $courierEmpId, collector is $dualEmpId)
+    $ordCollectorSelf = $createCollectedDeliveryOrder('65.00', '20.00', $courierEmpId, $courierUid);
+    $batchCollectorSelfRes = $paymentService->submitCourierCodRemittance($unitId, $courierEmpId, $courierUid, [$ordCollectorSelf['payment_id']], '65.00', "Batch CollectorSelf {$suffix}");
+    $remitCollectorSelfId = (int)$batchCollectorSelfRes['remittance_id'];
+    $cleanup['remittances'][] = $remitCollectorSelfId;
+    $allocCollectorSelf = (int)$pdo->query("SELECT allocation_id FROM courier_cod_remittance_allocation WHERE remittance_id = {$remitCollectorSelfId} LIMIT 1")->fetchColumn();
+    $pdo->prepare('UPDATE payment SET collected_by_employee_id = ? WHERE payment_id = ?')
+        ->execute([$dualEmpId, $ordCollectorSelf['payment_id']]);
+
+    // Batch 9 (delivery assignee self-receipt case: batch courier & collector are $courierEmpId, delivery_employee_id is $dualEmpId)
+    $ordDeliverySelf = $createCollectedDeliveryOrder('70.00', '20.00', $courierEmpId, $courierUid);
+    $batchDeliverySelfRes = $paymentService->submitCourierCodRemittance($unitId, $courierEmpId, $courierUid, [$ordDeliverySelf['payment_id']], '70.00', "Batch DeliverySelf {$suffix}");
+    $remitDeliverySelfId = (int)$batchDeliverySelfRes['remittance_id'];
+    $cleanup['remittances'][] = $remitDeliverySelfId;
+    $allocDeliverySelf = (int)$pdo->query("SELECT allocation_id FROM courier_cod_remittance_allocation WHERE remittance_id = {$remitDeliverySelfId} LIMIT 1")->fetchColumn();
+    $pdo->prepare('UPDATE customer_order SET delivery_employee_id = ? WHERE order_id = ?')
+        ->execute([$dualEmpId, $ordDeliverySelf['order_id']]);
+
+    // Batch 10 (linked user_account_id self-receipt case: delivery_employee_id is $dualAltEmpId, distinct from $dualEmpId but linked to $dualUid)
+    $ordLinkedUserSelf = $createCollectedDeliveryOrder('72.00', '20.00', $courierEmpId, $courierUid);
+    $batchLinkedUserSelfRes = $paymentService->submitCourierCodRemittance($unitId, $courierEmpId, $courierUid, [$ordLinkedUserSelf['payment_id']], '72.00', "Batch LinkedUserSelf {$suffix}");
+    $remitLinkedUserSelfId = (int)$batchLinkedUserSelfRes['remittance_id'];
+    $cleanup['remittances'][] = $remitLinkedUserSelfId;
+    $allocLinkedUserSelf = (int)$pdo->query("SELECT allocation_id FROM courier_cod_remittance_allocation WHERE remittance_id = {$remitLinkedUserSelfId} LIMIT 1")->fetchColumn();
+    $pdo->prepare('UPDATE customer_order SET delivery_employee_id = ? WHERE order_id = ?')
+        ->execute([$dualAltEmpId, $ordLinkedUserSelf['order_id']]);
+
     // =========================================================================
     // 1. Authorized Receptionist Page Load, Navigation, & Receipt UI
     // =========================================================================
@@ -748,22 +783,58 @@ try {
         $legPost['status'] === 409 && $legEventCnt === 0
     );
 
-    // Dual-role courier+receptionist attempting self-receipt on their own batch ($remitSelfId / $allocSelf)
+    // Dual-role courier+receptionist attempting self-receipt across all source identities:
+    //  (a) Batch courier ($allocSelf)
+    //  (b) Payment collector ($allocCollectorSelf)
+    //  (c) Delivery assignee ($allocDeliverySelf)
+    //  (d) Linked user_account_id via distinct employee_id ($allocLinkedUserSelf)
     $dualClient = new ReceptionistRemitTestClient($baseUrl);
     $dualClient->staffLogin($dualEmail, $pwPlain);
     $dualGet = $dualClient->get('/petstore/receptionist/remittances');
     $selfRowHtml = extractElementById($dualGet['body'], "allocation-row-{$allocSelf}");
+    $collectorSelfRowHtml = extractElementById($dualGet['body'], "allocation-row-{$allocCollectorSelf}");
+    $deliverySelfRowHtml = extractElementById($dualGet['body'], "allocation-row-{$allocDeliverySelf}");
+    $linkedUserSelfRowHtml = extractElementById($dualGet['body'], "allocation-row-{$allocLinkedUserSelf}");
     $dualCsrf = $dualClient->extractCsrf($dualGet['body']);
+
     $selfPost = $dualClient->post("/petstore/receptionist/remittances/allocations/{$allocSelf}/receive", ['csrf_token' => $dualCsrf]);
-    $selfEventCnt = (int)$pdo->query("SELECT COUNT(*) FROM courier_cod_remittance_receipt_event WHERE allocation_id = {$allocSelf}")->fetchColumn();
+    $collectorSelfPost = $dualClient->post("/petstore/receptionist/remittances/allocations/{$allocCollectorSelf}/receive", ['csrf_token' => $dualCsrf]);
+    $deliverySelfPost = $dualClient->post("/petstore/receptionist/remittances/allocations/{$allocDeliverySelf}/receive", ['csrf_token' => $dualCsrf]);
+    $linkedUserSelfPost = $dualClient->post("/petstore/receptionist/remittances/allocations/{$allocLinkedUserSelf}/receive", ['csrf_token' => $dualCsrf]);
+
+    $selfEventCnt = (int)$pdo->query("SELECT COUNT(*) FROM courier_cod_remittance_receipt_event WHERE allocation_id IN ({$allocSelf}, {$allocCollectorSelf}, {$allocDeliverySelf}, {$allocLinkedUserSelf})")->fetchColumn();
+
+    // Unrelated authorized Receptionist ($recClient) MUST still see the Received button on all four allocations
+    $recSelfCheckPage = $recClient->get('/petstore/receptionist/remittances');
+    $recCourierRowHtml = extractElementById($recSelfCheckPage['body'], "allocation-row-{$allocSelf}");
+    $recCollectorRowHtml = extractElementById($recSelfCheckPage['body'], "allocation-row-{$allocCollectorSelf}");
+    $recDeliveryRowHtml = extractElementById($recSelfCheckPage['body'], "allocation-row-{$allocDeliverySelf}");
+    $recLinkedUserRowHtml = extractElementById($recSelfCheckPage['body'], "allocation-row-{$allocLinkedUserSelf}");
 
     check(
-        'Dual-role courier+receptionist sees Self-receipt blocked in UI and is rejected (403) on direct POST with zero receipt events',
+        'Dual-role courier+receptionist sees Self-receipt blocked (no Received button) and gets 403 on POST with 0 events for courier, collector, delivery-assignee, and linked-user cases',
         $dualGet['status'] === 200
             && str_contains($selfRowHtml, 'Self-receipt blocked')
             && !str_contains($selfRowHtml, "/petstore/receptionist/remittances/allocations/{$allocSelf}/receive")
+            && str_contains($collectorSelfRowHtml, 'Self-receipt blocked')
+            && !str_contains($collectorSelfRowHtml, "/petstore/receptionist/remittances/allocations/{$allocCollectorSelf}/receive")
+            && str_contains($deliverySelfRowHtml, 'Self-receipt blocked')
+            && !str_contains($deliverySelfRowHtml, "/petstore/receptionist/remittances/allocations/{$allocDeliverySelf}/receive")
+            && str_contains($linkedUserSelfRowHtml, 'Self-receipt blocked')
+            && !str_contains($linkedUserSelfRowHtml, "/petstore/receptionist/remittances/allocations/{$allocLinkedUserSelf}/receive")
             && $selfPost['status'] === 403
+            && $collectorSelfPost['status'] === 403
+            && $deliverySelfPost['status'] === 403
+            && $linkedUserSelfPost['status'] === 403
             && $selfEventCnt === 0
+    );
+
+    check(
+        'Unrelated authorized Receptionist still sees the green Received button on allocations blocked for courier, collector, delivery-assignee, and linked-user actors',
+        str_contains($recCourierRowHtml, "/petstore/receptionist/remittances/allocations/{$allocSelf}/receive")
+            && str_contains($recCollectorRowHtml, "/petstore/receptionist/remittances/allocations/{$allocCollectorSelf}/receive")
+            && str_contains($recDeliveryRowHtml, "/petstore/receptionist/remittances/allocations/{$allocDeliverySelf}/receive")
+            && str_contains($recLinkedUserRowHtml, "/petstore/receptionist/remittances/allocations/{$allocLinkedUserSelf}/receive")
     );
 
     // Old /complete endpoint is retired (404)

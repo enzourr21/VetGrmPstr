@@ -42,10 +42,6 @@ $allocReceiptMeta = static function (array $alloc): array {
       $bMeta = $batchReceiptMeta($batch);
       $courierEmpId = (int)$batch['courier_employee_id'];
       $courierUserId = (int)($batch['courier_user_account_id'] ?? 0);
-      $isOwnCourierBatch = $isReceptionist && (
-          ($empId > 0 && $courierEmpId === $empId)
-          || ($actorUserId > 0 && $courierUserId > 0 && $courierUserId === $actorUserId)
-      );
       $allocations = $batch['allocations'] ?? [];
       $totalAllocs = (int)($batch['allocation_count'] ?? count($allocations));
       $receivedAllocs = (int)($batch['receptionist_received_count'] ?? 0);
@@ -102,6 +98,20 @@ $allocReceiptMeta = static function (array $alloc): array {
                 $delivFee = (float)($alloc['delivery_fee'] ?? 0.0);
                 $ordTs = strtotime((string)$alloc['order_date']);
                 $ordDateLabel = $ordTs !== false ? date('M j, Y', $ordTs) : (string)$alloc['order_date'];
+                $sourceEmpIds = array_filter([
+                    $courierEmpId,
+                    (int)($alloc['collected_by_employee_id'] ?? 0),
+                    (int)($alloc['delivery_employee_id'] ?? 0),
+                ], static fn(int $id): bool => $id > 0);
+                $sourceUserIds = array_filter([
+                    $courierUserId,
+                    (int)($alloc['collected_by_user_account_id'] ?? 0),
+                    (int)($alloc['delivery_user_account_id'] ?? 0),
+                ], static fn(int $id): bool => $id > 0);
+                $isSelfReceiptBlocked = $isReceptionist && (
+                    ($empId > 0 && in_array($empId, $sourceEmpIds, true))
+                    || ($actorUserId > 0 && in_array($actorUserId, $sourceUserIds, true))
+                );
               ?>
                 <tr id="allocation-row-<?= $allocId ?>">
                   <td class="tabular dlv-order-id">
@@ -129,7 +139,7 @@ $allocReceiptMeta = static function (array $alloc): array {
                           <span class="caption muted">&mdash;</span>
                         <?php elseif (!$isReceptionist): ?>
                           <span class="caption muted">Read-only</span>
-                        <?php elseif ($isOwnCourierBatch): ?>
+                        <?php elseif ($isSelfReceiptBlocked): ?>
                           <span class="caption muted" title="You cannot acknowledge receipt for your own submitted remittance">Self-receipt blocked</span>
                         <?php else: ?>
                           <form method="post"

@@ -5689,10 +5689,6 @@ final class ManagerController extends Controller
             $operatingHours = $hrsStmt->fetchAll();
         }
 
-        $uid = (int)Session::get('user_id', 0);
-        $canManageCodAutoVerify = ((int)$unitId === Units::petStoreId())
-            && ($isSuper || $this->findActivePetStoreBusinessManagerEmployeeId($uid) > 0);
-
         $this->render('manager/settings', [
             'title' => "Business Settings · $unitName",
             'activeTab' => 'settings',
@@ -5703,7 +5699,6 @@ final class ManagerController extends Controller
             'settings' => $settings,
             'paymentConfig' => $paymentConfig,
             'operatingHours' => $operatingHours,
-            'canManageCodAutoVerify' => $canManageCodAutoVerify,
         ]);
     }
 
@@ -6141,12 +6136,13 @@ final class ManagerController extends Controller
 
     /**
      * Authorize Pet Store Business Manager COD Remittances viewer:
-     * - Requires an active, email-authenticated employee session (blocking Inventory Manager mode).
+     * - Requires an active, email-authenticated employee session.
      * - Enforces Pet Store (business_unit_id = 1) scope exclusively.
-     * - Grants operational access ONLY when the account holds an active Pet Store employee record,
+     * - Grants operational access when the account holds an active Pet Store employee record,
      *   active user_account, active business unit, and unit-scoped `BUSINESS_MANAGER` role.
-     * - Super Administrators without an explicit active Pet Store `BUSINESS_MANAGER` assignment remain
-     *   in read-only oversight mode (`is_manager_operator = false`, `emp_id = 0`) and cannot execute mutations.
+     * - Permits active Global System Administrators operating the Pet Store interface:
+     *   operational when linked to an active employee record (strict self-receipt rules still apply),
+     *   or read-only oversight (`is_manager_operator = false`, `emp_id = 0`) when lacking an active employee record.
      *
      * @return array{uid:int, emp_id:int, unit_id:int, unit_name:string, is_manager_operator:bool, is_super:bool}
      */
@@ -6220,7 +6216,7 @@ final class ManagerController extends Controller
                 'emp_id' => $saEmpId,
                 'unit_id' => $petStoreUnitId,
                 'unit_name' => Units::PET_STORE,
-                'is_manager_operator' => true,
+                'is_manager_operator' => $saEmpId > 0,
                 'is_super' => true,
             ];
         }
@@ -6229,7 +6225,7 @@ final class ManagerController extends Controller
     }
 
     /**
-     * Enforce operational Pet Store Business Manager authority for remittance collection & verification.
+     * Enforce operational Pet Store Business Manager authority for remittance receipt acknowledgment.
      *
      * @return array{uid:int, emp_id:int, unit_id:int, unit_name:string, is_manager_operator:bool, is_super:bool}
      */
@@ -6237,7 +6233,7 @@ final class ManagerController extends Controller
     {
         $auth = $this->requireManagerRemittanceViewer($routeUnitId);
         if (!$auth['is_manager_operator'] || $auth['emp_id'] <= 0) {
-            $this->forbidden('Operational COD remittance actions require an active Pet Store Business Manager assignment.');
+            $this->forbidden('Operational COD remittance actions require an active Pet Store Business Manager employee assignment.');
         }
         return $auth;
     }
@@ -6251,129 +6247,12 @@ final class ManagerController extends Controller
 
         $q = trim((string)($_GET['q'] ?? ''));
         $statusFilter = strtolower(trim((string)($_GET['status'] ?? 'all')));
-        if (!in_array($statusFilter, ['all', 'submitted', 'completed', 'verified'], true)) {
+        if (!in_array($statusFilter, ['all', 'not_received', 'received', 'legacy_closed'], true)) {
             $statusFilter = 'all';
         }
 
-        $batchSql = "SELECT r.remittance_id, r.remittance_reference, r.business_unit_id,
-                            r.courier_employee_id, r.expected_total, r.remitted_total,
-                            r.verified_total, r.remittance_status, r.submitted_at,
-                            r.verified_by_employee_id, r.verified_at, r.notes,
-                            CONCAT(ce.first_name, ' ', ce.last_name) AS courier_name,
-                            CONCAT(ve.first_name, ' ', ve.last_name) AS batch_verified_by_name
-                     FROM courier_cod_remittance r
-                     JOIN employee ce ON ce.employee_id = r.courier_employee_id
-                     LEFT JOIN employee ve ON ve.employee_id = r.verified_by_employee_id
-                     WHERE r.business_unit_id = ?
-                       AND r.remittance_status IN ('submitted', 'completed', 'verified')
-                       AND EXISTS (
-                           SELECT 1
-                           FROM courier_cod_remittance_allocation a_ex
-                           WHERE a_ex.remittance_id = r.remittance_id
-                             AND a_ex.allocation_status = 'active'
-                       )";
-        $batchParams = [$unitId];
-
-        if ($statusFilter !== 'all') {
-            $batchSql .= " AND r.remittance_status = ?";
-            $batchParams[] = $statusFilter;
-        }
-
-        if ($q !== '') {
-            $cleanQ = ltrim($q, '#');
-            if (str_starts_with(strtoupper($cleanQ), 'ORD-')) {
-                $cleanQ = substr($cleanQ, 4);
-            }
-            $numId = ctype_digit($cleanQ) ? (int)$cleanQ : 0;
-            $batchSql .= " AND (
-                r.remittance_reference LIKE ?
-                OR ce.first_name LIKE ?
-                OR ce.last_name LIKE ?
-                OR CONCAT(ce.first_name, ' ', ce.last_name) LIKE ?
-                OR EXISTS (
-                    SELECT 1
-                    FROM courier_cod_remittance_allocation a_q
-                    WHERE a_q.remittance_id = r.remittance_id
-                      AND a_q.allocation_status = 'active'
-                      AND a_q.order_id = ?
-                )
-            )";
-            $batchParams[] = "%$q%";
-            $batchParams[] = "%$q%";
-            $batchParams[] = "%$q%";
-            $batchParams[] = "%$q%";
-            $batchParams[] = $numId;
-        }
-
-        $batchSql .= " ORDER BY CASE r.remittance_status
-                                    WHEN 'submitted' THEN 0
-                                    WHEN 'completed' THEN 1
-                                    ELSE 2
-                                END ASC,
-                                r.submitted_at DESC,
-                                r.remittance_id DESC";
-
-        $batchStmt = $this->db->prepare($batchSql);
-        $batchStmt->execute($batchParams);
-        $batches = $batchStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
-
-        if ($batches) {
-            $batchIds = array_map(static fn(array $b): int => (int)$b['remittance_id'], $batches);
-            $placeholders = implode(',', array_fill(0, count($batchIds), '?'));
-
-            $allocStmt = $this->db->prepare(
-                "SELECT a.allocation_id, a.remittance_id, a.payment_id, a.order_id, a.business_unit_id,
-                        a.expected_amount, a.allocated_amount, a.allocation_status,
-                        a.handover_status, a.completed_by_employee_id, a.completed_at,
-                        a.verification_status, a.verified_by_employee_id, a.verified_at, a.verification_mode,
-                        co.order_date, co.subtotal_amount, co.delivery_fee, co.total_amount,
-                        CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
-                        CONCAT(ec.first_name, ' ', ec.last_name) AS completed_by_name,
-                        CONCAT(ev.first_name, ' ', ev.last_name) AS verified_by_name
-                 FROM courier_cod_remittance_allocation a
-                 JOIN customer_order co ON co.order_id = a.order_id AND co.business_unit_id = a.business_unit_id
-                 JOIN customer c ON c.customer_id = co.customer_id
-                 LEFT JOIN employee ec ON ec.employee_id = a.completed_by_employee_id
-                 LEFT JOIN employee ev ON ev.employee_id = a.verified_by_employee_id
-                 WHERE a.remittance_id IN ({$placeholders})
-                   AND a.business_unit_id = ?
-                   AND a.allocation_status = 'active'
-                 ORDER BY a.allocation_id ASC"
-            );
-            $allocStmt->execute([...$batchIds, $unitId]);
-            $allocsByBatch = [];
-            foreach ($allocStmt->fetchAll(PDO::FETCH_ASSOC) as $aRow) {
-                $allocsByBatch[(int)$aRow['remittance_id']][] = $aRow;
-            }
-
-            foreach ($batches as &$b) {
-                $bAllocs = $allocsByBatch[(int)$b['remittance_id']] ?? [];
-                $b['allocations'] = $bAllocs;
-                $b['allocation_count'] = count($bAllocs);
-                $awaitingHandover = 0;
-                $completedHandover = 0;
-                $pendingVerification = 0;
-                $verifiedCount = 0;
-                foreach ($bAllocs as $al) {
-                    if ((string)$al['handover_status'] === 'submitted') {
-                        $awaitingHandover++;
-                    } else {
-                        $completedHandover++;
-                    }
-                    if ((string)$al['verification_status'] === 'verified') {
-                        $verifiedCount++;
-                    } else {
-                        $pendingVerification++;
-                    }
-                }
-                $b['awaiting_handover_count'] = $awaitingHandover;
-                $b['completed_handover_count'] = $completedHandover;
-                $b['pending_verification_count'] = $pendingVerification;
-                $b['verified_count'] = $verifiedCount;
-                $b['remaining_eligible_count'] = $awaitingHandover + $pendingVerification;
-            }
-            unset($b);
-        }
+        $paymentService = new OrderPaymentService($this->db);
+        $batches = $paymentService->fetchRemittanceBatches($unitId, $q, null, $statusFilter);
 
         $this->render('manager/remittances', [
             'title' => "Remittances · $unitName",
@@ -6382,6 +6261,7 @@ final class ManagerController extends Controller
             'unitName' => $unitName,
             'isSuper' => $isSuper,
             'isManagerOperator' => $auth['is_manager_operator'],
+            'actorUserId' => $auth['uid'],
             'empId' => $auth['emp_id'],
             'remittanceBatches' => $batches,
             'searchQuery' => $q,
@@ -6389,37 +6269,17 @@ final class ManagerController extends Controller
         ]);
     }
 
-    public function collectRemittanceAllocation(int $allocationId): void
+    public function receiveRemittanceAllocation(int $allocationId): void
     {
-        $this->handleRemittanceMutation($allocationId, 'collect', null);
+        $this->handleRemittanceReceiptMutation($allocationId, null);
     }
 
-    public function collectRemittanceAllocationUnit(int $unitId, int $allocationId): void
+    public function receiveRemittanceAllocationUnit(int $unitId, int $allocationId): void
     {
-        $this->handleRemittanceMutation($allocationId, 'collect', $unitId);
+        $this->handleRemittanceReceiptMutation($allocationId, $unitId);
     }
 
-    public function verifyRemittanceAllocation(int $allocationId): void
-    {
-        $this->handleRemittanceMutation($allocationId, 'verify', null);
-    }
-
-    public function verifyRemittanceAllocationUnit(int $unitId, int $allocationId): void
-    {
-        $this->handleRemittanceMutation($allocationId, 'verify', $unitId);
-    }
-
-    public function processRemittanceBatch(int $remittanceId): void
-    {
-        $this->handleRemittanceMutation($remittanceId, 'process_batch', null);
-    }
-
-    public function processRemittanceBatchUnit(int $unitId, int $remittanceId): void
-    {
-        $this->handleRemittanceMutation($remittanceId, 'process_batch', $unitId);
-    }
-
-    private function handleRemittanceMutation(int $targetId, string $action, ?int $routeUnitId): void
+    private function handleRemittanceReceiptMutation(int $allocationId, ?int $routeUnitId): void
     {
         CSRF::check();
         $auth = $this->requireManagerRemittanceOperator($routeUnitId);
@@ -6427,36 +6287,37 @@ final class ManagerController extends Controller
             ? "/manager/units/{$routeUnitId}/remittances"
             : '/manager/remittances';
 
-        if ($targetId <= 0) {
-            $this->flash('error', 'Invalid COD remittance target selected.');
+        if ($allocationId <= 0) {
+            if ($this->isAsyncJsonRequest()) {
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => 'validation_error',
+                    'error' => 'Invalid COD remittance allocation selected.',
+                ], 422);
+            }
+            $this->flash('error', 'Invalid COD remittance allocation selected.');
             $this->redirect($redirectBase);
             return;
         }
 
         try {
             $paymentService = new OrderPaymentService($this->db);
-            if ($action === 'collect') {
-                $res = $paymentService->collectRemittanceAllocation($targetId, $auth['uid'], Units::petStoreId());
-                $amt = number_format((float)$res['allocated_amount'], 2);
-                $this->flash(
-                    'success',
-                    "Collected and verified COD allocation for Order #ORD-{$res['order_id']} (₱{$amt}) in batch {$res['remittance_reference']}."
-                );
-            } elseif ($action === 'verify') {
-                $res = $paymentService->verifyRemittanceAllocation($targetId, $auth['uid'], Units::petStoreId());
-                $amt = number_format((float)$res['allocated_amount'], 2);
-                $this->flash(
-                    'success',
-                    "Verified handover for Order #ORD-{$res['order_id']} (₱{$amt}) in batch {$res['remittance_reference']}."
-                );
-            } elseif ($action === 'process_batch') {
-                $res = $paymentService->processRemittanceBatch($targetId, $auth['uid'], Units::petStoreId());
-                $verTotal = number_format((float)($res['verified_total'] ?? $res['expected_total']), 2);
-                $this->flash(
-                    'success',
-                    "Processed COD remittance batch {$res['remittance_reference']} ({$res['collected_count']} collected, {$res['verified_count']} manually verified; batch total ₱{$verTotal})."
-                );
+            $res = $paymentService->acknowledgeReceiptAsBusinessManager(
+                $allocationId,
+                $auth['uid'],
+                Units::petStoreId()
+            );
+            $amt = number_format((float)$res['allocated_amount'], 2);
+            $msg = "Receipt acknowledged for Order #ORD-{$res['order_id']} (₱{$amt}) in batch {$res['remittance_reference']}.";
+
+            if ($this->isAsyncJsonRequest()) {
+                $this->respondJsonPayload([
+                    'ok' => true,
+                    'message' => $msg,
+                    'toast_type' => 'success',
+                ], 200);
             }
+            $this->flash('success', $msg);
         } catch (RuntimeException $e) {
             $code = $e->getCode();
             if ($code === OrderPaymentService::ERR_NOT_FOUND) {
@@ -6464,6 +6325,15 @@ final class ManagerController extends Controller
             }
             if ($code === OrderPaymentService::ERR_FORBIDDEN) {
                 $this->forbidden($e->getMessage());
+            }
+            if ($this->isAsyncJsonRequest()) {
+                $httpStatus = $code === OrderPaymentService::ERR_CONFLICT ? 409 : 422;
+                $errorCode = $httpStatus === 409 ? 'conflict' : 'validation_error';
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => $errorCode,
+                    'error' => $e->getMessage(),
+                ], $httpStatus);
             }
             $this->flash('error', $e->getMessage());
         }
@@ -6496,109 +6366,5 @@ final class ManagerController extends Controller
         $stmt->execute([Units::petStoreId(), $userId]);
         $empId = $stmt->fetchColumn();
         return ($empId !== false && (int)$empId > 0) ? (int)$empId : 0;
-    }
-
-    /**
-     * Update Pet Store `business_settings.auto_verify_cod_remittance` (On = 1 / Off = 0).
-     * Strictly requires an active, email-authenticated Pet Store Business Manager assignment
-     * (never grants operational override to Super Administrators lacking that explicit assignment).
-     */
-    public function updateCodRemittanceVerificationSetting(?int $routeUnitId = null): void
-    {
-        CSRF::check();
-        [$uid, $empId, $unitId, , $isSuper] = $this->checkBusinessManager($routeUnitId);
-        if ((int)$unitId !== Units::petStoreId()) {
-            $this->forbidden('COD Remittance Verification setting is exclusively available to Pet Store.');
-        }
-        $unitId = Units::petStoreId();
-
-        if ($routeUnitId !== null) {
-            $redirectUrl = "/manager/units/{$routeUnitId}/settings";
-        } elseif ($isSuper || isset($_GET['unit_id'])) {
-            $redirectUrl = '/manager/settings?unit_id=' . $unitId;
-        } else {
-            $redirectUrl = '/manager/settings';
-        }
-
-        $rawVal = $_POST['auto_verify_cod_remittance'] ?? null;
-        if (!is_string($rawVal) && !is_int($rawVal)) {
-            $this->respondSettingsError('Invalid COD Remittance Verification value. Choose Off (0) or On (1).', $redirectUrl, 422);
-            return;
-        }
-        $normalizedVal = trim((string)$rawVal);
-        if ($normalizedVal !== '0' && $normalizedVal !== '1') {
-            $this->respondSettingsError('Invalid COD Remittance Verification value. Choose Off (0) or On (1).', $redirectUrl, 422);
-            return;
-        }
-        $newValue = (int)$normalizedVal;
-
-        $this->db->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
-        $this->db->beginTransaction();
-        try {
-            $ensureStmt = $this->db->prepare(
-                'INSERT IGNORE INTO business_settings (business_unit_id, business_name, business_email, contact_number, cod_enabled, auto_verify_cod_remittance)
-                 VALUES (?, ?, ?, ?, 1, 0)'
-            );
-            $ensureStmt->execute([
-                $unitId,
-                UnitPaymentConfigService::defaultBusinessName(Units::PET_STORE),
-                'petstore@vetgrpet.local',
-                '09175550100',
-            ]);
-
-            $lockStmt = $this->db->prepare(
-                'SELECT setting_id, auto_verify_cod_remittance
-                 FROM business_settings
-                 WHERE business_unit_id = ?
-                 LIMIT 1
-                 FOR UPDATE'
-            );
-            $lockStmt->execute([$unitId]);
-            $row = $lockStmt->fetch(PDO::FETCH_ASSOC);
-            if (!$row) {
-                throw new RuntimeException('Pet Store business settings record could not be loaded.');
-            }
-
-            $oldValue = (int)($row['auto_verify_cod_remittance'] ?? 0);
-            $updStmt = $this->db->prepare(
-                'UPDATE business_settings SET auto_verify_cod_remittance = ? WHERE setting_id = ? AND business_unit_id = ?'
-            );
-            $updStmt->execute([$newValue, (int)$row['setting_id'], $unitId]);
-
-            $stateText = $newValue === 1 ? 'On (auto-verify future Receptionist handovers)' : 'Off (require Business Manager verification)';
-            Audit::record(
-                $this->db,
-                'business_settings.cod_remittance_auto_verify',
-                "Updated Pet Store COD Remittance Verification setting to {$stateText}. Affects future Receptionist handover completions only.",
-                $unitId,
-                (int)$uid,
-                $empId > 0 ? (int)$empId : null,
-                'auto_verify_cod_remittance:' . $oldValue,
-                'auto_verify_cod_remittance:' . $newValue,
-                'business_settings',
-                (int)$row['setting_id']
-            );
-
-            $this->db->commit();
-            $this->respondSettingsSuccess(
-                $newValue === 1
-                    ? 'COD Remittance Verification set to On. Future Receptionist handovers will be automatically verified.'
-                    : 'COD Remittance Verification set to Off. Receptionist handovers will require Business Manager verification.',
-                $redirectUrl,
-                [
-                    'badges' => [
-                        'cod-auto-verify-badge' => [
-                            'text' => $newValue === 1 ? 'On (Auto-Verify)' : 'Off (Manual Verification)',
-                            'className' => 'status ' . ($newValue === 1 ? 'ok' : 'neutral'),
-                        ],
-                    ],
-                ]
-            );
-        } catch (\Throwable $e) {
-            if ($this->db->inTransaction()) {
-                $this->db->rollBack();
-            }
-            $this->respondSettingsError('Failed to update COD Remittance Verification setting.', $redirectUrl, 500);
-        }
     }
 }
