@@ -284,7 +284,8 @@ PREPARE stmt_045_partial_arch_abort FROM @sql_045_partial_arch_abort;
 EXECUTE stmt_045_partial_arch_abort;
 DEALLOCATE PREPARE stmt_045_partial_arch_abort;
 
--- Fail closed if business_settings.auto_verify_cod_remittance is already missing without its archive table
+-- Fail closed if business_settings.auto_verify_cod_remittance is already missing without a valid,
+-- complete, structurally sound courier_cod_remittance_legacy_auto_verify_setting archive table
 SET @col_045_bs_av = (
     SELECT COUNT(*) FROM information_schema.COLUMNS
     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'business_settings'
@@ -302,6 +303,105 @@ SET @sql_045_missing_av_arch_abort = IF(
 PREPARE stmt_045_missing_av_arch_abort FROM @sql_045_missing_av_arch_abort;
 EXECUTE stmt_045_missing_av_arch_abort;
 DEALLOCATE PREPARE stmt_045_missing_av_arch_abort;
+
+-- Validate structural assumptions of existing archive table before querying it
+SET @av_arch_045_pk_ok = (
+    SELECT COUNT(*)
+    FROM information_schema.COLUMNS c
+    JOIN information_schema.KEY_COLUMN_USAGE kcu
+      ON kcu.TABLE_SCHEMA = c.TABLE_SCHEMA
+     AND kcu.TABLE_NAME = c.TABLE_NAME
+     AND kcu.COLUMN_NAME = c.COLUMN_NAME
+     AND kcu.CONSTRAINT_NAME = 'PRIMARY'
+    WHERE c.TABLE_SCHEMA = DATABASE()
+      AND c.TABLE_NAME = 'courier_cod_remittance_legacy_auto_verify_setting'
+      AND c.COLUMN_NAME = 'business_unit_id'
+      AND LOWER(c.DATA_TYPE) = 'int'
+      AND LOWER(c.COLUMN_TYPE) LIKE '%unsigned%'
+      AND c.IS_NULLABLE = 'NO'
+);
+SET @av_arch_045_val_col_ok = (
+    SELECT COUNT(*)
+    FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'courier_cod_remittance_legacy_auto_verify_setting'
+      AND COLUMN_NAME = 'auto_verify_cod_remittance'
+      AND LOWER(DATA_TYPE) = 'tinyint'
+      AND IS_NULLABLE = 'NO'
+);
+SET @av_arch_045_chk_ok = (
+    SELECT COUNT(*)
+    FROM information_schema.TABLE_CONSTRAINTS
+    WHERE CONSTRAINT_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'courier_cod_remittance_legacy_auto_verify_setting'
+      AND CONSTRAINT_NAME = 'chk_cod_legacy_av_bool'
+      AND CONSTRAINT_TYPE = 'CHECK'
+);
+SET @av_arch_045_fk_ok = (
+    SELECT COUNT(*)
+    FROM information_schema.TABLE_CONSTRAINTS
+    WHERE CONSTRAINT_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'courier_cod_remittance_legacy_auto_verify_setting'
+      AND CONSTRAINT_NAME = 'fk_cod_legacy_av_bu'
+      AND CONSTRAINT_TYPE = 'FOREIGN KEY'
+);
+SET @sql_045_av_struct_abort = IF(
+    @col_045_bs_av = 0 AND @has_045_av_archive_tbl = 1
+    AND (@av_arch_045_pk_ok = 0 OR @av_arch_045_val_col_ok = 0 OR @av_arch_045_chk_ok = 0 OR @av_arch_045_fk_ok = 0),
+    "CALL _p_mig_045_preflight('Mig 045 preflight failed: auto_verify_cod_remittance archive table schema/constraints invalid.')",
+    'DO 0'
+);
+PREPARE stmt_045_av_struct_abort FROM @sql_045_av_struct_abort;
+EXECUTE stmt_045_av_struct_abort;
+DEALLOCATE PREPARE stmt_045_av_struct_abort;
+
+-- Validate completeness (every existing business_settings row archived) and value/FK integrity (0/1 only, valid business_unit)
+SET @bad_045_av_arch_missing = 0;
+SET @sql_045_chk_av_arch = IF(
+    @col_045_bs_av = 0 AND @has_045_av_archive_tbl = 1,
+    'SELECT COUNT(*) INTO @bad_045_av_arch_missing
+     FROM business_settings bs
+     LEFT JOIN courier_cod_remittance_legacy_auto_verify_setting av
+       ON av.business_unit_id = bs.business_unit_id
+     WHERE av.business_unit_id IS NULL',
+    'DO 0'
+);
+PREPARE stmt_045_chk_av_arch FROM @sql_045_chk_av_arch;
+EXECUTE stmt_045_chk_av_arch;
+DEALLOCATE PREPARE stmt_045_chk_av_arch;
+
+SET @bad_045_av_arch_values = 0;
+SET @sql_045_chk_av_vals = IF(
+    @col_045_bs_av = 0 AND @has_045_av_archive_tbl = 1,
+    'SELECT COUNT(*) INTO @bad_045_av_arch_values
+     FROM courier_cod_remittance_legacy_auto_verify_setting av
+     LEFT JOIN business_unit bu ON bu.business_unit_id = av.business_unit_id
+     WHERE bu.business_unit_id IS NULL
+        OR av.auto_verify_cod_remittance IS NULL
+        OR av.auto_verify_cod_remittance NOT IN (0, 1)',
+    'DO 0'
+);
+PREPARE stmt_045_chk_av_vals FROM @sql_045_chk_av_vals;
+EXECUTE stmt_045_chk_av_vals;
+DEALLOCATE PREPARE stmt_045_chk_av_vals;
+
+SET @sql_045_incomp_av_arch_abort = IF(
+    @bad_045_av_arch_missing > 0,
+    "CALL _p_mig_045_preflight('Mig 045 preflight failed: auto_verify_cod_remittance archive is incomplete for existing business_settings rows.')",
+    'DO 0'
+);
+PREPARE stmt_045_incomp_av_arch_abort FROM @sql_045_incomp_av_arch_abort;
+EXECUTE stmt_045_incomp_av_arch_abort;
+DEALLOCATE PREPARE stmt_045_incomp_av_arch_abort;
+
+SET @sql_045_bad_av_vals_abort = IF(
+    @bad_045_av_arch_values > 0,
+    "CALL _p_mig_045_preflight('Mig 045 preflight failed: auto_verify_cod_remittance archive contains invalid 0/1 or orphaned unit rows.')",
+    'DO 0'
+);
+PREPARE stmt_045_bad_av_vals_abort FROM @sql_045_bad_av_vals_abort;
+EXECUTE stmt_045_bad_av_vals_abort;
+DEALLOCATE PREPARE stmt_045_bad_av_vals_abort;
 
 -- 0.3 If all 7 legacy columns exist, ensure all legacy employee references are valid before archiving
 SET @bad_045_legacy_emp_cnt = 0;
@@ -682,6 +782,8 @@ SET @sql_045_verify_av = IF(
      LEFT JOIN courier_cod_remittance_legacy_auto_verify_setting av
        ON av.business_unit_id = bs.business_unit_id
      WHERE av.business_unit_id IS NULL
+        OR av.auto_verify_cod_remittance IS NULL
+        OR av.auto_verify_cod_remittance NOT IN (0, 1)
         OR av.auto_verify_cod_remittance <> bs.auto_verify_cod_remittance',
     'DO 0'
 );
