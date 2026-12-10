@@ -1987,6 +1987,130 @@ try {
             && $assertLiveRestored($liveAfterRecoveryDown),
         'issues=' . json_encode($issues9d)
     );
+
+    // 9e. All 7 legacy columns present (@c045_legacy_col_cnt = 7) with pre-existing inconsistent archive/manifest
+    //     (extra manifest row for untouched default allocation + mismatched expected_historically_closed) -> UP MUST fail closed with zero schema or data mutations
+    try {
+        $pdo->exec(
+            "CREATE TABLE courier_cod_remittance_legacy_lifecycle (
+                allocation_id BIGINT UNSIGNED PRIMARY KEY,
+                remittance_id BIGINT UNSIGNED NOT NULL,
+                business_unit_id INT UNSIGNED NOT NULL,
+                legacy_batch_status ENUM('submitted','completed','verified','discrepancy','cancelled') NOT NULL,
+                legacy_handover_status ENUM('submitted','completed') NOT NULL,
+                legacy_completed_by_employee_id INT UNSIGNED NULL DEFAULT NULL,
+                legacy_completed_at DATETIME NULL DEFAULT NULL,
+                legacy_verification_status ENUM('pending','verified') NOT NULL,
+                legacy_verified_by_employee_id INT UNSIGNED NULL DEFAULT NULL,
+                legacy_verified_at DATETIME NULL DEFAULT NULL,
+                legacy_verification_mode ENUM('manual','auto_setting','manager_collection') NULL DEFAULT NULL,
+                is_historically_closed TINYINT(1) NOT NULL DEFAULT 0,
+                archived_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+        );
+        $pdo->exec(
+            "INSERT INTO courier_cod_remittance_legacy_lifecycle
+             (allocation_id, remittance_id, business_unit_id, legacy_batch_status,
+              legacy_handover_status, legacy_completed_by_employee_id, legacy_completed_at,
+              legacy_verification_status, legacy_verified_by_employee_id, legacy_verified_at,
+              legacy_verification_mode, is_historically_closed)
+             SELECT a.allocation_id, a.remittance_id, a.business_unit_id, r.remittance_status,
+                    a.handover_status, a.completed_by_employee_id, a.completed_at,
+                    a.verification_status, a.verified_by_employee_id, a.verified_at,
+                    a.verification_mode,
+                    IF(a.verification_status = 'verified' OR r.remittance_status = 'verified', 1, 0)
+             FROM courier_cod_remittance_allocation a
+             JOIN courier_cod_remittance r ON r.remittance_id = a.remittance_id
+             WHERE a.handover_status <> 'submitted'
+                OR a.verification_status <> 'pending'
+                OR a.completed_by_employee_id IS NOT NULL
+                OR a.completed_at IS NOT NULL
+                OR a.verified_by_employee_id IS NOT NULL
+                OR a.verified_at IS NOT NULL
+                OR a.verification_mode IS NOT NULL
+                OR r.remittance_status IN ('completed', 'verified', 'discrepancy')"
+        );
+        $pdo->exec(
+            "CREATE TABLE courier_cod_remittance_legacy_lifecycle_manifest (
+                allocation_id BIGINT UNSIGNED PRIMARY KEY,
+                remittance_id BIGINT UNSIGNED NOT NULL,
+                business_unit_id INT UNSIGNED NOT NULL,
+                expected_historically_closed TINYINT(1) NOT NULL DEFAULT 0,
+                recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+        );
+        $pdo->exec(
+            "INSERT INTO courier_cod_remittance_legacy_lifecycle_manifest
+             (allocation_id, remittance_id, business_unit_id, expected_historically_closed)
+             SELECT allocation_id, remittance_id, business_unit_id, is_historically_closed
+             FROM courier_cod_remittance_legacy_lifecycle"
+        );
+        // Inject an extra manifest row (untouched default allocation) and a mismatched closure flag
+        $pdo->prepare(
+            'INSERT INTO courier_cod_remittance_legacy_lifecycle_manifest
+             (allocation_id, remittance_id, business_unit_id, expected_historically_closed)
+             VALUES (?, ?, ?, 0)'
+        )->execute([$allocDefault, $batchDefault, $unitOn]);
+        $pdo->exec(
+            "UPDATE courier_cod_remittance_legacy_lifecycle_manifest
+             SET expected_historically_closed = 0
+             WHERE allocation_id = {$allocVerManual}"
+        );
+
+        $liveBefore9e = $fetchLiveAllocMap($pdo, $allocInList);
+        $archBefore9e = $snapshotFullLegacyArchive($pdo);
+        $manBefore9e = $snapshotFullLegacyManifest($pdo);
+        $bsBefore9e = $snapshotAllBusinessSettings($pdo);
+        $hdrBefore9e = $snapshotAllRemittanceHeaders($pdo);
+
+        $resPreDropManMismatch = $expectSqlState45000(
+            static function () use ($runSqlFile, $pdo, $migUp): void {
+                $runSqlFile($pdo, $migUp);
+            },
+            'incomplete or inconsistent'
+        );
+
+        $liveAfter9e = $fetchLiveAllocMap($pdo, $allocInList);
+        $archAfter9e = $snapshotFullLegacyArchive($pdo);
+        $manAfter9e = $snapshotFullLegacyManifest($pdo);
+        $bsAfter9e = $snapshotAllBusinessSettings($pdo);
+        $hdrAfter9e = $snapshotAllRemittanceHeaders($pdo);
+        $hdrEnumAfter9e = $getColumnType($pdo, 'courier_cod_remittance', 'remittance_status');
+
+        check(
+            'Up migration 045 rejects inconsistent/extra pre-existing archive and manifest rows when all 7 legacy columns are present (zero schema or data mutations)',
+            $resPreDropManMismatch['rejected']
+                && $countLegacyAllocCols($pdo) === 7
+                && $hasColumn($pdo, 'business_settings', 'auto_verify_cod_remittance')
+                && $hasCheck($pdo, 'business_settings', 'chk_biz_settings_auto_verify_bool')
+                && $hasCheck($pdo, 'courier_cod_remittance_allocation', 'chk_cod_alloc_handover_tuple')
+                && $hasCheck($pdo, 'courier_cod_remittance_allocation', 'chk_cod_alloc_verification_tuple')
+                && $hasCheck($pdo, 'courier_cod_remittance_allocation', 'chk_cod_alloc_verification_mode_actor')
+                && !$hasTable($pdo, 'courier_cod_remittance_receipt_event')
+                && !$hasTable($pdo, 'courier_cod_remittance_legacy_auto_verify_setting')
+                && !$hasIndex($pdo, 'courier_cod_remittance_allocation', 'uk_cod_alloc_id_remit_bu')
+                && !str_contains($hdrEnumAfter9e, "'received'")
+                && $liveAfter9e === $liveBefore9e
+                && $archAfter9e === $archBefore9e
+                && $manAfter9e === $manBefore9e
+                && $bsAfter9e === $bsBefore9e
+                && $hdrAfter9e === $hdrBefore9e,
+            'state=' . $resPreDropManMismatch['state'] . ' msg=' . $resPreDropManMismatch['message']
+        );
+    } finally {
+        try {
+            $pdo->exec('DROP TABLE IF EXISTS courier_cod_remittance_legacy_lifecycle_manifest');
+            $pdo->exec('DROP TABLE IF EXISTS courier_cod_remittance_legacy_lifecycle');
+            $dropPreflightRoutines($pdo);
+            $issues9e = $pre045SchemaIssues($pdo);
+            if ($issues9e !== []) {
+                throw new RuntimeException('Test 9e cleanup failed schema verification: ' . implode('; ', $issues9e));
+            }
+        } catch (Throwable $e) {
+            $cleanupFailed = true;
+            throw $e;
+        }
+    }
 } finally {
     try {
         $dropPreflightRoutines($pdo);

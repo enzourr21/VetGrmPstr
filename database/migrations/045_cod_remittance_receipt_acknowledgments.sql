@@ -142,7 +142,7 @@ PREPARE stmt_045_missing_manifest_abort FROM @sql_045_missing_manifest_abort;
 EXECUTE stmt_045_missing_manifest_abort;
 DEALLOCATE PREPARE stmt_045_missing_manifest_abort;
 
--- Validate manifest table structure before querying it in absent/partial column states
+-- Validate manifest table structure before querying it whenever it already exists
 SET @m045_manifest_cols_ok = (
     SELECT COUNT(*)
     FROM information_schema.COLUMNS
@@ -151,7 +151,7 @@ SET @m045_manifest_cols_ok = (
       AND COLUMN_NAME IN ('allocation_id', 'remittance_id', 'business_unit_id', 'expected_historically_closed')
 );
 SET @sql_045_bad_manifest_struct_abort = IF(
-    @c045_legacy_col_cnt < 7 AND @has_045_manifest_tbl = 1 AND @m045_manifest_cols_ok < 4,
+    @has_045_manifest_tbl = 1 AND @m045_manifest_cols_ok < 4,
     "CALL _p_mig_045_preflight('Mig 045 preflight failed: legacy lifecycle manifest table schema is invalid.')",
     'DO 0'
 );
@@ -303,10 +303,11 @@ EXECUTE stmt_045_chk_arch_vm;
 DEALLOCATE PREPARE stmt_045_chk_arch_vm;
 
 -- Verify 1-to-1 bidirectional completeness between archival manifest and legacy lifecycle archive
--- (detects missing archived rows even for non-default allocations under 'submitted' batches)
+-- whenever both tables already exist (both when @c045_legacy_col_cnt = 7 AND during < 7 recovery;
+-- catches mismatched or extra rows before any DDL or INSERT IGNORE runs)
 SET @bad_045_arch_manifest = 0;
 SET @sql_045_chk_arch_manifest = IF(
-    @c045_legacy_col_cnt < 7 AND @has_045_archive_tbl = 1 AND @has_045_manifest_tbl = 1,
+    @has_045_archive_tbl = 1 AND @has_045_manifest_tbl = 1,
     'SELECT (
         SELECT COUNT(*)
         FROM courier_cod_remittance_legacy_lifecycle_manifest m
@@ -638,6 +639,40 @@ SET @sql_045_archive_abort = IF(
 PREPARE stmt_045_archive_abort FROM @sql_045_archive_abort;
 EXECUTE stmt_045_archive_abort;
 DEALLOCATE PREPARE stmt_045_archive_abort;
+
+-- Verify 1-to-1 bidirectional manifest/archive consistency when @c045_legacy_col_cnt = 7 before dropping any legacy columns
+-- (rejects mismatched or extra rows in either table even if only one table pre-existed before Step 1)
+SET @bad_045_pre_drop_manifest = 0;
+SET @sql_045_pre_drop_manifest = IF(
+    @c045_legacy_col_cnt = 7,
+    'SELECT (
+        SELECT COUNT(*)
+        FROM courier_cod_remittance_legacy_lifecycle_manifest m
+        LEFT JOIN courier_cod_remittance_legacy_lifecycle l ON l.allocation_id = m.allocation_id
+        WHERE l.allocation_id IS NULL
+           OR l.remittance_id <> m.remittance_id
+           OR l.business_unit_id <> m.business_unit_id
+           OR l.is_historically_closed <> m.expected_historically_closed
+     ) + (
+        SELECT COUNT(*)
+        FROM courier_cod_remittance_legacy_lifecycle l
+        LEFT JOIN courier_cod_remittance_legacy_lifecycle_manifest m ON m.allocation_id = l.allocation_id
+        WHERE m.allocation_id IS NULL
+     ) INTO @bad_045_pre_drop_manifest',
+    'DO 0'
+);
+PREPARE stmt_045_pre_drop_manifest FROM @sql_045_pre_drop_manifest;
+EXECUTE stmt_045_pre_drop_manifest;
+DEALLOCATE PREPARE stmt_045_pre_drop_manifest;
+
+SET @sql_045_pre_drop_manifest_abort = IF(
+    @bad_045_pre_drop_manifest > 0,
+    "CALL _p_mig_045_preflight('Mig 045 abort: legacy lifecycle archive and manifest have mismatched or extra rows before column drop.')",
+    'DO 0'
+);
+PREPARE stmt_045_pre_drop_manifest_abort FROM @sql_045_pre_drop_manifest_abort;
+EXECUTE stmt_045_pre_drop_manifest_abort;
+DEALLOCATE PREPARE stmt_045_pre_drop_manifest_abort;
 
 -- 2. Add supporting composite unique key on courier_cod_remittance_allocation and create
 --    append-only courier_cod_remittance_receipt_event (zero fabricated rows)
