@@ -9,7 +9,7 @@ $isReceptionist = !empty($isReceptionist);
       <h1>COD Remittances</h1>
     </div>
     <?php if (!$isReceptionist): ?>
-      <span class="status info" title="Operational COD remittance handover actions require an active Pet Store Receptionist role assignment.">Administrative Oversight Mode (Read-Only)</span>
+      <span class="status info" title="Operational COD remittance receipt acknowledgment requires an active Pet Store Receptionist employee assignment.">Administrative Oversight Mode (Read-Only)</span>
     <?php endif; ?>
   </header>
 

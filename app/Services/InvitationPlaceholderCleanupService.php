@@ -65,9 +65,12 @@ final class InvitationPlaceholderCleanupService
             ['table' => 'courier_cod_remittance', 'column' => 'courier_employee_id'],
             ['table' => 'courier_cod_remittance', 'column' => 'verified_by_employee_id'],
         ],
-        'courier_cod_remittance_allocation' => [
-            ['table' => 'courier_cod_remittance_allocation', 'column' => 'completed_by_employee_id'],
-            ['table' => 'courier_cod_remittance_allocation', 'column' => 'verified_by_employee_id'],
+        'courier_cod_remittance_receipt_event' => [
+            ['table' => 'courier_cod_remittance_receipt_event', 'column' => 'acknowledged_by_employee_id'],
+        ],
+        'courier_cod_remittance_legacy_lifecycle' => [
+            ['table' => 'courier_cod_remittance_legacy_lifecycle', 'column' => 'legacy_completed_by_employee_id'],
+            ['table' => 'courier_cod_remittance_legacy_lifecycle', 'column' => 'legacy_verified_by_employee_id'],
         ],
     ];
 
@@ -76,6 +79,7 @@ final class InvitationPlaceholderCleanupService
         'audit_actor' => [['table' => 'audit_log', 'column' => 'actor_user_id']],
         'payment_reconciliation_resolver' => [['table' => 'payment_reconciliation', 'column' => 'resolved_by_user_id']],
         'invitation_creator' => [['table' => 'employee_invitation', 'column' => 'created_by_user_id']],
+        'courier_cod_remittance_receipt_event_user' => [['table' => 'courier_cod_remittance_receipt_event', 'column' => 'acknowledged_by_user_account_id']],
     ];
 
     /**

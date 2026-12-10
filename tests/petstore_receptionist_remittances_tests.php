@@ -2,33 +2,45 @@
 declare(strict_types=1);
 
 /**
- * PawCariño — Checkpoint 2: Pet Store Receptionist Remittances Regression Suite
+ * PawCariño — Stage 2: Pet Store Receptionist COD Remittances (Receipt Acknowledgment) Regression Suite
  *
  * Targets only the explicitly allowlisted disposable test database (vetgrpet_test).
+ * Requires Migration 045 (`045_cod_remittance_receipt_acknowledgments.sql`) to be applied on vetgrpet_test.
+ *
  * Verifies:
- *  1. Navigation: Remittances link present in Pet Store Receptionist topbar (with Overview, Orders, Employees intact)
- *     and absent from other roles/business units.
- *  2. Authorization:
- *     - Active Pet Store (unit 1) RECEPTIONIST can load /petstore/receptionist/remittances and complete handovers.
- *     - Unauthorized roles (DELIVERY_PERSONNEL, BUSINESS_MANAGER, INVENTORY_MANAGER), cross-unit employees,
- *       inactive employees, and inactive accounts are blocked (403) on GET and POST.
- *     - Super Administrator without unit-1 RECEPTIONIST has read-only oversight on GET (200) and is blocked (403)
- *       from POST handover completion (never using employee_id fallback).
- *  3. Individual handover completion & batch progress (auto_verify OFF and ON):
- *     - Displays batch reference, courier, submitted_at, expected_total (subtotal excluding delivery fees),
- *       active allocations, order references, and clear status labels (Awaiting Handover, Handover Completed, Verified).
- *     - Completing 1 of 2 allocations updates only that allocation (batch stays Awaiting Handover, 1 / 2 handed over).
- *     - Completing 2 of 2 with auto_verify OFF updates allocation & batch to Handover Completed.
- *     - Completing with auto_verify ON updates allocation & batch to Verified (Auto-Verified, NULL verifier).
- *     - No batch-wide completion action exists.
- *  4. Duplicate/stale completion rejection & self-handover rejection.
- *  5. Preservation of existing Receptionist Orders page functionality.
+ *  1. Navigation & Display:
+ *     - Remittances link present in Pet Store Receptionist topbar (with Overview, Orders, Employees intact).
+ *     - Shows batch reference, courier, submitted timestamp, expected subtotal (excluding delivery fees),
+ *       active allocations, Receipt Status (`Not received` / `Received`), and one green `Received` button
+ *       posting to `/petstore/receptionist/remittances/allocations/{id}/receive`.
+ *     - No Handover Status, Verification Status, Complete Handover button, or cash-holder (`Received by`) wording.
+ *     - No batch-wide receipt action exists.
+ *  2. Authorization & Attendance Enforcement:
+ *     - Unchecked-in active Pet Store Receptionist is blocked (403 `attendance_required` in async JSON mode)
+ *       from acknowledging receipt until daily attendance is approved.
+ *     - Unauthorized roles (DELIVERY_PERSONNEL, BUSINESS_MANAGER), cross-unit employees, inactive employees,
+ *       and inactive accounts are blocked (403) on GET and POST.
+ *     - Global System Administrator without an active employee record gets read-only oversight (200 GET, 403 POST).
+ *     - Global System Administrator with an active employee record can acknowledge receipt for another courier's
+ *       remittance without attendance, while still strictly blocked (403) from self-receipt.
+ *  3. Independent Receipt Acknowledgment, Partial Batch Progress, & Async Partial Refresh:
+ *     - Acknowledging 1 of 2 allocations records one `receptionist` receipt event (employee + user + UTC timestamp),
+ *       creates ZERO `business_manager` receipt events, updates only that row to `Received`, and keeps batch `Not received` (`1 of 2 received`).
+ *     - Async JSON mutation returns 200 JSON with refreshed `region_html` for `receptionist-remittances-results`.
+ *     - Acknowledging 2 of 2 updates batch badge to `Received` (`2 of 2 received`) without changing `courier_cod_remittance` to `received` (Manager receipt remains independent).
+ *  4. Duplicate / Idempotency Rejection (PRG redirect + Async 409 JSON) & Strict Self-Receipt Rejection:
+ *     - Duplicate POST returns 409 `conflict` in async JSON mode and flashes conflict on standard POST without creating a second event.
+ *     - Dual-role courier+receptionist AND System Admin courier see `Self-receipt blocked` in UI and get 403 on direct POST.
+ *  5. Historically Closed Legacy Records:
+ *     - Historically closed legacy rows render `Closed (Legacy)` + `Read-only`, hide `Received` button, and reject POST (409).
+ *  6. Old `/complete` route no longer accepts mutations and Receptionist Orders page remains intact.
  */
 
 require_once dirname(__DIR__) . '/app/bootstrap.php';
 require_once __DIR__ . '/process_cleanup_helper.php';
 
 use App\Core\Database;
+use App\Services\DeliveryAttemptService;
 use App\Services\OrderPaymentService;
 use App\Services\OrderReservationService;
 
@@ -65,14 +77,14 @@ final class ReceptionistRemitTestClient
         $this->baseUrl = rtrim($baseUrl, '/');
     }
 
-    public function get(string $path): array
+    public function get(string $path, array $extraHeaders = []): array
     {
-        return $this->send('GET', $path);
+        return $this->send('GET', $path, null, $extraHeaders);
     }
 
-    public function post(string $path, array $data = []): array
+    public function post(string $path, array $data = [], array $extraHeaders = []): array
     {
-        return $this->send('POST', $path, http_build_query($data));
+        return $this->send('POST', $path, http_build_query($data), $extraHeaders);
     }
 
     public function extractCsrf(string $html): string
@@ -95,7 +107,7 @@ final class ReceptionistRemitTestClient
         ]);
     }
 
-    private function send(string $method, string $path, ?string $body = null): array
+    private function send(string $method, string $path, ?string $body = null, array $extraHeaders = []): array
     {
         $ch = curl_init($this->baseUrl . $path);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
@@ -104,7 +116,7 @@ final class ReceptionistRemitTestClient
         curl_setopt($ch, CURLOPT_TIMEOUT, 15);
         curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
 
-        $headers = [];
+        $headers = $extraHeaders;
         if ($this->cookies) {
             $cookieParts = [];
             foreach ($this->cookies as $k => $v) {
@@ -139,11 +151,14 @@ final class ReceptionistRemitTestClient
             $location = trim($lm[1]);
         }
 
+        $decoded = json_decode($respBody, true);
+
         return [
             'status' => $status,
             'headers' => $rawHeaders,
             'body' => $respBody,
             'location' => $location,
+            'json' => is_array($decoded) ? $decoded : null,
         ];
     }
 }
@@ -196,6 +211,7 @@ $suffix = bin2hex(random_bytes(4));
 $pwPlain = 'RecRemitTest!2026';
 $pwHash = password_hash($pwPlain, PASSWORD_BCRYPT);
 $unitId = 1;
+$todayPh = DeliveryAttemptService::philippineTodayDate();
 
 $reservationService = new OrderReservationService($pdo);
 $paymentService = new OrderPaymentService($pdo);
@@ -208,33 +224,14 @@ $cleanup = [
     'customers' => [],
     'employees' => [],
     'users' => [],
-    'created_unit1_settings' => false,
-    'orig_unit1_auto_verify' => 0,
+    'attendance' => [],
+    'attendance_requests' => [],
 ];
 
 try {
     echo "====================================================================\n";
     echo "PET STORE RECEPTIONIST REMITTANCES TEST SUITE (DB: {$dbName})\n";
     echo "====================================================================\n";
-
-    $bsStmt = $pdo->prepare('SELECT setting_id, auto_verify_cod_remittance FROM business_settings WHERE business_unit_id = ? LIMIT 1');
-    $bsStmt->execute([$unitId]);
-    $bsRow = $bsStmt->fetch(PDO::FETCH_ASSOC);
-    if ($bsRow) {
-        $cleanup['orig_unit1_auto_verify'] = (int)$bsRow['auto_verify_cod_remittance'];
-    } else {
-        $pdo->prepare(
-            "INSERT INTO business_settings (business_unit_id, business_name, business_email, contact_number, cod_enabled, auto_verify_cod_remittance)
-             VALUES (?, 'Pet Store Test Settings', 'petstore@vetgrpet.local', '09175550100', 1, 0)"
-        )->execute([$unitId]);
-        $cleanup['created_unit1_settings'] = true;
-    }
-
-    $setAutoVerify = static function (int $val) use ($pdo, $unitId): void {
-        $pdo->prepare('UPDATE business_settings SET auto_verify_cod_remittance = ? WHERE business_unit_id = ?')
-            ->execute([$val, $unitId]);
-    };
-    $setAutoVerify(0);
 
     $branchId = (int)$pdo->query("SELECT branch_id FROM branch WHERE business_unit_id = 1 LIMIT 1")->fetchColumn();
     if ($branchId <= 0) {
@@ -244,7 +241,7 @@ try {
     }
 
     $roleIds = [];
-    foreach (['DELIVERY_PERSONNEL', 'RECEPTIONIST', 'BUSINESS_MANAGER', 'INVENTORY_MANAGER', 'SUPER_ADMINISTRATOR'] as $rName) {
+    foreach (['DELIVERY_PERSONNEL', 'RECEPTIONIST', 'BUSINESS_MANAGER'] as $rName) {
         $roleIds[$rName] = (int)$pdo->query("SELECT role_id FROM role WHERE role_name = '{$rName}' LIMIT 1")->fetchColumn();
     }
 
@@ -257,7 +254,7 @@ try {
         int $isSuperAdmin = 0
     ) use ($pdo, $suffix, $pwHash, $roleIds, &$cleanup): array {
         $email = "rrmt_{$tag}_{$suffix}@test.invalid";
-        $pdo->prepare('INSERT INTO user_account (email, password_hash, account_status, is_super_admin) VALUES (?, ?, ?, ?)')
+        $pdo->prepare('INSERT INTO user_account (email, password_hash, account_status, is_super_admin, email_verified_at) VALUES (?, ?, ?, ?, NOW())')
             ->execute([$email, $pwHash, $accStatus, $isSuperAdmin]);
         $uid = (int)$pdo->lastInsertId();
         $cleanup['users'][] = $uid;
@@ -273,6 +270,9 @@ try {
         }
 
         foreach ($unitRoles as [$rName, $rUnitId]) {
+            if (empty($roleIds[$rName])) {
+                continue;
+            }
             $pdo->prepare('INSERT INTO account_role (user_account_id, role_id, business_unit_id) VALUES (?, ?, ?)')
                 ->execute([$uid, $roleIds[$rName], $rUnitId]);
         }
@@ -284,11 +284,27 @@ try {
     [$courierUid, $courierEmpId, $courierEmail] = $createStaff('courier', 1, [['DELIVERY_PERSONNEL', 1]]);
     [$dualUid, $dualEmpId, $dualEmail] = $createStaff('dual', 1, [['DELIVERY_PERSONNEL', 1], ['RECEPTIONIST', 1]]);
     [$bmUid, $bmEmpId, $bmEmail] = $createStaff('bm', 1, [['BUSINESS_MANAGER', 1]]);
-    [$imUid, $imEmpId, $imEmail] = $createStaff('im', 1, [['INVENTORY_MANAGER', 1]]);
     [$vetRecUid, $vetRecEmpId, $vetRecEmail] = $createStaff('vetrec', 2, [['RECEPTIONIST', 2], ['RECEPTIONIST', 1]]);
     [$inactEmpUid, $inactEmpId, $inactEmpEmail] = $createStaff('inactemp', 1, [['RECEPTIONIST', 1]], 'inactive', 'active');
-    [$superUid, $superEmpId, $superEmail] = $createStaff('super', 2, [['SUPER_ADMINISTRATOR', 1]], 'active', 'active', 1);
-    [$superRecUid, $superRecEmpId, $superRecEmail] = $createStaff('super_rec', 1, [['SUPER_ADMINISTRATOR', 1], ['RECEPTIONIST', 1]], 'active', 'active', 1);
+    [$superNoEmpUid, , $superNoEmpEmail] = $createStaff('super_noemp', 0, [], 'active', 'active', 1);
+    [$superEmpUid, $superEmpId, $superEmpEmail] = $createStaff('super_emp', 1, [], 'active', 'active', 1);
+
+    $approveAttendanceToday = static function (int $empId, int $empUid) use ($pdo, $todayPh, $superEmpUid, &$cleanup): void {
+        $pdo->prepare(
+            "INSERT INTO employee_attendance_request
+             (employee_id, business_unit_id, attendance_date, request_status, requested_by_user_id, requested_at, decided_by_user_id, decided_at)
+             VALUES (?, 1, ?, 'approved', ?, NOW(), ?, NOW())"
+        )->execute([$empId, $todayPh, $empUid, $superEmpUid]);
+        $reqId = (int)$pdo->lastInsertId();
+        $cleanup['attendance_requests'][] = $reqId;
+
+        $pdo->prepare(
+            "INSERT INTO employee_attendance
+             (employee_id, business_unit_id, attendance_date, attendance_status, checked_in_at, approved_by_user_id, source, request_id)
+             VALUES (?, 1, ?, 'free', NOW(), ?, 'manager_approved', ?)"
+        )->execute([$empId, $todayPh, $superEmpUid, $reqId]);
+        $cleanup['attendance'][] = (int)$pdo->lastInsertId();
+    };
 
     // Customer
     $pdo->prepare('INSERT INTO user_account (email, password_hash, account_status) VALUES (?, ?, ?)')
@@ -343,15 +359,26 @@ try {
         $reservationService->confirmDeliveryOrderAndReserve($orderId, $unitId, $recUid);
         $reservationService->markDeliveryOrderProcessing($orderId, $unitId, $recUid);
         $reservationService->dispatchDeliveryOrder($orderId, $unitId, $forCourierEmpId, $forCourierUid);
+
+        $autoRemitId = null;
         $reservationService->completeDeliveryOrder(
             $orderId,
             $unitId,
             $forCourierEmpId,
             $forCourierUid,
-            static function () use ($paymentService, $orderId, $unitId, $forCourierEmpId, $forCourierUid): void {
-                $paymentService->collectDeliveryCodInTransaction($orderId, $unitId, $forCourierEmpId, $forCourierUid);
+            static function () use ($paymentService, $orderId, $unitId, $forCourierEmpId, $forCourierUid, &$autoRemitId): void {
+                $res = $paymentService->collectDeliveryCodInTransaction($orderId, $unitId, $forCourierEmpId, $forCourierUid);
+                if (!empty($res['remittance_id'])) {
+                    $autoRemitId = (int)$res['remittance_id'];
+                }
             }
         );
+
+        if ($autoRemitId !== null) {
+            $pdo->exec("DELETE FROM audit_log WHERE target_type = 'courier_cod_remittance' AND target_id = {$autoRemitId}");
+            $pdo->exec("DELETE FROM courier_cod_remittance_allocation WHERE remittance_id = {$autoRemitId}");
+            $pdo->exec("DELETE FROM courier_cod_remittance WHERE remittance_id = {$autoRemitId}");
+        }
 
         return ['order_id' => $orderId, 'payment_id' => $paymentId];
     };
@@ -366,23 +393,71 @@ try {
     $alloc1Ids = array_map('intval', $pdo->query("SELECT allocation_id FROM courier_cod_remittance_allocation WHERE remittance_id = {$remit1Id} ORDER BY allocation_id ASC")->fetchAll(PDO::FETCH_COLUMN));
     [$alloc1a, $alloc1b] = $alloc1Ids;
 
-    // Batch 2 (1 allocation submitted by $courierEmpId for auto_verify = 1 test): 150.00 subtotal (fee 45.00 excluded)
+    // Batch 2 (1 allocation submitted by $courierEmpId for System Admin operational test)
     $ord3 = $createCollectedDeliveryOrder('150.00', '45.00', $courierEmpId, $courierUid);
-    $batch2Res = $paymentService->submitCourierCodRemittance($unitId, $courierEmpId, $courierUid, [$ord3['payment_id']], '150.00', "Batch 2 Auto {$suffix}");
+    $batch2Res = $paymentService->submitCourierCodRemittance($unitId, $courierEmpId, $courierUid, [$ord3['payment_id']], '150.00', "Batch 2 {$suffix}");
     $remit2Id = (int)$batch2Res['remittance_id'];
-    $remit2Ref = (string)$batch2Res['remittance_reference'];
     $cleanup['remittances'][] = $remit2Id;
     $alloc2a = (int)$pdo->query("SELECT allocation_id FROM courier_cod_remittance_allocation WHERE remittance_id = {$remit2Id} LIMIT 1")->fetchColumn();
 
-    // Batch 3 (submitted by dual-role courier+receptionist $dualEmpId for self-handover rejection test)
+    // Batch 3 (submitted by dual-role courier+receptionist $dualEmpId for self-receipt rejection test)
     $ordSelf = $createCollectedDeliveryOrder('90.00', '35.00', $dualEmpId, $dualUid);
     $batchSelfRes = $paymentService->submitCourierCodRemittance($unitId, $dualEmpId, $dualUid, [$ordSelf['payment_id']], '90.00', "Batch Self {$suffix}");
     $remitSelfId = (int)$batchSelfRes['remittance_id'];
     $cleanup['remittances'][] = $remitSelfId;
     $allocSelf = (int)$pdo->query("SELECT allocation_id FROM courier_cod_remittance_allocation WHERE remittance_id = {$remitSelfId} LIMIT 1")->fetchColumn();
 
+    // Batch 4 (submitted by Global System Admin $superEmpId for System Admin self-receipt rejection test)
+    $ordSuperSelf = $createCollectedDeliveryOrder('110.00', '30.00', $superEmpId, $superEmpUid);
+    $batchSuperSelfRes = $paymentService->submitCourierCodRemittance($unitId, $superEmpId, $superEmpUid, [$ordSuperSelf['payment_id']], '110.00', "Batch SA Self {$suffix}");
+    $remitSuperSelfId = (int)$batchSuperSelfRes['remittance_id'];
+    $cleanup['remittances'][] = $remitSuperSelfId;
+    $allocSuperSelf = (int)$pdo->query("SELECT allocation_id FROM courier_cod_remittance_allocation WHERE remittance_id = {$remitSuperSelfId} LIMIT 1")->fetchColumn();
+
+    // Batch 5 (historically closed legacy record — read-only)
+    $ordLeg = $createCollectedDeliveryOrder('75.00', '25.00', $courierEmpId, $courierUid);
+    $batchLegRes = $paymentService->submitCourierCodRemittance($unitId, $courierEmpId, $courierUid, [$ordLeg['payment_id']], '75.00', "Batch Legacy {$suffix}");
+    $remitLegId = (int)$batchLegRes['remittance_id'];
+    $cleanup['remittances'][] = $remitLegId;
+    $allocLeg = (int)$pdo->query("SELECT allocation_id FROM courier_cod_remittance_allocation WHERE remittance_id = {$remitLegId} LIMIT 1")->fetchColumn();
+    $pdo->prepare("UPDATE courier_cod_remittance SET remittance_status = 'verified', verified_total = expected_total, verified_by_employee_id = ?, verified_at = UTC_TIMESTAMP() WHERE remittance_id = ?")
+        ->execute([$bmEmpId, $remitLegId]);
+    $pdo->prepare(
+        "INSERT INTO courier_cod_remittance_legacy_lifecycle
+         (allocation_id, remittance_id, business_unit_id, legacy_batch_status,
+          legacy_handover_status, legacy_completed_by_employee_id, legacy_completed_at,
+          legacy_verification_status, legacy_verified_by_employee_id, legacy_verified_at,
+          legacy_verification_mode, is_historically_closed)
+         VALUES (?, ?, 1, 'verified', 'completed', ?, UTC_TIMESTAMP(), 'verified', ?, UTC_TIMESTAMP(), 'manual', 1)"
+    )->execute([$allocLeg, $remitLegId, $recEmpId, $bmEmpId]);
+
+    // Batch 6 (Business Manager acknowledges first -> Receptionist must remain Not received & be blocked with 409)
+    $ordBmFirst = $createCollectedDeliveryOrder('95.00', '30.00', $courierEmpId, $courierUid);
+    $batchBmFirstRes = $paymentService->submitCourierCodRemittance($unitId, $courierEmpId, $courierUid, [$ordBmFirst['payment_id']], '95.00', "Batch BMFirst {$suffix}");
+    $remitBmFirstId = (int)$batchBmFirstRes['remittance_id'];
+    $cleanup['remittances'][] = $remitBmFirstId;
+    $allocBmFirst = (int)$pdo->query("SELECT allocation_id FROM courier_cod_remittance_allocation WHERE remittance_id = {$remitBmFirstId} LIMIT 1")->fetchColumn();
+    $paymentService->acknowledgeReceiptAsBusinessManager($allocBmFirst, $bmUid);
+
+    // Batch 7 (legacy completed/pending archive -> Receptionist stays Not received, button suppressed, POST returns 409, BM still allowed)
+    $ordLegPending = $createCollectedDeliveryOrder('85.00', '25.00', $courierEmpId, $courierUid);
+    $batchLegPendingRes = $paymentService->submitCourierCodRemittance($unitId, $courierEmpId, $courierUid, [$ordLegPending['payment_id']], '85.00', "Batch LegPending {$suffix}");
+    $remitLegPendingId = (int)$batchLegPendingRes['remittance_id'];
+    $cleanup['remittances'][] = $remitLegPendingId;
+    $allocLegPending = (int)$pdo->query("SELECT allocation_id FROM courier_cod_remittance_allocation WHERE remittance_id = {$remitLegPendingId} LIMIT 1")->fetchColumn();
+    $pdo->prepare("UPDATE courier_cod_remittance SET remittance_status = 'completed' WHERE remittance_id = ?")
+        ->execute([$remitLegPendingId]);
+    $pdo->prepare(
+        "INSERT INTO courier_cod_remittance_legacy_lifecycle
+         (allocation_id, remittance_id, business_unit_id, legacy_batch_status,
+          legacy_handover_status, legacy_completed_by_employee_id, legacy_completed_at,
+          legacy_verification_status, legacy_verified_by_employee_id, legacy_verified_at,
+          legacy_verification_mode, is_historically_closed)
+         VALUES (?, ?, 1, 'completed', 'completed', ?, UTC_TIMESTAMP(), 'pending', NULL, NULL, NULL, 0)"
+    )->execute([$allocLegPending, $remitLegPendingId, $recEmpId]);
+
     // =========================================================================
-    // 1. Authorized Receptionist Page Load, Navigation, & Batch/Allocation Display
+    // 1. Authorized Receptionist Page Load, Navigation, & Receipt UI
     // =========================================================================
     $recClient = new ReceptionistRemitTestClient($baseUrl);
     $recClient->staffLogin($recEmail, $pwPlain);
@@ -391,6 +466,8 @@ try {
     $batch1Html = extractElementById($remitPage['body'], "remittance-batch-{$remit1Id}");
     $alloc1aHtml = extractElementById($remitPage['body'], "allocation-row-{$alloc1a}");
     $alloc1bHtml = extractElementById($remitPage['body'], "allocation-row-{$alloc1b}");
+    $batchLegHtml = extractElementById($remitPage['body'], "remittance-batch-{$remitLegId}");
+    $allocLegHtml = extractElementById($remitPage['body'], "allocation-row-{$allocLeg}");
 
     check(
         'Pet Store Receptionist topbar includes Remittances alongside Overview, Orders, and Employees',
@@ -403,32 +480,58 @@ try {
     );
 
     check(
-        'Remittances page displays batch ref, courier, expected subtotal total (excluding delivery fees), individual allocations, Awaiting Handover labels, and per-allocation Complete Handover actions only',
+        'Remittances page displays Not received state, one green Received button per allocation (/receive), and NO Handover/Verification/custody labels',
         str_contains($batch1Html, $remit1Ref)
             && str_contains($batch1Html, 'Remit Courier')
             && str_contains($batch1Html, '₱200.00')
-            && str_contains($batch1Html, '0 / 2 handed over')
-            && str_contains($batch1Html, 'Awaiting Handover')
+            && str_contains($batch1Html, '0 of 2 received')
+            && str_contains($batch1Html, 'Not received')
             && str_contains($alloc1aHtml, "#ORD-{$ord1['order_id']}")
             && str_contains($alloc1aHtml, '₱120.00')
-            && str_contains($alloc1aHtml, 'Excludes ₱50.00 delivery fee')
-            && str_contains($alloc1aHtml, "/petstore/receptionist/remittances/allocations/{$alloc1a}/complete")
-            && str_contains($alloc1aHtml, 'Complete Handover')
-            && str_contains($alloc1bHtml, "#ORD-{$ord2['order_id']}")
-            && str_contains($alloc1bHtml, '₱80.00')
-            && str_contains($alloc1bHtml, "/petstore/receptionist/remittances/allocations/{$alloc1b}/complete")
-            && !preg_match('#action="/petstore/receptionist/remittances/\d+/complete"#', $remitPage['body'])
+            && str_contains($alloc1aHtml, 'Excl. ₱50.00 fee')
+            && str_contains($alloc1aHtml, "/petstore/receptionist/remittances/allocations/{$alloc1a}/receive")
+            && str_contains($alloc1aHtml, '<button type="submit" class="btn primary btn-sm">Received</button>')
+            && str_contains($alloc1bHtml, "/petstore/receptionist/remittances/allocations/{$alloc1b}/receive")
+            && !str_contains($batch1Html, 'Handover')
+            && !str_contains($batch1Html, 'Verification')
+            && !str_contains($batch1Html, 'Received by')
+            && !str_contains($remitPage['body'], '/complete')
+    );
+
+    check(
+        'Historically closed legacy batch renders Closed (Legacy) and Read-only without a Received button',
+        str_contains($batchLegHtml, 'Closed (Legacy)')
+            && str_contains($allocLegHtml, 'Closed (Legacy)')
+            && str_contains($allocLegHtml, 'Read-only')
+            && !str_contains($allocLegHtml, "/petstore/receptionist/remittances/allocations/{$allocLeg}/receive")
     );
 
     // =========================================================================
-    // 2. Unauthorized Roles, Cross-Unit Employees, Inactive Staff, & Super Admin
+    // 2. Receptionist Attendance Gate + Unauthorized Roles + System Admin
     // =========================================================================
     $recCsrf = $recClient->extractCsrf($remitPage['body']);
+
+    // Unchecked-in regular Pet Store Receptionist MUST be blocked before attendance is approved
+    $unattPost = $recClient->post(
+        "/petstore/receptionist/remittances/allocations/{$alloc1a}/receive",
+        ['csrf_token' => $recCsrf],
+        ['X-PawCarino-Async: json', 'Accept: application/json']
+    );
+    $eventsAfterUnatt = (int)$pdo->query("SELECT COUNT(*) FROM courier_cod_remittance_receipt_event WHERE allocation_id = {$alloc1a}")->fetchColumn();
+    check(
+        'Unchecked-in Pet Store Receptionist is blocked (403 attendance_required) from acknowledging receipt',
+        $unattPost['status'] === 403
+            && ($unattPost['json']['code'] ?? '') === 'attendance_required'
+            && $eventsAfterUnatt === 0
+    );
+
+    // Approve today's attendance for operational Receptionist and dual-role Receptionist
+    $approveAttendanceToday($recEmpId, $recUid);
+    $approveAttendanceToday($dualEmpId, $dualUid);
 
     foreach ([
         'Delivery Personnel only' => [$courierEmail, '/delivery/orders', true],
         'Pet Store Business Manager' => [$bmEmail, '/manager', true],
-        'Pet Store Inventory Manager' => [$imEmail, '/manager/orders', true],
         'Cross-unit Vet Receptionist with unit-1 RECEPTIONIST role' => [$vetRecEmail, '/vetclinic/receptionist/overview', true],
         'Inactive Pet Store Receptionist' => [$inactEmpEmail, null, false],
     ] as $label => [$uEmail, $navCheckUrl, $canLogin]) {
@@ -444,7 +547,7 @@ try {
             ? $cm[1]
             : $c->extractCsrf($c->get('/staff/login')['body']);
         $g = $c->get('/petstore/receptionist/remittances');
-        $p = $c->post("/petstore/receptionist/remittances/allocations/{$alloc1a}/complete", ['csrf_token' => $csrfAttempt]);
+        $p = $c->post("/petstore/receptionist/remittances/allocations/{$alloc1a}/receive", ['csrf_token' => $csrfAttempt]);
         $blockedOk = $canLogin
             ? ($g['status'] === 403 && $p['status'] === 403 && !$navHasRecRemit)
             : ($g['status'] === 302 && str_contains($g['location'], '/login')
@@ -461,156 +564,217 @@ try {
     $midCsrf = $midClient->extractCsrf($midClient->get('/petstore/receptionist/remittances')['body']);
     $pdo->prepare("UPDATE employee SET employee_status = 'inactive' WHERE employee_id = ?")->execute([$recEmpId]);
     $midGet = $midClient->get('/petstore/receptionist/remittances');
-    $midPost = $midClient->post("/petstore/receptionist/remittances/allocations/{$alloc1a}/complete", ['csrf_token' => $midCsrf]);
+    $midPost = $midClient->post("/petstore/receptionist/remittances/allocations/{$alloc1a}/receive", ['csrf_token' => $midCsrf]);
     $pdo->prepare("UPDATE employee SET employee_status = 'active' WHERE employee_id = ?")->execute([$recEmpId]);
     check(
         'Mid-session deactivated Pet Store Receptionist receives 403 on GET and POST Remittances',
         $midGet['status'] === 403 && $midPost['status'] === 403
     );
 
-    // Super Administrator read-only oversight
-    $superClient = new ReceptionistRemitTestClient($baseUrl);
-    $superClient->staffLogin($superEmail, $pwPlain);
-    $superGet = $superClient->get('/petstore/receptionist/remittances');
-    // Extract CSRF from another page since read-only remittances page has no mutation forms
-    $superOv = $superClient->get('/petstore/receptionist/overview');
-    $superCsrf = $superClient->extractCsrf($superOv['body']);
-    $superPost = $superClient->post("/petstore/receptionist/remittances/allocations/{$alloc1a}/complete", ['csrf_token' => $superCsrf]);
-    $alloc1aAfterSuper = $pdo->query("SELECT handover_status, completed_by_employee_id FROM courier_cod_remittance_allocation WHERE allocation_id = {$alloc1a}")->fetch(PDO::FETCH_ASSOC);
+    // Global System Administrator WITHOUT an active employee record gets read-only oversight (200 GET, 403 POST)
+    $superNoEmpClient = new ReceptionistRemitTestClient($baseUrl);
+    $superNoEmpClient->staffLogin($superNoEmpEmail, $pwPlain);
+    $superNoEmpGet = $superNoEmpClient->get('/petstore/receptionist/remittances');
+    $superNoEmpOv = $superNoEmpClient->get('/petstore/receptionist/overview');
+    $superNoEmpCsrf = $superNoEmpClient->extractCsrf($superNoEmpOv['body']);
+    $superNoEmpPost = $superNoEmpClient->post("/petstore/receptionist/remittances/allocations/{$alloc1a}/receive", ['csrf_token' => $superNoEmpCsrf]);
+    $eventsAfterSuperNoEmp = (int)$pdo->query("SELECT COUNT(*) FROM courier_cod_remittance_receipt_event WHERE allocation_id = {$alloc1a}")->fetchColumn();
 
     check(
-        'Super Administrator has read-only oversight on GET (200, no Complete Handover buttons) and is blocked (403) from POST handover completion',
-        $superGet['status'] === 200
-            && str_contains($superGet['body'], 'Administrative Oversight Mode (Read-Only)')
-            && str_contains($superGet['body'], 'Read-only oversight')
-            && !str_contains($superGet['body'], "/petstore/receptionist/remittances/allocations/{$alloc1a}/complete")
-            && $superPost['status'] === 403
-            && $alloc1aAfterSuper['handover_status'] === 'submitted'
-            && $alloc1aAfterSuper['completed_by_employee_id'] === null
+        'Global System Administrator without active employee record has read-only oversight on GET (200) and is blocked (403) on POST',
+        $superNoEmpGet['status'] === 200
+            && str_contains($superNoEmpGet['body'], 'Administrative Oversight Mode (Read-Only)')
+            && !str_contains($superNoEmpGet['body'], "/petstore/receptionist/remittances/allocations/{$alloc1a}/receive")
+            && $superNoEmpPost['status'] === 403
+            && $eventsAfterSuperNoEmp === 0
     );
 
-    // Super Administrator who ALSO has an active Pet Store employee record and unit-1 RECEPTIONIST role must remain read-only
-    $superRecClient = new ReceptionistRemitTestClient($baseUrl);
-    $superRecClient->staffLogin($superRecEmail, $pwPlain);
-    $superRecGet = $superRecClient->get('/petstore/receptionist/remittances');
-    $superRecOv = $superRecClient->get('/petstore/receptionist/overview');
-    $superRecCsrf = $superRecClient->extractCsrf($superRecOv['body']);
-    $superRecPost = $superRecClient->post("/petstore/receptionist/remittances/allocations/{$alloc1a}/complete", ['csrf_token' => $superRecCsrf]);
-    $alloc1aAfterSuperRec = $pdo->query("SELECT handover_status, completed_by_employee_id FROM courier_cod_remittance_allocation WHERE allocation_id = {$alloc1a}")->fetch(PDO::FETCH_ASSOC);
+    // Global System Administrator WITH an active employee record:
+    // - Can acknowledge another courier's remittance WITHOUT attendance
+    // - Is STRICTLY blocked (UI + 403 POST) from self-receipt on their own submitted remittance
+    $superEmpClient = new ReceptionistRemitTestClient($baseUrl);
+    $superEmpClient->staffLogin($superEmpEmail, $pwPlain);
+    $superEmpGet = $superEmpClient->get('/petstore/receptionist/remittances');
+    $superSelfRowHtml = extractElementById($superEmpGet['body'], "allocation-row-{$allocSuperSelf}");
+    $superEmpCsrf = $superEmpClient->extractCsrf($superEmpGet['body']);
+    $superSelfPost = $superEmpClient->post("/petstore/receptionist/remittances/allocations/{$allocSuperSelf}/receive", ['csrf_token' => $superEmpCsrf]);
+    $superOtherPost = $superEmpClient->post("/petstore/receptionist/remittances/allocations/{$alloc2a}/receive", ['csrf_token' => $superEmpCsrf]);
+    $superSelfEvents = (int)$pdo->query("SELECT COUNT(*) FROM courier_cod_remittance_receipt_event WHERE allocation_id = {$allocSuperSelf}")->fetchColumn();
+    $superOtherEvent = $pdo->query("SELECT acknowledgment_role, acknowledged_by_employee_id, acknowledged_by_user_account_id FROM courier_cod_remittance_receipt_event WHERE allocation_id = {$alloc2a}")->fetch(PDO::FETCH_ASSOC);
 
     check(
-        'Super Administrator with active Pet Store employee and RECEPTIONIST role remains read-only on GET (200) and is blocked (403) on POST without changing allocation',
-        $superRecGet['status'] === 200
-            && str_contains($superRecGet['body'], 'Administrative Oversight Mode (Read-Only)')
-            && str_contains($superRecGet['body'], 'Read-only oversight')
-            && !str_contains($superRecGet['body'], "/petstore/receptionist/remittances/allocations/{$alloc1a}/complete")
-            && $superRecPost['status'] === 403
-            && $alloc1aAfterSuperRec['handover_status'] === 'submitted'
-            && $alloc1aAfterSuperRec['completed_by_employee_id'] === null
+        'Global System Administrator with active employee is strictly blocked from self-receipt (UI + 403) but can acknowledge another courier without attendance',
+        $superEmpGet['status'] === 200
+            && str_contains($superSelfRowHtml, 'Self-receipt blocked')
+            && !str_contains($superSelfRowHtml, "/petstore/receptionist/remittances/allocations/{$allocSuperSelf}/receive")
+            && $superSelfPost['status'] === 403
+            && $superSelfEvents === 0
+            && $superOtherPost['status'] === 302
+            && ($superOtherEvent['acknowledgment_role'] ?? '') === 'receptionist'
+            && (int)($superOtherEvent['acknowledged_by_employee_id'] ?? 0) === $superEmpId
+            && (int)($superOtherEvent['acknowledged_by_user_account_id'] ?? 0) === $superEmpUid
     );
 
     // =========================================================================
-    // 3. Individual Handover Completion & Partial Batch Progress (auto_verify OFF)
+    // 3. Individual Receipt Acknowledgment, Partial Batch Progress, & Async JSON Refresh
     // =========================================================================
-    $setAutoVerify(0);
-    $post1a = $recClient->post("/petstore/receptionist/remittances/allocations/{$alloc1a}/complete", ['csrf_token' => $recCsrf]);
+    $post1a = $recClient->post("/petstore/receptionist/remittances/allocations/{$alloc1a}/receive", ['csrf_token' => $recCsrf]);
     $after1aPage = $recClient->get('/petstore/receptionist/remittances');
     $batch1After1aHtml = extractElementById($after1aPage['body'], "remittance-batch-{$remit1Id}");
     $alloc1aAfterHtml = extractElementById($after1aPage['body'], "allocation-row-{$alloc1a}");
     $alloc1bAfterHtml = extractElementById($after1aPage['body'], "allocation-row-{$alloc1b}");
     $dbBatch1After1a = (string)$pdo->query("SELECT remittance_status FROM courier_cod_remittance WHERE remittance_id = {$remit1Id}")->fetchColumn();
+    $dbEvents1a = $pdo->query("SELECT acknowledgment_role, acknowledged_by_employee_id, acknowledged_by_user_account_id, acknowledged_at FROM courier_cod_remittance_receipt_event WHERE allocation_id = {$alloc1a}")->fetchAll(PDO::FETCH_ASSOC);
 
     check(
-        'Completing first allocation (auto_verify OFF) marks it Handover Completed, keeps second allocation Awaiting Handover, and keeps batch in Awaiting Handover (1 / 2 handed over)',
+        'Acknowledging first allocation records one receptionist event (zero manager events), shows Received on row 1, Not received on row 2, and 1 of 2 received on batch',
         $post1a['status'] === 302
             && $post1a['location'] === '/petstore/receptionist/remittances'
             && $dbBatch1After1a === 'submitted'
-            && str_contains($batch1After1aHtml, '1 / 2 handed over')
-            && str_contains($batch1After1aHtml, 'Awaiting Handover')
-            && str_contains($alloc1aAfterHtml, 'Handover Completed')
-            && !str_contains($alloc1aAfterHtml, "/petstore/receptionist/remittances/allocations/{$alloc1a}/complete")
-            && str_contains($alloc1bAfterHtml, 'Awaiting Handover')
-            && str_contains($alloc1bAfterHtml, "/petstore/receptionist/remittances/allocations/{$alloc1b}/complete")
+            && count($dbEvents1a) === 1
+            && $dbEvents1a[0]['acknowledgment_role'] === 'receptionist'
+            && (int)$dbEvents1a[0]['acknowledged_by_employee_id'] === $recEmpId
+            && (int)$dbEvents1a[0]['acknowledged_by_user_account_id'] === $recUid
+            && !empty($dbEvents1a[0]['acknowledged_at'])
+            && str_contains($batch1After1aHtml, '1 of 2 received')
+            && str_contains($batch1After1aHtml, 'Not received')
+            && str_contains($alloc1aAfterHtml, 'Received')
+            && !str_contains($alloc1aAfterHtml, 'Received by')
+            && !str_contains($alloc1aAfterHtml, "/petstore/receptionist/remittances/allocations/{$alloc1a}/receive")
+            && str_contains($alloc1bAfterHtml, 'Not received')
+            && str_contains($alloc1bAfterHtml, "/petstore/receptionist/remittances/allocations/{$alloc1b}/receive")
     );
 
-    // Complete second allocation in Batch 1 (auto_verify OFF) -> batch becomes Handover Completed
-    $post1b = $recClient->post("/petstore/receptionist/remittances/allocations/{$alloc1b}/complete", ['csrf_token' => $recCsrf]);
-    $after1bPage = $recClient->get('/petstore/receptionist/remittances');
-    $batch1After1bHtml = extractElementById($after1bPage['body'], "remittance-batch-{$remit1Id}");
-    $dbBatch1After1b = $pdo->query("SELECT remittance_status, verified_total, verified_by_employee_id FROM courier_cod_remittance WHERE remittance_id = {$remit1Id}")->fetch(PDO::FETCH_ASSOC);
+    // Acknowledge second allocation via async JSON mutation -> verifies preserved async partial refresh
+    $post1bAsync = $recClient->post(
+        "/petstore/receptionist/remittances/allocations/{$alloc1b}/receive",
+        ['csrf_token' => $recCsrf],
+        ['X-PawCarino-Async: json', 'Accept: application/json', 'X-PawCarino-Current-Url: /petstore/receptionist/remittances']
+    );
+    $regionHtml1b = (string)($post1bAsync['json']['region_html'] ?? '');
+    $batch1After1bHtml = extractElementById($regionHtml1b, "remittance-batch-{$remit1Id}");
+    $dbBatch1After1b = (string)$pdo->query("SELECT remittance_status FROM courier_cod_remittance WHERE remittance_id = {$remit1Id}")->fetchColumn();
+    $mgrEventCountBatch1 = (int)$pdo->query("SELECT COUNT(*) FROM courier_cod_remittance_receipt_event WHERE remittance_id = {$remit1Id} AND acknowledgment_role = 'business_manager'")->fetchColumn();
 
     check(
-        'Completing remaining allocation (auto_verify OFF) updates batch to Handover Completed (2 / 2 handed over) with NULL verified_total',
-        $post1b['status'] === 302
-            && $dbBatch1After1b['remittance_status'] === 'completed'
-            && $dbBatch1After1b['verified_total'] === null
-            && str_contains($batch1After1bHtml, '2 / 2 handed over')
-            && str_contains($batch1After1bHtml, 'Handover Completed')
-            && !str_contains($batch1After1bHtml, 'Awaiting Handover')
+        'Async JSON acknowledgment of remaining allocation returns 200 JSON with refreshed region_html (2 of 2 received, Received badge) without auto-creating manager receipt',
+        $post1bAsync['status'] === 200
+            && ($post1bAsync['json']['ok'] ?? false) === true
+            && str_contains($batch1After1bHtml, '2 of 2 received')
+            && str_contains($batch1After1bHtml, 'Received')
+            && !str_contains($batch1After1bHtml, 'Not received')
+            && $dbBatch1After1b === 'submitted'
+            && $mgrEventCountBatch1 === 0
     );
 
     // =========================================================================
-    // 4. Duplicate/Stale Completion Rejection & Self-Handover Rejection
+    // 4. Duplicate / Idempotency Rejection, Legacy Closed Rejection, & Dual-Role Self-Receipt
     // =========================================================================
-    $dupPost = $recClient->post("/petstore/receptionist/remittances/allocations/{$alloc1a}/complete", ['csrf_token' => $recCsrf]);
+    $dupAsyncPost = $recClient->post(
+        "/petstore/receptionist/remittances/allocations/{$alloc1a}/receive",
+        ['csrf_token' => $recCsrf],
+        ['X-PawCarino-Async: json', 'Accept: application/json']
+    );
+    $dupPrgPost = $recClient->post("/petstore/receptionist/remittances/allocations/{$alloc1a}/receive", ['csrf_token' => $recCsrf]);
     $afterDupPage = $recClient->get('/petstore/receptionist/remittances');
+    $eventCountAfterDup = (int)$pdo->query("SELECT COUNT(*) FROM courier_cod_remittance_receipt_event WHERE allocation_id = {$alloc1a} AND acknowledgment_role = 'receptionist'")->fetchColumn();
+
     check(
-        'Duplicate handover completion POST is rejected and flashes conflict error without altering completed metadata',
-        $dupPost['status'] === 302
-            && str_contains($afterDupPage['body'], 'already been completed')
+        'Duplicate receipt POST returns 409 conflict in async JSON mode and flashes conflict on PRG without creating duplicate receipt events',
+        $dupAsyncPost['status'] === 409
+            && ($dupAsyncPost['json']['code'] ?? '') === 'conflict'
+            && $dupPrgPost['status'] === 302
+            && str_contains($afterDupPage['body'], 'already been acknowledged')
+            && $eventCountAfterDup === 1
     );
 
-    // Dual-role courier+receptionist attempting self-handover on their own batch ($remitSelfId / $allocSelf)
+    // BM-first allocation: Receptionist UI shows Not received without a Received button, and direct POST returns 409
+    $bmFirstPage = $recClient->get('/petstore/receptionist/remittances');
+    $bmFirstRowHtml = extractElementById($bmFirstPage['body'], "allocation-row-{$allocBmFirst}");
+    $bmFirstRecPost = $recClient->post(
+        "/petstore/receptionist/remittances/allocations/{$allocBmFirst}/receive",
+        ['csrf_token' => $recCsrf],
+        ['X-PawCarino-Async: json', 'Accept: application/json']
+    );
+    $bmFirstEvents = $pdo->query("SELECT acknowledgment_role, acknowledged_by_employee_id FROM courier_cod_remittance_receipt_event WHERE allocation_id = {$allocBmFirst}")->fetchAll(PDO::FETCH_ASSOC);
+    check(
+        'BM-first allocation keeps Receptionist state Not received, hides Received button, rejects POST /receive with 409 conflict, and leaves exactly one BM event and zero Receptionist events',
+        str_contains($bmFirstRowHtml, 'Not received')
+            && !str_contains($bmFirstRowHtml, "/petstore/receptionist/remittances/allocations/{$allocBmFirst}/receive")
+            && $bmFirstRecPost['status'] === 409
+            && ($bmFirstRecPost['json']['code'] ?? '') === 'conflict'
+            && count($bmFirstEvents) === 1
+            && ($bmFirstEvents[0]['acknowledgment_role'] ?? '') === 'business_manager'
+            && (int)($bmFirstEvents[0]['acknowledged_by_employee_id'] ?? 0) === $bmEmpId
+    );
+
+    // Legacy completed/pending allocation: Receptionist UI shows Not received without a Received button,
+    // direct POST returns 409 with zero Receptionist events, and Business Manager can still acknowledge.
+    $legPendingRowHtml = extractElementById($bmFirstPage['body'], "allocation-row-{$allocLegPending}");
+    $legPendingRecPost = $recClient->post(
+        "/petstore/receptionist/remittances/allocations/{$allocLegPending}/receive",
+        ['csrf_token' => $recCsrf],
+        ['X-PawCarino-Async: json', 'Accept: application/json']
+    );
+    $legPendingEventsBeforeBm = (int)$pdo->query("SELECT COUNT(*) FROM courier_cod_remittance_receipt_event WHERE allocation_id = {$allocLegPending}")->fetchColumn();
+    $legPendingBmAck = $paymentService->acknowledgeReceiptAsBusinessManager($allocLegPending, $bmUid);
+    $legPendingEventsAfterBm = $pdo->query("SELECT acknowledgment_role, acknowledged_by_employee_id FROM courier_cod_remittance_receipt_event WHERE allocation_id = {$allocLegPending}")->fetchAll(PDO::FETCH_ASSOC);
+
+    check(
+        'Legacy completed/pending allocation stays Not received in Receptionist UI without Received button, rejects Receptionist POST (409, 0 events), and still allows Business Manager acknowledgment',
+        str_contains($legPendingRowHtml, 'Not received')
+            && !str_contains($legPendingRowHtml, "/petstore/receptionist/remittances/allocations/{$allocLegPending}/receive")
+            && !str_contains($legPendingRowHtml, 'Handover')
+            && !str_contains($legPendingRowHtml, 'Verification')
+            && $legPendingRecPost['status'] === 409
+            && ($legPendingRecPost['json']['code'] ?? '') === 'conflict'
+            && $legPendingEventsBeforeBm === 0
+            && $legPendingBmAck['manager_received'] === true
+            && $legPendingBmAck['receptionist_received'] === false
+            && count($legPendingEventsAfterBm) === 1
+            && ($legPendingEventsAfterBm[0]['acknowledgment_role'] ?? '') === 'business_manager'
+            && (int)($legPendingEventsAfterBm[0]['acknowledged_by_employee_id'] ?? 0) === $bmEmpId
+    );
+
+    // Historically closed legacy allocation rejects direct POST (409 in async JSON)
+    $legPost = $recClient->post(
+        "/petstore/receptionist/remittances/allocations/{$allocLeg}/receive",
+        ['csrf_token' => $recCsrf],
+        ['X-PawCarino-Async: json', 'Accept: application/json']
+    );
+    $legEventCnt = (int)$pdo->query("SELECT COUNT(*) FROM courier_cod_remittance_receipt_event WHERE allocation_id = {$allocLeg}")->fetchColumn();
+    check(
+        'Historically closed legacy allocation rejects POST /receive with 409 conflict and writes no receipt event',
+        $legPost['status'] === 409 && $legEventCnt === 0
+    );
+
+    // Dual-role courier+receptionist attempting self-receipt on their own batch ($remitSelfId / $allocSelf)
     $dualClient = new ReceptionistRemitTestClient($baseUrl);
     $dualClient->staffLogin($dualEmail, $pwPlain);
     $dualGet = $dualClient->get('/petstore/receptionist/remittances');
     $selfRowHtml = extractElementById($dualGet['body'], "allocation-row-{$allocSelf}");
     $dualCsrf = $dualClient->extractCsrf($dualGet['body']);
-    $selfPost = $dualClient->post("/petstore/receptionist/remittances/allocations/{$allocSelf}/complete", ['csrf_token' => $dualCsrf]);
-    $dbAllocSelf = $pdo->query("SELECT handover_status, completed_by_employee_id FROM courier_cod_remittance_allocation WHERE allocation_id = {$allocSelf}")->fetch(PDO::FETCH_ASSOC);
+    $selfPost = $dualClient->post("/petstore/receptionist/remittances/allocations/{$allocSelf}/receive", ['csrf_token' => $dualCsrf]);
+    $selfEventCnt = (int)$pdo->query("SELECT COUNT(*) FROM courier_cod_remittance_receipt_event WHERE allocation_id = {$allocSelf}")->fetchColumn();
 
     check(
-        'Courier who also holds Pet Store RECEPTIONIST role sees Self-handover blocked in UI and is rejected (403) on direct POST',
+        'Dual-role courier+receptionist sees Self-receipt blocked in UI and is rejected (403) on direct POST with zero receipt events',
         $dualGet['status'] === 200
-            && str_contains($selfRowHtml, 'Self-handover blocked')
-            && !str_contains($selfRowHtml, "/petstore/receptionist/remittances/allocations/{$allocSelf}/complete")
+            && str_contains($selfRowHtml, 'Self-receipt blocked')
+            && !str_contains($selfRowHtml, "/petstore/receptionist/remittances/allocations/{$allocSelf}/receive")
             && $selfPost['status'] === 403
-            && $dbAllocSelf['handover_status'] === 'submitted'
-            && $dbAllocSelf['completed_by_employee_id'] === null
+            && $selfEventCnt === 0
     );
 
-    // =========================================================================
-    // 5. Automatic Verification ON (auto_verify_cod_remittance = 1)
-    // =========================================================================
-    $setAutoVerify(1);
-    $postAuto = $recClient->post("/petstore/receptionist/remittances/allocations/{$alloc2a}/complete", ['csrf_token' => $recCsrf]);
-    $afterAutoPage = $recClient->get('/petstore/receptionist/remittances');
-    $batch2AfterHtml = extractElementById($afterAutoPage['body'], "remittance-batch-{$remit2Id}");
-    $alloc2aAfterHtml = extractElementById($afterAutoPage['body'], "allocation-row-{$alloc2a}");
-    $dbBatch2 = $pdo->query("SELECT remittance_status, verified_total, verified_by_employee_id, verified_at FROM courier_cod_remittance WHERE remittance_id = {$remit2Id}")->fetch(PDO::FETCH_ASSOC);
-    $dbAlloc2a = $pdo->query("SELECT handover_status, completed_by_employee_id, verification_status, verified_by_employee_id, verification_mode FROM courier_cod_remittance_allocation WHERE allocation_id = {$alloc2a}")->fetch(PDO::FETCH_ASSOC);
-    $setAutoVerify(0);
-
+    // Old /complete endpoint is retired (404)
+    $oldCompletePost = $recClient->post("/petstore/receptionist/remittances/allocations/{$alloc1a}/complete", ['csrf_token' => $recCsrf]);
     check(
-        'Completing handover with auto_verify ON marks allocation & batch Verified (Auto-Verified, NULL verifier, verified_total = 150.00) and displays Verified status',
-        $postAuto['status'] === 302
-            && $dbAlloc2a['handover_status'] === 'completed'
-            && (int)$dbAlloc2a['completed_by_employee_id'] === $recEmpId
-            && $dbAlloc2a['verification_status'] === 'verified'
-            && $dbAlloc2a['verified_by_employee_id'] === null
-            && $dbAlloc2a['verification_mode'] === 'auto_setting'
-            && $dbBatch2['remittance_status'] === 'verified'
-            && (string)$dbBatch2['verified_total'] === '150.00'
-            && $dbBatch2['verified_by_employee_id'] === null
-            && $dbBatch2['verified_at'] !== null
-            && str_contains($batch2AfterHtml, 'Verified')
-            && str_contains($alloc2aAfterHtml, 'Handover Completed')
-            && str_contains($alloc2aAfterHtml, 'Verified')
-            && str_contains($alloc2aAfterHtml, 'Auto-Verified')
+        'Retired /petstore/receptionist/remittances/allocations/{id}/complete route returns 404',
+        $oldCompletePost['status'] === 404
     );
 
     // =========================================================================
-    // 6. Preservation of Existing Receptionist Orders Functionality
+    // 5. Preservation of Existing Receptionist Orders Functionality
     // =========================================================================
     $recOrdersPage = $recClient->get('/petstore/receptionist/orders');
     check(
@@ -628,16 +792,12 @@ try {
         $pdo->rollBack();
     }
     try {
-        if ($cleanup['created_unit1_settings']) {
-            $pdo->prepare('DELETE FROM business_settings WHERE business_unit_id = ?')->execute([$unitId]);
-        } else {
-            $pdo->prepare('UPDATE business_settings SET auto_verify_cod_remittance = ? WHERE business_unit_id = ?')
-                ->execute([$cleanup['orig_unit1_auto_verify'], $unitId]);
-        }
         if ($cleanup['remittances']) {
             $rList = implode(',', array_map('intval', $cleanup['remittances']));
             $pdo->exec("DELETE al FROM audit_log al JOIN courier_cod_remittance_allocation a ON a.allocation_id = al.target_id WHERE al.target_type = 'courier_cod_remittance_allocation' AND a.remittance_id IN ({$rList})");
             $pdo->exec("DELETE FROM audit_log WHERE target_type = 'courier_cod_remittance' AND target_id IN ({$rList})");
+            $pdo->exec("DELETE FROM courier_cod_remittance_receipt_event WHERE remittance_id IN ({$rList})");
+            $pdo->exec("DELETE FROM courier_cod_remittance_legacy_lifecycle WHERE remittance_id IN ({$rList})");
             $pdo->exec("DELETE FROM courier_cod_remittance_allocation WHERE remittance_id IN ({$rList})");
             $pdo->exec("DELETE FROM courier_cod_remittance WHERE remittance_id IN ({$rList})");
         }
@@ -658,6 +818,12 @@ try {
             $pdo->exec("DELETE i FROM inventory i JOIN business_product bp ON bp.business_product_id = i.business_product_id WHERE bp.product_id IN ({$pList})");
             $pdo->exec("DELETE FROM business_product WHERE product_id IN ({$pList})");
             $pdo->exec("DELETE FROM product WHERE product_id IN ({$pList})");
+        }
+        if ($cleanup['attendance']) {
+            $pdo->exec('DELETE FROM employee_attendance WHERE attendance_id IN (' . implode(',', array_map('intval', $cleanup['attendance'])) . ')');
+        }
+        if ($cleanup['attendance_requests']) {
+            $pdo->exec('DELETE FROM employee_attendance_request WHERE request_id IN (' . implode(',', array_map('intval', $cleanup['attendance_requests'])) . ')');
         }
         if ($cleanup['branches']) {
             $pdo->exec('DELETE FROM branch WHERE branch_id IN (' . implode(',', array_map('intval', $cleanup['branches'])) . ')');

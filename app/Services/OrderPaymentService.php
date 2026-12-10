@@ -11,15 +11,18 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Stage S3 Service:
+ * Stage S3 / Remittance Receipt-Acknowledgment Service:
  * - COD/cash payment collection confirmation (delivery courier_cod & pickup in_store_pickup).
  * - Courier COD remittance batch submission (`submitted` + active per-payment allocations).
- * - Per-allocation COD remittance handover completion, Business Manager direct collection,
- *   manual verification, and deterministic batch header status derivation.
+ * - Independent Receptionist & Business Manager receipt acknowledgments recorded in the
+ *   append-only `courier_cod_remittance_receipt_event` table with strict self-receipt blocking.
+ * - Shared read model for consistent receipt states across staff workspaces.
  */
 final class OrderPaymentService
 {
     public const PET_STORE_UNIT_ID = 1;
+    public const RECEIPT_ROLE_RECEPTIONIST = 'receptionist';
+    public const RECEIPT_ROLE_BUSINESS_MANAGER = 'business_manager';
     public const ERR_NOT_FOUND = 404;
     public const ERR_FORBIDDEN = 403;
     public const ERR_CONFLICT = 409;
@@ -458,29 +461,408 @@ final class OrderPaymentService
     }
 
     /**
-     * Complete courier COD cash handover for a single active allocation as an authorized Pet Store Receptionist.
-     * - Reads and locks Pet Store `business_settings.auto_verify_cod_remittance`.
-     * - Setting OFF (0): transitions allocation to handover_status='completed', verification_status='pending'.
-     * - Setting ON  (1): transitions allocation to handover_status='completed', verification_status='verified'
-     *                    with verification_mode='auto_setting' and verified_by_employee_id=NULL.
-     * - Recalculates parent courier_cod_remittance batch header from its active allocations.
+     * Acknowledge receipt of an active COD remittance allocation as an authorized Pet Store Receptionist.
+     * Does not automatically create a Business Manager receipt acknowledgment.
      *
      * @return array<string, mixed>
      */
-    public function completeRemittanceAllocation(
+    public function acknowledgeReceiptAsReceptionist(
         int $allocationId,
         int $actorUserId,
         int $businessUnitId = self::PET_STORE_UNIT_ID
     ): array {
-        return $this->transitionRemittanceAllocation(
+        return $this->acknowledgeRemittanceReceipt(
             $allocationId,
             $actorUserId,
-            $businessUnitId,
-            'receptionist_handover'
+            self::RECEIPT_ROLE_RECEPTIONIST,
+            $businessUnitId
         );
     }
 
     /**
+     * Acknowledge receipt of an active COD remittance allocation as an authorized Pet Store Business Manager.
+     * Does not automatically create a Receptionist receipt acknowledgment.
+     *
+     * @return array<string, mixed>
+     */
+    public function acknowledgeReceiptAsBusinessManager(
+        int $allocationId,
+        int $actorUserId,
+        int $businessUnitId = self::PET_STORE_UNIT_ID
+    ): array {
+        return $this->acknowledgeRemittanceReceipt(
+            $allocationId,
+            $actorUserId,
+            self::RECEIPT_ROLE_BUSINESS_MANAGER,
+            $businessUnitId
+        );
+    }
+
+    /**
+     * Shared transactional receipt acknowledgment for a single active COD remittance allocation.
+     *
+     * Enforces:
+     * - Pet Store (business_unit_id = 1) scope and active role authorization (`RECEPTIONIST` or `BUSINESS_MANAGER`,
+     *   or active global System Administrator with an active employee record).
+     * - Strict self-receipt prohibition for EVERY actor (including System Administrators): an employee cannot
+     *   acknowledge receipt for a remittance they submitted, collected, or delivered.
+     * - Append-only event recording in `courier_cod_remittance_receipt_event` with DB-enforced
+     *   `UNIQUE (allocation_id, acknowledgment_role)` idempotency/race protection.
+     * - Independent role acknowledgments: never automatically creates the other role's receipt event.
+     * - BM-first guard: once a Business Manager has acknowledged an allocation, a Receptionist
+     *   cannot acknowledge it afterward (rejected with ERR_CONFLICT; Receptionist stays Not received).
+     *   Receptionist-first followed by Business Manager remains allowed.
+     * - Legacy completed/pending guard: allocations archived with legacy_handover_status='completed'
+     *   and legacy_verification_status='pending' reject new Receptionist acknowledgments (ERR_CONFLICT,
+     *   keeping Receptionist Not received with zero fabricated events) while still allowing Business Manager
+     *   acknowledgment.
+     * - Read-only protection for historically closed legacy records.
+     * - Atomic `Audit::record()` inside the same transaction.
+     *
+     * Lock hierarchy:
+     *   customer_order -> employee -> payment (+ refund check) -> courier_cod_remittance
+     *   -> courier_cod_remittance_allocation (ASC) -> courier_cod_remittance_legacy_lifecycle (ASC)
+     *   -> courier_cod_remittance_receipt_event (ASC).
+     *
+     * @return array<string, mixed>
+     */
+    public function acknowledgeRemittanceReceipt(
+        int $allocationId,
+        int $actorUserId,
+        string $acknowledgmentRole,
+        int $businessUnitId = self::PET_STORE_UNIT_ID
+    ): array {
+        if ($allocationId <= 0) {
+            throw new RuntimeException('Allocation ID must be a positive integer.', self::ERR_UNPROCESSABLE);
+        }
+        if ($businessUnitId !== self::PET_STORE_UNIT_ID) {
+            throw new RuntimeException(
+                'COD remittance receipt acknowledgments are restricted to Pet Store (business unit #1).',
+                self::ERR_FORBIDDEN
+            );
+        }
+        if ($actorUserId <= 0) {
+            throw new RuntimeException('A valid authenticated user account is required.', self::ERR_FORBIDDEN);
+        }
+        if (!in_array($acknowledgmentRole, [self::RECEIPT_ROLE_RECEPTIONIST, self::RECEIPT_ROLE_BUSINESS_MANAGER], true)) {
+            throw new RuntimeException("Unsupported receipt acknowledgment role: {$acknowledgmentRole}.", self::ERR_UNPROCESSABLE);
+        }
+
+        $requiredRole = $acknowledgmentRole === self::RECEIPT_ROLE_RECEPTIONIST
+            ? 'RECEPTIONIST'
+            : 'BUSINESS_MANAGER';
+        $roleDisplayLabel = $acknowledgmentRole === self::RECEIPT_ROLE_RECEPTIONIST
+            ? 'Receptionist'
+            : 'Business Manager';
+
+        return $this->runInTransaction(function () use (
+            $allocationId,
+            $actorUserId,
+            $acknowledgmentRole,
+            $businessUnitId,
+            $requiredRole,
+            $roleDisplayLabel
+        ): array {
+            // Probe target allocation PK to determine parent order_id, payment_id, and remittance_id for deterministic lock ordering.
+            $probeStmt = $this->db->prepare(
+                "SELECT allocation_id, remittance_id, payment_id, order_id, business_unit_id
+                 FROM courier_cod_remittance_allocation
+                 WHERE allocation_id = ?
+                 LIMIT 1"
+            );
+            $probeStmt->execute([$allocationId]);
+            $probe = $probeStmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$probe) {
+                $this->lockAuthorizedRemittanceActorByUser($actorUserId, $businessUnitId, $requiredRole);
+                throw new RuntimeException("COD remittance allocation #{$allocationId} was not found.", self::ERR_NOT_FOUND);
+            }
+
+            $orderId = (int)$probe['order_id'];
+            $paymentId = (int)$probe['payment_id'];
+            $remittanceId = (int)$probe['remittance_id'];
+
+            // 1. Lock customer_order row first.
+            $ordStmt = $this->db->prepare(
+                "SELECT order_id, business_unit_id, fulfillment_method, order_status, delivery_employee_id,
+                        subtotal_amount, delivery_fee, total_amount
+                 FROM customer_order
+                 WHERE order_id = ?
+                 FOR UPDATE"
+            );
+            $ordStmt->execute([$orderId]);
+            $order = $ordStmt->fetch(PDO::FETCH_ASSOC);
+
+            // 2. Lock and authorize active Pet Store employee record for $actorUserId and $requiredRole.
+            $actorEmployeeId = $this->lockAuthorizedRemittanceActorByUser($actorUserId, $businessUnitId, $requiredRole);
+
+            if (!$order) {
+                throw new RuntimeException("Order #{$orderId} for allocation #{$allocationId} was not found.", self::ERR_NOT_FOUND);
+            }
+            if ((int)$probe['business_unit_id'] !== $businessUnitId) {
+                throw new RuntimeException(
+                    "Allocation #{$allocationId} does not belong to business unit #{$businessUnitId}.",
+                    self::ERR_FORBIDDEN
+                );
+            }
+
+            // 3. Lock payment row and verify no completed refund exists.
+            $payStmt = $this->db->prepare(
+                "SELECT payment_id, order_id, sale_id, invoice_id, payment_type, amount, payment_method, payment_status,
+                        collection_channel, collected_by_employee_id, collected_at
+                 FROM payment
+                 WHERE payment_id = ?
+                 FOR UPDATE"
+            );
+            $payStmt->execute([$paymentId]);
+            $payment = $payStmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$payment || (int)($payment['order_id'] ?? 0) !== $orderId) {
+                throw new RuntimeException("Payment #{$paymentId} for allocation #{$allocationId} was not found.", self::ERR_NOT_FOUND);
+            }
+
+            $refCheckStmt = $this->db->prepare(
+                "SELECT payment_id
+                 FROM payment
+                 WHERE original_payment_id = ?
+                   AND payment_type = 'refund'
+                   AND payment_status = 'completed'
+                 ORDER BY payment_id ASC
+                 FOR UPDATE"
+            );
+            $refCheckStmt->execute([$paymentId]);
+            $hasRefund = $refCheckStmt->fetchColumn() !== false;
+
+            // 4. Lock parent courier_cod_remittance batch header to serialize concurrent acknowledgments.
+            $hdrStmt = $this->db->prepare(
+                "SELECT remittance_id, remittance_reference, business_unit_id, courier_employee_id,
+                        expected_total, remitted_total, verified_total, remittance_status,
+                        submitted_at, verified_by_employee_id, verified_at, notes
+                 FROM courier_cod_remittance
+                 WHERE remittance_id = ?
+                 FOR UPDATE"
+            );
+            $hdrStmt->execute([$remittanceId]);
+            $header = $hdrStmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$header) {
+                throw new RuntimeException("Parent COD remittance batch #{$remittanceId} was not found.", self::ERR_NOT_FOUND);
+            }
+            if ((int)$header['business_unit_id'] !== $businessUnitId) {
+                throw new RuntimeException(
+                    "Remittance batch #{$remittanceId} does not belong to business unit #{$businessUnitId}.",
+                    self::ERR_FORBIDDEN
+                );
+            }
+
+            // 5. Lock all allocations for this batch in ascending allocation_id order.
+            $allocLockStmt = $this->db->prepare(
+                "SELECT allocation_id, remittance_id, payment_id, order_id, business_unit_id,
+                        expected_amount, allocated_amount, allocation_status
+                 FROM courier_cod_remittance_allocation
+                 WHERE remittance_id = ?
+                 ORDER BY allocation_id ASC
+                 FOR UPDATE"
+            );
+            $allocLockStmt->execute([$remittanceId]);
+            $batchAllocations = [];
+            foreach ($allocLockStmt->fetchAll(PDO::FETCH_ASSOC) as $aRow) {
+                $batchAllocations[(int)$aRow['allocation_id']] = $aRow;
+            }
+
+            $alloc = $batchAllocations[$allocationId] ?? null;
+            if (!$alloc) {
+                throw new RuntimeException("COD remittance allocation #{$allocationId} was not found in batch #{$remittanceId}.", self::ERR_NOT_FOUND);
+            }
+
+            // 6. Lock any archived legacy lifecycle records for this batch.
+            $legacyLockStmt = $this->db->prepare(
+                "SELECT allocation_id, legacy_handover_status, legacy_verification_status, is_historically_closed
+                 FROM courier_cod_remittance_legacy_lifecycle
+                 WHERE remittance_id = ?
+                 ORDER BY allocation_id ASC
+                 FOR UPDATE"
+            );
+            $legacyLockStmt->execute([$remittanceId]);
+            $legacyByAlloc = [];
+            foreach ($legacyLockStmt->fetchAll(PDO::FETCH_ASSOC) as $lRow) {
+                $legacyByAlloc[(int)$lRow['allocation_id']] = $lRow;
+            }
+
+            // 7. Lock all existing receipt events for this batch in ascending receipt_event_id order.
+            $eventLockStmt = $this->db->prepare(
+                "SELECT receipt_event_id, allocation_id, acknowledgment_role,
+                        acknowledged_by_employee_id, acknowledged_by_user_account_id, acknowledged_at
+                 FROM courier_cod_remittance_receipt_event
+                 WHERE remittance_id = ?
+                 ORDER BY receipt_event_id ASC
+                 FOR UPDATE"
+            );
+            $eventLockStmt->execute([$remittanceId]);
+            $eventsByAllocRole = [];
+            foreach ($eventLockStmt->fetchAll(PDO::FETCH_ASSOC) as $eRow) {
+                $eventsByAllocRole[(int)$eRow['allocation_id']][(string)$eRow['acknowledgment_role']] = $eRow;
+            }
+
+            $courierEmpId = (int)$header['courier_employee_id'];
+            $this->assertAllocationEligibleForReceiptAcknowledgment(
+                $alloc,
+                $order,
+                $payment,
+                $hasRefund,
+                $businessUnitId,
+                $actorUserId,
+                $actorEmployeeId,
+                $courierEmpId
+            );
+
+            $oldBatchStatus = (string)$header['remittance_status'];
+            if (in_array($oldBatchStatus, ['verified', 'discrepancy', 'cancelled'], true)) {
+                throw new RuntimeException(
+                    "Remittance batch {$header['remittance_reference']} is historically closed ('{$oldBatchStatus}') and cannot be modified.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            if (!empty($legacyByAlloc[$allocationId]) && (int)$legacyByAlloc[$allocationId]['is_historically_closed'] === 1) {
+                throw new RuntimeException(
+                    "Allocation #{$allocationId} is historically closed and cannot accept new receipt acknowledgments.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            $isLegacyCompletedPending = !empty($legacyByAlloc[$allocationId])
+                && (string)($legacyByAlloc[$allocationId]['legacy_handover_status'] ?? '') === 'completed'
+                && (string)($legacyByAlloc[$allocationId]['legacy_verification_status'] ?? '') === 'pending';
+
+            if ($acknowledgmentRole === self::RECEIPT_ROLE_RECEPTIONIST && $isLegacyCompletedPending) {
+                throw new RuntimeException(
+                    "Allocation #{$allocationId} already recorded a legacy completion prior to the receipt-acknowledgment workflow and cannot accept a new Receptionist receipt acknowledgment.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            if (isset($eventsByAllocRole[$allocationId][$acknowledgmentRole])) {
+                throw new RuntimeException(
+                    "Receipt has already been acknowledged for allocation #{$allocationId} by {$roleDisplayLabel}.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            if (
+                $acknowledgmentRole === self::RECEIPT_ROLE_RECEPTIONIST
+                && isset($eventsByAllocRole[$allocationId][self::RECEIPT_ROLE_BUSINESS_MANAGER])
+            ) {
+                throw new RuntimeException(
+                    "Allocation #{$allocationId} has already been acknowledged by a Business Manager and can no longer be acknowledged by a Receptionist.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            // 8. Append receipt acknowledgment event (DB UNIQUE(allocation_id, acknowledgment_role) guards concurrency).
+            try {
+                $insEvent = $this->db->prepare(
+                    "INSERT INTO courier_cod_remittance_receipt_event
+                     (allocation_id, remittance_id, business_unit_id, acknowledgment_role,
+                      acknowledged_by_employee_id, acknowledged_by_user_account_id, acknowledged_at)
+                     VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())"
+                );
+                $insEvent->execute([
+                    $allocationId,
+                    $remittanceId,
+                    $businessUnitId,
+                    $acknowledgmentRole,
+                    $actorEmployeeId,
+                    $actorUserId,
+                ]);
+            } catch (PDOException $e) {
+                if ($this->isDuplicateEntryException($e)) {
+                    throw new RuntimeException(
+                        "Receipt has already been acknowledged for allocation #{$allocationId} by {$roleDisplayLabel}.",
+                        self::ERR_CONFLICT,
+                        $e
+                    );
+                }
+                throw $e;
+            }
+
+            $receiptEventId = (int)$this->db->lastInsertId();
+            $freshEventStmt = $this->db->prepare(
+                "SELECT receipt_event_id, allocation_id, acknowledgment_role,
+                        acknowledged_by_employee_id, acknowledged_by_user_account_id, acknowledged_at
+                 FROM courier_cod_remittance_receipt_event
+                 WHERE receipt_event_id = ?"
+            );
+            $freshEventStmt->execute([$receiptEventId]);
+            $insertedEvent = $freshEventStmt->fetch(PDO::FETCH_ASSOC);
+            if (!$insertedEvent) {
+                throw new RuntimeException('Receipt acknowledgment event could not be reloaded.', self::ERR_CONFLICT);
+            }
+
+            $eventsByAllocRole[$allocationId][$acknowledgmentRole] = $insertedEvent;
+
+            // 9. Derive and persist batch header remittance_status without altering legacy verified columns.
+            $batchState = $this->recalculateAndPersistReceiptBatchHeaderInTransaction(
+                $remittanceId,
+                $businessUnitId,
+                $header,
+                $batchAllocations,
+                $legacyByAlloc,
+                $eventsByAllocRole
+            );
+
+            $auditActionCode = $acknowledgmentRole === self::RECEIPT_ROLE_RECEPTIONIST
+                ? 'petstore_receptionist.cod_remittance_received'
+                : 'manager.cod_remittance_received';
+            $oldStateSummary = "role:{$acknowledgmentRole}; receipt:not_received; batch:{$oldBatchStatus}";
+            $newStateSummary = "role:{$acknowledgmentRole}; receipt:received; event:{$receiptEventId}; batch:{$batchState['remittance_status']}";
+            $auditTargetId = $allocationId <= 4294967295 ? $allocationId : null;
+
+            Audit::record(
+                $this->db,
+                $auditActionCode,
+                "{$roleDisplayLabel} employee #{$actorEmployeeId} acknowledged receipt for COD remittance allocation #{$allocationId} (Order #ORD-{$orderId}, Batch {$header['remittance_reference']}).",
+                $businessUnitId,
+                $actorUserId,
+                $actorEmployeeId,
+                $oldStateSummary,
+                $newStateSummary,
+                'courier_cod_remittance_allocation',
+                $auditTargetId
+            );
+
+            $recEvent = $eventsByAllocRole[$allocationId][self::RECEIPT_ROLE_RECEPTIONIST] ?? null;
+            $mgrEvent = $eventsByAllocRole[$allocationId][self::RECEIPT_ROLE_BUSINESS_MANAGER] ?? null;
+
+            return [
+                'receipt_event_id' => $receiptEventId,
+                'allocation_id' => $allocationId,
+                'remittance_id' => $remittanceId,
+                'payment_id' => $paymentId,
+                'order_id' => $orderId,
+                'business_unit_id' => $businessUnitId,
+                'expected_amount' => (string)$alloc['expected_amount'],
+                'allocated_amount' => (string)$alloc['allocated_amount'],
+                'allocation_status' => (string)$alloc['allocation_status'],
+                'acknowledgment_role' => $acknowledgmentRole,
+                'acknowledged_by_employee_id' => $actorEmployeeId,
+                'acknowledged_by_user_account_id' => $actorUserId,
+                'acknowledged_at' => (string)$insertedEvent['acknowledged_at'],
+                'receptionist_received' => $recEvent !== null,
+                'receptionist_acknowledged_by_employee_id' => $recEvent !== null ? (int)$recEvent['acknowledged_by_employee_id'] : null,
+                'receptionist_acknowledged_at' => $recEvent !== null ? (string)$recEvent['acknowledged_at'] : null,
+                'manager_received' => $mgrEvent !== null,
+                'manager_acknowledged_by_employee_id' => $mgrEvent !== null ? (int)$mgrEvent['acknowledged_by_employee_id'] : null,
+                'manager_acknowledged_at' => $mgrEvent !== null ? (string)$mgrEvent['acknowledged_at'] : null,
+                'remittance_reference' => (string)$batchState['remittance_reference'],
+                'remittance_status' => (string)$batchState['remittance_status'],
+                'batch' => $batchState,
+            ];
+        });
+    }
+
+    /**
+     * @deprecated Pending Stage 3 Business Manager remittance redesign.
      * Directly collect and verify a single active submitted COD remittance allocation as an authorized
      * Pet Store Business Manager (`verification_mode = 'manager_collection'`).
      *
@@ -500,6 +882,7 @@ final class OrderPaymentService
     }
 
     /**
+     * @deprecated Pending Stage 3 Business Manager remittance redesign.
      * Alias for collectRemittanceAllocation().
      *
      * @return array<string, mixed>
@@ -513,6 +896,7 @@ final class OrderPaymentService
     }
 
     /**
+     * @deprecated Pending Stage 3 Business Manager remittance redesign.
      * Manually verify a single active COD remittance allocation whose handover is already completed
      * (`handover_status = 'completed'`, `verification_status = 'pending'`) as an authorized Pet Store
      * Business Manager (`verification_mode = 'manual'`), preserving original completion metadata.
@@ -858,7 +1242,7 @@ final class OrderPaymentService
             throw new RuntimeException('A valid authenticated user account is required.', self::ERR_FORBIDDEN);
         }
 
-        $requiredRole = $operationType === 'receptionist_handover' ? 'RECEPTIONIST' : 'BUSINESS_MANAGER';
+        $requiredRole = 'BUSINESS_MANAGER';
 
         return $this->runInTransaction(function () use (
             $allocationId,
@@ -937,20 +1321,8 @@ final class OrderPaymentService
             $refCheckStmt->execute([$paymentId]);
             $hasRefund = $refCheckStmt->fetchColumn() !== false;
 
-            // 4. For Receptionist handover completion, read and lock Pet Store auto_verify_cod_remittance setting.
+            // 4. Auto-verify setting has been removed; never auto-verify or auto-acknowledge.
             $autoVerifyEnabled = false;
-            if ($operationType === 'receptionist_handover') {
-                $setStmt = $this->db->prepare(
-                    "SELECT setting_id, auto_verify_cod_remittance
-                     FROM business_settings
-                     WHERE business_unit_id = ?
-                     LIMIT 1
-                     FOR UPDATE"
-                );
-                $setStmt->execute([$businessUnitId]);
-                $settingsRow = $setStmt->fetch(PDO::FETCH_ASSOC);
-                $autoVerifyEnabled = !empty($settingsRow) && (int)($settingsRow['auto_verify_cod_remittance'] ?? 0) === 1;
-            }
 
             // 5. Lock parent courier_cod_remittance batch header to serialize concurrent transitions on the same batch.
             $hdrStmt = $this->db->prepare(
@@ -1084,6 +1456,221 @@ final class OrderPaymentService
     }
 
     /**
+     * Validate parent order/payment/refund/unit, strict non-self receipt (for ALL actors including
+     * System Administrators), and exact subtotal parity for a locked active allocation row.
+     *
+     * @param array<string, mixed> $alloc
+     * @param array<string, mixed>|null $order
+     * @param array<string, mixed>|null $payment
+     */
+    private function assertAllocationEligibleForReceiptAcknowledgment(
+        array $alloc,
+        ?array $order,
+        ?array $payment,
+        bool $hasRefund,
+        int $businessUnitId,
+        int $actorUserId,
+        int $actorEmployeeId,
+        int $courierEmpId
+    ): void {
+        $allocationId = (int)$alloc['allocation_id'];
+        $orderId = (int)$alloc['order_id'];
+        $paymentId = (int)$alloc['payment_id'];
+
+        if ((int)$alloc['business_unit_id'] !== $businessUnitId) {
+            throw new RuntimeException(
+                "Allocation #{$allocationId} does not belong to business unit #{$businessUnitId}.",
+                self::ERR_FORBIDDEN
+            );
+        }
+        if ((string)$alloc['allocation_status'] !== 'active') {
+            throw new RuntimeException(
+                "Allocation #{$allocationId} is not active (current: {$alloc['allocation_status']}).",
+                self::ERR_CONFLICT
+            );
+        }
+        if (!$order) {
+            throw new RuntimeException("Order #{$orderId} for allocation #{$allocationId} was not found.", self::ERR_NOT_FOUND);
+        }
+        if ((int)$order['business_unit_id'] !== $businessUnitId) {
+            throw new RuntimeException(
+                "Order #{$orderId} for allocation #{$allocationId} does not belong to business unit #{$businessUnitId}.",
+                self::ERR_FORBIDDEN
+            );
+        }
+        if (!$payment || (int)($payment['order_id'] ?? 0) !== $orderId) {
+            throw new RuntimeException("Payment #{$paymentId} for allocation #{$allocationId} was not found.", self::ERR_NOT_FOUND);
+        }
+        if ($hasRefund || (string)$payment['payment_status'] === 'refunded') {
+            throw new RuntimeException(
+                "Payment #{$paymentId} has been refunded and its COD remittance allocation cannot be acknowledged.",
+                self::ERR_CONFLICT
+            );
+        }
+        if ((string)$order['fulfillment_method'] !== 'delivery' || (string)$order['order_status'] !== 'completed') {
+            throw new RuntimeException(
+                "Order #ORD-{$orderId} must remain a completed delivery order.",
+                self::ERR_CONFLICT
+            );
+        }
+        if (
+            (string)$payment['payment_type'] !== 'payment'
+            || (string)$payment['payment_status'] !== 'completed'
+            || (string)($payment['collection_channel'] ?? '') !== 'courier_cod'
+            || $payment['collected_at'] === null
+        ) {
+            throw new RuntimeException(
+                "Payment #{$paymentId} is not a completed courier_cod payment.",
+                self::ERR_CONFLICT
+            );
+        }
+
+        // Strict self-receipt prohibition for EVERY actor (no System Administrator bypass).
+        $collectorEmpId = (int)($payment['collected_by_employee_id'] ?? 0);
+        $deliveryEmpId = (int)($order['delivery_employee_id'] ?? 0);
+        if (
+            $actorEmployeeId === $courierEmpId
+            || $actorEmployeeId === $collectorEmpId
+            || $actorEmployeeId === $deliveryEmpId
+        ) {
+            throw new RuntimeException(
+                "Employee #{$actorEmployeeId} cannot acknowledge receipt for their own submitted COD remittance (Order #ORD-{$orderId}).",
+                self::ERR_FORBIDDEN
+            );
+        }
+
+        $sourceEmpIds = array_values(array_unique(array_filter(
+            [$courierEmpId, $collectorEmpId, $deliveryEmpId],
+            static fn(int $id): bool => $id > 0
+        )));
+        if ($sourceEmpIds) {
+            $empPh = implode(',', array_fill(0, count($sourceEmpIds), '?'));
+            $srcUserStmt = $this->db->prepare(
+                "SELECT 1 FROM employee WHERE employee_id IN ({$empPh}) AND user_account_id = ? LIMIT 1"
+            );
+            $srcUserStmt->execute([...$sourceEmpIds, $actorUserId]);
+            if ($srcUserStmt->fetchColumn() !== false) {
+                throw new RuntimeException(
+                    "User #{$actorUserId} cannot acknowledge receipt for their own submitted COD remittance (Order #ORD-{$orderId}).",
+                    self::ERR_FORBIDDEN
+                );
+            }
+        }
+
+        $subtotalCents = $this->parseDecimalToCents((string)($order['subtotal_amount'] ?? ''), "Order #ORD-{$orderId} subtotal", true);
+        $expectedAllocCents = $this->parseDecimalToCents((string)$alloc['expected_amount'], "Allocation #{$allocationId} expected amount", true);
+        $allocatedCents = $this->parseDecimalToCents((string)$alloc['allocated_amount'], "Allocation #{$allocationId} allocated amount", true);
+        if ($subtotalCents <= 0 || $expectedAllocCents !== $subtotalCents || $allocatedCents !== $expectedAllocCents) {
+            throw new RuntimeException(
+                "Allocation #{$allocationId} financial amounts do not match Order #ORD-{$orderId} purchase subtotal.",
+                self::ERR_UNPROCESSABLE
+            );
+        }
+    }
+
+    /**
+     * Derive and persist parent courier_cod_remittance header remittance_status from receipt events
+     * without touching legacy verified_* columns.
+     *
+     * @param array<string, mixed> $lockedHeader
+     * @param array<int, array<string, mixed>> $batchAllocations
+     * @param array<int, array<string, mixed>> $legacyByAlloc
+     * @param array<int, array<string, array<string, mixed>>> $eventsByAllocRole
+     * @return array{remittance_id:int, remittance_reference:string, remittance_status:string, expected_total:string, remitted_total:string}
+     */
+    private function recalculateAndPersistReceiptBatchHeaderInTransaction(
+        int $remittanceId,
+        int $businessUnitId,
+        array $lockedHeader,
+        array $batchAllocations,
+        array $legacyByAlloc,
+        array $eventsByAllocRole
+    ): array {
+        $this->assertInTransaction('Remittance receipt batch header derivation');
+
+        $activeAllocations = array_values(array_filter(
+            $batchAllocations,
+            static fn(array $row): bool => (string)$row['allocation_status'] === 'active'
+        ));
+        if (!$activeAllocations) {
+            throw new RuntimeException(
+                "Remittance batch #{$remittanceId} has no active allocations.",
+                self::ERR_UNPROCESSABLE
+            );
+        }
+
+        $headerExpectedCents = $this->parseDecimalToCents((string)$lockedHeader['expected_total'], "Batch #{$remittanceId} expected_total", true);
+        $headerRemittedCents = $this->parseDecimalToCents((string)$lockedHeader['remitted_total'], "Batch #{$remittanceId} remitted_total", true);
+        if ($headerExpectedCents <= 0 || $headerRemittedCents !== $headerExpectedCents) {
+            throw new RuntimeException(
+                "Remittance batch #{$remittanceId} header totals are inconsistent.",
+                self::ERR_UNPROCESSABLE
+            );
+        }
+
+        $sumExpectedCents = 0;
+        $openAllocCount = 0;
+        $managerReceivedOpenCount = 0;
+        foreach ($activeAllocations as $a) {
+            $aid = (int)$a['allocation_id'];
+            $expCents = $this->parseDecimalToCents((string)$a['expected_amount'], "Allocation #{$aid} expected_amount", true);
+            $allocCents = $this->parseDecimalToCents((string)$a['allocated_amount'], "Allocation #{$aid} allocated_amount", true);
+            if ($expCents <= 0 || $allocCents !== $expCents) {
+                throw new RuntimeException(
+                    "Allocation #{$aid} in batch #{$remittanceId} has invalid amount bounds.",
+                    self::ERR_UNPROCESSABLE
+                );
+            }
+            if ($expCents > self::MAX_MONEY_CENTS - $sumExpectedCents) {
+                throw new RuntimeException('Remittance batch total exceeds maximum supported DECIMAL(12,2) limit.', self::ERR_UNPROCESSABLE);
+            }
+            $sumExpectedCents += $expCents;
+
+            $isLegacyClosed = !empty($legacyByAlloc[$aid]) && (int)$legacyByAlloc[$aid]['is_historically_closed'] === 1;
+            if (!$isLegacyClosed) {
+                $openAllocCount++;
+                if (isset($eventsByAllocRole[$aid][self::RECEIPT_ROLE_BUSINESS_MANAGER])) {
+                    $managerReceivedOpenCount++;
+                }
+            }
+        }
+
+        if ($sumExpectedCents !== $headerExpectedCents) {
+            throw new RuntimeException(
+                "Active allocation sum does not match Batch #{$remittanceId} expected_total.",
+                self::ERR_UNPROCESSABLE
+            );
+        }
+
+        $oldStatus = (string)$lockedHeader['remittance_status'];
+        if ($openAllocCount > 0 && $managerReceivedOpenCount === $openAllocCount) {
+            $derivedStatus = 'received';
+        } else {
+            $derivedStatus = $oldStatus;
+        }
+
+        if ($derivedStatus !== $oldStatus) {
+            $updHdr = $this->db->prepare(
+                "UPDATE courier_cod_remittance
+                 SET remittance_status = ?,
+                     updated_at = NOW()
+                 WHERE remittance_id = ?
+                   AND business_unit_id = ?"
+            );
+            $updHdr->execute([$derivedStatus, $remittanceId, $businessUnitId]);
+        }
+
+        return [
+            'remittance_id' => $remittanceId,
+            'remittance_reference' => (string)$lockedHeader['remittance_reference'],
+            'remittance_status' => $derivedStatus,
+            'expected_total' => $this->formatCents($headerExpectedCents),
+            'remitted_total' => $this->formatCents($headerRemittedCents),
+        ];
+    }
+
+    /**
+     * @deprecated Pending Stage 3 Business Manager remittance redesign.
      * Validate parent order/payment/refund/unit/non-self courier and exact subtotal parity
      * for a locked active allocation row inside an open transaction.
      *
@@ -1192,69 +1779,6 @@ final class OrderPaymentService
         $allocationId = (int)$alloc['allocation_id'];
         $curHandover = (string)$alloc['handover_status'];
         $curVerification = (string)$alloc['verification_status'];
-
-        if ($operationType === 'receptionist_handover') {
-            if ($curHandover !== 'submitted' || $curVerification !== 'pending' || $alloc['completed_by_employee_id'] !== null || $alloc['completed_at'] !== null) {
-                throw new RuntimeException(
-                    "Allocation #{$allocationId} handover has already been completed.",
-                    self::ERR_CONFLICT
-                );
-            }
-
-            if ($autoVerifyEnabled) {
-                $updStmt = $this->db->prepare(
-                    "UPDATE courier_cod_remittance_allocation
-                     SET handover_status = 'completed',
-                         completed_by_employee_id = ?,
-                         completed_at = UTC_TIMESTAMP(),
-                         verification_status = 'verified',
-                         verified_by_employee_id = NULL,
-                         verified_at = UTC_TIMESTAMP(),
-                         verification_mode = 'auto_setting',
-                         updated_at = NOW()
-                     WHERE allocation_id = ?
-                       AND remittance_id = ?
-                       AND business_unit_id = ?
-                       AND allocation_status = 'active'
-                       AND handover_status = 'submitted'
-                       AND completed_by_employee_id IS NULL
-                       AND completed_at IS NULL
-                       AND verification_status = 'pending'
-                       AND verified_by_employee_id IS NULL
-                       AND verified_at IS NULL
-                       AND verification_mode IS NULL"
-                );
-                $updStmt->execute([$actorEmployeeId, $allocationId, $remittanceId, $businessUnitId]);
-            } else {
-                $updStmt = $this->db->prepare(
-                    "UPDATE courier_cod_remittance_allocation
-                     SET handover_status = 'completed',
-                         completed_by_employee_id = ?,
-                         completed_at = UTC_TIMESTAMP(),
-                         updated_at = NOW()
-                     WHERE allocation_id = ?
-                       AND remittance_id = ?
-                       AND business_unit_id = ?
-                       AND allocation_status = 'active'
-                       AND handover_status = 'submitted'
-                       AND completed_by_employee_id IS NULL
-                       AND completed_at IS NULL
-                       AND verification_status = 'pending'
-                       AND verified_by_employee_id IS NULL
-                       AND verified_at IS NULL
-                       AND verification_mode IS NULL"
-                );
-                $updStmt->execute([$actorEmployeeId, $allocationId, $remittanceId, $businessUnitId]);
-            }
-
-            if ($updStmt->rowCount() !== 1) {
-                throw new RuntimeException(
-                    "Allocation #{$allocationId} could not be marked completed due to a concurrent state change.",
-                    self::ERR_CONFLICT
-                );
-            }
-            return 'petstore_receptionist.cod_remittance_allocation_completed';
-        }
 
         if ($operationType === 'manager_collection') {
             if ($curHandover !== 'submitted' || $curVerification !== 'pending' || $alloc['completed_by_employee_id'] !== null || $alloc['completed_at'] !== null) {
@@ -2168,30 +2692,37 @@ final class OrderPaymentService
      * Pure-PHP integer-cent formatter producing exact 2-decimal SQL strings.
      */
     /**
-     * Read-only query for submitted COD remittance batches and their active per-order allocations.
-     * Reused across Pet Store Receptionist (all couriers) and Delivery Personnel (logged-in courier only).
+     * Shared read-only query for COD remittance batches, active per-order allocations,
+     * independent receipt acknowledgment events (`courier_cod_remittance_receipt_event`),
+     * and archived legacy status markers (`courier_cod_remittance_legacy_lifecycle`).
+     *
+     * Reused across Pet Store Receptionist, Business Manager (Stage 3), and Delivery (Stage 4)
+     * so receipt states remain consistent without implying physical cash custody.
      *
      * @return array<int, array<string, mixed>>
      */
     public function fetchRemittanceBatches(
         int $businessUnitId,
         string $searchQuery = '',
-        ?int $courierEmployeeId = null
+        ?int $courierEmployeeId = null,
+        string $statusFilter = 'all'
     ): array {
         if ($courierEmployeeId !== null && $courierEmployeeId <= 0) {
             return [];
         }
 
         $q = trim($searchQuery);
+        $normalizedFilter = strtolower(trim($statusFilter));
         $batchSql = "SELECT r.remittance_id, r.remittance_reference, r.business_unit_id,
-                            r.courier_employee_id, r.expected_total, r.remitted_total,
+                            r.courier_employee_id, ce.user_account_id AS courier_user_account_id,
+                            r.expected_total, r.remitted_total,
                             r.verified_total, r.remittance_status, r.submitted_at,
                             r.verified_by_employee_id, r.verified_at, r.notes,
                             CONCAT(ce.first_name, ' ', ce.last_name) AS courier_name
                      FROM courier_cod_remittance r
                      JOIN employee ce ON ce.employee_id = r.courier_employee_id
                      WHERE r.business_unit_id = ?
-                       AND r.remittance_status IN ('submitted', 'completed', 'verified')
+                       AND r.remittance_status IN ('submitted', 'received', 'completed', 'verified')
                        AND EXISTS (
                            SELECT 1
                            FROM courier_cod_remittance_allocation a_ex
@@ -2209,6 +2740,14 @@ final class OrderPaymentService
         if ($courierEmployeeId !== null) {
             $batchSql .= ' AND r.courier_employee_id = ?';
             $batchParams[] = $courierEmployeeId;
+        }
+
+        if ($normalizedFilter === 'not_received' || $normalizedFilter === 'open' || $normalizedFilter === 'submitted') {
+            $batchSql .= " AND r.remittance_status IN ('submitted', 'completed')";
+        } elseif ($normalizedFilter === 'received') {
+            $batchSql .= " AND r.remittance_status = 'received'";
+        } elseif ($normalizedFilter === 'legacy_closed' || $normalizedFilter === 'verified') {
+            $batchSql .= " AND r.remittance_status = 'verified'";
         }
 
         if ($q !== '') {
@@ -2245,7 +2784,8 @@ final class OrderPaymentService
         $batchSql .= " ORDER BY CASE r.remittance_status
                                     WHEN 'submitted' THEN 0
                                     WHEN 'completed' THEN 1
-                                    ELSE 2
+                                    WHEN 'received' THEN 2
+                                    ELSE 3
                                 END ASC,
                                 r.submitted_at DESC,
                                 r.remittance_id DESC";
@@ -2264,18 +2804,18 @@ final class OrderPaymentService
         $allocStmt = $this->db->prepare(
             "SELECT a.allocation_id, a.remittance_id, a.payment_id, a.order_id, a.business_unit_id,
                     a.expected_amount, a.allocated_amount, a.allocation_status,
-                    a.handover_status, a.completed_by_employee_id, a.completed_at,
-                    a.verification_status, a.verified_by_employee_id, a.verified_at, a.verification_mode,
                     co.order_date, co.subtotal_amount, co.delivery_fee, co.total_amount,
                     CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
-                    CONCAT(ec.first_name, ' ', ec.last_name) AS completed_by_name,
-                    CONCAT(ev.first_name, ' ', ev.last_name) AS verified_by_name
+                    l.allocation_id AS legacy_allocation_id,
+                    l.legacy_handover_status,
+                    l.legacy_verification_status,
+                    l.legacy_verification_mode,
+                    COALESCE(l.is_historically_closed, 0) AS legacy_is_historically_closed
              FROM courier_cod_remittance_allocation a
              JOIN payment p ON p.payment_id = a.payment_id
              JOIN customer_order co ON co.order_id = a.order_id AND co.business_unit_id = a.business_unit_id
              JOIN customer c ON c.customer_id = co.customer_id
-             LEFT JOIN employee ec ON ec.employee_id = a.completed_by_employee_id
-             LEFT JOIN employee ev ON ev.employee_id = a.verified_by_employee_id
+             LEFT JOIN courier_cod_remittance_legacy_lifecycle l ON l.allocation_id = a.allocation_id
              WHERE a.remittance_id IN ({$placeholders})
                AND a.business_unit_id = ?
                AND a.allocation_status = 'active'
@@ -2285,31 +2825,93 @@ final class OrderPaymentService
              ORDER BY a.allocation_id ASC"
         );
         $allocStmt->execute([...$batchIds, $businessUnitId]);
+        $allocRows = $allocStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+        $eventStmt = $this->db->prepare(
+            "SELECT re.receipt_event_id, re.allocation_id, re.remittance_id,
+                    re.acknowledgment_role, re.acknowledged_by_employee_id,
+                    re.acknowledged_by_user_account_id, re.acknowledged_at,
+                    CONCAT(e.first_name, ' ', e.last_name) AS acknowledged_by_name
+             FROM courier_cod_remittance_receipt_event re
+             JOIN employee e ON e.employee_id = re.acknowledged_by_employee_id
+             WHERE re.remittance_id IN ({$placeholders})
+               AND re.business_unit_id = ?
+             ORDER BY re.receipt_event_id ASC"
+        );
+        $eventStmt->execute([...$batchIds, $businessUnitId]);
+        $eventsByAllocRole = [];
+        foreach ($eventStmt->fetchAll(PDO::FETCH_ASSOC) as $eRow) {
+            $eventsByAllocRole[(int)$eRow['allocation_id']][(string)$eRow['acknowledgment_role']] = $eRow;
+        }
+
+        $batchStatusById = [];
+        foreach ($batches as $bRow) {
+            $batchStatusById[(int)$bRow['remittance_id']] = (string)$bRow['remittance_status'];
+        }
+
         $allocsByBatch = [];
-        foreach ($allocStmt->fetchAll(PDO::FETCH_ASSOC) as $aRow) {
-            $allocsByBatch[(int)$aRow['remittance_id']][] = $aRow;
+        foreach ($allocRows as $aRow) {
+            $aid = (int)$aRow['allocation_id'];
+            $rid = (int)$aRow['remittance_id'];
+            $recEv = $eventsByAllocRole[$aid][self::RECEIPT_ROLE_RECEPTIONIST] ?? null;
+            $mgrEv = $eventsByAllocRole[$aid][self::RECEIPT_ROLE_BUSINESS_MANAGER] ?? null;
+            $isHistClosed = (($batchStatusById[$rid] ?? '') === 'verified')
+                || ((int)($aRow['legacy_is_historically_closed'] ?? 0) === 1);
+
+            $aRow['receptionist_received'] = $recEv !== null;
+            $aRow['receptionist_receipt_event_id'] = $recEv !== null ? (int)$recEv['receipt_event_id'] : null;
+            $aRow['receptionist_acknowledged_by_employee_id'] = $recEv !== null ? (int)$recEv['acknowledged_by_employee_id'] : null;
+            $aRow['receptionist_acknowledged_by_name'] = $recEv !== null ? (string)$recEv['acknowledged_by_name'] : null;
+            $aRow['receptionist_acknowledged_at'] = $recEv !== null ? (string)$recEv['acknowledged_at'] : null;
+
+            $aRow['manager_received'] = $mgrEv !== null;
+            $aRow['manager_receipt_event_id'] = $mgrEv !== null ? (int)$mgrEv['receipt_event_id'] : null;
+            $aRow['manager_acknowledged_by_employee_id'] = $mgrEv !== null ? (int)$mgrEv['acknowledged_by_employee_id'] : null;
+            $aRow['manager_acknowledged_by_name'] = $mgrEv !== null ? (string)$mgrEv['acknowledged_by_name'] : null;
+            $aRow['manager_acknowledged_at'] = $mgrEv !== null ? (string)$mgrEv['acknowledged_at'] : null;
+
+            $aRow['is_historically_closed'] = $isHistClosed;
+            $aRow['has_legacy_lifecycle'] = $aRow['legacy_allocation_id'] !== null;
+            $aRow['is_legacy_completed_pending'] = !$isHistClosed
+                && $aRow['legacy_allocation_id'] !== null
+                && (string)($aRow['legacy_handover_status'] ?? '') === 'completed'
+                && (string)($aRow['legacy_verification_status'] ?? '') === 'pending';
+
+            $allocsByBatch[$rid][] = $aRow;
         }
 
         foreach ($batches as &$b) {
             $bAllocs = $allocsByBatch[(int)$b['remittance_id']] ?? [];
             $b['allocations'] = $bAllocs;
             $b['allocation_count'] = count($bAllocs);
-            $awaitingCnt = 0;
-            $completedCnt = 0;
-            $verifiedCnt = 0;
+            $recReceivedCnt = 0;
+            $recNotReceivedCnt = 0;
+            $mgrReceivedCnt = 0;
+            $mgrNotReceivedCnt = 0;
+            $histClosedCnt = 0;
             foreach ($bAllocs as $al) {
-                if ((string)$al['handover_status'] === 'submitted') {
-                    $awaitingCnt++;
-                } else {
-                    $completedCnt++;
+                if (!empty($al['is_historically_closed'])) {
+                    $histClosedCnt++;
+                    continue;
                 }
-                if ((string)$al['verification_status'] === 'verified') {
-                    $verifiedCnt++;
+                if (!empty($al['receptionist_received'])) {
+                    $recReceivedCnt++;
+                } else {
+                    $recNotReceivedCnt++;
+                }
+                if (!empty($al['manager_received'])) {
+                    $mgrReceivedCnt++;
+                } else {
+                    $mgrNotReceivedCnt++;
                 }
             }
-            $b['awaiting_handover_count'] = $awaitingCnt;
-            $b['completed_handover_count'] = $completedCnt;
-            $b['verified_count'] = $verifiedCnt;
+            $b['receptionist_received_count'] = $recReceivedCnt;
+            $b['receptionist_not_received_count'] = $recNotReceivedCnt;
+            $b['manager_received_count'] = $mgrReceivedCnt;
+            $b['manager_not_received_count'] = $mgrNotReceivedCnt;
+            $b['historically_closed_count'] = $histClosedCnt;
+            $b['is_historically_closed'] = ((string)$b['remittance_status'] === 'verified')
+                || ($b['allocation_count'] > 0 && $histClosedCnt === $b['allocation_count']);
         }
         unset($b);
 

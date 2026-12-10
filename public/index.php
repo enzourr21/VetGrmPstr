@@ -228,7 +228,7 @@ $r->post('/petstore/receptionist/orders/{id}/remove-void', 'PetStoreReceptionist
 $r->post('/petstore/receptionist/orders/{id}/cancel', 'PetStoreReceptionistController', 'cancelOrder');
 $r->post('/petstore/receptionist/orders/{id}/cancel-refund-request', 'PetStoreReceptionistController', 'requestPaidOrderCancellation');
 $r->get('/petstore/receptionist/remittances', 'PetStoreReceptionistController', 'remittances');
-$r->post('/petstore/receptionist/remittances/allocations/{id}/complete', 'PetStoreReceptionistController', 'completeRemittanceAllocation');
+$r->post('/petstore/receptionist/remittances/allocations/{id}/receive', 'PetStoreReceptionistController', 'receiveRemittanceAllocation');
 $r->get('/petstore/receptionist/employees', 'PetStoreReceptionistController', 'employees');
 $r->get('/petstore/receptionist/employees/suggestions', 'PetStoreReceptionistController', 'employeeSuggestions');
 

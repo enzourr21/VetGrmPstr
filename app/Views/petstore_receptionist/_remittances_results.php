@@ -3,26 +3,30 @@ $q = $searchQuery ?? '';
 $readOnlyMode = !empty($readOnlyMode);
 $isReceptionist = !$readOnlyMode && !empty($isReceptionist);
 $empId = (int)($empId ?? 0);
+$actorUserId = (int)($actorUserId ?? 0);
 $batches = $remittanceBatches ?? [];
 $emptyRemittancesLabel = $emptyRemittancesLabel ?? 'No courier COD remittance records found';
 
-$batchStatusMeta = static function (string $st): array {
-    return match ($st) {
-        'submitted' => ['label' => 'Awaiting Handover', 'badge' => 'warn'],
-        'completed' => ['label' => 'Awaiting Verification', 'badge' => 'info'],
-        'verified'  => ['label' => 'Verified', 'badge' => 'ok'],
-        default     => ['label' => ucfirst($st), 'badge' => 'neutral'],
-    };
+$batchReceiptMeta = static function (array $batch): array {
+    if (!empty($batch['is_historically_closed'])) {
+        return ['label' => 'Closed (Legacy)', 'badge' => 'neutral'];
+    }
+    $openCount = (int)($batch['receptionist_received_count'] ?? 0) + (int)($batch['receptionist_not_received_count'] ?? 0);
+    $notReceivedCount = (int)($batch['receptionist_not_received_count'] ?? 0);
+    if ($openCount > 0 && $notReceivedCount === 0) {
+        return ['label' => 'Received', 'badge' => 'ok'];
+    }
+    return ['label' => 'Not received', 'badge' => 'warn'];
 };
 
-$allocStateMeta = static function (string $hs, string $vs): array {
-    if ($vs === 'verified') {
-        return ['label' => 'Verified', 'badge' => 'ok', 'state' => 'verified'];
+$allocReceiptMeta = static function (array $alloc): array {
+    if (!empty($alloc['is_historically_closed'])) {
+        return ['label' => 'Closed (Legacy)', 'badge' => 'neutral', 'state' => 'legacy_closed'];
     }
-    if ($hs === 'completed') {
-        return ['label' => 'Awaiting Verification', 'badge' => 'info', 'state' => 'awaiting_verification'];
+    if (!empty($alloc['receptionist_received'])) {
+        return ['label' => 'Received', 'badge' => 'ok', 'state' => 'received'];
     }
-    return ['label' => 'Awaiting Handover', 'badge' => 'warn', 'state' => 'awaiting_handover'];
+    return ['label' => 'Not received', 'badge' => 'warn', 'state' => 'not_received'];
 };
 ?>
 <?php if (empty($batches)): ?>
@@ -35,13 +39,17 @@ $allocStateMeta = static function (string $hs, string $vs): array {
   <div class="rmt-batch-list">
     <?php foreach ($batches as $batch):
       $remitId = (int)$batch['remittance_id'];
-      $bStatus = (string)$batch['remittance_status'];
-      $bMeta = $batchStatusMeta($bStatus);
+      $bMeta = $batchReceiptMeta($batch);
       $courierEmpId = (int)$batch['courier_employee_id'];
-      $isOwnCourierBatch = $isReceptionist && empty($isSuper) && $empId > 0 && $courierEmpId === $empId;
+      $courierUserId = (int)($batch['courier_user_account_id'] ?? 0);
+      $isOwnCourierBatch = $isReceptionist && (
+          ($empId > 0 && $courierEmpId === $empId)
+          || ($actorUserId > 0 && $courierUserId > 0 && $courierUserId === $actorUserId)
+      );
       $allocations = $batch['allocations'] ?? [];
       $totalAllocs = (int)($batch['allocation_count'] ?? count($allocations));
-      $completedAllocs = (int)($batch['completed_handover_count'] ?? 0);
+      $receivedAllocs = (int)($batch['receptionist_received_count'] ?? 0);
+      $isBatchHistClosed = !empty($batch['is_historically_closed']);
       $submittedTs = strtotime((string)$batch['submitted_at']);
       $submittedLabel = $submittedTs !== false ? date('M j, Y · g:i A', $submittedTs) . ' UTC' : (string)$batch['submitted_at'];
     ?>
@@ -56,9 +64,9 @@ $allocStateMeta = static function (string $hs, string $vs): array {
               <span>Courier: <strong><?= e((string)$batch['courier_name']) ?></strong></span>
               <span aria-hidden="true">&middot;</span>
               <span class="tabular"><?= e($submittedLabel) ?></span>
-              <?php if ($totalAllocs > 1): ?>
+              <?php if (!$isBatchHistClosed && $totalAllocs > 1): ?>
                 <span aria-hidden="true">&middot;</span>
-                <span class="tabular"><?= $completedAllocs ?> of <?= $totalAllocs ?> handed over</span>
+                <span class="tabular"><?= $receivedAllocs ?> of <?= $totalAllocs ?> received</span>
               <?php endif; ?>
             </div>
             <?php if (!empty($batch['notes'])): ?>
@@ -79,7 +87,7 @@ $allocStateMeta = static function (string $hs, string $vs): array {
                 <th>Order</th>
                 <th>Customer</th>
                 <th class="right">Subtotal</th>
-                <th>Status</th>
+                <th>Receipt Status</th>
                 <?php if (!$readOnlyMode): ?>
                   <th class="right">Action</th>
                 <?php endif; ?>
@@ -89,9 +97,7 @@ $allocStateMeta = static function (string $hs, string $vs): array {
               <?php foreach ($allocations as $alloc):
                 $allocId = (int)$alloc['allocation_id'];
                 $ordId = (int)$alloc['order_id'];
-                $hStatus = (string)$alloc['handover_status'];
-                $vStatus = (string)$alloc['verification_status'];
-                $stateMeta = $allocStateMeta($hStatus, $vStatus);
+                $stateMeta = $allocReceiptMeta($alloc);
                 $allocAmt = (float)$alloc['allocated_amount'];
                 $delivFee = (float)($alloc['delivery_fee'] ?? 0.0);
                 $ordTs = strtotime((string)$alloc['order_date']);
@@ -114,41 +120,30 @@ $allocStateMeta = static function (string $hs, string $vs): array {
                   <td>
                     <div class="dlv-status-cell">
                       <span class="status <?= e($stateMeta['badge']) ?>"><?= e($stateMeta['label']) ?></span>
-                      <?php if ($stateMeta['state'] === 'awaiting_verification' && !empty($alloc['completed_by_name'])): ?>
-                        <div class="caption muted">Received by <?= e((string)$alloc['completed_by_name']) ?></div>
-                      <?php elseif ($stateMeta['state'] === 'verified'): ?>
-                        <div class="caption muted">
-                          <?php if (($alloc['verification_mode'] ?? '') === 'auto_setting'): ?>
-                            Auto-verified
-                          <?php elseif (!empty($alloc['verified_by_name'])): ?>
-                            Verified by <?= e((string)$alloc['verified_by_name']) ?>
-                          <?php elseif (!empty($alloc['completed_by_name'])): ?>
-                            Received by <?= e((string)$alloc['completed_by_name']) ?>
-                          <?php endif; ?>
-                        </div>
-                      <?php endif; ?>
                     </div>
                   </td>
                   <?php if (!$readOnlyMode): ?>
                     <td class="right">
-                      <?php if ($stateMeta['state'] === 'awaiting_handover'): ?>
-                        <?php if (!$isReceptionist): ?>
+                      <?php if ($stateMeta['state'] === 'not_received'): ?>
+                        <?php if (!empty($alloc['manager_received']) || !empty($alloc['is_legacy_completed_pending'])): ?>
+                          <span class="caption muted">&mdash;</span>
+                        <?php elseif (!$isReceptionist): ?>
                           <span class="caption muted">Read-only</span>
                         <?php elseif ($isOwnCourierBatch): ?>
-                          <span class="caption muted" title="Assigned courier cannot complete own handover">Self-handover blocked</span>
+                          <span class="caption muted" title="You cannot acknowledge receipt for your own submitted remittance">Self-receipt blocked</span>
                         <?php else: ?>
                           <form method="post"
-                                action="/petstore/receptionist/remittances/allocations/<?= $allocId ?>/complete"
+                                action="/petstore/receptionist/remittances/allocations/<?= $allocId ?>/receive"
                                 data-async-mutate
                                 data-async-target="receptionist-remittances-results"
-                                data-async-pending="Completing..."
+                                data-async-pending="Saving..."
                                 style="margin: 0; display: inline-block;">
                             <?= \App\Core\CSRF::field() ?>
-                            <button type="submit" class="btn primary btn-sm">Complete Handover</button>
+                            <button type="submit" class="btn primary btn-sm">Received</button>
                           </form>
                         <?php endif; ?>
-                      <?php elseif ($stateMeta['state'] === 'awaiting_verification'): ?>
-                        <span class="caption muted">Pending manager verification</span>
+                      <?php elseif ($stateMeta['state'] === 'legacy_closed'): ?>
+                        <span class="caption muted">Read-only</span>
                       <?php else: ?>
                         <span class="caption muted">&mdash;</span>
                       <?php endif; ?>

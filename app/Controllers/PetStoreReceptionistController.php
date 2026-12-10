@@ -1338,9 +1338,10 @@ final class PetStoreReceptionistController extends Controller
 
     /**
      * Authorize Pet Store Receptionist Remittances viewer:
-     * - Super Administrators always remain in read-only oversight mode (`is_receptionist = false`, `emp_id = 0`),
-     *   even if the account also holds an active Pet Store employee record and RECEPTIONIST role.
-     * - Permits non-Super-Admin active Pet Store employee (unit 1) with active RECEPTIONIST role as operational receptionist.
+     * - Permits active Pet Store (unit 1) employee with active RECEPTIONIST role as operational receptionist.
+     * - Permits active Global System Administrator operating the interface via Switch Interface:
+     *   operational when linked to an active employee record (strict self-receipt rules still apply),
+     *   or read-only oversight (`is_receptionist = false`, `emp_id = 0`) if lacking an active employee record.
      *
      * @return array{uid:int, emp_id:int, unit_id:int, unit_name:string, is_receptionist:bool, is_super:bool}
      */
@@ -1392,7 +1393,7 @@ final class PetStoreReceptionistController extends Controller
                 'emp_id' => $saEmpId,
                 'unit_id' => self::PET_STORE_UNIT_ID,
                 'unit_name' => Units::PET_STORE,
-                'is_receptionist' => true,
+                'is_receptionist' => $saEmpId > 0,
                 'is_super' => true,
             ];
         }
@@ -1428,19 +1429,16 @@ final class PetStoreReceptionistController extends Controller
     }
 
     /**
-     * Authorize operational Receptionist remittance handover mutations.
-     * Rejects all Super Administrators as well as accounts lacking an active Pet Store Receptionist assignment.
+     * Authorize operational Receptionist receipt acknowledgment mutations.
+     * Requires an active employee record (either active Pet Store RECEPTIONIST or active Global System Admin with employee record).
      *
      * @return array{uid:int, emp_id:int, unit_id:int, unit_name:string, is_receptionist:bool, is_super:bool}
      */
     private function requireReceptionistOperator(): array
     {
         $auth = $this->requireReceptionistRemittanceViewer();
-        if (!empty($auth['is_super'])) {
-            return $auth;
-        }
         if (!$auth['is_receptionist'] || $auth['emp_id'] <= 0) {
-            $this->forbidden('Operational remittance handover actions require an active Pet Store Receptionist role assignment.');
+            $this->forbidden('Operational remittance receipt acknowledgment requires an active Pet Store Receptionist employee assignment.');
         }
         return $auth;
     }
@@ -1448,7 +1446,7 @@ final class PetStoreReceptionistController extends Controller
     /**
      * Dedicated Pet Store Receptionist COD Remittances page:
      * Displays courier-submitted COD remittance batches and their active per-order allocations
-     * (using remittable purchase subtotal excluding delivery fees) for individual handover completion.
+     * (using remittable purchase subtotal excluding delivery fees) for independent receipt acknowledgment.
      */
     public function remittances(): void
     {
@@ -1483,6 +1481,7 @@ final class PetStoreReceptionistController extends Controller
             'unitName' => $unitName,
             'isReceptionist' => $auth['is_receptionist'],
             'isSuper' => $auth['is_super'],
+            'actorUserId' => $auth['uid'],
             'empId' => $auth['emp_id'],
             'remittanceBatches' => $batches,
             'searchQuery' => $q,
@@ -1490,9 +1489,9 @@ final class PetStoreReceptionistController extends Controller
     }
 
     /**
-     * Complete individual COD remittance allocation handover as an active Pet Store Receptionist.
+     * Acknowledge receipt of an individual COD remittance allocation as an authorized Pet Store Receptionist.
      */
-    public function completeRemittanceAllocation(int $allocationId): void
+    public function receiveRemittanceAllocation(int $allocationId): void
     {
         CSRF::check();
         $auth = $this->requireReceptionistOperator();
@@ -1515,18 +1514,14 @@ final class PetStoreReceptionistController extends Controller
 
         try {
             $paymentService = new OrderPaymentService($this->db);
-            $result = $paymentService->completeRemittanceAllocation(
+            $result = $paymentService->acknowledgeReceiptAsReceptionist(
                 $allocationId,
                 $auth['uid'],
                 self::PET_STORE_UNIT_ID
             );
 
             $amtFormatted = number_format((float)$result['allocated_amount'], 2);
-            if (($result['verification_status'] ?? '') === 'verified') {
-                $msg = "Handover completed and Verified for Order #ORD-{$result['order_id']} (₱{$amtFormatted}) in batch {$result['remittance_reference']}.";
-            } else {
-                $msg = "Handover Completed for Order #ORD-{$result['order_id']} (₱{$amtFormatted}) in batch {$result['remittance_reference']}.";
-            }
+            $msg = "Receipt acknowledged for Order #ORD-{$result['order_id']} (₱{$amtFormatted}) in batch {$result['remittance_reference']}.";
 
             if ($this->isAsyncJsonRequest()) {
                 $queryParams = AsyncContext::currentQueryParams('/petstore/receptionist/remittances');
@@ -1550,11 +1545,13 @@ final class PetStoreReceptionistController extends Controller
                 $this->forbidden($e->getMessage());
             }
             if ($this->isAsyncJsonRequest()) {
+                $httpStatus = $code === OrderPaymentService::ERR_CONFLICT ? 409 : 422;
+                $errorCode = $httpStatus === 409 ? 'conflict' : 'validation_error';
                 $this->respondJsonPayload([
                     'ok' => false,
-                    'code' => 'validation_error',
+                    'code' => $errorCode,
                     'error' => $e->getMessage(),
-                ], 422);
+                ], $httpStatus);
             }
             $this->flash('error', $e->getMessage());
         }
