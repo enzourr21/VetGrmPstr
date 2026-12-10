@@ -17,6 +17,7 @@ final class AttendanceController extends Controller
         'petstore-receptionist',
         'vetclinic-receptionist',
         'grooming-receptionist',
+        'delivery-personnel',
     ];
 
     private function flash(string $type, string $message): void
@@ -159,8 +160,8 @@ final class AttendanceController extends Controller
     }
 
     /**
-     * Determine whether the current attendance page request is in a Receptionist workspace context
-     * (either an active Receptionist operational interface or a Receptionist employee navigating directly).
+     * Determine whether the current attendance page request uses the calendar-based attendance view
+     * (Receptionist or Delivery Personnel workspace context).
      */
     private function isReceptionistAttendanceContext(
         int $uid,
@@ -178,7 +179,7 @@ final class AttendanceController extends Controller
         }
 
         $switcherCtx = InterfaceSwitcherService::loadContext($this->db, $uid);
-        return InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, $businessUnitId, ['RECEPTIONIST']);
+        return InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, $businessUnitId, ['RECEPTIONIST', 'DELIVERY_PERSONNEL']);
     }
 
     /**

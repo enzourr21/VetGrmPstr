@@ -1,9 +1,10 @@
 <?php
-$title = $title ?? 'Delivery Orders · Pet Store';
+$title = $title ?? 'Deliveries · Pet Store';
 $activeTab = $activeTab ?? 'queue';
 $q = $searchQuery ?? '';
 $isCourier = !empty($isCourier);
 $todayDate = $todayDate ?? date('Y-m-d');
+$tabCounts = is_array($tabCounts ?? null) ? $tabCounts : [];
 
 $tabs = [
     'queue' => 'Dispatch Queue',
@@ -19,62 +20,62 @@ $buildTabUrl = function (string $t) use ($q): string {
     return '/delivery/orders?' . http_build_query($params);
 };
 ?>
-<div class="dlv-page">
-  <header class="page-header dlv-header">
-    <div>
-      <h1>Delivery Orders</h1>
-    </div>
+<div class="page-head" style="margin-bottom: 1.5rem; align-items: center; gap: 1rem; flex-wrap: wrap;">
+  <div>
+    <h1>Deliveries</h1>
+  </div>
+  <div class="row" style="gap: 0.75rem; align-items: center; flex-wrap: wrap;">
     <?php if (!$isCourier): ?>
       <span class="status info" title="Operational courier actions require an active Pet Store Delivery Personnel role assignment.">Administrative Oversight Mode (Read-Only)</span>
     <?php endif; ?>
-  </header>
-
-  <nav class="tabs dlv-tabs" role="tablist" aria-label="Delivery queue selector">
-    <?php foreach ($tabs as $tabKey => $tabLabel): ?>
-      <a href="<?= e($buildTabUrl($tabKey)) ?>"
-         class="tab-link <?= $activeTab === $tabKey ? 'is-active' : '' ?>"
-         role="tab"
-         aria-selected="<?= $activeTab === $tabKey ? 'true' : 'false' ?>"
-         data-async-link
-         data-async-target="delivery-orders-results"
-         data-async-tab="<?= e($tabKey) ?>">
-        <?= e($tabLabel) ?>
-      </a>
-    <?php endforeach; ?>
-  </nav>
-
-  <section class="card dlv-list-card">
-    <div class="dlv-toolbar">
-      <h2 class="dlv-list-heading" data-async-stat="tab_heading"><?= e(($tabs[$activeTab] ?? 'Delivery Orders') . ' (' . count($orders) . ')') ?></h2>
-
-      <form method="get"
-            action="/delivery/orders"
-            class="dlv-search-form"
-            data-async-form
-            data-async-target="delivery-orders-results">
-        <input type="hidden" name="tab" value="<?= e($activeTab) ?>" data-async-tab-input>
-        <label for="delivery-search" class="sr">Search orders by order number, customer, phone, or city</label>
-        <div class="search-input-wrap">
-          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="8"></circle>
-            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-          </svg>
-          <input id="delivery-search"
-                 type="search"
-                 name="q"
-                 value="<?= e($q) ?>"
-                 data-default-value=""
-                 placeholder="Search order #, customer, phone, or city…"
-                 class="search-input">
-        </div>
-      </form>
-    </div>
-
-    <div id="delivery-orders-results" data-async-region="delivery-orders-results">
-      <?php require __DIR__ . '/_orders_results.php'; ?>
-    </div>
-  </section>
+    <form method="get"
+          action="/delivery/orders"
+          class="dlv-search-form"
+          style="min-width: 260px; max-width: 340px;"
+          data-async-form
+          data-async-target="delivery-orders-results">
+      <input type="hidden" name="tab" value="<?= e($activeTab) ?>" data-async-tab-input>
+      <label for="delivery-search" class="sr">Search orders by order number, customer, phone, or city</label>
+      <div class="search-input-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input id="delivery-search"
+               type="search"
+               name="q"
+               value="<?= e($q) ?>"
+               data-default-value=""
+               placeholder="Search order #, customer, phone, or city…"
+               class="search-input">
+      </div>
+    </form>
+  </div>
 </div>
+
+<nav class="tabs" style="margin-bottom: 1.5rem;" role="tablist" aria-label="Delivery queue selector">
+  <?php foreach ($tabs as $tabKey => $tabLabel): ?>
+    <a href="<?= e($buildTabUrl($tabKey)) ?>"
+       class="tab-link <?= $activeTab === $tabKey ? 'is-active' : '' ?>"
+       role="tab"
+       aria-selected="<?= $activeTab === $tabKey ? 'true' : 'false' ?>"
+       data-async-link
+       data-async-target="delivery-orders-results"
+       data-async-tab="<?= e($tabKey) ?>">
+      <?= e($tabLabel) ?> <span data-async-stat="tab_count_<?= e($tabKey) ?>">(<?= (int)($tabCounts[$tabKey] ?? 0) ?>)</span>
+    </a>
+  <?php endforeach; ?>
+</nav>
+
+<section class="card" style="margin-bottom: 2rem;">
+  <div style="margin-bottom: 1rem;">
+    <h2 class="dlv-list-heading" style="margin: 0;" data-async-stat="card_heading"><?= e($tabs[$activeTab] ?? 'Deliveries') ?></h2>
+  </div>
+
+  <div id="delivery-orders-results" data-async-region="delivery-orders-results">
+    <?php require __DIR__ . '/_orders_results.php'; ?>
+  </div>
+</section>
 
 <dialog class="modal" id="delivery-fail-modal" aria-labelledby="delivery-fail-modal-title" style="max-width: 460px;">
   <div class="modal-head">

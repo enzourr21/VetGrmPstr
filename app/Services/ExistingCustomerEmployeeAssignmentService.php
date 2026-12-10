@@ -683,7 +683,7 @@ final class ExistingCustomerEmployeeAssignmentService
             return [
                 'ok' => false,
                 'status' => 403,
-                'error' => 'Only an active System Administrator may assign employee access.',
+                'error' => 'Only an active System Administrator or Business Manager may assign employee access.',
             ];
         }
 
@@ -702,16 +702,39 @@ final class ExistingCustomerEmployeeAssignmentService
             !$actor
             || (string)$actor['account_status'] !== 'active'
             || (string)$actor['business_unit_status'] !== 'active'
-            || empty($actor['is_super_admin'])
         ) {
             return [
                 'ok' => false,
                 'status' => 403,
-                'error' => 'Only an active System Administrator may assign employee access.',
+                'error' => 'Only an active System Administrator or Business Manager may assign employee access.',
             ];
         }
 
-        return null;
+        if (!empty($actor['is_super_admin'])) {
+            return null;
+        }
+
+        $bmStmt = $this->db->prepare(
+            "SELECT 1
+             FROM employee e
+             JOIN account_role ar ON ar.user_account_id = e.user_account_id
+                                  AND ar.business_unit_id = e.business_unit_id
+             JOIN role r ON r.role_id = ar.role_id AND r.role_name = 'BUSINESS_MANAGER'
+             WHERE e.user_account_id = ?
+               AND e.business_unit_id = ?
+               AND e.employee_status = 'active'
+             LIMIT 1"
+        );
+        $bmStmt->execute([$actorUserId, $businessUnitId]);
+        if ($bmStmt->fetchColumn() !== false) {
+            return null;
+        }
+
+        return [
+            'ok' => false,
+            'status' => 403,
+            'error' => 'Only an active System Administrator or Business Manager for this business unit may assign employee access.',
+        ];
     }
 
     /**

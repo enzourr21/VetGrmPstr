@@ -15,22 +15,20 @@ $managerOwnSnapshot = $managerOwnSnapshot ?? null;
 $actionBase = !empty($isSuper)
     ? ('/manager/units/' . (int)$unitId . '/attendance')
     : '/manager/attendance';
+
+$formatAttDt = static function (?string $raw): string {
+    $val = trim((string)$raw);
+    if ($val === '') {
+        return '—';
+    }
+    $ts = strtotime($val);
+    return $ts !== false ? date('M j, Y · g:i A', $ts) : $val;
+};
 ?>
 
 <div class="page-head" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem;">
   <div>
     <h1>Employee Attendance</h1>
-    <?php if (!empty($window['valid'])): ?>
-      <div class="attendance-meta-strip">
-        <span class="attendance-meta-item">
-          <span class="status ok" style="font-size: 0.78rem; padding: 0.15rem 0.5rem;">Open</span>
-          <?= e((string)$window['day_name']) ?> <?= e(date('g:i A', strtotime((string)$window['open_time']))) ?> &ndash; <?= e(date('g:i A', strtotime((string)$window['close_time']))) ?>
-        </span>
-      </div>
-    <?php endif; ?>
-  </div>
-  <div class="row" style="gap: 0.5rem; align-items: center;">
-    <a href="/manager/employees<?= $unitQuery ?>" class="btn secondary btn-sm">Employee Roster &rarr;</a>
   </div>
 </div>
 
@@ -56,7 +54,7 @@ $actionBase = !empty($isSuper)
           <button type="submit" class="btn primary btn-sm">Confirm My Attendance (Free)</button>
         </form>
       <?php elseif ($ownAtt !== null): ?>
-        <span class="caption muted">Confirmed at <?= e((string)$ownAtt['checked_in_at']) ?> UTC</span>
+        <span class="caption muted">Confirmed <?= e($formatAttDt((string)$ownAtt['checked_in_at'])) ?></span>
       <?php elseif ($ownReq !== null): ?>
         <span class="caption muted">Today's request status: <?= e(ucfirst((string)$ownReq['request_status'])) ?></span>
       <?php endif; ?>
@@ -68,9 +66,6 @@ $actionBase = !empty($isSuper)
 <section class="card" style="margin-bottom: 1.5rem;">
   <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.5rem;">
     <h2 style="margin: 0;">Pending Check-In Requests Today (<?= count($pendingToday) ?>)</h2>
-    <?php if (!empty($pendingToday) && !empty($window['valid'])): ?>
-      <span class="caption muted">Decisions must occur within today's operating hours.</span>
-    <?php endif; ?>
   </div>
 
   <?php if (empty($pendingToday)): ?>
@@ -82,7 +77,7 @@ $actionBase = !empty($isSuper)
           <tr>
             <th>Employee</th>
             <th>Position</th>
-            <th>Requested (UTC)</th>
+            <th>Requested</th>
             <th>Note</th>
             <th>Decision</th>
           </tr>
@@ -91,16 +86,18 @@ $actionBase = !empty($isSuper)
           <?php foreach ($pendingToday as $req): ?>
             <?php
             $rid = (int)$req['request_id'];
-            $isOwnRequest = ((int)$req['requested_by_user_id'] === $actorUid)
-                || ($actorEmployeeId > 0 && (int)$req['employee_id'] === $actorEmployeeId);
+            $isOwnRequest = empty($isSuper) && (
+                ((int)$req['requested_by_user_id'] === $actorUid)
+                || ($actorEmployeeId > 0 && (int)$req['employee_id'] === $actorEmployeeId)
+            );
             ?>
             <tr>
               <td>
                 <strong><?= e((string)$req['first_name'] . ' ' . (string)$req['last_name']) ?></strong>
-                <div class="caption muted">EMP-<?= str_pad((string)$req['employee_id'], 4, '0', STR_PAD_LEFT) ?> &middot; <?= e((string)$req['employee_email']) ?></div>
+                <div class="caption muted">EMP-<?= str_pad((string)$req['employee_id'], 4, '0', STR_PAD_LEFT) ?></div>
               </td>
               <td><?= e((string)($req['display_position'] ?? $req['position'])) ?></td>
-              <td class="caption muted"><?= e((string)$req['requested_at']) ?></td>
+              <td class="caption muted tabular"><?= e($formatAttDt((string)$req['requested_at'])) ?></td>
               <td class="caption"><?= e((string)($req['request_note'] ?: '—')) ?></td>
               <td>
                 <?php if ($isOwnRequest): ?>
@@ -108,16 +105,14 @@ $actionBase = !empty($isSuper)
                 <?php elseif (empty($window['valid'])): ?>
                   <span class="caption muted">Decisions closed outside operating hours.</span>
                 <?php else: ?>
-                  <div class="row" style="gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+                  <div class="row" style="gap: 0.5rem; align-items: center; flex-wrap: nowrap;">
                     <form method="post" action="<?= e($actionBase . '/requests/' . $rid . '/approve') ?>" style="margin: 0;">
                       <?= \App\Core\CSRF::field() ?>
                       <button type="submit" class="btn primary btn-sm">Approve</button>
                     </form>
-                    <form method="post" action="<?= e($actionBase . '/requests/' . $rid . '/reject') ?>" class="row" style="margin: 0; gap: 0.35rem; align-items: center;">
-                      <?= \App\Core\CSRF::field() ?>
-                      <input type="text" name="decision_note" maxlength="255" placeholder="Optional rejection note" style="width: 170px; padding: 0.3rem 0.5rem; font-size: 0.85rem;">
-                      <button type="submit" class="btn danger btn-sm">Reject</button>
-                    </form>
+                    <button type="button"
+                            class="btn danger btn-sm"
+                            data-modal-open="reject-attendance-modal-<?= $rid ?>">Reject</button>
                   </div>
                 <?php endif; ?>
               </td>
@@ -126,6 +121,39 @@ $actionBase = !empty($isSuper)
         </tbody>
       </table>
     </div>
+
+    <?php foreach ($pendingToday as $req):
+      $rid = (int)$req['request_id'];
+      $isOwnRequest = empty($isSuper) && (
+          ((int)$req['requested_by_user_id'] === $actorUid)
+          || ($actorEmployeeId > 0 && (int)$req['employee_id'] === $actorEmployeeId)
+      );
+      if ($isOwnRequest || empty($window['valid'])) {
+          continue;
+      }
+      $empFullName = trim((string)$req['first_name'] . ' ' . (string)$req['last_name']);
+    ?>
+      <dialog id="reject-attendance-modal-<?= $rid ?>" class="modal" aria-labelledby="reject-att-title-<?= $rid ?>">
+        <div class="modal-head">
+          <h3 id="reject-att-title-<?= $rid ?>">Reject Check-In Request</h3>
+          <button type="button" class="btn ghost btn-sm" data-modal-close aria-label="Close dialog">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p class="caption muted" style="margin: 0 0 0.85rem;">Reject check-in request for <strong><?= e($empFullName) ?></strong>.</p>
+          <form method="post" action="<?= e($actionBase . '/requests/' . $rid . '/reject') ?>" style="margin: 0;">
+            <?= \App\Core\CSRF::field() ?>
+            <div class="field" style="margin-bottom: 1rem;">
+              <label for="reject-note-<?= $rid ?>" class="caption" style="display: block; margin-bottom: 0.25rem;">Rejection Reason (Optional)</label>
+              <input type="text" id="reject-note-<?= $rid ?>" name="decision_note" maxlength="255" placeholder="Optional rejection note">
+            </div>
+            <div class="row" style="gap: 0.5rem; justify-content: flex-end;">
+              <button type="button" class="btn ghost btn-sm" data-modal-close>Cancel</button>
+              <button type="submit" class="btn danger btn-sm">Reject Request</button>
+            </div>
+          </form>
+        </div>
+      </dialog>
+    <?php endforeach; ?>
   <?php endif; ?>
 </section>
 
@@ -148,7 +176,7 @@ $actionBase = !empty($isSuper)
             <th>Position</th>
             <th>Attendance Status</th>
             <th>Request Status</th>
-            <th>Checked In (UTC)</th>
+            <th>Checked In</th>
           </tr>
         </thead>
         <tbody>
@@ -174,7 +202,7 @@ $actionBase = !empty($isSuper)
                   <span class="muted">No request today</span>
                 <?php endif; ?>
               </td>
-              <td class="caption muted"><?= e((string)($empRow['checked_in_at'] ?? '—')) ?></td>
+              <td class="caption muted tabular"><?= e($formatAttDt($empRow['checked_in_at'] ?? null)) ?></td>
             </tr>
           <?php endforeach; ?>
         </tbody>
@@ -193,7 +221,7 @@ $actionBase = !empty($isSuper)
             <th>Business Date</th>
             <th>Employee</th>
             <th>Position</th>
-            <th>Requested (UTC)</th>
+            <th>Requested</th>
             <th>Status</th>
           </tr>
         </thead>
@@ -203,7 +231,7 @@ $actionBase = !empty($isSuper)
               <td><strong><?= e((string)$sp['attendance_date']) ?></strong></td>
               <td><?= e((string)$sp['first_name'] . ' ' . (string)$sp['last_name']) ?></td>
               <td><?= e((string)($sp['display_position'] ?? $sp['position'])) ?></td>
-              <td class="caption muted"><?= e((string)$sp['requested_at']) ?></td>
+              <td class="caption muted tabular"><?= e($formatAttDt((string)$sp['requested_at'])) ?></td>
               <td><span class="status neutral">Pending (Expired)</span></td>
             </tr>
           <?php endforeach; ?>
@@ -227,7 +255,7 @@ $actionBase = !empty($isSuper)
             <th>Employee</th>
             <th>Decision</th>
             <th>Decided By</th>
-            <th>Decided (UTC)</th>
+            <th>Decided</th>
             <th>Note</th>
           </tr>
         </thead>
@@ -244,7 +272,7 @@ $actionBase = !empty($isSuper)
               </td>
               <td><span class="status <?= $dSt === 'approved' ? 'ok' : 'err' ?>"><?= e(ucfirst($dSt)) ?></span></td>
               <td class="caption"><?= e((string)($dec['decided_by_name'] ?? 'Business Manager')) ?></td>
-              <td class="caption muted"><?= e((string)($dec['decided_at'] ?? '—')) ?></td>
+              <td class="caption muted tabular"><?= e($formatAttDt($dec['decided_at'] ?? null)) ?></td>
               <td class="caption"><?= e((string)($dec['decision_note'] ?: '—')) ?></td>
             </tr>
           <?php endforeach; ?>

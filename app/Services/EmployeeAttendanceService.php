@@ -615,9 +615,13 @@ final class EmployeeAttendanceService
 
             $targetEmpId = (int)$req['employee_id'];
             $requestedByUid = (int)$req['requested_by_user_id'];
+            $actorIsSystemAdmin = $this->isActiveSystemAdminAccountInTransaction($actorUserId);
 
-            // 3. Strictly block self-approval/self-rejection through the ordinary approval workflow.
-            if ($requestedByUid === $actorUserId || ($deciderEmpId !== null && $deciderEmpId === $targetEmpId)) {
+            // 3. Strictly block self-approval/self-rejection for everyone except active System Administrators.
+            if (
+                !$actorIsSystemAdmin
+                && ($requestedByUid === $actorUserId || ($deciderEmpId !== null && $deciderEmpId === $targetEmpId))
+            ) {
                 throw new RuntimeException(
                     'You cannot approve or reject your own attendance request through the employee approval endpoint.',
                     self::ERR_FORBIDDEN

@@ -581,6 +581,7 @@ final class OrderReservationService
             }
 
             // Lock the single active ('in_progress') delivery attempt before performing any state mutation.
+            // A delivery order cannot be completed without at least 1 active delivery attempt.
             try {
                 $activeAttempt = DeliveryAttemptService::lockActiveAttemptInTransaction(
                     $this->db,
@@ -589,7 +590,7 @@ final class OrderReservationService
                     $effectiveCourierId
                 );
             } catch (RuntimeException $e) {
-                if ($isUnassignedLegacy || $isSuperAdmin) {
+                if ($isUnassignedLegacy) {
                     $seeded = DeliveryAttemptService::insertInitialAttemptInTransaction(
                         $this->db,
                         $orderId,
@@ -603,7 +604,11 @@ final class OrderReservationService
                         'courier_employee_id' => $effectiveCourierId,
                     ];
                 } else {
-                    throw $e;
+                    throw new RuntimeException(
+                        "Order #ORD-{$orderId} requires at least one active delivery attempt before it can be marked completed.",
+                        self::ERR_CONFLICT,
+                        $e
+                    );
                 }
             }
 

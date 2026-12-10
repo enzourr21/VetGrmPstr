@@ -1995,6 +1995,10 @@ tr:last-child td {
   flex-shrink: 0;
 }
 
+.status.no-dot::before {
+  display: none;
+}
+
 .status.neutral,
 .status.secondary,
 .status.badge-secondary,
@@ -13302,10 +13306,29 @@ dialog.modal.modal-detail-sheet .modal-body {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.25rem 0.5rem;
+  gap: 0.25rem 0.75rem;
   margin-top: 0.55rem;
   font-size: 0.86rem;
   color: var(--ink-secondary);
+}
+
+.dlv-status-meta-row.is-split {
+  justify-content: space-between;
+}
+
+.od-progress-title-row.is-split {
+  justify-content: space-between;
+}
+
+.od-progress-title-left {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.dlv-status-meta-end {
+  margin-left: auto;
 }
 
 .dlv-actions-card {

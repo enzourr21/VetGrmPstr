@@ -10,13 +10,103 @@ $suggestEndpoint = str_contains($formAction, '/units/')
     : ('/manager/employees/suggestions' . (!empty($isSuper) ? ('?unit_id=' . (int)$unitId) : ''));
 $resetUrl = $formAction . ((!empty($isSuper) && !str_contains($formAction, '/units/')) ? ('?unit_id=' . (int)$unitId) : '');
 $hasActiveFilters = ($q !== '' || $posFilter !== '' || $statusFilter !== '');
+$unitQuery = (!empty($isSuper) && !str_contains($formAction, '/units/')) ? ('?unit_id=' . (int)$unitId) : '';
+$empInviteAction = str_contains($formAction, '/units/') ? $formAction : ('/manager/employees' . $unitQuery);
+$empAssignAction = str_contains($formAction, '/units/')
+    ? ($formAction . '/assign-existing')
+    : ('/manager/employees/assign-existing' . $unitQuery);
+$empEligibleLookupUrl = str_contains($formAction, '/units/')
+    ? ($formAction . '/eligible-customers')
+    : ('/manager/employees/eligible-customers' . $unitQuery);
+$invActionPrefix = str_contains($formAction, '/units/')
+    ? ('/manager/units/' . (int)$unitId . '/invitations')
+    : '/manager/invitations';
+$unitInvitations = is_array($unitInvitations ?? null) ? $unitInvitations : [];
+$assignableRoles = is_array($assignableRoles ?? null) ? $assignableRoles : [];
+$modalPositions = is_array($modalPositions ?? null) ? $modalPositions : [];
+$errors = is_array($errors ?? null) ? $errors : [];
+$old = is_array($old ?? null) ? $old : [];
+$assignErrors = is_array($assignErrors ?? null) ? $assignErrors : [];
+$assignOld = is_array($assignOld ?? null) ? $assignOld : [];
 ?>
 
-<div class="page-head">
+<div class="page-head" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem;">
   <div>
     <h1>Employees</h1>
   </div>
+  <div class="page-head-actions">
+    <button type="button" class="btn" data-modal-open="add-employee-modal">+ Add Employee</button>
+  </div>
 </div>
+
+<?php if (!empty($unitInvitations)): ?>
+<section class="card roster-card" style="margin-bottom: 1.5rem;">
+  <div class="row" style="justify-content: space-between; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">
+    <div>
+      <h2 style="margin: 0 0 0.25rem;">Pending &amp; Expired Invitations (<?= count($unitInvitations) ?>)</h2>
+    </div>
+  </div>
+  <div class="roster-list">
+    <?php foreach ($unitInvitations as $inv):
+      $invId = (int)$inv['invitation_id'];
+      $invFullName = trim((string)$inv['first_name'] . ' ' . (string)$inv['last_name']);
+      $invActionState = (string)($inv['action_state'] ?? (((string)($inv['invitation_state'] ?? '') === 'pending') ? 'pending_invitation' : 'expired_invitation'));
+      $emailSubStatus = (string)($inv['email_submission_status'] ?? 'pending');
+    ?>
+      <article class="roster-item">
+        <header class="roster-item-head">
+          <div>
+            <strong><?= e($invFullName) ?></strong>
+          </div>
+          <?php if ($invActionState === 'pending_invitation'): ?>
+            <span class="status warn">Pending Invitation</span>
+          <?php else: ?>
+            <span class="status neutral">Invitation Expired</span>
+          <?php endif; ?>
+        </header>
+        <dl class="roster-meta">
+          <div><dt>Email</dt><dd><?= e($inv['invited_email']) ?></dd></div>
+          <div><dt>Username</dt><dd><code><?= e($inv['username'] ?: '—') ?></code></dd></div>
+          <div><dt>Intended position</dt><dd><?= e($inv['position_name']) ?></dd></div>
+          <div><dt>Intended roles</dt><dd><?= e($inv['unit_roles'] ?: '—') ?></dd></div>
+          <div>
+            <dt>Invitation email</dt>
+            <dd>
+              <?php if ($emailSubStatus === 'submitted'): ?>
+                <span class="status ok">Email sent</span>
+              <?php elseif ($emailSubStatus === 'failed'): ?>
+                <span class="status err">Delivery failed</span>
+              <?php else: ?>
+                <span class="status neutral">Pending delivery</span>
+              <?php endif; ?>
+            </dd>
+          </div>
+        </dl>
+        <div class="roster-actions">
+          <?php if ($invActionState === 'pending_invitation'): ?>
+            <form method="post" action="<?= e($invActionPrefix) ?>/<?= $invId ?>/resend<?= $unitQuery ?>" data-confirm-action="Resend invitation to <?= e($invFullName) ?>? This will invalidate the previous invitation link." data-prevent-double-submit="Sending...">
+              <?= \App\Core\CSRF::field() ?>
+              <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
+              <button type="submit" class="btn secondary btn-sm">Resend Invitation</button>
+            </form>
+            <form method="post" action="<?= e($invActionPrefix) ?>/<?= $invId ?>/revoke<?= $unitQuery ?>" data-confirm-action="Revoke the pending invitation for <?= e($invFullName) ?>? The existing invitation link will no longer work." data-prevent-double-submit="Revoking...">
+              <?= \App\Core\CSRF::field() ?>
+              <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
+              <button type="submit" class="btn ghost btn-sm">Revoke Invitation</button>
+            </form>
+          <?php else: ?>
+            <form method="post" action="<?= e($invActionPrefix) ?>/<?= $invId ?>/resend<?= $unitQuery ?>" data-confirm-action="Resend invitation to <?= e($invFullName) ?>? This will issue a new invitation link for the expired invitation." data-prevent-double-submit="Sending...">
+              <?= \App\Core\CSRF::field() ?>
+              <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
+              <button type="submit" class="btn secondary btn-sm">Resend Invitation</button>
+            </form>
+          <?php endif; ?>
+        </div>
+      </article>
+    <?php endforeach; ?>
+  </div>
+</section>
+<?php endif; ?>
 
 <!-- Search & Filtering Bar (Instant Async Filtering + Suggestions) -->
 <section class="card" style="margin-bottom: 1.5rem; padding: 1rem 1.25rem;">
@@ -83,3 +173,6 @@ $hasActiveFilters = ($q !== '' || $posFilter !== '' || $statusFilter !== '');
     <?php require __DIR__ . '/_employees_results.php'; ?>
   </div>
 </section>
+
+<!-- Reusable Employee Creation & Existing-Customer Assignment Modal -->
+<?php require dirname(__DIR__) . '/sysadmin/_pet_employee_modal.php'; ?>

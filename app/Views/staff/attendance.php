@@ -86,16 +86,26 @@ $approvedAttendanceDates = is_array($approvedAttendanceDates ?? null)
     </header>
 
     <?php if ($todayRequest !== null): ?>
-      <?php $reqStatus = (string)$todayRequest['request_status']; ?>
+      <?php
+      $reqStatus = (string)$todayRequest['request_status'];
+      $formatAttDateTime = static function (?string $raw): string {
+          $val = trim((string)$raw);
+          if ($val === '') {
+              return '';
+          }
+          $ts = strtotime($val);
+          return $ts !== false ? date('M j, Y · g:i A', $ts) : $val;
+      };
+      ?>
       <div class="att-rec-status-bar">
         <?php if ($reqStatus === 'pending'): ?>
           <span class="caption muted">
-            Today's check-in request is pending Business Manager approval (submitted <?= e((string)$todayRequest['requested_at']) ?> UTC).
+            Today's check-in request is pending Business Manager approval (submitted <?= e($formatAttDateTime((string)($todayRequest['requested_at'] ?? ''))) ?>).
           </span>
         <?php elseif ($reqStatus === 'approved'): ?>
           <span class="caption muted">
             Today's check-in was approved by <strong><?= e((string)($todayRequest['decided_by_name'] ?? 'Business Manager')) ?></strong>
-            at <?= e((string)($todayRequest['decided_at'] ?? '')) ?> UTC.
+            on <?= e($formatAttDateTime((string)($todayRequest['decided_at'] ?? ''))) ?>.
           </span>
         <?php else: ?>
           <span class="caption att-rejected-note" style="margin: 0;">

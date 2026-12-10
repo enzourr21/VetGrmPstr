@@ -8,11 +8,14 @@ use App\Core\Controller;
 use App\Core\CSRF;
 use App\Core\Pagination;
 use App\Core\Session;
+use App\Models\AdminAccountService;
 use App\Models\Audit;
 use App\Models\InventoryAccessKey;
 use App\Models\OtpService;
 use App\Models\Units;
 use App\Services\DeliveryAttemptService;
+use App\Services\EmployeeInvitationService;
+use App\Services\ExistingCustomerEmployeeAssignmentService;
 use App\Services\GroomingWorkflowService;
 use App\Services\OrderCancellationService;
 use App\Services\OrderPaymentService;
@@ -5262,6 +5265,29 @@ final class ManagerController extends Controller
     public function employees(?int $routeUnitId = null): void
     {
         [$uid, $employeeId, $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        $this->renderManagerEmployeesPage($unitId, $unitName, $isSuper, $routeUnitId);
+    }
+
+    /**
+     * Shared full/partial renderer for Business Manager Employees page across all three business units,
+     * including employee invitation creation and existing-customer-to-employee assignment.
+     *
+     * @param array<string, string> $errors
+     * @param array<string, mixed> $old
+     * @param array<string, string> $assignErrors
+     * @param array<string, mixed> $assignOld
+     */
+    private function renderManagerEmployeesPage(
+        int $unitId,
+        string $unitName,
+        bool $isSuper,
+        ?int $routeUnitId = null,
+        array $errors = [],
+        array $old = [],
+        array $assignErrors = [],
+        array $assignOld = [],
+        string $activeModalTab = 'invite'
+    ): void {
         $isInventoryManagerOnly = false;
         $partialTarget = $this->requestedAsyncRegion(['manager-employees-results']);
 
@@ -5400,7 +5426,262 @@ final class ManagerController extends Controller
         $posStmt->execute([$unitId]);
         $viewData['positions'] = $posStmt->fetchAll(PDO::FETCH_COLUMN);
 
+        // Reuse System Administrator employee onboarding & invitation data for this business unit
+        $viewData['assignableRoles'] = AdminAccountService::assignableRolesForUnit($unitName);
+        $viewData['modalPositions'] = AdminAccountService::positionsForUnit($unitId, true);
+        $viewData['unitInvitations'] = EmployeeInvitationService::listUnitInvitations($this->db, $unitId);
+        $viewData['errors'] = $errors;
+        $viewData['old'] = $old;
+        $viewData['assignErrors'] = $assignErrors;
+        $viewData['assignOld'] = $assignOld;
+        $viewData['activeModalTab'] = $activeModalTab;
+        $viewData['routeUnitId'] = $routeUnitId;
+
         $this->render('manager/employees', $viewData);
+    }
+
+    private function managerEmployeesRedirectUrl(bool $isSuper, int $unitId, ?int $routeUnitId): string
+    {
+        if ($routeUnitId !== null) {
+            return "/manager/units/{$routeUnitId}/employees";
+        }
+        return '/manager/employees' . ($isSuper ? ('?unit_id=' . $unitId) : '');
+    }
+
+    /**
+     * Business Manager: generate an employee invitation link for a new employee in their business unit.
+     */
+    public function storeEmployee(?int $routeUnitId = null): void
+    {
+        [$actorUid, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        CSRF::check();
+
+        $rawRoles = $_POST['roles'] ?? ($_POST['role_ids'] ?? []);
+        if (!is_array($rawRoles)) {
+            $rawRoles = $rawRoles !== '' ? [$rawRoles] : [];
+        }
+        $position = $this->post('position');
+
+        if ($position !== '') {
+            $initRoles = AdminAccountService::initialRolesForPosition($position, $unitName);
+            foreach (array_reverse($initRoles) as $initRole) {
+                if (!in_array($initRole, $rawRoles, true)) {
+                    array_unshift($rawRoles, $initRole);
+                }
+            }
+        }
+
+        $input = [
+            'full_name' => $this->post('full_name'),
+            'first_name' => $this->post('first_name'),
+            'last_name' => $this->post('last_name'),
+            'email' => $this->post('email'),
+            'username' => $this->post('username'),
+            'business_unit_id' => $unitId,
+            'position' => $position,
+            'roles' => $rawRoles,
+            'phone' => $this->post('phone'),
+            'is_invitation' => true,
+        ];
+
+        $res = (new EmployeeInvitationService($this->db))->createInvitationForUnit($actorUid, $unitId, $input);
+        if (!$res['ok']) {
+            if (!empty($res['actor_unauthorized']) || ($res['status'] ?? 422) === 403) {
+                $this->forbidden((string)($res['errors']['general'] ?? 'You are not authorized to create employee invitations for this business unit.'));
+            }
+            $errStatus = in_array((int)($res['status'] ?? 422), [409, 422], true) ? (int)$res['status'] : 422;
+            http_response_code($errStatus);
+            Session::flash('error', 'Could not create employee invitation. Please check the form errors.');
+            $oldSafe = $input;
+            unset($oldSafe['password']);
+            $this->renderManagerEmployeesPage($unitId, $unitName, $isSuper, $routeUnitId, $res['errors'] ?? [], $oldSafe, [], [], 'invite');
+            return;
+        }
+
+        if (!empty($res['email_submitted'])) {
+            Session::flash('success', "Employee invitation created and email submitted for {$input['email']}.");
+        } else {
+            Session::flash('error', "Employee invitation was created for {$input['email']}, but the invitation email could not be submitted right now. You can retry sending it from Pending Invitations.");
+        }
+        $this->redirect($this->managerEmployeesRedirectUrl($isSuper, $unitId, $routeUnitId));
+    }
+
+    /**
+     * Business Manager: unit-authorized JSON lookup of eligible existing customer accounts
+     * for direct customer-to-employee assignment.
+     */
+    public function searchEligibleCustomers(?int $routeUnitId = null): void
+    {
+        [$actorUid, , $unitId] = $this->checkBusinessManager($routeUnitId);
+
+        if (!headers_sent()) {
+            header('Content-Type: application/json; charset=UTF-8');
+            header('Cache-Control: no-store, no-cache, must-revalidate');
+            header('Pragma: no-cache');
+        }
+
+        $nowTs = time();
+        $recentTs = array_values(array_filter(
+            (array)Session::get('_eligible_customer_lookup_ts', []),
+            static fn($ts): bool => is_int($ts) && ($nowTs - $ts) < 60
+        ));
+        if (count($recentTs) >= 30) {
+            http_response_code(429);
+            echo json_encode([
+                'ok' => false,
+                'error' => 'Too many customer searches. Please wait a moment and try again.',
+                'customers' => [],
+            ], JSON_THROW_ON_ERROR);
+            return;
+        }
+        $recentTs[] = $nowTs;
+        Session::set('_eligible_customer_lookup_ts', $recentTs);
+
+        $q = is_string($_GET['q'] ?? null) ? trim($_GET['q']) : '';
+        $res = (new ExistingCustomerEmployeeAssignmentService($this->db))
+            ->searchEligibleCustomers($actorUid, $unitId, $q, ExistingCustomerEmployeeAssignmentService::LOOKUP_DEFAULT_LIMIT);
+
+        http_response_code((int)$res['status']);
+        $payload = [
+            'ok' => (bool)$res['ok'],
+            'customers' => $res['customers'],
+        ];
+        if (isset($res['error'])) {
+            $payload['error'] = (string)$res['error'];
+        }
+        echo json_encode($payload, JSON_THROW_ON_ERROR);
+    }
+
+    /**
+     * Business Manager: directly assign an existing eligible customer account as an employee
+     * within the manager's authorized business unit.
+     */
+    public function assignExistingCustomer(?int $routeUnitId = null): void
+    {
+        [$actorUid, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        CSRF::check();
+
+        $rawRoles = $_POST['roles'] ?? ($_POST['role_ids'] ?? []);
+        if (!is_array($rawRoles)) {
+            $rawRoles = $rawRoles !== '' ? [$rawRoles] : [];
+        }
+        $position = $this->post('position');
+
+        if ($position !== '') {
+            $initRoles = AdminAccountService::initialRolesForPosition($position, $unitName);
+            foreach (array_reverse($initRoles) as $initRole) {
+                if (!in_array($initRole, $rawRoles, true)) {
+                    array_unshift($rawRoles, $initRole);
+                }
+            }
+        }
+
+        $input = [
+            'user_account_id' => $this->post('user_account_id'),
+            'business_unit_id' => $unitId,
+            'position' => $position,
+            'roles' => $rawRoles,
+        ];
+
+        $res = (new ExistingCustomerEmployeeAssignmentService($this->db))
+            ->assignExistingCustomerToUnit($actorUid, $unitId, $input);
+
+        if (!$res['ok']) {
+            if (!empty($res['actor_unauthorized']) || ($res['status'] ?? 422) === 403) {
+                $this->forbidden((string)($res['errors']['general'] ?? $res['errors']['business_unit_id'] ?? 'You are not authorized to assign employees for this business unit.'));
+            }
+            $errStatus = in_array((int)($res['status'] ?? 422), [409, 422, 503], true) ? (int)$res['status'] : 422;
+            http_response_code($errStatus);
+            $firstErr = reset($res['errors']) ?: 'Could not assign existing customer account. Please check the form errors.';
+            Session::flash('error', (string)$firstErr);
+            $assignOld = [
+                'user_account_id' => $this->post('user_account_id'),
+                'selected_customer_name' => $this->post('selected_customer_name'),
+                'selected_customer_email' => $this->post('selected_customer_email'),
+                'position' => $position,
+                'roles' => $rawRoles,
+            ];
+            $this->renderManagerEmployeesPage($unitId, $unitName, $isSuper, $routeUnitId, [], [], $res['errors'] ?? [], $assignOld, 'assign');
+            return;
+        }
+
+        $fullName = (string)($res['full_name'] ?? 'Customer');
+        $email = (string)($res['email'] ?? '');
+        Session::flash(
+            'success',
+            "Directly assigned {$fullName} ({$email}) as an employee in {$unitName}. Existing login credentials and customer history remain unchanged; they must sign in with their email address to access employee workspaces (username login remains customer-only)."
+        );
+        $this->redirect($this->managerEmployeesRedirectUrl($isSuper, $unitId, $routeUnitId));
+    }
+
+    public function resendEmployeeInvitationUnit(int $unitId, int $id): void
+    {
+        $this->resendEmployeeInvitation($id, $unitId);
+    }
+
+    /**
+     * Business Manager: resend a pending or expired employee invitation within their business unit.
+     */
+    public function resendEmployeeInvitation(int $id, ?int $routeUnitId = null): void
+    {
+        [$actorUid, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        CSRF::check();
+
+        $res = (new EmployeeInvitationService($this->db))->resendInvitation($actorUid, $id, $unitId);
+        if (!$res['ok']) {
+            $status = (int)($res['status'] ?? 409);
+            if ($status === 403) {
+                $this->forbidden((string)($res['error'] ?? 'You are not authorized to resend employee invitations for this business unit.'));
+            }
+            if ($status === 404) {
+                $this->notFound();
+            }
+            http_response_code($status);
+            Session::flash('error', (string)($res['error'] ?? 'Could not resend employee invitation.'));
+            $this->renderManagerEmployeesPage($unitId, $unitName, $isSuper, $routeUnitId);
+            return;
+        }
+
+        $emailDisplay = (string)($res['invited_email'] ?? '');
+        if (!empty($res['email_submitted'])) {
+            Session::flash('success', "Replacement invitation created and email submitted for {$emailDisplay}.");
+        } else {
+            Session::flash('error', "Replacement invitation was created for {$emailDisplay}, but the invitation email could not be submitted right now. You can retry sending it later.");
+        }
+        $this->redirect($this->managerEmployeesRedirectUrl($isSuper, $unitId, $routeUnitId));
+    }
+
+    public function revokeEmployeeInvitationUnit(int $unitId, int $id): void
+    {
+        $this->revokeEmployeeInvitation($id, $unitId);
+    }
+
+    /**
+     * Business Manager: revoke a pending employee invitation within their business unit.
+     */
+    public function revokeEmployeeInvitation(int $id, ?int $routeUnitId = null): void
+    {
+        [$actorUid, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        CSRF::check();
+
+        $res = (new EmployeeInvitationService($this->db))->revokeInvitation($actorUid, $id, $unitId, 'admin_revoked');
+        if (!$res['ok']) {
+            $status = (int)($res['status'] ?? 409);
+            if ($status === 403) {
+                $this->forbidden((string)($res['error'] ?? 'You are not authorized to revoke employee invitations for this business unit.'));
+            }
+            if ($status === 404) {
+                $this->notFound();
+            }
+            http_response_code($status);
+            Session::flash('error', (string)($res['error'] ?? 'Could not revoke employee invitation.'));
+            $this->renderManagerEmployeesPage($unitId, $unitName, $isSuper, $routeUnitId);
+            return;
+        }
+
+        $emailDisplay = (string)($res['invited_email'] ?? '');
+        Session::flash('success', "Pending invitation #{$id} revoked" . ($emailDisplay !== '' ? " for {$emailDisplay}" : '') . '.');
+        $this->redirect($this->managerEmployeesRedirectUrl($isSuper, $unitId, $routeUnitId));
     }
 
     // ==========================================
@@ -5514,12 +5795,11 @@ final class ManagerController extends Controller
 
         $orders = (new OrderCancellationService($this->db))->hydrateOrders($orders, (int)$unitId);
 
-        // Authorized Pet Store Business Manager (and System Administrator in read-only oversight) view of
-        // unremoved voided deliveries. Soft-removal mutation is restricted strictly to active
-        // Pet Store BUSINESS_MANAGER role holders (never System Administrator alone).
+        // Authorized Pet Store Business Managers and System Administrators may view and remove
+        // unremoved voided deliveries.
         $canViewVoidedOrders = (int)$unitId === Units::petStoreId();
         $canRemoveVoidedOrders = $canViewVoidedOrders
-            && $attemptService->userHasBusinessManagerRole((int)$uid, Units::petStoreId());
+            && ($isSuper || $attemptService->userHasBusinessManagerRole((int)$uid, Units::petStoreId()));
         $voidedOrders = [];
         if ($canViewVoidedOrders) {
             $voidStmt = $this->db->prepare(
@@ -5609,7 +5889,7 @@ final class ManagerController extends Controller
         }
 
         $attemptService = new DeliveryAttemptService($this->db);
-        if (!$attemptService->userHasBusinessManagerRole((int)$uid, Units::petStoreId())) {
+        if (!$isSuper && !$attemptService->userHasBusinessManagerRole((int)$uid, Units::petStoreId())) {
             $this->forbidden('Voided delivery order removal is restricted strictly to active Pet Store Business Managers.');
         }
 
@@ -6201,22 +6481,14 @@ final class ManagerController extends Controller
                 $this->forbidden('Access denied: active account and business unit are required.');
             }
 
-            $saEmpStmt = $this->db->prepare(
-                "SELECT e.employee_id
-                 FROM employee e
-                 WHERE e.user_account_id = ? AND e.employee_status = 'active'
-                 ORDER BY (e.business_unit_id = ?) DESC, e.employee_id ASC
-                 LIMIT 1"
-            );
-            $saEmpStmt->execute([(int)$uid, $petStoreUnitId]);
-            $saEmpId = (int)($saEmpStmt->fetchColumn() ?: 0);
+            $saEmpId = $this->resolveOrProvisionSystemAdminEmployeeId((int)$uid, $petStoreUnitId);
 
             return [
                 'uid' => (int)$uid,
                 'emp_id' => $saEmpId,
                 'unit_id' => $petStoreUnitId,
                 'unit_name' => Units::PET_STORE,
-                'is_manager_operator' => $saEmpId > 0,
+                'is_manager_operator' => true,
                 'is_super' => true,
             ];
         }
@@ -6241,20 +6513,85 @@ final class ManagerController extends Controller
     public function remittances(?int $routeUnitId = null): void
     {
         $auth = $this->requireManagerRemittanceViewer($routeUnitId);
+        $partialTarget = $this->requestedAsyncRegion(['manager-remittances-results']);
         $unitId = $auth['unit_id'];
         $unitName = $auth['unit_name'];
         $isSuper = $auth['is_super'];
 
         $q = trim((string)($_GET['q'] ?? ''));
-        $statusFilter = strtolower(trim((string)($_GET['status'] ?? 'all')));
-        if (!in_array($statusFilter, ['all', 'not_received', 'received', 'legacy_closed'], true)) {
-            $statusFilter = 'all';
-        }
+        $rawTab = strtolower(trim((string)($_GET['tab'] ?? $_GET['status'] ?? 'all')));
+        $remitTab = in_array($rawTab, ['all', 'received', 'not_received'], true) ? $rawTab : 'all';
 
         $paymentService = new OrderPaymentService($this->db);
-        $batches = $paymentService->fetchRemittanceBatches($unitId, $q, null, $statusFilter);
+        $batches = $paymentService->fetchRemittanceBatches($unitId, $q, null, 'all');
+        $onlineOrderRows = $paymentService->fetchOnlineOrderRemittances($unitId, $q, null);
 
-        $this->render('manager/remittances', [
+        $candidateRows = [];
+        foreach ($batches as $batch) {
+            foreach (($batch['allocations'] ?? []) as $alloc) {
+                $candidateRows[] = [
+                    'row_type' => 'cod_allocation',
+                    'alloc' => $alloc,
+                    'courier_name' => (string)($batch['courier_name'] ?? ''),
+                    'courier_employee_id' => (int)($batch['courier_employee_id'] ?? 0),
+                    'courier_user_account_id' => (int)($batch['courier_user_account_id'] ?? 0),
+                    'submitted_at' => (string)($batch['submitted_at'] ?? ''),
+                ];
+            }
+        }
+        foreach ($onlineOrderRows as $oRow) {
+            $candidateRows[] = $oRow;
+        }
+
+        $rows = [];
+        $tabCounts = ['all' => 0, 'received' => 0, 'not_received' => 0];
+        foreach ($candidateRows as $row) {
+            $alloc = $row['alloc'];
+            $isMgrReceived = !empty($alloc['manager_received']);
+            $isHistClosed = !empty($alloc['is_historically_closed']);
+            $tabCounts['all']++;
+            if (!$isHistClosed) {
+                if ($isMgrReceived) {
+                    $tabCounts['received']++;
+                } else {
+                    $tabCounts['not_received']++;
+                }
+            }
+            if ($remitTab === 'received' && (!$isMgrReceived || $isHistClosed)) {
+                continue;
+            }
+            if ($remitTab === 'not_received' && ($isMgrReceived || $isHistClosed)) {
+                continue;
+            }
+            $rows[] = $row;
+        }
+
+        usort($rows, static function (array $a, array $b): int {
+            $aClosed = !empty($a['alloc']['is_historically_closed']) ? 2 : (!empty($a['alloc']['manager_received']) ? 1 : 0);
+            $bClosed = !empty($b['alloc']['is_historically_closed']) ? 2 : (!empty($b['alloc']['manager_received']) ? 1 : 0);
+            if ($aClosed !== $bClosed) {
+                return $aClosed <=> $bClosed;
+            }
+            $cmpDate = strcmp((string)($b['submitted_at'] ?? ''), (string)($a['submitted_at'] ?? ''));
+            if ($cmpDate !== 0) {
+                return $cmpDate;
+            }
+            return (int)($b['alloc']['order_id'] ?? 0) <=> (int)($a['alloc']['order_id'] ?? 0);
+        });
+
+        $tabLabels = [
+            'all' => 'All',
+            'received' => 'Received',
+            'not_received' => 'Not Received',
+        ];
+        $cardHeadings = [
+            'all' => 'All Remittances',
+            'received' => 'Received Remittances',
+            'not_received' => 'Not Received Remittances',
+        ];
+        $cardHeading = $cardHeadings[$remitTab] ?? 'All Remittances';
+
+        $viewData = [
             'title' => "Remittances · $unitName",
             'activeTab' => 'remittances',
             'unitId' => $unitId,
@@ -6264,9 +6601,25 @@ final class ManagerController extends Controller
             'actorUserId' => $auth['uid'],
             'empId' => $auth['emp_id'],
             'remittanceBatches' => $batches,
+            'remittanceRows' => $rows,
+            'remitTab' => $remitTab,
+            'tabLabels' => $tabLabels,
+            'tabCounts' => $tabCounts,
+            'cardHeading' => $cardHeading,
             'searchQuery' => $q,
-            'statusFilter' => $statusFilter,
-        ]);
+            'statusFilter' => $remitTab,
+        ];
+
+        if ($partialTarget === 'manager-remittances-results') {
+            $this->renderPartialView('manager-remittances-results', 'manager/_remittances_results', $viewData, 200, [
+                'card_heading' => $cardHeading,
+                'tab_count_all' => '(' . (int)$tabCounts['all'] . ')',
+                'tab_count_received' => '(' . (int)$tabCounts['received'] . ')',
+                'tab_count_not_received' => '(' . (int)$tabCounts['not_received'] . ')',
+            ]);
+        }
+
+        $this->render('manager/remittances', $viewData);
     }
 
     public function receiveRemittanceAllocation(int $allocationId): void
@@ -6277,6 +6630,78 @@ final class ManagerController extends Controller
     public function receiveRemittanceAllocationUnit(int $unitId, int $allocationId): void
     {
         $this->handleRemittanceReceiptMutation($allocationId, $unitId);
+    }
+
+    public function receiveOnlineOrderRemittance(int $orderId): void
+    {
+        $this->handleOnlineOrderReceiptMutation($orderId, null);
+    }
+
+    public function receiveOnlineOrderRemittanceUnit(int $unitId, int $orderId): void
+    {
+        $this->handleOnlineOrderReceiptMutation($orderId, $unitId);
+    }
+
+    private function handleOnlineOrderReceiptMutation(int $orderId, ?int $routeUnitId): void
+    {
+        CSRF::check();
+        $auth = $this->requireManagerRemittanceOperator($routeUnitId);
+        $redirectBase = ($auth['is_super'] && $routeUnitId !== null)
+            ? "/manager/units/{$routeUnitId}/remittances"
+            : '/manager/remittances';
+
+        if ($orderId <= 0) {
+            if ($this->isAsyncJsonRequest()) {
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => 'validation_error',
+                    'error' => 'Invalid online order selected.',
+                ], 422);
+            }
+            $this->flash('error', 'Invalid online order selected.');
+            $this->redirect($redirectBase);
+            return;
+        }
+
+        try {
+            $paymentService = new OrderPaymentService($this->db);
+            $res = $paymentService->acknowledgeOnlineOrderReceiptAsBusinessManager(
+                $orderId,
+                $auth['uid'],
+                Units::petStoreId()
+            );
+            $amt = number_format((float)$res['allocated_amount'], 2);
+            $msg = "Receipt acknowledged for Order #ORD-{$res['order_id']} (₱{$amt}).";
+
+            if ($this->isAsyncJsonRequest()) {
+                $this->respondJsonPayload([
+                    'ok' => true,
+                    'message' => $msg,
+                    'toast_type' => 'success',
+                ], 200);
+            }
+            $this->flash('success', $msg);
+        } catch (RuntimeException $e) {
+            $code = $e->getCode();
+            if ($code === OrderPaymentService::ERR_NOT_FOUND) {
+                $this->notFound();
+            }
+            if ($code === OrderPaymentService::ERR_FORBIDDEN) {
+                $this->forbidden($e->getMessage());
+            }
+            if ($this->isAsyncJsonRequest()) {
+                $httpStatus = $code === OrderPaymentService::ERR_CONFLICT ? 409 : 422;
+                $errorCode = $httpStatus === 409 ? 'conflict' : 'validation_error';
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => $errorCode,
+                    'error' => $e->getMessage(),
+                ], $httpStatus);
+            }
+            $this->flash('error', $e->getMessage());
+        }
+
+        $this->redirect($redirectBase);
     }
 
     private function handleRemittanceReceiptMutation(int $allocationId, ?int $routeUnitId): void

@@ -327,6 +327,49 @@ abstract class Controller
     }
 
     /**
+     * Resolve an active employee_id for a Global System Administrator, lazily provisioning
+     * an active employee record when none exists so System Administrators operating any
+     * switched workspace are never forced into read-only oversight mode.
+     */
+    protected function resolveOrProvisionSystemAdminEmployeeId(int $uid, int $businessUnitId): int
+    {
+        $stmt = $this->db->prepare(
+            "SELECT e.employee_id
+             FROM employee e
+             WHERE e.user_account_id = ? AND e.employee_status = 'active'
+             ORDER BY (e.business_unit_id = ?) DESC, e.employee_id ASC
+             LIMIT 1"
+        );
+        $stmt->execute([$uid, $businessUnitId]);
+        $existingId = (int)($stmt->fetchColumn() ?: 0);
+        if ($existingId > 0) {
+            return $existingId;
+        }
+
+        // Pull name from linked customer profile if available
+        $nameStmt = $this->db->prepare(
+            "SELECT first_name, last_name FROM customer WHERE user_account_id = ? ORDER BY customer_id ASC LIMIT 1"
+        );
+        $nameStmt->execute([$uid]);
+        $cust = $nameStmt->fetch(\PDO::FETCH_ASSOC);
+        $firstName = trim((string)($cust['first_name'] ?? ''));
+        $lastName = trim((string)($cust['last_name'] ?? ''));
+        if ($firstName === '') {
+            $firstName = 'System';
+        }
+        if ($lastName === '') {
+            $lastName = 'Administrator';
+        }
+
+        $ins = $this->db->prepare(
+            "INSERT INTO employee (user_account_id, business_unit_id, first_name, last_name, position, employee_status)
+             VALUES (?, ?, ?, ?, 'System Administrator', 'active')"
+        );
+        $ins->execute([$uid, $businessUnitId, $firstName, $lastName]);
+        return (int)$this->db->lastInsertId();
+    }
+
+    /**
      * Require approved daily attendance before executing operational business actions.
      * Global System Administrators using Switch Interface are exempt from attendance submission.
      */

@@ -165,8 +165,7 @@ if ($isSignedIn && $baseContext === 'employee' && $switcherCtx !== null) {
 $inStaffWorkspace = $isSignedIn && $baseContext === 'employee' && $activeContext === 'employee' && $isWorkspaceRoute;
 $showCustomerNav = $isSignedIn && ((bool)\App\Core\Session::get('customer_id') || $activeContext === 'customer' || !$isWorkspaceRoute);
 $isAuthSignInOrOut = str_starts_with($curPath, '/login') || str_starts_with($curPath, '/staff/login') || str_starts_with($curPath, '/logout');
-$isWideWorkspace = str_starts_with($curPath, '/petstore/receptionist/remittances')
-    || str_starts_with($curPath, '/delivery/remittances');
+$isWideWorkspace = false;
 $isCalendarView = str_starts_with($curPath, '/grooming/receptionist/appointments')
     || str_starts_with($curPath, '/vetclinic/receptionist/appointments')
     || str_starts_with($curPath, '/vetclinic/vet')
@@ -656,7 +655,7 @@ if ($isVetWorkspace) {
   ): ?>
       <a href="/delivery/orders" class="has-nav-icon <?= str_starts_with($curPath, '/delivery/orders') ? 'is-current' : '' ?>">
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="3" width="15" height="13"></rect><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon><circle cx="5.5" cy="18.5" r="2.5"></circle><circle cx="18.5" cy="18.5" r="2.5"></circle></svg>
-        <span>Delivery Orders</span>
+        <span>Deliveries</span>
       </a>
       <a href="/delivery/remittances" class="has-nav-icon <?= str_starts_with($curPath, '/delivery/remittances') ? 'is-current' : '' ?>">
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line></svg>
@@ -757,7 +756,7 @@ if ($isVetWorkspace) {
     </nav>
   </div>
 </header>
-<?php if (!$isAuthSignInOrOut && empty($isCalendarView) && empty($isWideWorkspace)): ?>
+<?php if (!$isSignedIn && $curPath === '/' && !$isAuthSignInOrOut && empty($isCalendarView) && empty($isWideWorkspace)): ?>
   <?php require APP_ROOT . '/app/Views/partials/scenic_rails.php'; ?>
 <?php endif; ?>
 <main id="main">

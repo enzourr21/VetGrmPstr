@@ -1095,12 +1095,26 @@ final class OrderPaymentService
             );
         }
 
+        $acctStmt = $this->db->prepare(
+            "SELECT user_account_id, account_status, COALESCE(is_super_admin, 0) AS is_super_admin
+             FROM user_account
+             WHERE user_account_id = ?
+             FOR UPDATE"
+        );
+        $acctStmt->execute([$actorUserId]);
+        $acctRow = $acctStmt->fetch(PDO::FETCH_ASSOC);
+        if (!$acctRow) {
+            throw new RuntimeException("User account #{$actorUserId} was not found.", self::ERR_FORBIDDEN);
+        }
+        if ((string)($acctRow['account_status'] ?? '') !== 'active') {
+            throw new RuntimeException("User account #{$actorUserId} is inactive or suspended.", self::ERR_FORBIDDEN);
+        }
+        $isSuper = !empty($acctRow['is_super_admin']);
+
         $empStmt = $this->db->prepare(
             "SELECT e.employee_id, e.user_account_id, e.business_unit_id, e.employee_status,
-                    ua.account_status, COALESCE(ua.is_super_admin, 0) AS is_super_admin,
                     bu.business_unit_status
              FROM employee e
-             LEFT JOIN user_account ua ON ua.user_account_id = e.user_account_id
              LEFT JOIN business_unit bu ON bu.business_unit_id = e.business_unit_id
              WHERE e.user_account_id = ?
              ORDER BY (e.business_unit_id = ?) DESC, e.employee_id ASC
@@ -1109,14 +1123,6 @@ final class OrderPaymentService
         $empStmt->execute([$actorUserId, $businessUnitId]);
         $empRows = $empStmt->fetchAll(PDO::FETCH_ASSOC);
 
-        if (!$empRows) {
-            throw new RuntimeException(
-                "User #{$actorUserId} does not have an employee record for COD remittance operations.",
-                self::ERR_FORBIDDEN
-            );
-        }
-
-        $isSuper = !empty($empRows[0]['is_super_admin']);
         $matchedEmp = null;
         foreach ($empRows as $row) {
             if ((int)($row['business_unit_id'] ?? 0) === $businessUnitId && (string)($row['employee_status'] ?? '') === 'active') {
@@ -1133,22 +1139,43 @@ final class OrderPaymentService
             }
         }
 
+        if ($isSuper) {
+            if (!$this->isBusinessUnitActive($businessUnitId)) {
+                throw new RuntimeException("Business unit #{$businessUnitId} is inactive.", self::ERR_FORBIDDEN);
+            }
+            if ($matchedEmp) {
+                return (int)$matchedEmp['employee_id'];
+            }
+            // Lazily provision an active employee record for the Global System Administrator
+            // so receipt accountability FKs succeed without forcing read-only oversight mode.
+            $nameStmt = $this->db->prepare(
+                "SELECT first_name, last_name FROM customer WHERE user_account_id = ? ORDER BY customer_id ASC LIMIT 1"
+            );
+            $nameStmt->execute([$actorUserId]);
+            $cust = $nameStmt->fetch(PDO::FETCH_ASSOC);
+            $firstName = trim((string)($cust['first_name'] ?? '')) ?: 'System';
+            $lastName = trim((string)($cust['last_name'] ?? '')) ?: 'Administrator';
+
+            $insEmp = $this->db->prepare(
+                "INSERT INTO employee (user_account_id, business_unit_id, first_name, last_name, position, employee_status)
+                 VALUES (?, ?, ?, ?, 'System Administrator', 'active')"
+            );
+            $insEmp->execute([$actorUserId, $businessUnitId, $firstName, $lastName]);
+            return (int)$this->db->lastInsertId();
+        }
+
+        if (!$empRows) {
+            throw new RuntimeException(
+                "User #{$actorUserId} does not have an employee record for COD remittance operations.",
+                self::ERR_FORBIDDEN
+            );
+        }
+
         if (!$matchedEmp) {
             throw new RuntimeException(
                 "User #{$actorUserId} does not have an active employee assignment in business unit #{$businessUnitId}.",
                 self::ERR_FORBIDDEN
             );
-        }
-
-        if ((string)($matchedEmp['account_status'] ?? '') !== 'active') {
-            throw new RuntimeException("User account #{$actorUserId} is inactive or suspended.", self::ERR_FORBIDDEN);
-        }
-
-        if ($isSuper) {
-            if (!$this->isBusinessUnitActive($businessUnitId)) {
-                throw new RuntimeException("Business unit #{$businessUnitId} is inactive.", self::ERR_FORBIDDEN);
-            }
-            return (int)$matchedEmp['employee_id'];
         }
 
         if ((string)($matchedEmp['business_unit_status'] ?? '') !== 'active') {
@@ -1838,7 +1865,13 @@ final class OrderPaymentService
                     co.delivery_employee_id,
                     e_del.user_account_id AS delivery_user_account_id,
                     co.order_date, co.subtotal_amount, co.delivery_fee, co.total_amount,
+                    p.payment_method, p.payment_status, p.collected_at,
                     CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
+                    c.phone AS customer_phone,
+                    c.address_line1 AS customer_address_line1,
+                    c.city AS customer_city,
+                    c.province AS customer_province,
+                    c.postal_code AS customer_postal_code,
                     l.allocation_id AS legacy_allocation_id,
                     l.legacy_handover_status,
                     l.legacy_verification_status,
@@ -1861,6 +1894,27 @@ final class OrderPaymentService
         );
         $allocStmt->execute([...$batchIds, $businessUnitId]);
         $allocRows = $allocStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+        $itemsByOrder = [];
+        if ($allocRows) {
+            $orderIds = array_values(array_unique(array_map(
+                static fn(array $r): int => (int)$r['order_id'],
+                $allocRows
+            )));
+            $orderPh = implode(',', array_fill(0, count($orderIds), '?'));
+            $itemStmt = $this->db->prepare(
+                "SELECT oi.order_id, oi.quantity, oi.unit_price, pr.product_name
+                 FROM order_item oi
+                 JOIN business_product bp ON bp.business_product_id = oi.business_product_id
+                 JOIN product pr ON pr.product_id = bp.product_id
+                 WHERE oi.order_id IN ({$orderPh})
+                 ORDER BY oi.order_item_id ASC"
+            );
+            $itemStmt->execute($orderIds);
+            foreach ($itemStmt->fetchAll(PDO::FETCH_ASSOC) as $itRow) {
+                $itemsByOrder[(int)$itRow['order_id']][] = $itRow;
+            }
+        }
 
         $eventStmt = $this->db->prepare(
             "SELECT re.receipt_event_id, re.allocation_id, re.remittance_id,
@@ -1893,6 +1947,10 @@ final class OrderPaymentService
             $isHistClosed = (($batchStatusById[$rid] ?? '') === 'verified')
                 || ((int)($aRow['legacy_is_historically_closed'] ?? 0) === 1);
 
+            $aRow['items'] = $itemsByOrder[(int)$aRow['order_id']] ?? [];
+            $aRow['fulfillment_method'] = 'delivery';
+            $aRow['is_online_order'] = false;
+            $aRow['dp_received'] = true;
             $aRow['collected_by_employee_id'] = $aRow['collected_by_employee_id'] !== null ? (int)$aRow['collected_by_employee_id'] : null;
             $aRow['collected_by_user_account_id'] = $aRow['collected_by_user_account_id'] !== null ? (int)$aRow['collected_by_user_account_id'] : null;
             $aRow['delivery_employee_id'] = $aRow['delivery_employee_id'] !== null ? (int)$aRow['delivery_employee_id'] : null;
@@ -1956,6 +2014,425 @@ final class OrderPaymentService
         unset($b);
 
         return $batches;
+    }
+
+    /**
+     * Acknowledge Business Manager receipt for a completed non-courier-COD Pet Store online order
+     * (e.g., online-paid delivery/pickup orders and in-store pickup COD orders).
+     *
+     * Completed online orders go directly to the Business Manager's Remittances page, where the BM
+     * marks them Received / Not Received. Remittance verification remains separate.
+     *
+     * @return array<string, mixed>
+     */
+    public function acknowledgeOnlineOrderReceiptAsBusinessManager(
+        int $orderId,
+        int $actorUserId,
+        int $businessUnitId = self::PET_STORE_UNIT_ID
+    ): array {
+        if ($orderId <= 0) {
+            throw new RuntimeException('Order ID must be a positive integer.', self::ERR_UNPROCESSABLE);
+        }
+        if ($businessUnitId !== self::PET_STORE_UNIT_ID) {
+            throw new RuntimeException(
+                'Online order remittance receipt acknowledgments are restricted to Pet Store (business unit #1).',
+                self::ERR_FORBIDDEN
+            );
+        }
+        if ($actorUserId <= 0) {
+            throw new RuntimeException('A valid authenticated user account is required.', self::ERR_FORBIDDEN);
+        }
+
+        return $this->runInTransaction(function () use ($orderId, $actorUserId, $businessUnitId): array {
+            // 1. Lock customer_order row first.
+            $ordStmt = $this->db->prepare(
+                "SELECT order_id, business_unit_id, fulfillment_method, order_status, delivery_employee_id,
+                        subtotal_amount, delivery_fee, total_amount
+                 FROM customer_order
+                 WHERE order_id = ?
+                 FOR UPDATE"
+            );
+            $ordStmt->execute([$orderId]);
+            $order = $ordStmt->fetch(PDO::FETCH_ASSOC);
+
+            // 2. Lock and authorize active Pet Store Business Manager employee record.
+            $actorEmployeeId = $this->lockAuthorizedRemittanceActorByUser($actorUserId, $businessUnitId, 'BUSINESS_MANAGER');
+
+            if (!$order) {
+                throw new RuntimeException("Order #{$orderId} was not found.", self::ERR_NOT_FOUND);
+            }
+            if ((int)$order['business_unit_id'] !== $businessUnitId) {
+                throw new RuntimeException(
+                    "Order #{$orderId} does not belong to business unit #{$businessUnitId}.",
+                    self::ERR_FORBIDDEN
+                );
+            }
+            if ((string)$order['order_status'] !== 'completed') {
+                throw new RuntimeException(
+                    "Order #ORD-{$orderId} must be completed before its remittance can be marked received.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            // 3. Lock payment rows for this order and verify a completed non-refunded payment exists.
+            $payStmt = $this->db->prepare(
+                "SELECT payment_id, order_id, sale_id, invoice_id, payment_type, amount, payment_method, payment_status,
+                        collection_channel, collected_by_employee_id, collected_at
+                 FROM payment
+                 WHERE order_id = ?
+                 ORDER BY payment_id ASC
+                 FOR UPDATE"
+            );
+            $payStmt->execute([$orderId]);
+            $payments = $payStmt->fetchAll(PDO::FETCH_ASSOC);
+
+            $completedPayment = null;
+            foreach ($payments as $p) {
+                $pType = (string)$p['payment_type'];
+                $pStatus = (string)$p['payment_status'];
+                if ($pStatus === 'refunded' || ($pType === 'refund' && $pStatus === 'completed')) {
+                    throw new RuntimeException(
+                        "Order #ORD-{$orderId} has been refunded and cannot be marked received.",
+                        self::ERR_CONFLICT
+                    );
+                }
+                if ($pType === 'payment' && $pStatus === 'completed' && $completedPayment === null) {
+                    $completedPayment = $p;
+                }
+            }
+
+            if (!$completedPayment) {
+                throw new RuntimeException(
+                    "Order #ORD-{$orderId} does not have a completed payment eligible for Business Manager receipt.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            $paymentId = (int)$completedPayment['payment_id'];
+            $paymentMethod = strtolower(trim((string)$completedPayment['payment_method']));
+            $fulfillmentMethod = (string)$order['fulfillment_method'];
+
+            if ($fulfillmentMethod === 'delivery' && in_array($paymentMethod, ['cod', 'cash'], true)) {
+                throw new RuntimeException(
+                    "Order #ORD-{$orderId} is a courier COD delivery order and must use the COD remittance allocation workflow.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            // Verify no active courier COD allocation exists for this order/payment.
+            $allocCheckStmt = $this->db->prepare(
+                "SELECT allocation_id
+                 FROM courier_cod_remittance_allocation
+                 WHERE (order_id = ? OR payment_id = ?)
+                   AND allocation_status = 'active'
+                 LIMIT 1
+                 FOR UPDATE"
+            );
+            $allocCheckStmt->execute([$orderId, $paymentId]);
+            if ($allocCheckStmt->fetchColumn() !== false) {
+                throw new RuntimeException(
+                    "Order #ORD-{$orderId} already has an active COD remittance allocation.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            // 4. Lock existing online order receipt row if any.
+            $existingStmt = $this->db->prepare(
+                "SELECT receipt_id
+                 FROM online_order_remittance_receipt
+                 WHERE order_id = ?
+                 LIMIT 1
+                 FOR UPDATE"
+            );
+            $existingStmt->execute([$orderId]);
+            if ($existingStmt->fetchColumn() !== false) {
+                throw new RuntimeException(
+                    "Receipt has already been acknowledged for Order #ORD-{$orderId} by Business Manager.",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            // 5. Insert append-only Business Manager receipt acknowledgment.
+            try {
+                $insStmt = $this->db->prepare(
+                    "INSERT INTO online_order_remittance_receipt
+                     (order_id, payment_id, business_unit_id,
+                      acknowledged_by_employee_id, acknowledged_by_user_account_id, acknowledged_at)
+                     VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP())"
+                );
+                $insStmt->execute([
+                    $orderId,
+                    $paymentId,
+                    $businessUnitId,
+                    $actorEmployeeId,
+                    $actorUserId,
+                ]);
+            } catch (PDOException $e) {
+                if ($this->isDuplicateEntryException($e)) {
+                    throw new RuntimeException(
+                        "Receipt has already been acknowledged for Order #ORD-{$orderId} by Business Manager.",
+                        self::ERR_CONFLICT,
+                        $e
+                    );
+                }
+                throw $e;
+            }
+
+            $receiptId = (int)$this->db->lastInsertId();
+            $freshStmt = $this->db->prepare(
+                "SELECT receipt_id, order_id, payment_id, business_unit_id,
+                        acknowledged_by_employee_id, acknowledged_by_user_account_id, acknowledged_at
+                 FROM online_order_remittance_receipt
+                 WHERE receipt_id = ?"
+            );
+            $freshStmt->execute([$receiptId]);
+            $inserted = $freshStmt->fetch(PDO::FETCH_ASSOC);
+            if (!$inserted) {
+                throw new RuntimeException('Online order receipt acknowledgment could not be reloaded.', self::ERR_CONFLICT);
+            }
+
+            $subtotalRaw = (float)($order['subtotal_amount'] ?? 0.0);
+            $totalRaw = (float)($order['total_amount'] ?? $completedPayment['amount'] ?? 0.0);
+            $displayAmount = $subtotalRaw > 0.0 ? $subtotalRaw : $totalRaw;
+            $amountFormatted = number_format($displayAmount, 2, '.', '');
+
+            Audit::record(
+                $this->db,
+                'manager.online_order_remittance_received',
+                "Business Manager employee #{$actorEmployeeId} acknowledged receipt for completed online Order #ORD-{$orderId} (Payment #{$paymentId}, ₱{$amountFormatted}).",
+                $businessUnitId,
+                $actorUserId,
+                $actorEmployeeId,
+                'role:business_manager; receipt:not_received; source:online_order',
+                "role:business_manager; receipt:received; receipt_id:{$receiptId}; source:online_order",
+                'customer_order',
+                $orderId
+            );
+
+            return [
+                'receipt_id' => $receiptId,
+                'order_id' => $orderId,
+                'payment_id' => $paymentId,
+                'business_unit_id' => $businessUnitId,
+                'allocated_amount' => $amountFormatted,
+                'acknowledged_by_employee_id' => $actorEmployeeId,
+                'acknowledged_by_user_account_id' => $actorUserId,
+                'acknowledged_at' => (string)$inserted['acknowledged_at'],
+                'dp_received' => true,
+                'receptionist_received' => true,
+                'manager_received' => true,
+            ];
+        });
+    }
+
+    /**
+     * Shared read-only query for completed non-courier-COD Pet Store online orders
+     * (online-paid delivery/pickup orders and in-store pickup COD orders) that go directly
+     * to the Business Manager's Remittances page.
+     *
+     * Visibility rules:
+     * - Delivery Personnel: sees only their own delivered online orders; Receptionist is always Received.
+     * - Receptionist: always sees DP as Received, Receptionist as Received, and BM as Not received until BM clicks Received.
+     * - Business Manager: always sees DP and Receptionist as Received, and marks BM Received / Not received.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function fetchOnlineOrderRemittances(
+        int $businessUnitId,
+        string $searchQuery = '',
+        ?int $courierEmployeeId = null
+    ): array {
+        if ($courierEmployeeId !== null && $courierEmployeeId <= 0) {
+            return [];
+        }
+
+        $q = trim($searchQuery);
+        $sql = "SELECT co.order_id, co.business_unit_id, co.fulfillment_method, co.order_status,
+                       co.order_date, co.updated_at, co.delivery_employee_id,
+                       co.subtotal_amount, co.delivery_fee, co.total_amount,
+                       p.payment_id, p.amount AS payment_amount, p.payment_method, p.payment_status,
+                       p.collection_channel, p.collected_by_employee_id, p.collected_at,
+                       CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
+                       c.phone AS customer_phone,
+                       c.address_line1 AS customer_address_line1,
+                       c.city AS customer_city,
+                       c.province AS customer_province,
+                       c.postal_code AS customer_postal_code,
+                       e_del.user_account_id AS delivery_user_account_id,
+                       CONCAT(e_del.first_name, ' ', e_del.last_name) AS delivery_courier_name,
+                       e_col.user_account_id AS collected_by_user_account_id,
+                       oor.receipt_id,
+                       oor.acknowledged_by_employee_id,
+                       oor.acknowledged_by_user_account_id,
+                       oor.acknowledged_at,
+                       CONCAT(e_ack.first_name, ' ', e_ack.last_name) AS acknowledged_by_name
+                FROM customer_order co
+                JOIN payment p ON p.payment_id = (
+                    SELECT p_sub.payment_id
+                    FROM payment p_sub
+                    WHERE p_sub.order_id = co.order_id
+                      AND p_sub.payment_type = 'payment'
+                      AND p_sub.payment_status = 'completed'
+                    ORDER BY p_sub.payment_id ASC
+                    LIMIT 1
+                )
+                JOIN customer c ON c.customer_id = co.customer_id
+                LEFT JOIN employee e_del ON e_del.employee_id = co.delivery_employee_id
+                LEFT JOIN employee e_col ON e_col.employee_id = p.collected_by_employee_id
+                LEFT JOIN online_order_remittance_receipt oor
+                       ON oor.order_id = co.order_id
+                      AND oor.business_unit_id = co.business_unit_id
+                LEFT JOIN employee e_ack ON e_ack.employee_id = oor.acknowledged_by_employee_id
+                WHERE co.business_unit_id = ?
+                  AND co.order_status = 'completed'
+                  AND NOT (co.fulfillment_method = 'delivery' AND LOWER(TRIM(p.payment_method)) IN ('cod', 'cash'))
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM payment rf
+                      WHERE rf.original_payment_id = p.payment_id
+                        AND rf.payment_type = 'refund'
+                        AND rf.payment_status = 'completed'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM courier_cod_remittance_allocation a_ex
+                      WHERE (a_ex.order_id = co.order_id OR a_ex.payment_id = p.payment_id)
+                        AND a_ex.allocation_status = 'active'
+                  )";
+        $params = [$businessUnitId];
+
+        if ($courierEmployeeId !== null) {
+            $sql .= ' AND co.delivery_employee_id = ?';
+            $params[] = $courierEmployeeId;
+        }
+
+        if ($q !== '') {
+            $cleanQ = ltrim($q, '#');
+            if (str_starts_with(strtoupper($cleanQ), 'ORD-')) {
+                $cleanQ = substr($cleanQ, 4);
+            }
+            $numId = ctype_digit($cleanQ) ? (int)$cleanQ : 0;
+            $likeQ = "%{$q}%";
+            $sql .= " AND (
+                co.order_id = ?
+                OR c.first_name LIKE ?
+                OR c.last_name LIKE ?
+                OR CONCAT(c.first_name, ' ', c.last_name) LIKE ?
+                OR e_del.first_name LIKE ?
+                OR e_del.last_name LIKE ?
+                OR CONCAT(e_del.first_name, ' ', e_del.last_name) LIKE ?
+            )";
+            array_push($params, $numId, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ);
+        }
+
+        $sql .= ' ORDER BY (oor.receipt_id IS NULL) DESC, COALESCE(p.collected_at, co.updated_at, co.order_date) DESC, co.order_id DESC';
+
+        $stmt = $this->db->prepare($sql);
+        $stmt->execute($params);
+        $orderRows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+        if (!$orderRows) {
+            return [];
+        }
+
+        $orderIds = array_values(array_unique(array_map(
+            static fn(array $r): int => (int)$r['order_id'],
+            $orderRows
+        )));
+        $orderPh = implode(',', array_fill(0, count($orderIds), '?'));
+        $itemsByOrder = [];
+        $itemStmt = $this->db->prepare(
+            "SELECT oi.order_id, oi.quantity, oi.unit_price, pr.product_name
+             FROM order_item oi
+             JOIN business_product bp ON bp.business_product_id = oi.business_product_id
+             JOIN product pr ON pr.product_id = bp.product_id
+             WHERE oi.order_id IN ({$orderPh})
+             ORDER BY oi.order_item_id ASC"
+        );
+        $itemStmt->execute($orderIds);
+        foreach ($itemStmt->fetchAll(PDO::FETCH_ASSOC) as $itRow) {
+            $itemsByOrder[(int)$itRow['order_id']][] = $itRow;
+        }
+
+        $rows = [];
+        foreach ($orderRows as $r) {
+            $ordId = (int)$r['order_id'];
+            $subtotalVal = ($r['subtotal_amount'] !== null && (float)$r['subtotal_amount'] > 0.0)
+                ? (float)$r['subtotal_amount']
+                : max(0.0, (float)($r['total_amount'] ?? $r['payment_amount'] ?? 0.0) - (float)($r['delivery_fee'] ?? 0.0));
+            if ($subtotalVal <= 0.0) {
+                $subtotalVal = (float)($r['total_amount'] ?? $r['payment_amount'] ?? 0.0);
+            }
+            $deliveryFeeVal = (float)($r['delivery_fee'] ?? 0.0);
+            $totalVal = (float)($r['total_amount'] ?? ($subtotalVal + $deliveryFeeVal));
+
+            $subtotalFormatted = number_format($subtotalVal, 2, '.', '');
+            $deliveryFeeFormatted = number_format($deliveryFeeVal, 2, '.', '');
+            $totalFormatted = number_format($totalVal, 2, '.', '');
+
+            $courierName = trim((string)($r['delivery_courier_name'] ?? ''));
+            if ($courierName === '') {
+                $courierName = (string)$r['fulfillment_method'] === 'pickup' ? 'In-Store Pickup' : '—';
+            }
+
+            $submittedAt = (string)($r['collected_at'] ?? $r['updated_at'] ?? $r['order_date'] ?? '');
+
+            $alloc = [
+                'allocation_id' => 0,
+                'remittance_id' => 0,
+                'payment_id' => (int)$r['payment_id'],
+                'order_id' => $ordId,
+                'business_unit_id' => (int)$r['business_unit_id'],
+                'expected_amount' => $subtotalFormatted,
+                'allocated_amount' => $subtotalFormatted,
+                'allocation_status' => 'active',
+                'subtotal_amount' => $subtotalFormatted,
+                'delivery_fee' => $deliveryFeeFormatted,
+                'total_amount' => $totalFormatted,
+                'order_date' => (string)$r['order_date'],
+                'fulfillment_method' => (string)$r['fulfillment_method'],
+                'payment_method' => (string)$r['payment_method'],
+                'payment_status' => (string)$r['payment_status'],
+                'collected_at' => $r['collected_at'] !== null ? (string)$r['collected_at'] : null,
+                'collected_by_employee_id' => $r['collected_by_employee_id'] !== null ? (int)$r['collected_by_employee_id'] : null,
+                'collected_by_user_account_id' => $r['collected_by_user_account_id'] !== null ? (int)$r['collected_by_user_account_id'] : null,
+                'delivery_employee_id' => $r['delivery_employee_id'] !== null ? (int)$r['delivery_employee_id'] : null,
+                'delivery_user_account_id' => $r['delivery_user_account_id'] !== null ? (int)$r['delivery_user_account_id'] : null,
+                'customer_name' => (string)$r['customer_name'],
+                'customer_phone' => (string)($r['customer_phone'] ?? ''),
+                'customer_address_line1' => (string)($r['customer_address_line1'] ?? ''),
+                'customer_city' => (string)($r['customer_city'] ?? ''),
+                'customer_province' => (string)($r['customer_province'] ?? ''),
+                'customer_postal_code' => (string)($r['customer_postal_code'] ?? ''),
+                'items' => $itemsByOrder[$ordId] ?? [],
+                'dp_received' => true,
+                'receptionist_received' => true,
+                'receptionist_receipt_event_id' => null,
+                'receptionist_acknowledged_by_employee_id' => null,
+                'receptionist_acknowledged_by_name' => null,
+                'receptionist_acknowledged_at' => null,
+                'manager_received' => $r['receipt_id'] !== null,
+                'manager_receipt_event_id' => $r['receipt_id'] !== null ? (int)$r['receipt_id'] : null,
+                'manager_acknowledged_by_employee_id' => $r['acknowledged_by_employee_id'] !== null ? (int)$r['acknowledged_by_employee_id'] : null,
+                'manager_acknowledged_by_name' => $r['acknowledged_by_name'] !== null ? (string)$r['acknowledged_by_name'] : null,
+                'manager_acknowledged_at' => $r['acknowledged_at'] !== null ? (string)$r['acknowledged_at'] : null,
+                'is_historically_closed' => false,
+                'has_legacy_lifecycle' => false,
+                'is_legacy_completed_pending' => false,
+                'is_online_order' => true,
+            ];
+
+            $rows[] = [
+                'row_type' => 'online_order',
+                'alloc' => $alloc,
+                'courier_name' => $courierName,
+                'courier_employee_id' => (int)($r['delivery_employee_id'] ?? 0),
+                'courier_user_account_id' => (int)($r['delivery_user_account_id'] ?? 0),
+                'submitted_at' => $submittedAt,
+            ];
+        }
+
+        return $rows;
     }
 
     private function formatCents(int $cents): string

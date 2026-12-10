@@ -181,7 +181,7 @@ $resolveDeliveryMeta = static function (array $row): array {
           <thead>
             <tr>
               <th>Reference</th>
-              <th>Created (UTC)</th>
+              <th>Created</th>
               <th class="right">Orders</th>
               <th class="right">Remittable Subtotal</th>
               <th>Status</th>
@@ -278,6 +278,46 @@ if (!empty($selectedOrder)) {
   $orderDateTs = strtotime((string)$orderModal['order_date']);
   $orderDateLabel = $orderDateTs !== false ? date('M j, Y · g:i A', $orderDateTs) : (string)$orderModal['order_date'];
 
+  $formatModalDateTime = static function (?string $raw): string {
+      $val = trim((string)$raw);
+      if ($val === '') {
+          return '';
+      }
+      $ts = strtotime($val);
+      return $ts !== false ? date('M j, Y · g:i A', $ts) : $val;
+  };
+
+  $formatModalDateTimeParts = static function (?string $raw): array {
+      $val = trim((string)$raw);
+      if ($val === '') {
+          return ['date' => '', 'time' => ''];
+      }
+      $ts = strtotime($val);
+      if ($ts === false) {
+          return ['date' => $val, 'time' => ''];
+      }
+      return [
+          'date' => date('M j, Y', $ts),
+          'time' => date('g:i A', $ts),
+      ];
+  };
+
+  $lastDispatchedAt = '';
+  for ($i = count($attemptsList) - 1; $i >= 0; $i--) {
+      if (!empty($attemptsList[$i]['dispatched_at'])) {
+          $lastDispatchedAt = $formatModalDateTime((string)$attemptsList[$i]['dispatched_at']);
+          break;
+      }
+  }
+  if ($lastDispatchedAt === '' && !empty($orderModal['dispatched_at'])) {
+      $lastDispatchedAt = $formatModalDateTime((string)$orderModal['dispatched_at']);
+  }
+  $courierDisplayName = trim((string)($orderModal['delivery_employee_name'] ?? ''));
+  if ($courierDisplayName === '' && !empty($attemptsList)) {
+      $lastAtt = $attemptsList[count($attemptsList) - 1];
+      $courierDisplayName = trim((string)($lastAtt['courier_name'] ?? ''));
+  }
+
   $fullAddress = implode(', ', array_filter([
       $orderModal['delivery_address_line1'] ?? '',
       $orderModal['delivery_address_line2'] ?? '',
@@ -309,37 +349,26 @@ if (!empty($selectedOrder)) {
       <div class="od-page od-page-modal">
         <p class="muted tabular od-modal-meta">Placed <?= e($orderDateLabel) ?></p>
 
-        <!-- Section 1: Delivery Status & Progress -->
+        <!-- Section 1: Order Status -->
         <section class="card od-progress-card">
           <div class="od-progress-head" style="margin-bottom: 0;">
-            <div class="od-progress-title-row">
-              <h4 class="od-section-title">Delivery status</h4>
+            <div class="od-progress-title-row is-split">
+              <div class="od-progress-title-left">
+                <h4 class="od-section-title">Order status</h4>
+                <span class="status neutral no-dot od-status-pill">Home delivery</span>
+              </div>
               <span class="status <?= e($m['badgeClass']) ?> od-status-pill"><?= e($m['statusLabel']) ?></span>
             </div>
             <?php
-            $statusMetaParts = [];
-            if ($m['attemptText'] !== '') {
-                $metaPart = '<strong>' . e($m['attemptText']) . '</strong>';
-                if ($m['attemptSubtext'] !== '') {
-                    $metaPart .= ' &middot; ' . e($m['attemptSubtext']);
-                }
-                $statusMetaParts[] = $metaPart;
-            }
-            if (!empty($orderModal['delivery_employee_name'])) {
-                $courierRoleLabel = $st === 'out_for_delivery' ? 'Courier:' : 'Last courier:';
-                $statusMetaParts[] = $courierRoleLabel . ' <strong>' . e((string)$orderModal['delivery_employee_name']) . '</strong>';
-            }
+            $statusLeftParts = ['Courier: <strong>' . ($courierDisplayName !== '' ? e($courierDisplayName) : 'Unassigned') . '</strong>'];
             if (!empty($orderModal['rescheduled_date'])) {
-                $statusMetaParts[] = 'Scheduled (PH): <strong>' . date('M j, Y', strtotime((string)$orderModal['rescheduled_date'])) . '</strong>';
+                $statusLeftParts[] = 'Scheduled: <strong>' . date('M j, Y', strtotime((string)$orderModal['rescheduled_date'])) . '</strong>';
             }
             ?>
-            <?php if ($statusMetaParts !== []): ?>
-              <div class="dlv-status-meta-row tabular">
-                <?php foreach ($statusMetaParts as $idx => $metaPart): ?>
-                  <span><?= $idx > 0 ? '&middot; ' : '' ?><?= $metaPart ?></span>
-                <?php endforeach; ?>
-              </div>
-            <?php endif; ?>
+            <div class="dlv-status-meta-row is-split tabular">
+              <span><?= implode(' &middot; ', $statusLeftParts) ?></span>
+              <span class="dlv-status-meta-end">Last dispatched: <strong><?= $lastDispatchedAt !== '' ? e($lastDispatchedAt) : ($st === 'completed' ? '&mdash;' : 'Not yet dispatched') ?></strong></span>
+            </div>
           </div>
 
           <?php if ($st === 'delivery_failed'): ?>
@@ -358,7 +387,7 @@ if (!empty($selectedOrder)) {
                 <?php if (!empty($orderModal['delivery_failed_at'])): ?>
                   <div>
                     <span class="dlv-attempt-summary-label">Recorded</span>
-                    <div class="dlv-attempt-summary-val tabular"><?= e((string)$orderModal['delivery_failed_at']) ?> UTC</div>
+                    <div class="dlv-attempt-summary-val tabular"><?= e($formatModalDateTime((string)$orderModal['delivery_failed_at'])) ?></div>
                   </div>
                 <?php endif; ?>
               </div>
@@ -512,11 +541,11 @@ if (!empty($selectedOrder)) {
               <span class="od-info-icon" aria-hidden="true">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
               </span>
-              <h4 class="od-section-title">Customer &amp; destination</h4>
+              <h4 class="od-section-title">Customer &amp; delivery</h4>
             </div>
             <dl class="od-meta-list">
               <div class="od-meta-row">
-                <dt>Recipient</dt>
+                <dt>Customer</dt>
                 <dd><strong><?= e((string)$orderModal['customer_name']) ?></strong></dd>
               </div>
               <?php if (!empty($orderModal['customer_phone']) || !empty($orderModal['customer_email'])): ?>
@@ -528,12 +557,16 @@ if (!empty($selectedOrder)) {
                 </div>
               <?php endif; ?>
               <div class="od-meta-row">
+                <dt>Fulfillment</dt>
+                <dd>Home delivery</dd>
+              </div>
+              <div class="od-meta-row">
                 <dt>Address</dt>
                 <dd><?= $fullAddress !== '' ? e($fullAddress) : '<span class="muted">Not provided</span>' ?></dd>
               </div>
               <?php if (!empty($orderModal['notes'])): ?>
                 <div class="od-meta-row">
-                  <dt>Delivery notes</dt>
+                  <dt>Notes</dt>
                   <dd><?= e((string)$orderModal['notes']) ?></dd>
                 </div>
               <?php endif; ?>
@@ -562,24 +595,10 @@ if (!empty($selectedOrder)) {
                   <dt>Status</dt>
                   <dd><span class="status <?= !empty($orderModal['payment_eligible']) ? ((string)$orderModal['payment_status'] === 'completed' ? 'ok' : 'warn') : 'err' ?>"><?= e(ucfirst((string)$orderModal['payment_status'])) ?></span></dd>
                 </div>
-                <?php if (!empty($orderModal['collection_channel'])): ?>
+                <?php if (!empty($orderModal['collected_at'])): ?>
                   <div class="od-meta-row">
-                    <dt>Collection</dt>
-                    <dd class="tabular">
-                      <?= e(str_replace('_', ' ', ucfirst((string)$orderModal['collection_channel']))) ?>
-                      <?php if (!empty($orderModal['collected_at'])): ?>
-                        <span class="caption muted">(<?= e((string)$orderModal['collected_at']) ?> UTC)</span>
-                      <?php endif; ?>
-                    </dd>
-                  </div>
-                <?php endif; ?>
-                <?php if (!empty($orderModal['active_remittance_reference'])): ?>
-                  <div class="od-meta-row">
-                    <dt>Remittance</dt>
-                    <dd class="tabular">
-                      <strong><?= e((string)$orderModal['active_remittance_reference']) ?></strong>
-                      <span class="caption muted">(<?= e(ucfirst((string)($orderModal['active_remittance_status'] ?? 'submitted'))) ?>)</span>
-                    </dd>
+                    <dt>Collected</dt>
+                    <dd class="tabular"><?= e($formatModalDateTime((string)$orderModal['collected_at'])) ?></dd>
                   </div>
                 <?php endif; ?>
               <?php else: ?>
@@ -605,7 +624,6 @@ if (!empty($selectedOrder)) {
               $unitPrice = (float)($it['unit_price'] ?? 0.0);
               $lineTotal = $unitPrice * $qty;
               $imgUrl = \App\Controllers\ShopController::productImageUrl($it);
-              $sku = trim((string)($it['sku'] ?? ''));
             ?>
               <li class="od-item-row">
                 <div class="od-item-thumb">
@@ -614,10 +632,6 @@ if (!empty($selectedOrder)) {
                 <div class="od-item-main">
                   <div class="od-item-name"><?= e((string)$it['product_name']) ?></div>
                   <div class="od-item-sub caption muted tabular">
-                    <?php if ($sku !== ''): ?>
-                      <span>SKU <?= e($sku) ?></span>
-                      <span aria-hidden="true">&middot;</span>
-                    <?php endif; ?>
                     <span>₱<?= number_format($unitPrice, 2) ?> &times; <?= $qty ?></span>
                   </div>
                 </div>
@@ -642,19 +656,19 @@ if (!empty($selectedOrder)) {
         </section>
 
         <!-- Section 5: Delivery Attempt History -->
-        <?php if (!empty($attemptsList)): ?>
-          <section class="card od-items-card">
-            <div class="od-items-head">
-              <h4 class="od-section-title">Delivery attempt history</h4>
-              <span class="caption muted tabular"><?= count($attemptsList) ?> of <?= $maxAttempts ?></span>
-            </div>
+        <section class="card od-items-card">
+          <div class="od-items-head">
+            <h4 class="od-section-title">Delivery attempt history</h4>
+            <span class="caption muted tabular"><?= count($attemptsList) ?> of <?= $maxAttempts ?></span>
+          </div>
+          <?php if (!empty($attemptsList)): ?>
             <div class="table-wrap" style="border: 0; border-radius: 0;">
               <table>
                 <thead>
                   <tr>
                     <th>Attempt</th>
                     <th>Courier</th>
-                    <th>Dispatched (UTC)</th>
+                    <th>Dispatched</th>
                     <th>Outcome</th>
                     <th>Details</th>
                   </tr>
@@ -673,14 +687,39 @@ if (!empty($selectedOrder)) {
                   ?>
                     <tr>
                       <td class="tabular" style="white-space: nowrap;"><strong>Attempt <?= $attNum ?></strong></td>
-                      <td><?= e((string)($att['courier_name'] ?? ('Employee #' . (int)$att['courier_employee_id']))) ?></td>
-                      <td class="caption muted tabular"><?= !empty($att['dispatched_at']) ? e((string)$att['dispatched_at']) : 'Unknown (legacy)' ?></td>
+                      <td><?= e((string)($att['courier_name'] ?? 'Courier')) ?></td>
+                      <td class="caption muted tabular">
+                        <?php if (!empty($att['dispatched_at'])):
+                          $dispParts = $formatModalDateTimeParts((string)$att['dispatched_at']);
+                        ?>
+                          <div style="white-space: nowrap;"><?= e($dispParts['date']) ?></div>
+                          <?php if ($dispParts['time'] !== ''): ?>
+                            <div style="white-space: nowrap;"><?= e($dispParts['time']) ?></div>
+                          <?php endif; ?>
+                        <?php else: ?>
+                          &mdash;
+                        <?php endif; ?>
+                      </td>
                       <td>
                         <span class="status <?= $attBadge ?>"><?= e($attOutcomeLabel) ?></span>
-                        <?php if ($attOutcome === 'failed' && !empty($att['failed_at'])): ?>
-                          <div class="caption muted tabular"><?= e((string)$att['failed_at']) ?> UTC</div>
-                        <?php elseif ($attOutcome === 'completed' && !empty($att['completed_at'])): ?>
-                          <div class="caption muted tabular"><?= e((string)$att['completed_at']) ?> UTC</div>
+                        <?php if ($attOutcome === 'failed' && !empty($att['failed_at'])):
+                          $outParts = $formatModalDateTimeParts((string)$att['failed_at']);
+                        ?>
+                          <div class="caption muted tabular" style="margin-top: 0.2rem;">
+                            <div style="white-space: nowrap;"><?= e($outParts['date']) ?></div>
+                            <?php if ($outParts['time'] !== ''): ?>
+                              <div style="white-space: nowrap;"><?= e($outParts['time']) ?></div>
+                            <?php endif; ?>
+                          </div>
+                        <?php elseif ($attOutcome === 'completed' && !empty($att['completed_at'])):
+                          $outParts = $formatModalDateTimeParts((string)$att['completed_at']);
+                        ?>
+                          <div class="caption muted tabular" style="margin-top: 0.2rem;">
+                            <div style="white-space: nowrap;"><?= e($outParts['date']) ?></div>
+                            <?php if ($outParts['time'] !== ''): ?>
+                              <div style="white-space: nowrap;"><?= e($outParts['time']) ?></div>
+                            <?php endif; ?>
+                          </div>
                         <?php endif; ?>
                       </td>
                       <td>
@@ -693,9 +732,9 @@ if (!empty($selectedOrder)) {
                         <?php endif; ?>
                         <?php if ($attNum >= 2 && !empty($att['confirmed_items_match']) && !empty($att['confirmed_quantities_match']) && !empty($att['confirmed_no_damage'])): ?>
                           <div class="caption muted" style="margin-top: 0.2rem;">
-                            Accuracy verified by <?= e((string)($att['confirmed_by_name'] ?? ('Employee #' . (int)($att['confirmed_by_employee_id'] ?? 0)))) ?>
+                            Accuracy verified by <?= e((string)($att['confirmed_by_name'] ?? 'Courier')) ?>
                             <?php if (!empty($att['confirmed_at'])): ?>
-                              <span class="tabular">(<?= e((string)$att['confirmed_at']) ?> UTC)</span>
+                              <span class="tabular">(<?= e($formatModalDateTime((string)$att['confirmed_at'])) ?>)</span>
                             <?php endif; ?>
                           </div>
                         <?php endif; ?>
@@ -705,8 +744,10 @@ if (!empty($selectedOrder)) {
                 </tbody>
               </table>
             </div>
-          </section>
-        <?php endif; ?>
+          <?php else: ?>
+            <p class="caption muted" style="margin: 0.5rem 0 0;">No delivery attempts recorded yet.</p>
+          <?php endif; ?>
+        </section>
       </div>
     </div>
   </dialog>

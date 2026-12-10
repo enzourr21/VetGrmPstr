@@ -775,11 +775,10 @@ final class PetStoreReceptionistController extends Controller
             }
         }
 
-        // Authorized Pet Store Business Managers (and Super Admin in read-only oversight) may view
-        // unremoved voided delivery orders; only active Pet Store BUSINESS_MANAGER role holders may
-        // trigger soft interface removal. Ordinary receptionists never receive voided orders.
-        $canRemoveVoidedOrders = $attemptService->userHasBusinessManagerRole($uid, $unitId);
-        $canViewVoidedOrders = $isSuper || $canRemoveVoidedOrders;
+        // Authorized Pet Store Business Managers and System Administrators may view and remove
+        // unremoved voided delivery orders. Ordinary receptionists never receive voided orders.
+        $canRemoveVoidedOrders = $isSuper || $attemptService->userHasBusinessManagerRole($uid, $unitId);
+        $canViewVoidedOrders = $canRemoveVoidedOrders;
         $voidedOrders = [];
         if ($canViewVoidedOrders) {
             $voidStmt = $this->db->prepare(
@@ -1378,22 +1377,14 @@ final class PetStoreReceptionistController extends Controller
                 $this->forbidden('Access denied: active account and business unit are required.');
             }
 
-            $saEmpStmt = $this->db->prepare(
-                "SELECT e.employee_id
-                 FROM employee e
-                 WHERE e.user_account_id = ? AND e.employee_status = 'active'
-                 ORDER BY (e.business_unit_id = ?) DESC, e.employee_id ASC
-                 LIMIT 1"
-            );
-            $saEmpStmt->execute([(int)$uid, self::PET_STORE_UNIT_ID]);
-            $saEmpId = (int)($saEmpStmt->fetchColumn() ?: 0);
+            $saEmpId = $this->resolveOrProvisionSystemAdminEmployeeId((int)$uid, self::PET_STORE_UNIT_ID);
 
             return [
                 'uid' => (int)$uid,
                 'emp_id' => $saEmpId,
                 'unit_id' => self::PET_STORE_UNIT_ID,
                 'unit_name' => Units::PET_STORE,
-                'is_receptionist' => $saEmpId > 0,
+                'is_receptionist' => true,
                 'is_super' => true,
             ];
         }
@@ -1455,7 +1446,13 @@ final class PetStoreReceptionistController extends Controller
         $viewData = $this->loadRemittancesData($auth, $_GET);
 
         if ($partialTarget === 'receptionist-remittances-results') {
-            $this->renderPartialView('receptionist-remittances-results', 'petstore_receptionist/_remittances_results', $viewData);
+            $tc = $viewData['tabCounts'] ?? ['all' => 0, 'received' => 0, 'not_received' => 0];
+            $this->renderPartialView('receptionist-remittances-results', 'petstore_receptionist/_remittances_results', $viewData, 200, [
+                'card_heading' => (string)($viewData['cardHeading'] ?? 'All Remittances'),
+                'tab_count_all' => '(' . (int)($tc['all'] ?? 0) . ')',
+                'tab_count_received' => '(' . (int)($tc['received'] ?? 0) . ')',
+                'tab_count_not_received' => '(' . (int)($tc['not_received'] ?? 0) . ')',
+            ]);
         }
 
         $this->render('petstore_receptionist/remittances', $viewData);
@@ -1471,9 +1468,78 @@ final class PetStoreReceptionistController extends Controller
         $unitId = $auth['unit_id'];
         $unitName = $auth['unit_name'];
         $q = trim((string)($querySource['q'] ?? ''));
+        $remitTab = strtolower(trim((string)($querySource['tab'] ?? 'all')));
+        if (!in_array($remitTab, ['all', 'received', 'not_received'], true)) {
+            $remitTab = 'all';
+        }
 
         $paymentService = new OrderPaymentService($this->db);
         $batches = $paymentService->fetchRemittanceBatches($unitId, $q, null);
+        $onlineOrderRows = $paymentService->fetchOnlineOrderRemittances($unitId, $q, null);
+
+        $candidateRows = [];
+        foreach ($batches as $batch) {
+            foreach (($batch['allocations'] ?? []) as $alloc) {
+                $candidateRows[] = [
+                    'row_type' => 'cod_allocation',
+                    'alloc' => $alloc,
+                    'courier_name' => (string)($batch['courier_name'] ?? ''),
+                    'courier_employee_id' => (int)($batch['courier_employee_id'] ?? 0),
+                    'courier_user_account_id' => (int)($batch['courier_user_account_id'] ?? 0),
+                    'submitted_at' => (string)($batch['submitted_at'] ?? ''),
+                ];
+            }
+        }
+        foreach ($onlineOrderRows as $oRow) {
+            $candidateRows[] = $oRow;
+        }
+
+        $rows = [];
+        $tabCounts = ['all' => 0, 'received' => 0, 'not_received' => 0];
+        foreach ($candidateRows as $row) {
+            $alloc = $row['alloc'];
+            $isRecReceived = !empty($alloc['receptionist_received']);
+            $isHistClosed = !empty($alloc['is_historically_closed']);
+            $tabCounts['all']++;
+            if (!$isHistClosed) {
+                if ($isRecReceived) {
+                    $tabCounts['received']++;
+                } else {
+                    $tabCounts['not_received']++;
+                }
+            }
+            if ($remitTab === 'received' && (!$isRecReceived || $isHistClosed)) {
+                continue;
+            }
+            if ($remitTab === 'not_received' && ($isRecReceived || $isHistClosed)) {
+                continue;
+            }
+            $rows[] = $row;
+        }
+
+        usort($rows, static function (array $a, array $b): int {
+            $aRank = !empty($a['alloc']['is_historically_closed']) ? 2 : (!empty($a['alloc']['receptionist_received']) ? 1 : 0);
+            $bRank = !empty($b['alloc']['is_historically_closed']) ? 2 : (!empty($b['alloc']['receptionist_received']) ? 1 : 0);
+            if ($aRank !== $bRank) {
+                return $aRank <=> $bRank;
+            }
+            $cmpDate = strcmp((string)($b['submitted_at'] ?? ''), (string)($a['submitted_at'] ?? ''));
+            if ($cmpDate !== 0) {
+                return $cmpDate;
+            }
+            return (int)($b['alloc']['order_id'] ?? 0) <=> (int)($a['alloc']['order_id'] ?? 0);
+        });
+
+        $tabLabels = [
+            'all' => 'All',
+            'received' => 'Received',
+            'not_received' => 'Not Received',
+        ];
+        $cardHeadings = [
+            'all' => 'All Remittances',
+            'received' => 'Received Remittances',
+            'not_received' => 'Not Received Remittances',
+        ];
 
         return [
             'title' => 'Remittances · Pet Store Receptionist',
@@ -1484,6 +1550,11 @@ final class PetStoreReceptionistController extends Controller
             'actorUserId' => $auth['uid'],
             'empId' => $auth['emp_id'],
             'remittanceBatches' => $batches,
+            'remittanceRows' => $rows,
+            'remitTab' => $remitTab,
+            'tabLabels' => $tabLabels,
+            'tabCounts' => $tabCounts,
+            'cardHeading' => $cardHeadings[$remitTab] ?? 'All Remittances',
             'searchQuery' => $q,
         ];
     }
@@ -1527,11 +1598,18 @@ final class PetStoreReceptionistController extends Controller
                 $queryParams = AsyncContext::currentQueryParams('/petstore/receptionist/remittances');
                 $viewData = $this->loadRemittancesData($auth, $queryParams);
                 $regionHtml = $this->renderPartialToString('petstore_receptionist/_remittances_results', $viewData);
+                $tc = $viewData['tabCounts'] ?? ['all' => 0, 'received' => 0, 'not_received' => 0];
                 $this->respondJsonPayload([
                     'ok' => true,
                     'message' => $msg,
                     'toast_type' => 'success',
                     'region_html' => $regionHtml,
+                    'stats' => [
+                        'card_heading' => (string)($viewData['cardHeading'] ?? 'All Remittances'),
+                        'tab_count_all' => '(' . (int)($tc['all'] ?? 0) . ')',
+                        'tab_count_received' => '(' . (int)($tc['received'] ?? 0) . ')',
+                        'tab_count_not_received' => '(' . (int)($tc['not_received'] ?? 0) . ')',
+                    ],
                 ], 200);
             }
 

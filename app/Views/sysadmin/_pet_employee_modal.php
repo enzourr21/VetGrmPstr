@@ -25,8 +25,9 @@ foreach ($assignableRoles as $r) {
     $roleDescriptions[(string)$r['role_name']] = (string)$r['description'];
 }
 
+$modalPositionsList = $modalPositions ?? $positions ?? [];
 $positionRoleMap = [];
-foreach ($positions as $pos) {
+foreach ($modalPositionsList as $pos) {
     $initRoles = \App\Models\AdminAccountService::initialRolesForPosition($pos['position_name'], $unitName);
     if (!empty($initRoles)) {
         $positionRoleMap[$pos['position_name']] = count($initRoles) === 1 ? $initRoles[0] : $initRoles;
@@ -40,7 +41,9 @@ $initialRolesForAssignPos = \App\Models\AdminAccountService::initialRolesForPosi
 $selectedCustomerUid = trim((string)($assignOld['user_account_id'] ?? ''));
 $selectedCustomerName = trim((string)($assignOld['selected_customer_name'] ?? ''));
 $selectedCustomerEmail = trim((string)($assignOld['selected_customer_email'] ?? ''));
-$lookupUrl = '/sysadmin/employees/eligible-customers' . $unitQuery;
+$empInviteAction = $empInviteAction ?? ('/sysadmin/employees' . ($unitQuery ?? ''));
+$empAssignAction = $empAssignAction ?? ('/sysadmin/employees/assign-existing' . ($unitQuery ?? ''));
+$lookupUrl = $empEligibleLookupUrl ?? ('/sysadmin/employees/eligible-customers' . ($unitQuery ?? ''));
 ?>
 <dialog class="modal modal-wide" id="add-employee-modal" aria-labelledby="add-employee-modal-title" <?= $shouldOpenModal ? 'data-open-on-load="true"' : '' ?>>
   <div class="modal-head">
@@ -73,7 +76,7 @@ $lookupUrl = '/sysadmin/employees/eligible-customers' . $unitQuery;
     <div id="emp-panel-invite" role="tabpanel" aria-labelledby="emp-tab-invite" <?= $activeModalTab !== 'invite' ? 'hidden' : '' ?>>
       <p class="caption" style="margin: 0 0 1rem;">For new recipients without a PawCariño account. Sends a single-use invitation link to create their password and activate employee access in <strong><?= e($unitName) ?></strong>.</p>
 
-      <form method="post" action="/sysadmin/employees<?= $unitQuery ?>" novalidate id="add-employee-form" data-role-picker>
+      <form method="post" action="<?= e($empInviteAction) ?>" novalidate id="add-employee-form" data-role-picker>
         <?= \App\Core\CSRF::field() ?>
         <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
 
@@ -124,7 +127,7 @@ $lookupUrl = '/sysadmin/employees/eligible-customers' . $unitQuery;
                     data-position-roles='<?= htmlspecialchars(json_encode($positionRoleMap), ENT_QUOTES, 'UTF-8') ?>'
                     aria-invalid="<?= isset($errors['position']) ? 'true' : 'false' ?>">
               <option value="">Select position in <?= e($unitName) ?>&hellip;</option>
-              <?php foreach ($positions as $pos): ?>
+              <?php foreach ($modalPositionsList as $pos): ?>
                 <option value="<?= e($pos['position_name']) ?>"
                   <?= ($old['position'] ?? '') === $pos['position_name'] ? 'selected' : '' ?>>
                   <?= e($pos['position_name']) ?>
@@ -183,7 +186,7 @@ $lookupUrl = '/sysadmin/employees/eligible-customers' . $unitQuery;
         <div class="flash flash-error" role="alert" style="margin-bottom: 1rem;"><?= e($assignErrors['general']) ?></div>
       <?php endif; ?>
 
-      <form method="post" action="/sysadmin/employees/assign-existing<?= $unitQuery ?>" novalidate id="assign-existing-customer-form" data-role-picker data-assign-existing-form>
+      <form method="post" action="<?= e($empAssignAction) ?>" novalidate id="assign-existing-customer-form" data-role-picker data-assign-existing-form>
         <?= \App\Core\CSRF::field() ?>
         <input type="hidden" name="business_unit_id" value="<?= (int)$unitId ?>">
         <input type="hidden" name="user_account_id" id="assign-cust-user-id" value="<?= e($selectedCustomerUid) ?>">
@@ -231,7 +234,7 @@ $lookupUrl = '/sysadmin/employees/eligible-customers' . $unitQuery;
                     data-position-roles='<?= htmlspecialchars(json_encode($positionRoleMap), ENT_QUOTES, 'UTF-8') ?>'
                     aria-invalid="<?= isset($assignErrors['position']) ? 'true' : 'false' ?>">
               <option value="">Select position in <?= e($unitName) ?>&hellip;</option>
-              <?php foreach ($positions as $pos): ?>
+              <?php foreach ($modalPositionsList as $pos): ?>
                 <option value="<?= e($pos['position_name']) ?>"
                   <?= $assignSelectedPos === $pos['position_name'] ? 'selected' : '' ?>>
                   <?= e($pos['position_name']) ?>
