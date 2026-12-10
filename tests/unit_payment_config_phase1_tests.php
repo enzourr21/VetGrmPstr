@@ -248,7 +248,6 @@ final class Phase1FakePdo extends PDO
                     'contact_number' => (string)$params[3],
                     'cod_enabled' => (int)$params[4],
                     'delivery_fee' => null,
-                    'auto_verify_cod_remittance' => 0,
                     'gcash_mobile' => null,
                     'gcash_verified' => 0,
                     'gcash_enabled' => 0,
@@ -618,7 +617,6 @@ test('Manager settings view renders Simulated GCash & Maya toggles for all 3 uni
             $allUnits = [];
             $activeTab = 'settings';
             $operatingHours = [];
-            $canManageCodAutoVerify = false;
             $settings = [
                 'business_name' => 'VETGRPET ' . $uName,
                 'business_email' => 'unit@vetgrpet.local',
@@ -647,6 +645,7 @@ test('Manager settings view renders Simulated GCash & Maya toggles for all 3 uni
         assertTrue(str_contains($petHtml, 'GCash (Simulated)') && str_contains($petHtml, 'Maya (Simulated)'), 'Pet Store clearly labels simulated methods');
         assertTrue(str_contains($petHtml, 'Enabled (Simulated)') && str_contains($petHtml, 'Disabled'), 'Pet Store reflects independent enabled/disabled badge states');
         assertTrue(str_contains($petHtml, 'id="cod-settings-card"') && str_contains($petHtml, 'value="cod"'), 'Pet Store renders COD configuration');
+        assertTrue(!str_contains($petHtml, 'auto_verify_cod_remittance'), 'Pet Store does not expose retired COD auto-verify setting');
         assertTrue(str_contains($petHtml, 'id="gcash-setup-form"') && str_contains($petHtml, 'id="maya-setup-form"'), 'Existing OTP form IDs preserved');
 
         foreach ([[2, 'Veterinary Clinic'], [3, 'Grooming Services']] as [$uId, $uName]) {
@@ -654,7 +653,6 @@ test('Manager settings view renders Simulated GCash & Maya toggles for all 3 uni
             assertTrue(str_contains($svcHtml, 'id="gcash-toggle-form"') && str_contains($svcHtml, 'id="maya-toggle-form"'), "{$uName} renders both GCash and Maya toggle forms");
             assertTrue(str_contains($svcHtml, 'GCash (Simulated)') && str_contains($svcHtml, 'Maya (Simulated)'), "{$uName} clearly labels simulated methods");
             assertTrue(!str_contains($svcHtml, 'id="cod-settings-card"') && !str_contains($svcHtml, 'value="cod"'), "{$uName} must NOT expose COD configuration");
-            assertTrue(!str_contains($svcHtml, 'id="cod-remittance-verification-section"'), "{$uName} must NOT expose COD remittance verification");
         }
     } finally {
         $_SESSION = $origSession;

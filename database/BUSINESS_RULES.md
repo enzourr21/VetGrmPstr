@@ -330,19 +330,25 @@
     lifecycle stages. When the courier completes delivery and collects
     COD, the customer's `payment` becomes `completed` (`collection_channel
     = 'courier_cod'`, `collected_by_employee_id`, `collected_at`) for the
-    full order `total_amount` (`subtotal_amount + delivery_fee`), and
-    never reverts to owing based on remittance state. The courier remits
-    only the purchase `subtotal_amount` (excluding `delivery_fee`) via
-    `courier_cod_remittance` and per-order
-    `courier_cod_remittance_allocation` rows (`handover_status`:
-    `submitted` → `completed`; `verification_status`: `pending` →
-    `verified`). Pet Store Receptionist records per-order handover
-    completion; Business Manager collects and verifies individual
-    allocations or batches (with direct Business Manager collection
-    auto-verified, and optional forward-only
-    `business_settings.auto_verify_cod_remittance` auto-verifying future
-    Receptionist completions). Discrepancy-resolution and ordinary
-    remittance cancellation workflows are out of scope.
+    full order `total_amount` (`subtotal_amount + delivery_fee`).
+    Remittance acknowledgment does not change the customer's completed
+    payment and never reverts the payment or order to owing. The courier
+    remits only the purchase `subtotal_amount` (excluding `delivery_fee`)
+    via `courier_cod_remittance` and per-order
+    `courier_cod_remittance_allocation` rows. Pet Store Receptionist and
+    Business Manager record independent role-based receipt
+    acknowledgments (`Received` / `Not received`) in the append-only
+    `courier_cod_remittance_receipt_event` table (at most one event per
+    allocation per role, recording employee, user account, and UTC
+    timestamp), without separate Handover/Verification statuses, without
+    automatic acknowledgment between roles, and without inferring or
+    displaying physical cash custody. An employee must not acknowledge
+    their own submitted, collected, or delivered remittance; once a
+    Business Manager acknowledges an allocation, a Receptionist cannot
+    acknowledge it afterward (remaining `Not received`). Historically
+    closed legacy records remain read-only without fabricated receipt
+    events. Discrepancy-resolution and ordinary remittance cancellation
+    workflows are out of scope.
 -   **OD-11 — Phase 1 refund scope (CONFIRMED):** Pre-fulfillment partial
     refunds are excluded in Phase 1. Eligible Phase 1 requests use the
     existing full-refund approval workflow; approval is not itself proof
