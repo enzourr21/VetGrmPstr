@@ -117,6 +117,10 @@ SET @has_045_archive_tbl = (
     SELECT COUNT(*) FROM information_schema.TABLES
     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'courier_cod_remittance_legacy_lifecycle'
 );
+SET @has_045_manifest_tbl = (
+    SELECT COUNT(*) FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'courier_cod_remittance_legacy_lifecycle_manifest'
+);
 
 -- Fail closed whenever any legacy lifecycle column is already missing (0 or 1..6) without the archive table
 SET @sql_045_missing_archive_abort = IF(
@@ -127,6 +131,33 @@ SET @sql_045_missing_archive_abort = IF(
 PREPARE stmt_045_missing_archive_abort FROM @sql_045_missing_archive_abort;
 EXECUTE stmt_045_missing_archive_abort;
 DEALLOCATE PREPARE stmt_045_missing_archive_abort;
+
+-- Fail closed whenever any legacy lifecycle column is already missing (0 or 1..6) without the archival manifest
+SET @sql_045_missing_manifest_abort = IF(
+    @c045_legacy_col_cnt < 7 AND @has_045_manifest_tbl = 0,
+    "CALL _p_mig_045_preflight('Mig 045 preflight failed: legacy lifecycle manifest missing while legacy columns are absent/partial.')",
+    'DO 0'
+);
+PREPARE stmt_045_missing_manifest_abort FROM @sql_045_missing_manifest_abort;
+EXECUTE stmt_045_missing_manifest_abort;
+DEALLOCATE PREPARE stmt_045_missing_manifest_abort;
+
+-- Validate manifest table structure before querying it in absent/partial column states
+SET @m045_manifest_cols_ok = (
+    SELECT COUNT(*)
+    FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'courier_cod_remittance_legacy_lifecycle_manifest'
+      AND COLUMN_NAME IN ('allocation_id', 'remittance_id', 'business_unit_id', 'expected_historically_closed')
+);
+SET @sql_045_bad_manifest_struct_abort = IF(
+    @c045_legacy_col_cnt < 7 AND @has_045_manifest_tbl = 1 AND @m045_manifest_cols_ok < 4,
+    "CALL _p_mig_045_preflight('Mig 045 preflight failed: legacy lifecycle manifest table schema is invalid.')",
+    'DO 0'
+);
+PREPARE stmt_045_bad_manifest_struct_abort FROM @sql_045_bad_manifest_struct_abort;
+EXECUTE stmt_045_bad_manifest_struct_abort;
+DEALLOCATE PREPARE stmt_045_bad_manifest_struct_abort;
 
 -- Fail closed on partial column states (1..6) that cannot come from an interrupted Step 3 drop sequence
 -- Step 3 drops strictly in reverse order: verification_mode -> verified_at -> verified_by_employee_id ->
@@ -271,8 +302,33 @@ PREPARE stmt_045_chk_arch_vm FROM @sql_045_chk_arch_vm;
 EXECUTE stmt_045_chk_arch_vm;
 DEALLOCATE PREPARE stmt_045_chk_arch_vm;
 
+-- Verify 1-to-1 bidirectional completeness between archival manifest and legacy lifecycle archive
+-- (detects missing archived rows even for non-default allocations under 'submitted' batches)
+SET @bad_045_arch_manifest = 0;
+SET @sql_045_chk_arch_manifest = IF(
+    @c045_legacy_col_cnt < 7 AND @has_045_archive_tbl = 1 AND @has_045_manifest_tbl = 1,
+    'SELECT (
+        SELECT COUNT(*)
+        FROM courier_cod_remittance_legacy_lifecycle_manifest m
+        LEFT JOIN courier_cod_remittance_legacy_lifecycle l ON l.allocation_id = m.allocation_id
+        WHERE l.allocation_id IS NULL
+           OR l.remittance_id <> m.remittance_id
+           OR l.business_unit_id <> m.business_unit_id
+           OR l.is_historically_closed <> m.expected_historically_closed
+     ) + (
+        SELECT COUNT(*)
+        FROM courier_cod_remittance_legacy_lifecycle l
+        LEFT JOIN courier_cod_remittance_legacy_lifecycle_manifest m ON m.allocation_id = l.allocation_id
+        WHERE m.allocation_id IS NULL
+     ) INTO @bad_045_arch_manifest',
+    'DO 0'
+);
+PREPARE stmt_045_chk_arch_manifest FROM @sql_045_chk_arch_manifest;
+EXECUTE stmt_045_chk_arch_manifest;
+DEALLOCATE PREPARE stmt_045_chk_arch_manifest;
+
 SET @bad_045_partial_arch_total = (
-    @bad_045_arch_batch + @bad_045_arch_hs + @bad_045_arch_cbe + @bad_045_arch_ca
+    @bad_045_arch_batch + @bad_045_arch_manifest + @bad_045_arch_hs + @bad_045_arch_cbe + @bad_045_arch_ca
     + @bad_045_arch_vs + @bad_045_arch_vbe + @bad_045_arch_va + @bad_045_arch_vm
 );
 SET @sql_045_partial_arch_abort = IF(
@@ -455,6 +511,21 @@ CREATE TABLE IF NOT EXISTS courier_cod_remittance_legacy_lifecycle (
     CONSTRAINT fk_cod_legacy_verified_emp FOREIGN KEY (legacy_verified_by_employee_id) REFERENCES employee (employee_id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+-- Create independently verifiable archival manifest recording every allocation archived by Migration 045
+-- (allows both UP recovery and DOWN rollback to detect missing rows even under 'submitted' batches)
+CREATE TABLE IF NOT EXISTS courier_cod_remittance_legacy_lifecycle_manifest (
+    allocation_id BIGINT UNSIGNED PRIMARY KEY,
+    remittance_id BIGINT UNSIGNED NOT NULL,
+    business_unit_id INT UNSIGNED NOT NULL,
+    expected_historically_closed TINYINT(1) NOT NULL DEFAULT 0,
+    recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_cod_legacy_manifest_remit (remittance_id),
+    CONSTRAINT chk_cod_legacy_manifest_closed_bool CHECK (expected_historically_closed IN (0, 1)),
+    CONSTRAINT fk_cod_legacy_manifest_alloc FOREIGN KEY (allocation_id) REFERENCES courier_cod_remittance_allocation (allocation_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_cod_legacy_manifest_remit FOREIGN KEY (remittance_id) REFERENCES courier_cod_remittance (remittance_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_cod_legacy_manifest_bu FOREIGN KEY (business_unit_id) REFERENCES business_unit (business_unit_id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 -- Copy ONLY non-default legacy rows (untouched submitted/pending allocations stay open for new receipt events)
 SET @sql_045_archive_rows = IF(
     @c045_legacy_col_cnt = 7,
@@ -494,6 +565,31 @@ PREPARE stmt_045_archive_rows FROM @sql_045_archive_rows;
 EXECUTE stmt_045_archive_rows;
 DEALLOCATE PREPARE stmt_045_archive_rows;
 
+-- Populate manifest with the exact set of non-default allocations archived above
+SET @sql_045_manifest_rows = IF(
+    @c045_legacy_col_cnt = 7,
+    "INSERT IGNORE INTO courier_cod_remittance_legacy_lifecycle_manifest
+     (allocation_id, remittance_id, business_unit_id, expected_historically_closed)
+     SELECT a.allocation_id,
+            a.remittance_id,
+            a.business_unit_id,
+            IF(a.verification_status = 'verified' OR r.remittance_status = 'verified', 1, 0) AS expected_historically_closed
+     FROM courier_cod_remittance_allocation a
+     JOIN courier_cod_remittance r ON r.remittance_id = a.remittance_id
+     WHERE a.handover_status <> 'submitted'
+        OR a.verification_status <> 'pending'
+        OR a.completed_by_employee_id IS NOT NULL
+        OR a.completed_at IS NOT NULL
+        OR a.verified_by_employee_id IS NOT NULL
+        OR a.verified_at IS NOT NULL
+        OR a.verification_mode IS NOT NULL
+        OR r.remittance_status IN ('completed', 'verified', 'discrepancy')",
+    'DO 0'
+);
+PREPARE stmt_045_manifest_rows FROM @sql_045_manifest_rows;
+EXECUTE stmt_045_manifest_rows;
+DEALLOCATE PREPARE stmt_045_manifest_rows;
+
 -- Verify every non-default legacy allocation row is safely archived with matching values before any column drop
 SET @unarchived_045_cnt = 0;
 SET @sql_045_verify_archive = IF(
@@ -502,6 +598,7 @@ SET @sql_045_verify_archive = IF(
      FROM courier_cod_remittance_allocation a
      JOIN courier_cod_remittance r ON r.remittance_id = a.remittance_id
      LEFT JOIN courier_cod_remittance_legacy_lifecycle l ON l.allocation_id = a.allocation_id
+     LEFT JOIN courier_cod_remittance_legacy_lifecycle_manifest m ON m.allocation_id = a.allocation_id
      WHERE (
          a.handover_status <> 'submitted'
          OR a.verification_status <> 'pending'
@@ -514,6 +611,9 @@ SET @sql_045_verify_archive = IF(
      )
        AND (
            l.allocation_id IS NULL
+           OR m.allocation_id IS NULL
+           OR l.remittance_id <> m.remittance_id
+           OR l.business_unit_id <> m.business_unit_id
            OR l.legacy_handover_status <> a.handover_status
            OR NOT (l.legacy_completed_by_employee_id <=> a.completed_by_employee_id)
            OR NOT (l.legacy_completed_at <=> a.completed_at)
@@ -522,6 +622,7 @@ SET @sql_045_verify_archive = IF(
            OR NOT (l.legacy_verified_at <=> a.verified_at)
            OR NOT (l.legacy_verification_mode <=> a.verification_mode)
            OR l.is_historically_closed <> IF(a.verification_status = 'verified' OR r.remittance_status = 'verified', 1, 0)
+           OR m.expected_historically_closed <> l.is_historically_closed
        )",
     'DO 0'
 );

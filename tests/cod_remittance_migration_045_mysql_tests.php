@@ -223,6 +223,7 @@ $pre045SchemaIssues = static function (PDO $pdo) use (
     foreach ([
         'courier_cod_remittance_receipt_event',
         'courier_cod_remittance_legacy_lifecycle',
+        'courier_cod_remittance_legacy_lifecycle_manifest',
         'courier_cod_remittance_legacy_auto_verify_setting',
     ] as $tbl) {
         if ($hasTable($pdo, $tbl)) {
@@ -288,6 +289,7 @@ $post045SchemaIssues = static function (PDO $pdo) use (
     foreach ([
         'courier_cod_remittance_receipt_event',
         'courier_cod_remittance_legacy_lifecycle',
+        'courier_cod_remittance_legacy_lifecycle_manifest',
         'courier_cod_remittance_legacy_auto_verify_setting',
     ] as $tbl) {
         if (!$hasTable($pdo, $tbl)) {
@@ -316,17 +318,28 @@ $migDown = dirname(__DIR__) . '/database/migrations/down/045_cod_remittance_rece
 $suffix = bin2hex(random_bytes(4));
 $tmpArchBak = "_tmp_m045_arch_{$suffix}";
 $tmpAvBak = "_tmp_m045_av_{$suffix}";
+$tmpManBak = "_tmp_m045_man_{$suffix}";
 $originallyApplied = false;
 $cleanupFailed = false;
 $baselineBusinessSettings = null;
+$baselinePost045AvValues = null;
 $baselineRemittanceHeaders = null;
 
-$snapshotAllBusinessSettings = static function (PDO $pdo): array {
+$snapshotAllBusinessSettings = static function (PDO $pdo) use ($hasColumn): array {
+    $includeAutoVerify = $hasColumn($pdo, 'business_settings', 'auto_verify_cod_remittance');
+    $cols = $includeAutoVerify
+        ? 'setting_id, business_unit_id, business_name, business_email, contact_number,
+           cod_enabled, auto_verify_cod_remittance, gcash_mobile, gcash_verified, maya_mobile, maya_verified'
+        : 'setting_id, business_unit_id, business_name, business_email, contact_number,
+           cod_enabled, gcash_mobile, gcash_verified, maya_mobile, maya_verified';
+    return $pdo->query("SELECT {$cols} FROM business_settings ORDER BY setting_id")->fetchAll(PDO::FETCH_ASSOC);
+};
+
+$snapshotAvArchiveValues = static function (PDO $pdo): array {
     return $pdo->query(
-        'SELECT setting_id, business_unit_id, business_name, business_email, contact_number,
-                cod_enabled, gcash_mobile, gcash_verified, maya_mobile, maya_verified
-         FROM business_settings
-         ORDER BY setting_id'
+        'SELECT business_unit_id, auto_verify_cod_remittance
+         FROM courier_cod_remittance_legacy_auto_verify_setting
+         ORDER BY business_unit_id'
     )->fetchAll(PDO::FETCH_ASSOC);
 };
 
@@ -358,6 +371,14 @@ $snapshotFullLegacyArchive = static function (PDO $pdo): array {
     )->fetchAll(PDO::FETCH_ASSOC);
 };
 
+$snapshotFullLegacyManifest = static function (PDO $pdo): array {
+    return $pdo->query(
+        'SELECT allocation_id, remittance_id, business_unit_id, expected_historically_closed, recorded_at
+         FROM courier_cod_remittance_legacy_lifecycle_manifest
+         ORDER BY allocation_id'
+    )->fetchAll(PDO::FETCH_ASSOC);
+};
+
 $cleanupUnits = [];
 $cleanupBranches = [];
 $cleanupUsers = [];
@@ -369,6 +390,14 @@ $cleanupRemittances = [];
 
 try {
     $originallyApplied = !$hasColumn($pdo, 'business_settings', 'auto_verify_cod_remittance');
+
+    // Capture exact original baseline business data BEFORE any migration runs
+    // (includes auto_verify_cod_remittance when initially pre-045, or archived values when initially post-045)
+    $baselineBusinessSettings = $snapshotAllBusinessSettings($pdo);
+    $baselineRemittanceHeaders = $snapshotAllRemittanceHeaders($pdo);
+    if ($originallyApplied && $hasTable($pdo, 'courier_cod_remittance_legacy_auto_verify_setting')) {
+        $baselinePost045AvValues = $snapshotAvArchiveValues($pdo);
+    }
 
     // Start from clean pre-045 schema state (requires zero recorded receipt events in disposable DB)
     if ($originallyApplied) {
@@ -386,10 +415,6 @@ try {
     if (!$baselineOk) {
         throw new RuntimeException('Aborting suite: disposable database is not in a valid pre-045 baseline state.');
     }
-
-    // Preserve complete baseline snapshots of pre-existing business_settings and remittance headers
-    $baselineBusinessSettings = $snapshotAllBusinessSettings($pdo);
-    $baselineRemittanceHeaders = $snapshotAllRemittanceHeaders($pdo);
 
     // =========================================================================
     // 1. Seed synthetic business units (auto_verify = 1, 0, and no settings row)
@@ -884,8 +909,68 @@ try {
                      ORDER BY allocation_id'
                 )->fetchAll(PDO::FETCH_ASSOC)
                 : null,
+            'man_rows' => $hasTable($pdo, 'courier_cod_remittance_legacy_lifecycle_manifest')
+                ? $pdo->query(
+                    'SELECT allocation_id, remittance_id, business_unit_id, expected_historically_closed
+                     FROM courier_cod_remittance_legacy_lifecycle_manifest
+                     ORDER BY allocation_id'
+                )->fetchAll(PDO::FETCH_ASSOC)
+                : null,
         ];
         return $snap;
+    };
+
+    $restoreExactLegacyManifest = static function (
+        PDO $pdo,
+        string $bakTable,
+        array $expectedMan,
+        array $expectedLeg,
+        string $label
+    ) use (
+        $hasTable,
+        $dropPreflightRoutines,
+        $post045SchemaIssues,
+        $snapshotFullLegacyManifest,
+        $snapshotFullLegacyArchive,
+        &$cleanupFailed
+    ): void {
+        try {
+            if (!$hasTable($pdo, 'courier_cod_remittance_legacy_lifecycle_manifest')) {
+                $pdo->exec(
+                    "CREATE TABLE courier_cod_remittance_legacy_lifecycle_manifest (
+                        allocation_id BIGINT UNSIGNED PRIMARY KEY,
+                        remittance_id BIGINT UNSIGNED NOT NULL,
+                        business_unit_id INT UNSIGNED NOT NULL,
+                        expected_historically_closed TINYINT(1) NOT NULL DEFAULT 0,
+                        recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        INDEX idx_cod_legacy_manifest_remit (remittance_id),
+                        CONSTRAINT chk_cod_legacy_manifest_closed_bool CHECK (expected_historically_closed IN (0, 1)),
+                        CONSTRAINT fk_cod_legacy_manifest_alloc FOREIGN KEY (allocation_id) REFERENCES courier_cod_remittance_allocation (allocation_id) ON DELETE RESTRICT,
+                        CONSTRAINT fk_cod_legacy_manifest_remit FOREIGN KEY (remittance_id) REFERENCES courier_cod_remittance (remittance_id) ON DELETE RESTRICT,
+                        CONSTRAINT fk_cod_legacy_manifest_bu FOREIGN KEY (business_unit_id) REFERENCES business_unit (business_unit_id) ON DELETE RESTRICT
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+                );
+            }
+            $pdo->exec('DELETE FROM courier_cod_remittance_legacy_lifecycle_manifest');
+            $pdo->exec("INSERT INTO courier_cod_remittance_legacy_lifecycle_manifest SELECT * FROM `{$bakTable}`");
+            $pdo->exec("DROP TABLE IF EXISTS `{$bakTable}`");
+            $dropPreflightRoutines($pdo);
+
+            $issues = $post045SchemaIssues($pdo);
+            $actualMan = $snapshotFullLegacyManifest($pdo);
+            $actualLeg = $snapshotFullLegacyArchive($pdo);
+            if ($issues !== [] || $actualMan !== $expectedMan || $actualLeg !== $expectedLeg) {
+                throw new RuntimeException(
+                    "Exact legacy lifecycle manifest restoration mismatch after {$label}: schema="
+                    . json_encode($issues)
+                    . ' manMatch=' . (int)($actualMan === $expectedMan)
+                    . ' legMatch=' . (int)($actualLeg === $expectedLeg)
+                );
+            }
+        } catch (Throwable $e) {
+            $cleanupFailed = true;
+            throw $e;
+        }
     };
 
     $restoreExactAvArchive = static function (
@@ -1277,6 +1362,104 @@ try {
         }
     }
 
+    // 5g. Submitted batch with a non-default allocation ($allocMixedComp in $batchMixed):
+    //     deleting its archive row MUST be caught by BOTH UP and DOWN via the independent archival manifest
+    //     (while untouched default allocations under submitted batches like $allocDefault / $allocMixedOpen stay excluded)
+    $origLeg5g = $snapshotFullLegacyArchive($pdo);
+    $origHdrs5g = $snapshotAllRemittanceHeaders($pdo);
+    $pdo->exec("DROP TABLE IF EXISTS `{$tmpArchBak}`");
+    $pdo->exec("CREATE TABLE `{$tmpArchBak}` AS SELECT * FROM courier_cod_remittance_legacy_lifecycle");
+    try {
+        $pdo->exec("DELETE FROM courier_cod_remittance_legacy_lifecycle WHERE allocation_id = {$allocMixedComp}");
+
+        $snapBefore5gUp = $capturePost045DataSnapshot($pdo);
+        $resUpSubNonDef = $expectSqlState45000(
+            static function () use ($runSqlFile, $pdo, $migUp): void {
+                $runSqlFile($pdo, $migUp);
+            },
+            'incomplete or inconsistent'
+        );
+        $snapAfter5gUp = $capturePost045DataSnapshot($pdo);
+        check(
+            'Up migration 045 rejects missing archive row for a non-default allocation under a submitted batch via archival manifest (zero schema or data mutations)',
+            $resUpSubNonDef['rejected']
+                && $post045SchemaIssues($pdo) === []
+                && $snapAfter5gUp === $snapBefore5gUp,
+            'state=' . $resUpSubNonDef['state'] . ' msg=' . $resUpSubNonDef['message'] . ' issues=' . json_encode($post045SchemaIssues($pdo))
+        );
+
+        $snapBefore5gDown = $capturePost045DataSnapshot($pdo);
+        $resDownSubNonDef = $expectSqlState45000(
+            static function () use ($runSqlFile, $pdo, $migDown): void {
+                $runSqlFile($pdo, $migDown);
+            },
+            'legacy lifecycle archive is incomplete'
+        );
+        $snapAfter5gDown = $capturePost045DataSnapshot($pdo);
+        check(
+            'Down migration 045 rejects missing archive row for a non-default allocation under a submitted batch via archival manifest (zero schema or data mutations)',
+            $resDownSubNonDef['rejected']
+                && $post045SchemaIssues($pdo) === []
+                && $snapAfter5gDown === $snapBefore5gDown,
+            'state=' . $resDownSubNonDef['state'] . ' msg=' . $resDownSubNonDef['message'] . ' issues=' . json_encode($post045SchemaIssues($pdo))
+        );
+    } finally {
+        $restoreExactLegacyArchive($pdo, $tmpArchBak, $origLeg5g, $origHdrs5g, 'Test 5g');
+    }
+
+    // 5h. Missing archival manifest while 0/7 legacy columns remain (unverifiable archive state) -> BOTH UP and DOWN MUST fail closed
+    $origMan5h = $snapshotFullLegacyManifest($pdo);
+    $origLeg5h = $snapshotFullLegacyArchive($pdo);
+    $pdo->exec("DROP TABLE IF EXISTS `{$tmpManBak}`");
+    $pdo->exec("CREATE TABLE `{$tmpManBak}` AS SELECT * FROM courier_cod_remittance_legacy_lifecycle_manifest");
+    try {
+        $pdo->exec('DROP TABLE courier_cod_remittance_legacy_lifecycle_manifest');
+
+        $snapBefore5hUp = $capturePost045DataSnapshot($pdo);
+        $resUpMissingMan = $expectSqlState45000(
+            static function () use ($runSqlFile, $pdo, $migUp): void {
+                $runSqlFile($pdo, $migUp);
+            },
+            'legacy lifecycle manifest missing'
+        );
+        $snapAfter5hUp = $capturePost045DataSnapshot($pdo);
+        check(
+            'Up migration 045 rejects unverifiable archive state when archival manifest table is missing (zero schema or data mutations)',
+            $resUpMissingMan['rejected']
+                && !$hasTable($pdo, 'courier_cod_remittance_legacy_lifecycle_manifest')
+                && $countLegacyAllocCols($pdo) === 0
+                && !$hasColumn($pdo, 'business_settings', 'auto_verify_cod_remittance')
+                && $hasTable($pdo, 'courier_cod_remittance_legacy_lifecycle')
+                && $hasTable($pdo, 'courier_cod_remittance_receipt_event')
+                && $hasTable($pdo, 'courier_cod_remittance_legacy_auto_verify_setting')
+                && $snapAfter5hUp === $snapBefore5hUp,
+            'state=' . $resUpMissingMan['state'] . ' msg=' . $resUpMissingMan['message']
+        );
+
+        $snapBefore5hDown = $capturePost045DataSnapshot($pdo);
+        $resDownMissingMan = $expectSqlState45000(
+            static function () use ($runSqlFile, $pdo, $migDown): void {
+                $runSqlFile($pdo, $migDown);
+            },
+            'legacy lifecycle manifest table missing'
+        );
+        $snapAfter5hDown = $capturePost045DataSnapshot($pdo);
+        check(
+            'Down migration 045 rejects rollback when archival manifest table is missing while legacy columns are absent (zero schema or data mutations)',
+            $resDownMissingMan['rejected']
+                && !$hasTable($pdo, 'courier_cod_remittance_legacy_lifecycle_manifest')
+                && $countLegacyAllocCols($pdo) === 0
+                && !$hasColumn($pdo, 'business_settings', 'auto_verify_cod_remittance')
+                && $hasTable($pdo, 'courier_cod_remittance_legacy_lifecycle')
+                && $hasTable($pdo, 'courier_cod_remittance_receipt_event')
+                && $hasTable($pdo, 'courier_cod_remittance_legacy_auto_verify_setting')
+                && $snapAfter5hDown === $snapBefore5hDown,
+            'state=' . $resDownMissingMan['state'] . ' msg=' . $resDownMissingMan['message']
+        );
+    } finally {
+        $restoreExactLegacyManifest($pdo, $tmpManBak, $origMan5h, $origLeg5h, 'Test 5h');
+    }
+
     // =========================================================================
     // 6. Rollback safeguard: down migration 045 refuses rollback when a receipt event exists
     // =========================================================================
@@ -1453,6 +1636,9 @@ try {
         if ($expectArchiveTable !== $hasTable($pdo, 'courier_cod_remittance_legacy_lifecycle')) {
             $issues[] = 'archive_table_presence_mismatch';
         }
+        if ($expectArchiveTable !== $hasTable($pdo, 'courier_cod_remittance_legacy_lifecycle_manifest')) {
+            $issues[] = 'manifest_table_presence_mismatch';
+        }
         if ($expectArchiveTable && $expectedArchiveCountForSeeded >= 0) {
             $archCnt = (int)$pdo->query(
                 "SELECT COUNT(*) FROM courier_cod_remittance_legacy_lifecycle WHERE allocation_id IN ({$allocInList})"
@@ -1535,7 +1721,7 @@ try {
             'state=' . $resPartialNoArch['state'] . ' msg=' . $resPartialNoArch['message'] . ' issues=' . json_encode($issuesAfter9a)
         );
 
-        // 9b. Same partial columns (6/7) WITH an empty/incomplete archive table -> MUST fail closed
+        // 9b. Same partial columns (6/7) WITH an empty/incomplete archive + manifest table -> MUST fail closed
         $pdo->exec(
             "CREATE TABLE courier_cod_remittance_legacy_lifecycle (
                 allocation_id BIGINT UNSIGNED PRIMARY KEY,
@@ -1551,6 +1737,15 @@ try {
                 legacy_verification_mode ENUM('manual','auto_setting','manager_collection') NULL DEFAULT NULL,
                 is_historically_closed TINYINT(1) NOT NULL DEFAULT 0,
                 archived_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+        );
+        $pdo->exec(
+            "CREATE TABLE courier_cod_remittance_legacy_lifecycle_manifest (
+                allocation_id BIGINT UNSIGNED PRIMARY KEY,
+                remittance_id BIGINT UNSIGNED NOT NULL,
+                business_unit_id INT UNSIGNED NOT NULL,
+                expected_historically_closed TINYINT(1) NOT NULL DEFAULT 0,
+                recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
         );
 
@@ -1569,6 +1764,7 @@ try {
         );
     } finally {
         // Restore ALL allocations' verification_mode and complete pre-045 baseline before proceeding
+        $pdo->exec('DROP TABLE IF EXISTS courier_cod_remittance_legacy_lifecycle_manifest');
         $pdo->exec('DROP TABLE IF EXISTS courier_cod_remittance_legacy_lifecycle');
         $dropPreflightRoutines($pdo);
         if (!$hasColumn($pdo, 'courier_cod_remittance_allocation', 'verification_mode')) {
@@ -1638,6 +1834,21 @@ try {
                 OR a.verified_at IS NOT NULL
                 OR a.verification_mode IS NOT NULL
                 OR r.remittance_status IN ('completed', 'verified', 'discrepancy')"
+        );
+        $pdo->exec(
+            "CREATE TABLE courier_cod_remittance_legacy_lifecycle_manifest (
+                allocation_id BIGINT UNSIGNED PRIMARY KEY,
+                remittance_id BIGINT UNSIGNED NOT NULL,
+                business_unit_id INT UNSIGNED NOT NULL,
+                expected_historically_closed TINYINT(1) NOT NULL DEFAULT 0,
+                recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+        );
+        $pdo->exec(
+            "INSERT INTO courier_cod_remittance_legacy_lifecycle_manifest
+             (allocation_id, remittance_id, business_unit_id, expected_historically_closed)
+             SELECT allocation_id, remittance_id, business_unit_id, is_historically_closed
+             FROM courier_cod_remittance_legacy_lifecycle"
         );
 
         $pdo->exec('ALTER TABLE courier_cod_remittance_allocation DROP CHECK chk_cod_alloc_verification_mode_actor');
@@ -1722,6 +1933,21 @@ try {
                 OR a.verification_mode IS NOT NULL
                 OR r.remittance_status IN ('completed', 'verified', 'discrepancy')"
         );
+        $pdo->exec(
+            "CREATE TABLE courier_cod_remittance_legacy_lifecycle_manifest (
+                allocation_id BIGINT UNSIGNED PRIMARY KEY,
+                remittance_id BIGINT UNSIGNED NOT NULL,
+                business_unit_id INT UNSIGNED NOT NULL,
+                expected_historically_closed TINYINT(1) NOT NULL DEFAULT 0,
+                recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+        );
+        $pdo->exec(
+            "INSERT INTO courier_cod_remittance_legacy_lifecycle_manifest
+             (allocation_id, remittance_id, business_unit_id, expected_historically_closed)
+             SELECT allocation_id, remittance_id, business_unit_id, is_historically_closed
+             FROM courier_cod_remittance_legacy_lifecycle"
+        );
 
         $pdo->exec('ALTER TABLE courier_cod_remittance_allocation DROP CHECK chk_cod_alloc_verification_mode_actor');
         $pdo->exec('ALTER TABLE courier_cod_remittance_allocation DROP CHECK chk_cod_alloc_verification_tuple');
@@ -1766,11 +1992,15 @@ try {
         $dropPreflightRoutines($pdo);
         $pdo->exec("DROP TABLE IF EXISTS `{$tmpArchBak}`");
         $pdo->exec("DROP TABLE IF EXISTS `{$tmpAvBak}`");
+        $pdo->exec("DROP TABLE IF EXISTS `{$tmpManBak}`");
 
         if ($cleanupRemittances) {
             $rList = implode(',', array_map('intval', $cleanupRemittances));
             if ($hasTable($pdo, 'courier_cod_remittance_receipt_event')) {
                 $pdo->exec("DELETE FROM courier_cod_remittance_receipt_event WHERE remittance_id IN ({$rList})");
+            }
+            if ($hasTable($pdo, 'courier_cod_remittance_legacy_lifecycle_manifest')) {
+                $pdo->exec("DELETE FROM courier_cod_remittance_legacy_lifecycle_manifest WHERE remittance_id IN ({$rList})");
             }
             if ($hasTable($pdo, 'courier_cod_remittance_legacy_lifecycle')) {
                 $pdo->exec("DELETE FROM courier_cod_remittance_legacy_lifecycle WHERE remittance_id IN ({$rList})");
@@ -1810,16 +2040,33 @@ try {
             $pdo->exec("DELETE FROM business_settings WHERE business_unit_id IN ({$uList})");
             $pdo->exec("DELETE FROM business_unit WHERE business_unit_id IN ({$uList})");
         }
-        if ($originallyApplied && $hasColumn($pdo, 'business_settings', 'auto_verify_cod_remittance')) {
-            $runSqlFile($pdo, $migUp);
-        } elseif (!$originallyApplied && !$hasColumn($pdo, 'business_settings', 'auto_verify_cod_remittance')) {
-            $runSqlFile($pdo, $migDown);
+
+        // Restore exact starting schema state using full schema inspection (handles partial states reliably)
+        if ($originallyApplied) {
+            if ($post045SchemaIssues($pdo) !== []) {
+                $dropPreflightRoutines($pdo);
+                try {
+                    $runSqlFile($pdo, $migUp);
+                } catch (Throwable $partialUpErr) {
+                    // If a mid-test failure left a partial state UP refuses, normalize via DOWN then re-apply UP
+                    $dropPreflightRoutines($pdo);
+                    $runSqlFile($pdo, $migDown);
+                    $dropPreflightRoutines($pdo);
+                    $runSqlFile($pdo, $migUp);
+                }
+            }
+        } else {
+            if ($pre045SchemaIssues($pdo) !== []) {
+                $dropPreflightRoutines($pdo);
+                $runSqlFile($pdo, $migDown);
+            }
         }
         $dropPreflightRoutines($pdo);
 
         // Verify all synthetic records and temporary objects were actually removed
         $residualTargets = [
             ['table' => 'courier_cod_remittance_receipt_event', 'col' => 'remittance_id', 'ids' => $cleanupRemittances, 'optional' => true],
+            ['table' => 'courier_cod_remittance_legacy_lifecycle_manifest', 'col' => 'remittance_id', 'ids' => $cleanupRemittances, 'optional' => true],
             ['table' => 'courier_cod_remittance_legacy_lifecycle', 'col' => 'remittance_id', 'ids' => $cleanupRemittances, 'optional' => true],
             ['table' => 'courier_cod_remittance_allocation', 'col' => 'remittance_id', 'ids' => $cleanupRemittances, 'optional' => false],
             ['table' => 'courier_cod_remittance', 'col' => 'remittance_id', 'ids' => $cleanupRemittances, 'optional' => false],
@@ -1853,6 +2100,9 @@ try {
         if ($hasTable($pdo, $tmpAvBak)) {
             $leftovers[] = $tmpAvBak;
         }
+        if ($hasTable($pdo, $tmpManBak)) {
+            $leftovers[] = $tmpManBak;
+        }
         $remRoutines = $countPreflightRoutines($pdo);
         if ($remRoutines > 0) {
             $leftovers[] = "preflight_routines={$remRoutines}";
@@ -1875,11 +2125,23 @@ try {
             );
         }
 
-        // Verify pre-existing business_settings and courier_cod_remittance headers match baseline exactly
+        // Verify pre-existing business_settings (including auto_verify_cod_remittance values) and remittance headers match baseline exactly
         if ($baselineBusinessSettings !== null && $snapshotAllBusinessSettings($pdo) !== $baselineBusinessSettings) {
             $cleanupFailed = true;
             $failed++;
-            fwrite(STDERR, "FAIL (cleanup): pre-existing business_settings rows do not match baseline snapshot.\n");
+            fwrite(STDERR, "FAIL (cleanup): pre-existing business_settings rows (including auto_verify_cod_remittance) do not match baseline snapshot.\n");
+        }
+        if (
+            $originallyApplied
+            && $baselinePost045AvValues !== null
+            && (
+                !$hasTable($pdo, 'courier_cod_remittance_legacy_auto_verify_setting')
+                || $snapshotAvArchiveValues($pdo) !== $baselinePost045AvValues
+            )
+        ) {
+            $cleanupFailed = true;
+            $failed++;
+            fwrite(STDERR, "FAIL (cleanup): restored post-045 archived auto_verify_cod_remittance values do not match baseline snapshot.\n");
         }
         if ($baselineRemittanceHeaders !== null && $snapshotAllRemittanceHeaders($pdo) !== $baselineRemittanceHeaders) {
             $cleanupFailed = true;

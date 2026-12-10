@@ -177,6 +177,10 @@ SET @has_down_045_archive_tbl = (
     SELECT COUNT(*) FROM information_schema.TABLES
     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'courier_cod_remittance_legacy_lifecycle'
 );
+SET @has_down_045_manifest_tbl = (
+    SELECT COUNT(*) FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'courier_cod_remittance_legacy_lifecycle_manifest'
+);
 SET @cnt_down_045_all_allocs = (
     SELECT COUNT(*) FROM courier_cod_remittance_allocation
 );
@@ -189,7 +193,18 @@ PREPARE stmt_abort_down_045_leg_tbl FROM @sql_abort_down_045_leg_tbl;
 EXECUTE stmt_abort_down_045_leg_tbl;
 DEALLOCATE PREPARE stmt_abort_down_045_leg_tbl;
 
--- Validate required archive columns exist before querying the lifecycle archive
+-- Reject missing archival manifest when legacy columns are absent/partial and allocations exist
+-- (required to independently verify completeness, including non-default allocations under 'submitted' batches)
+SET @sql_abort_down_045_man_tbl = IF(
+    @d045_legacy_col_cnt < 7 AND @cnt_down_045_all_allocs > 0 AND @has_down_045_manifest_tbl = 0,
+    "CALL _p_down_045_preflight('Rollback 045 aborted: legacy lifecycle manifest table missing for existing allocations.')",
+    'DO 0'
+);
+PREPARE stmt_abort_down_045_man_tbl FROM @sql_abort_down_045_man_tbl;
+EXECUTE stmt_abort_down_045_man_tbl;
+DEALLOCATE PREPARE stmt_abort_down_045_man_tbl;
+
+-- Validate required archive and manifest columns exist before querying them
 SET @d045_leg_arch_cols_ok = (
     SELECT COUNT(*)
     FROM information_schema.COLUMNS
@@ -199,17 +214,33 @@ SET @d045_leg_arch_cols_ok = (
           'allocation_id', 'remittance_id', 'business_unit_id', 'legacy_batch_status',
           'legacy_handover_status', 'legacy_completed_by_employee_id', 'legacy_completed_at',
           'legacy_verification_status', 'legacy_verified_by_employee_id', 'legacy_verified_at',
-          'legacy_verification_mode'
+          'legacy_verification_mode', 'is_historically_closed'
       )
 );
 SET @sql_abort_down_045_leg_struct = IF(
-    @has_down_045_archive_tbl > 0 AND @d045_leg_arch_cols_ok < 11,
+    @has_down_045_archive_tbl > 0 AND @d045_leg_arch_cols_ok < 12,
     "CALL _p_down_045_preflight('Rollback 045 aborted: legacy lifecycle archive table schema is invalid.')",
     'DO 0'
 );
 PREPARE stmt_abort_down_045_leg_struct FROM @sql_abort_down_045_leg_struct;
 EXECUTE stmt_abort_down_045_leg_struct;
 DEALLOCATE PREPARE stmt_abort_down_045_leg_struct;
+
+SET @d045_man_cols_ok = (
+    SELECT COUNT(*)
+    FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'courier_cod_remittance_legacy_lifecycle_manifest'
+      AND COLUMN_NAME IN ('allocation_id', 'remittance_id', 'business_unit_id', 'expected_historically_closed')
+);
+SET @sql_abort_down_045_man_struct = IF(
+    @has_down_045_manifest_tbl > 0 AND @d045_man_cols_ok < 4,
+    "CALL _p_down_045_preflight('Rollback 045 aborted: legacy lifecycle manifest table schema is invalid.')",
+    'DO 0'
+);
+PREPARE stmt_abort_down_045_man_struct FROM @sql_abort_down_045_man_struct;
+EXECUTE stmt_abort_down_045_man_struct;
+DEALLOCATE PREPARE stmt_abort_down_045_man_struct;
 
 -- Every allocation belonging to a completed/verified/discrepancy batch must have an archive row
 SET @cnt_down_045_legacy_missing = 0;
@@ -235,6 +266,40 @@ SET @sql_abort_down_045_leg_incomp = IF(
 PREPARE stmt_abort_down_045_leg_incomp FROM @sql_abort_down_045_leg_incomp;
 EXECUTE stmt_abort_down_045_leg_incomp;
 DEALLOCATE PREPARE stmt_abort_down_045_leg_incomp;
+
+-- Independently verify 1-to-1 bidirectional completeness between archival manifest and legacy lifecycle archive
+-- (catches missing archived rows even for non-default allocations under 'submitted' batches)
+SET @cnt_down_045_man_mismatch = 0;
+SET @sql_chk_down_045_man_mismatch = IF(
+    @has_down_045_archive_tbl > 0 AND @has_down_045_manifest_tbl > 0,
+    'SELECT (
+        SELECT COUNT(*)
+        FROM courier_cod_remittance_legacy_lifecycle_manifest m
+        LEFT JOIN courier_cod_remittance_legacy_lifecycle l ON l.allocation_id = m.allocation_id
+        WHERE l.allocation_id IS NULL
+           OR l.remittance_id <> m.remittance_id
+           OR l.business_unit_id <> m.business_unit_id
+           OR l.is_historically_closed <> m.expected_historically_closed
+     ) + (
+        SELECT COUNT(*)
+        FROM courier_cod_remittance_legacy_lifecycle l
+        LEFT JOIN courier_cod_remittance_legacy_lifecycle_manifest m ON m.allocation_id = l.allocation_id
+        WHERE m.allocation_id IS NULL
+     ) INTO @cnt_down_045_man_mismatch',
+    'DO 0'
+);
+PREPARE stmt_chk_down_045_man_mismatch FROM @sql_chk_down_045_man_mismatch;
+EXECUTE stmt_chk_down_045_man_mismatch;
+DEALLOCATE PREPARE stmt_chk_down_045_man_mismatch;
+
+SET @sql_abort_down_045_man_mismatch = IF(
+    @cnt_down_045_man_mismatch > 0,
+    "CALL _p_down_045_preflight('Rollback 045 aborted: legacy lifecycle archive is incomplete or inconsistent with archival manifest.')",
+    'DO 0'
+);
+PREPARE stmt_abort_down_045_man_mismatch FROM @sql_abort_down_045_man_mismatch;
+EXECUTE stmt_abort_down_045_man_mismatch;
+DEALLOCATE PREPARE stmt_abort_down_045_man_mismatch;
 
 -- Check consistency between archived legacy_batch_status and current remittance headers
 SET @cnt_down_045_legacy_hdr_mismatch = 0;
@@ -659,5 +724,6 @@ PREPARE stmt_d045_drop_uk_irb FROM @sql_d045_drop_uk_irb;
 EXECUTE stmt_d045_drop_uk_irb;
 DEALLOCATE PREPARE stmt_d045_drop_uk_irb;
 
+DROP TABLE IF EXISTS courier_cod_remittance_legacy_lifecycle_manifest;
 DROP TABLE IF EXISTS courier_cod_remittance_legacy_lifecycle;
 DROP TABLE IF EXISTS courier_cod_remittance_legacy_auto_verify_setting;
