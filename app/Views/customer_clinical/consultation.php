@@ -17,7 +17,13 @@ $assessmentTabs = $detail['assessment_tabs'];
 $addenda = $detail['addenda'];
 $treatments = $detail['treatments'];
 $diagnostics = $detail['diagnostics'];
-$prescriptions = $detail['prescriptions'];
+$prescriptions = array_values(array_filter(
+    $detail['prescriptions'] ?? [],
+    static function (array $rx): bool {
+        $st = strtoupper((string)($rx['rx_status'] ?? 'ACTIVE'));
+        return $st !== 'DISCONTINUED' && $st !== 'CANCELLED';
+    }
+));
 
 [$statusLabel, $statusBadgeCls] = match (true) {
     in_array($status, ['FINALIZED', 'REVISED'], true) && !empty($rec['has_post_finalization_addendum']) => ['Finalized · Addendum Added', 'vc-badge-ok'],
@@ -359,6 +365,9 @@ foreach ($diagnostics as $d) {
                     <strong><?= e($rx['medication_name']) ?></strong>
                     <?= !empty($rx['strength']) ? ' (' . e($rx['strength']) . ')' : '' ?>
                     <div class="vc-muted"><?= e($rx['prescription_number']) ?></div>
+                    <?php if (strtoupper((string)($rx['rx_status'] ?? 'ACTIVE')) === 'COMPLETED'): ?>
+                      <span class="vc-badge">Completed</span>
+                    <?php endif; ?>
                     <?php if (!empty($rx['is_clinic_pickup_only'])): ?>
                       <span class="vc-badge vc-badge-warn">Clinic Pickup Only</span>
                     <?php endif; ?>

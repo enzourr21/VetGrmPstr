@@ -505,6 +505,13 @@ try {
         $rDisOnlyDisc['status'] === 403 && $rDisOnlyComp['status'] === 403,
         "Open consultation with only DISCONTINUED or COMPLETED prescription (no discharge) is denied (403) on discharge-summary"
     );
+    $rViewOnlyDisc = $custAClient->request('GET', "/customer/consultations/{$mrId}");
+    assertTrue(
+        $rViewOnlyDisc['status'] === 200
+        && !str_contains($rViewOnlyDisc['body'], 'id="section-06"')
+        && !str_contains($rViewOnlyDisc['body'], 'StoppedMed'),
+        "Section 06 is completely omitted on consultation view when no discharge instructions and only DISCONTINUED Rx exist"
+    );
 
     // Vet saves discharge, issues clinic-pickup-only ACTIVE Rx, and finalizes (despite unpaid invoice!)
     $vetClient->request('POST', "/vet/clinical/consultations/{$mrId}/discharge", [
@@ -547,6 +554,13 @@ try {
         && str_contains($rDisA['body'], 'Clinic Pickup Only')
         && str_contains($rDisA['body'], 'Rest indoors for 5 days'),
         "Customer A loads Digital Rx & Discharge sheet (200) with ACTIVE Rx, Clinic Pickup Only badge, and DISCONTINUED Rx omitted"
+    );
+    $rViewAFinal = $custAClient->request('GET', "/customer/consultations/{$mrId}");
+    assertTrue(
+        $rViewAFinal['status'] === 200
+        && str_contains($rViewAFinal['body'], 'Doxycycline')
+        && !str_contains($rViewAFinal['body'], 'StoppedMed'),
+        "Customer A consultation view shows ACTIVE Rx and omits DISCONTINUED Rx in Section 06"
     );
     assertTrue(
         $rDisB['status'] === 404 && $rDisMissing['status'] === 404,
