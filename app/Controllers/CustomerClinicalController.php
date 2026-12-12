@@ -136,14 +136,63 @@ final class CustomerClinicalController extends Controller
         }
 
         $canPrintDischarge = self::isCustomerDischargeSummaryEligible($detail);
+        $branch = $this->getUnit2MainBranch();
 
         $this->render('customer_clinical/consultation', [
             'title' => 'Consultation ' . $detail['record']['record_number'] . ' — ' . $detail['record']['pet_name'],
             'detail' => $detail,
+            'branch' => $branch,
             'visibleEncounters' => $visibleEncounters,
             'activeEncounter' => $activeEncounter,
             'canPrintDischarge' => $canPrintDischarge,
         ]);
+    }
+
+    /**
+     * GET /customer/consultations/{id}/digital-rx/download
+     *
+     * Customer-only Digital Rx & Discharge PDF download endpoint.
+     * Enforces customer authentication BEFORE any clinical data lookup, normalizes
+     * missing/non-owned records to 404, and enforces discharge/Rx eligibility (403).
+     */
+    public function customerDigitalRxPdf(int $id): void
+    {
+        [, $cid] = $this->requireCustomer();
+
+        $detail = VetClinicalWorkflowService::getConsultationDetail($this->db, $id, true);
+        if (!$detail || (int)$detail['record']['customer_id'] !== $cid) {
+            $this->notFound();
+        }
+        if (!self::isCustomerDischargeSummaryEligible($detail)) {
+            $this->forbidden('Digital prescription and discharge instructions are not yet available for this consultation.');
+        }
+
+        // TODO: replace mock PDF with dynamic generator
+        $pdfPath = dirname(__DIR__, 2) . '/storage/templates/mock_digital_rx_discharge.pdf';
+        if (!is_file($pdfPath) || !is_readable($pdfPath)) {
+            http_response_code(500);
+            header('Content-Type: text/plain; charset=UTF-8');
+            echo 'Digital Rx PDF template is unavailable.';
+            exit;
+        }
+
+        $safeRecordNumber = preg_replace('/[^A-Za-z0-9._-]/', '_', (string)($detail['record']['record_number'] ?? $id));
+        if ($safeRecordNumber === null || $safeRecordNumber === '') {
+            $safeRecordNumber = (string)$id;
+        }
+        $bytes = (int)filesize($pdfPath);
+
+        if (!headers_sent()) {
+            http_response_code(200);
+            header('Content-Type: application/pdf');
+            header('Content-Disposition: attachment; filename="Digital-Rx-' . $safeRecordNumber . '.pdf"');
+            header('Content-Length: ' . $bytes);
+            header('X-Content-Type-Options: nosniff');
+            header('Cache-Control: private, no-store');
+        }
+
+        readfile($pdfPath);
+        exit;
     }
 
     /**
@@ -226,13 +275,18 @@ final class CustomerClinicalController extends Controller
         $this->renderDischargeSummary($detail, true);
     }
 
-    private function renderDischargeSummary(array $detail, bool $isStaffViewer): never
+    private function getUnit2MainBranch(): ?array
     {
         $branchStmt = $this->db->prepare(
             "SELECT branch_name, city, phone FROM branch WHERE business_unit_id = ? AND branch_status = 'active' ORDER BY branch_id ASC LIMIT 1"
         );
         $branchStmt->execute([self::UNIT_ID]);
-        $branch = $branchStmt->fetch() ?: null;
+        return $branchStmt->fetch() ?: null;
+    }
+
+    private function renderDischargeSummary(array $detail, bool $isStaffViewer): never
+    {
+        $branch = $this->getUnit2MainBranch();
 
         if (!headers_sent()) {
             http_response_code(200);

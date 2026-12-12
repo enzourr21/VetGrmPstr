@@ -98,22 +98,46 @@ $businessUnitCards = [
   <div class="home-discovery-bar">
     <label for="home-catalog-search" class="home-search-label">Looking for a specific product, veterinary service, or grooming treatment?</label>
     <div class="home-search-stage">
-      <form class="hero-search-form home-secondary-search" method="get" action="/search" role="search">
+      <form
+        class="hero-search-form home-secondary-search home-search-combobox"
+        method="get"
+        action="/search"
+        role="search"
+        data-home-search-combobox
+        data-suggest-url="/search/suggestions"
+        data-max-suggestions="3"
+      >
         <span class="hero-search-icon" aria-hidden="true">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg class="home-search-svg-lens" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="11" cy="11" r="8"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
+          <span class="home-search-spinner" aria-hidden="true"></span>
         </span>
         <input
           id="home-catalog-search"
           class="hero-search-input"
           type="search"
           name="q"
+          role="combobox"
+          autocomplete="off"
+          aria-autocomplete="list"
+          aria-expanded="false"
+          aria-haspopup="listbox"
+          aria-controls="home-catalog-suggestions"
           placeholder="Search products, veterinary services, or grooming treatments..."
           aria-label="Search products, veterinary services, or grooming treatments"
+          data-home-suggest-input
         >
         <button class="hero-search-btn" type="submit">Search</button>
+        <div
+          id="home-catalog-suggestions"
+          class="home-suggest-panel"
+          role="listbox"
+          aria-label="Catalog and service suggestions"
+          data-home-suggest-panel
+          hidden
+        ></div>
       </form>
       <!-- Mobile-only Clover (Meadow Bunny — exact scenic_rails.php artwork) nibbling a carrot beside the search bar -->
       <div class="mobile-pet-companion mobile-clover-companion" data-mobile-animal="clover" aria-hidden="true">

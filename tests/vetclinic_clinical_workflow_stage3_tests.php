@@ -481,9 +481,13 @@ try {
     assertTrue($rDlV1After['status'] === 403, "Customer A still gets 403 on superseded v1 PDF even after COMPLETED");
 
     echo "\n=== 4. Digital Rx & Discharge Instructions Export ===\n";
-    // Draft/unissued consultation blocked (403) for Customer A
+    // Draft/unissued consultation blocked (403) for Customer A on both discharge-summary and digital-rx/download
     $rDisDraft = $custAClient->request('GET', "/customer/consultations/{$mrId}/discharge-summary");
-    assertTrue($rDisDraft['status'] === 403, "Unissued/draft consultation blocked (403) on customer discharge-summary export");
+    $rPdfDraft = $custAClient->request('GET', "/customer/consultations/{$mrId}/digital-rx/download");
+    assertTrue(
+        $rDisDraft['status'] === 403 && $rPdfDraft['status'] === 403,
+        "Unissued/draft consultation blocked (403) on customer discharge-summary and digital-rx/download"
+    );
 
     // Open consultation with ONLY a DISCONTINUED or COMPLETED prescription (no discharge instructions) must still be denied (403)
     $rStoppedRx = $vetClient->request('POST', "/vet/clinical/consultations/{$mrId}/prescriptions", [
@@ -513,7 +517,15 @@ try {
         "Section 06 is completely omitted on consultation view when no discharge instructions and only DISCONTINUED Rx exist"
     );
 
-    // Vet saves discharge, issues clinic-pickup-only ACTIVE Rx, and finalizes (despite unpaid invoice!)
+    // Vet records Clinical Assessment, saves discharge, issues clinic-pickup-only ACTIVE Rx, and finalizes (despite unpaid invoice!)
+    $vetClient->request('POST', "/vet/clinical/consultations/{$mrId}/assessment", [
+        'csrf_token' => $vetClient->csrfToken,
+        'encounter_id' => $enc1Id,
+        'assessment_stage' => 'CONFIRMED',
+        'diagnosis_or_assessment' => 'Mild upper respiratory infection',
+        'care_plan' => 'Supportive home care and 7-day oral doxycycline',
+        'recorded_at' => '2026-12-01 07:08:00',
+    ], $jsonHdr);
     $vetClient->request('POST', "/vet/clinical/consultations/{$mrId}/discharge", [
         'csrf_token' => $vetClient->csrfToken,
         'home_care_instructions' => 'Rest indoors for 5 days',
@@ -556,11 +568,47 @@ try {
         "Customer A loads Digital Rx & Discharge sheet (200) with ACTIVE Rx, Clinic Pickup Only badge, and DISCONTINUED Rx omitted"
     );
     $rViewAFinal = $custAClient->request('GET', "/customer/consultations/{$mrId}");
+    preg_match_all('/class="vc-acc-trigger"[^>]*aria-expanded="(true|false)"/s', $rViewAFinal['body'], $accMatches);
+    $accStates = $accMatches[1] ?? [];
+    $allAccordionsCollapsed = count($accStates) >= 3 && !in_array('true', $accStates, true);
     assertTrue(
         $rViewAFinal['status'] === 200
+        && str_contains($rViewAFinal['body'], 'Clinical Assessment')
+        && str_contains($rViewAFinal['body'], 'Mild upper respiratory infection')
+        && !str_contains($rViewAFinal['body'], 'Consultation Summary')
+        && str_contains($rViewAFinal['body'], 'Medical Documents')
+        && $allAccordionsCollapsed
+        && str_contains($rViewAFinal['body'], 'id="vc-open-digital-rx-btn"')
+        && str_contains($rViewAFinal['body'], 'id="vc-digital-rx-modal"')
+        && str_contains($rViewAFinal['body'], "/customer/consultations/{$mrId}/digital-rx/download")
+        && !str_contains($rViewAFinal['body'], 'window.print')
+        && !str_contains($rViewAFinal['body'], 'Print / Save')
         && str_contains($rViewAFinal['body'], 'Doxycycline')
         && !str_contains($rViewAFinal['body'], 'StoppedMed'),
-        "Customer A consultation view shows ACTIVE Rx and omits DISCONTINUED Rx in Section 06"
+        "Customer A consultation view renders Clinical Assessment, collapsed Medical Documents accordions, Digital Rx modal (no Print button), ACTIVE Rx, and omits DISCONTINUED Rx"
+    );
+
+    // Digital Rx PDF download endpoint (mock PDF stream with strict auth, 404 normalization, and headers)
+    $rPdfA = $custAClient->request('GET', "/customer/consultations/{$mrId}/digital-rx/download");
+    $rPdfB = $custBClient->request('GET', "/customer/consultations/{$mrId}/digital-rx/download");
+    $rPdfMissing = $custBClient->request('GET', '/customer/consultations/999999/digital-rx/download');
+    $rPdfAnon = $anonClient->request('GET', "/customer/consultations/{$mrId}/digital-rx/download");
+    assertTrue(
+        $rPdfA['status'] === 200
+        && str_contains(strtolower($rPdfA['headers']['content-type'] ?? ''), 'application/pdf')
+        && str_contains(strtolower($rPdfA['headers']['content-disposition'] ?? ''), 'attachment')
+        && ($rPdfA['headers']['x-content-type-options'] ?? '') === 'nosniff'
+        && str_contains(strtolower($rPdfA['headers']['cache-control'] ?? ''), 'no-store')
+        && str_starts_with($rPdfA['body'], '%PDF-'),
+        "Customer A downloads Digital Rx PDF (200, application/pdf, attachment, nosniff, no-store, %PDF- payload) even with unpaid invoice"
+    );
+    assertTrue(
+        $rPdfB['status'] === 404 && $rPdfMissing['status'] === 404,
+        "Customer B receives normalized 404 matching non-existent ID on digital-rx/download"
+    );
+    assertTrue(
+        $rPdfAnon['status'] === 302,
+        "Unauthenticated visitor is redirected (302) on digital-rx/download"
     );
     assertTrue(
         $rDisB['status'] === 404 && $rDisMissing['status'] === 404,

@@ -75,6 +75,181 @@ final class HomeController extends Controller
         ]);
     }
 
+    /**
+     * Public combobox suggestions for the landing page search bar (strictly up to 3 rows).
+     */
+    public function searchSuggestions(): void
+    {
+        $q = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
+        if (mb_strlen($q) > 120) {
+            $q = mb_substr($q, 0, 120);
+        }
+
+        $availSql = CheckoutHoldService::availableStockSql('i', 'bp');
+        $candidates = [];
+
+        if ($q === '') {
+            // Balanced default suggestions on focus: 1 active product, 1 vet service, 1 grooming treatment.
+            $pStmt = $this->db->query(
+                "SELECT bp.business_product_id, bp.business_unit_id, bp.selling_price,
+                        bu.business_unit_name, p.product_name,
+                        {$availSql} AS available
+                 FROM business_product bp
+                 JOIN product p ON p.product_id = bp.product_id
+                 JOIN business_unit bu ON bu.business_unit_id = bp.business_unit_id
+                 LEFT JOIN inventory i ON i.business_product_id = bp.business_product_id
+                 WHERE bp.product_status='active' AND bu.business_unit_status='active'
+                 ORDER BY ({$availSql} > 0) DESC, p.product_name ASC
+                 LIMIT 3"
+            );
+            $prodRows = $pStmt->fetchAll();
+
+            $vetRows = $this->db->query(
+                "SELECT service_id, service_name, service_category, base_price, estimated_duration_minutes
+                 FROM service
+                 WHERE service_status='active' AND service_category='medical'
+                 ORDER BY service_name ASC
+                 LIMIT 3"
+            )->fetchAll();
+
+            $groomRows = $this->db->query(
+                "SELECT service_id, service_name, service_category, base_price, estimated_duration_minutes
+                 FROM service
+                 WHERE service_status='active' AND service_category='grooming'
+                 ORDER BY service_name ASC
+                 LIMIT 3"
+            )->fetchAll();
+
+            // Interleave 1 from each bucket so up to 3 rows span products, veterinary, and grooming.
+            for ($i = 0; $i < 3 && count($candidates) < 3; $i++) {
+                if (isset($prodRows[$i]) && count($candidates) < 3) {
+                    $candidates[] = $this->formatProductSuggestion($prodRows[$i]);
+                }
+                if (isset($vetRows[$i]) && count($candidates) < 3) {
+                    $candidates[] = $this->formatServiceSuggestion($vetRows[$i]);
+                }
+                if (isset($groomRows[$i]) && count($candidates) < 3) {
+                    $candidates[] = $this->formatServiceSuggestion($groomRows[$i]);
+                }
+            }
+        } else {
+            $prefix = $q . '%';
+            $like = '%' . $q . '%';
+
+            $pStmt = $this->db->prepare(
+                "SELECT bp.business_product_id, bp.business_unit_id, bp.selling_price,
+                        bu.business_unit_name, p.product_name,
+                        {$availSql} AS available,
+                        CASE
+                            WHEN p.product_name LIKE ? THEN 0
+                            WHEN p.product_name LIKE ? THEN 1
+                            ELSE 2
+                        END AS match_rank
+                 FROM business_product bp
+                 JOIN product p ON p.product_id = bp.product_id
+                 JOIN business_unit bu ON bu.business_unit_id = bp.business_unit_id
+                 LEFT JOIN inventory i ON i.business_product_id = bp.business_product_id
+                 WHERE bp.product_status='active' AND bu.business_unit_status='active'
+                   AND (p.product_name LIKE ? OR p.description LIKE ? OR p.product_category LIKE ? OR bu.business_unit_name LIKE ?)
+                 ORDER BY match_rank ASC, ({$availSql} > 0) DESC, p.product_name ASC
+                 LIMIT 3"
+            );
+            $pStmt->execute([$prefix, $like, $like, $like, $like, $like]);
+
+            $ranked = [];
+            foreach ($pStmt->fetchAll() as $row) {
+                $ranked[] = [
+                    'rank' => (int)$row['match_rank'],
+                    'name' => mb_strtolower((string)$row['product_name']),
+                    'item' => $this->formatProductSuggestion($row),
+                ];
+            }
+
+            $sStmt = $this->db->prepare(
+                "SELECT service_id, service_name, service_category, base_price, estimated_duration_minutes,
+                        CASE
+                            WHEN service_name LIKE ? THEN 0
+                            WHEN service_name LIKE ? THEN 1
+                            ELSE 2
+                        END AS match_rank
+                 FROM service
+                 WHERE service_status='active'
+                   AND (service_name LIKE ? OR description LIKE ? OR service_category LIKE ?)
+                 ORDER BY match_rank ASC, service_name ASC
+                 LIMIT 3"
+            );
+            $sStmt->execute([$prefix, $like, $like, $like, $like]);
+
+            foreach ($sStmt->fetchAll() as $row) {
+                $ranked[] = [
+                    'rank' => (int)$row['match_rank'],
+                    'name' => mb_strtolower((string)$row['service_name']),
+                    'item' => $this->formatServiceSuggestion($row),
+                ];
+            }
+
+            usort($ranked, static function (array $a, array $b): int {
+                if ($a['rank'] !== $b['rank']) {
+                    return $a['rank'] <=> $b['rank'];
+                }
+                return strcmp($a['name'], $b['name']);
+            });
+
+            foreach (array_slice($ranked, 0, 3) as $entry) {
+                $candidates[] = $entry['item'];
+            }
+        }
+
+        $this->respondJsonPayload([
+            'ok' => true,
+            'q' => $q,
+            'suggestions' => array_slice($candidates, 0, 3),
+        ], 200);
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, string>
+     */
+    private function formatProductSuggestion(array $row): array
+    {
+        $buId = (int)$row['business_unit_id'];
+        $bpId = (int)$row['business_product_id'];
+        $name = (string)$row['product_name'];
+        $avail = (int)($row['available'] ?? 0);
+        $stockText = $avail > 0 ? ($avail . ' in stock') : 'Out of stock';
+
+        return [
+            'type' => 'product',
+            'badge' => (string)($row['business_unit_name'] ?: 'Pet Store'),
+            'label' => $name,
+            'value' => $name,
+            'meta' => money($row['selling_price']) . ' · ' . $stockText,
+            'url' => '/shop/' . $buId . '/product/' . $bpId,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, string>
+     */
+    private function formatServiceSuggestion(array $row): array
+    {
+        $name = (string)$row['service_name'];
+        $isGrooming = (string)($row['service_category'] ?? '') === 'grooming';
+        $mins = (int)($row['estimated_duration_minutes'] ?? 0);
+        $meta = money($row['base_price']) . ($mins > 0 ? (' · ' . $mins . ' mins') : '');
+
+        return [
+            'type' => $isGrooming ? 'grooming' : 'medical',
+            'badge' => $isGrooming ? 'Grooming' : 'Veterinary',
+            'label' => $name,
+            'value' => $name,
+            'meta' => $meta,
+            'url' => '/search?q=' . rawurlencode($name),
+        ];
+    }
+
     public function services(): void
     {
         $groomingServices = $this->db->query(

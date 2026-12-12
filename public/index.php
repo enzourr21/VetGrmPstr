@@ -17,6 +17,7 @@ $r = new Router();
 
 $r->get('/', 'HomeController', 'index');
 $r->get('/search', 'HomeController', 'search');
+$r->get('/search/suggestions', 'HomeController', 'searchSuggestions');
 $r->get('/products', 'ShopController', 'index');
 $r->get('/services', 'HomeController', 'services');
 $r->get('/staffs', 'HomeController', 'staffs');
@@ -62,6 +63,7 @@ $r->post('/pets/{id}', 'PetController', 'update');
 $r->get('/pets/{id}/consultations', 'CustomerClinicalController', 'petConsultations');
 $r->get('/customer/consultations/{id}', 'CustomerClinicalController', 'showConsultation');
 $r->get('/customer/consultations/{id}/discharge-summary', 'CustomerClinicalController', 'customerDischargeSummary');
+$r->get('/customer/consultations/{id}/digital-rx/download', 'CustomerClinicalController', 'customerDigitalRxPdf');
 
 // Grooming appointments (customer)
 $r->get('/appointments', 'AppointmentController', 'index');
