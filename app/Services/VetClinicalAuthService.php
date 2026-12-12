@@ -233,7 +233,7 @@ final class VetClinicalAuthService
         if ($viewerType === 'customer') {
             $customerId = (int)($viewer['customer_id'] ?? 0);
             if ($customerId <= 0 || $customerId !== (int)$file['customer_id']) {
-                return ['ok' => false, 'code' => 403, 'error' => 'You are not authorized to access this diagnostic report.', 'file' => null];
+                return ['ok' => false, 'code' => 404, 'error' => 'Diagnostic report file not found.', 'file' => null];
             }
             if ((int)$file['is_active'] !== 1) {
                 return ['ok' => false, 'code' => 403, 'error' => 'This diagnostic report version has been superseded.', 'file' => null];

@@ -8,7 +8,13 @@ use App\Services\VetClinicalSettingsService;
 $rec = $detail['record'];
 $settings = $detail['settings'];
 $tz = (string)($settings['timezone'] ?? 'Asia/Manila');
-$prescriptions = $detail['prescriptions'];
+$prescriptions = array_values(array_filter(
+    $detail['prescriptions'] ?? [],
+    static function (array $rx): bool {
+        $st = strtoupper((string)($rx['rx_status'] ?? 'ACTIVE'));
+        return $st !== 'DISCONTINUED' && $st !== 'CANCELLED';
+    }
+));
 
 $hasDischarge = trim((string)($rec['home_care_instructions'] ?? '')) !== ''
     || trim((string)($rec['warning_signs'] ?? '')) !== ''
@@ -103,6 +109,9 @@ $vetTitle = $rec['attending_position'] ?? 'Licensed Veterinarian (DVM)';
                 <strong><?= e($rx['medication_name']) ?></strong>
                 <?= !empty($rx['strength']) ? '<span>(' . e($rx['strength']) . ')</span>' : '' ?>
                 <span class="muted"> · <?= e($rx['prescription_number']) ?></span>
+                <?php if (strtoupper((string)($rx['rx_status'] ?? 'ACTIVE')) === 'COMPLETED'): ?>
+                  <span class="muted" style="font-weight:700;"> · [Completed]</span>
+                <?php endif; ?>
               </div>
               <?php if (!empty($rx['is_clinic_pickup_only'])): ?>
                 <span class="badge-pickup">Clinic Pickup Only</span>

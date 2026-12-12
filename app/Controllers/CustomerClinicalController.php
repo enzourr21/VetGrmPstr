@@ -46,7 +46,7 @@ final class CustomerClinicalController extends Controller
 
         $hasActiveRx = false;
         foreach ($detail['prescriptions'] ?? [] as $rx) {
-            if ((string)($rx['rx_status'] ?? '') === 'ACTIVE' || (string)($rx['rx_status'] ?? '') === 'COMPLETED') {
+            if ((string)($rx['rx_status'] ?? '') === 'ACTIVE') {
                 $hasActiveRx = true;
                 break;
             }
@@ -69,11 +69,8 @@ final class CustomerClinicalController extends Controller
         $pStmt = $this->db->prepare("SELECT * FROM pet WHERE pet_id = ? LIMIT 1");
         $pStmt->execute([$id]);
         $pet = $pStmt->fetch();
-        if (!$pet) {
+        if (!$pet || (int)$pet['customer_id'] !== $cid) {
             $this->notFound();
-        }
-        if ((int)$pet['customer_id'] !== $cid) {
-            $this->forbidden('You are not authorized to view medical records for this pet.');
         }
 
         $settings = VetClinicalSettingsService::getSettings($this->db);
@@ -110,11 +107,8 @@ final class CustomerClinicalController extends Controller
         [, $cid] = $this->requireCustomer();
 
         $detail = VetClinicalWorkflowService::getConsultationDetail($this->db, $id, true);
-        if (!$detail) {
+        if (!$detail || (int)$detail['record']['customer_id'] !== $cid) {
             $this->notFound();
-        }
-        if ((int)$detail['record']['customer_id'] !== $cid) {
-            $this->forbidden('You are not authorized to view this veterinary consultation.');
         }
 
         // Filter out staff-only DRAFT encounters (keep COMPLETED/SKIPPED or encounters with Vet Exam findings)
@@ -163,11 +157,8 @@ final class CustomerClinicalController extends Controller
         [, $cid] = $this->requireCustomer();
 
         $detail = VetClinicalWorkflowService::getConsultationDetail($this->db, $id, true);
-        if (!$detail) {
+        if (!$detail || (int)$detail['record']['customer_id'] !== $cid) {
             $this->notFound();
-        }
-        if ((int)$detail['record']['customer_id'] !== $cid) {
-            $this->forbidden('You are not authorized to access this discharge summary.');
         }
         if (!self::isCustomerDischargeSummaryEligible($detail)) {
             $this->forbidden('Digital prescription and discharge instructions are not yet available for this consultation.');

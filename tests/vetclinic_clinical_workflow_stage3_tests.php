@@ -422,13 +422,21 @@ try {
         "DRAFT intake with non-empty Vet Exam displays Section 02 exam findings while completely omitting DRAFT intake text"
     );
 
-    // Non-owner Customer B & unauthenticated blocked
+    // Non-owner Customer B receives normalized 404 (matching non-existent IDs to prevent enumeration)
     $rHistB = $custBClient->request('GET', "/pets/{$petAId}/consultations");
+    $rHistMissing = $custBClient->request('GET', '/pets/999999/consultations');
     $rViewB = $custBClient->request('GET', "/customer/consultations/{$mrId}");
+    $rViewMissing = $custBClient->request('GET', '/customer/consultations/999999');
     $rDlB = $custBClient->request('GET', "/vet/clinical/reports/{$fileV2Id}/download");
+    $rDlMissing = $custBClient->request('GET', '/vet/clinical/reports/999999/download');
     $rAnonView = $anonClient->request('GET', "/customer/consultations/{$mrId}");
     $rAnonDl = $anonClient->request('GET', "/vet/clinical/reports/{$fileV2Id}/download");
-    assertTrue($rHistB['status'] === 403 && $rViewB['status'] === 403 && $rDlB['status'] === 403, "Customer B blocked (403) on history, consultation view, and report download");
+    assertTrue(
+        $rHistB['status'] === 404 && $rHistMissing['status'] === 404
+        && $rViewB['status'] === 404 && $rViewMissing['status'] === 404
+        && $rDlB['status'] === 404 && $rDlMissing['status'] === 404,
+        "Customer B receives normalized 404 matching non-existent IDs on pet history, consultation view, and report download"
+    );
     assertTrue($rAnonView['status'] === 302 && $rAnonDl['status'] === 403, "Unauthenticated visitor redirected (302) on consultation view and blocked (403) on report download");
 
     // Pre-048 legacy record renders cleanly for Customer A
@@ -473,11 +481,32 @@ try {
     assertTrue($rDlV1After['status'] === 403, "Customer A still gets 403 on superseded v1 PDF even after COMPLETED");
 
     echo "\n=== 4. Digital Rx & Discharge Instructions Export ===\n";
-    // Draft/unissued consultation blocked for Customer A
+    // Draft/unissued consultation blocked (403) for Customer A
     $rDisDraft = $custAClient->request('GET', "/customer/consultations/{$mrId}/discharge-summary");
     assertTrue($rDisDraft['status'] === 403, "Unissued/draft consultation blocked (403) on customer discharge-summary export");
 
-    // Vet saves discharge, issues clinic-pickup-only Rx, and finalizes (despite unpaid invoice!)
+    // Open consultation with ONLY a DISCONTINUED or COMPLETED prescription (no discharge instructions) must still be denied (403)
+    $rStoppedRx = $vetClient->request('POST', "/vet/clinical/consultations/{$mrId}/prescriptions", [
+        'csrf_token' => $vetClient->csrfToken,
+        'medication_name' => 'StoppedMed',
+        'dosage' => '50mg',
+        'frequency' => 'SID',
+        'duration' => '3 days',
+        'instructions' => 'Do not administer',
+        'issued_at' => '2026-12-01 07:05:00',
+    ], $jsonHdr);
+    $stoppedRxId = (int)$rStoppedRx['json']['prescription_id'];
+    $pdo->prepare("UPDATE medical_prescription SET rx_status = 'DISCONTINUED' WHERE prescription_id = ?")->execute([$stoppedRxId]);
+    $rDisOnlyDisc = $custAClient->request('GET', "/customer/consultations/{$mrId}/discharge-summary");
+    $pdo->prepare("UPDATE medical_prescription SET rx_status = 'COMPLETED' WHERE prescription_id = ?")->execute([$stoppedRxId]);
+    $rDisOnlyComp = $custAClient->request('GET', "/customer/consultations/{$mrId}/discharge-summary");
+    $pdo->prepare("UPDATE medical_prescription SET rx_status = 'DISCONTINUED' WHERE prescription_id = ?")->execute([$stoppedRxId]);
+    assertTrue(
+        $rDisOnlyDisc['status'] === 403 && $rDisOnlyComp['status'] === 403,
+        "Open consultation with only DISCONTINUED or COMPLETED prescription (no discharge) is denied (403) on discharge-summary"
+    );
+
+    // Vet saves discharge, issues clinic-pickup-only ACTIVE Rx, and finalizes (despite unpaid invoice!)
     $vetClient->request('POST', "/vet/clinical/consultations/{$mrId}/discharge", [
         'csrf_token' => $vetClient->csrfToken,
         'home_care_instructions' => 'Rest indoors for 5 days',
@@ -505,6 +534,7 @@ try {
 
     $rDisA = $custAClient->request('GET', "/customer/consultations/{$mrId}/discharge-summary");
     $rDisB = $custBClient->request('GET', "/customer/consultations/{$mrId}/discharge-summary");
+    $rDisMissing = $custBClient->request('GET', '/customer/consultations/999999/discharge-summary');
     $rDisVet = $vetClient->request('GET', "/vet/clinical/consultations/{$mrId}/discharge-summary");
     assertTrue(
         $rDisA['status'] === 200
@@ -513,11 +543,15 @@ try {
         && str_contains($rDisA['body'], 'PawCarino Veterinary Clinic')
         && str_contains($rDisA['body'], 'Elena Reyes')
         && str_contains($rDisA['body'], 'Doxycycline')
+        && !str_contains($rDisA['body'], 'StoppedMed')
         && str_contains($rDisA['body'], 'Clinic Pickup Only')
         && str_contains($rDisA['body'], 'Rest indoors for 5 days'),
-        "Customer A loads Digital Rx & Discharge sheet (200) with clinic info, vet attribution, Clinic Pickup Only badge, and safe headers despite unpaid invoice"
+        "Customer A loads Digital Rx & Discharge sheet (200) with ACTIVE Rx, Clinic Pickup Only badge, and DISCONTINUED Rx omitted"
     );
-    assertTrue($rDisB['status'] === 403, "Customer B blocked (403) from Customer A's discharge-summary");
+    assertTrue(
+        $rDisB['status'] === 404 && $rDisMissing['status'] === 404,
+        "Customer B receives normalized 404 matching non-existent ID on Customer A's discharge-summary"
+    );
     assertTrue($rDisVet['status'] === 200 && str_contains($rDisVet['body'], 'Doxycycline'), "Unit-2 Vet can also open printable discharge-summary for handoff (200)");
 
     echo "\n=== 5. Auth-Before-Lookup & Customer/Staff Discharge Route Boundaries ===\n";
