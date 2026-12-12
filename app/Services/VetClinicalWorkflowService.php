@@ -707,15 +707,21 @@ final class VetClinicalWorkflowService
             return ['ok' => false, 'code' => 422, 'errors' => ['recorded_at' => 'Invalid UTC timestamp.']];
         }
 
-        $hasFile = is_array($filePayload)
-            && !empty($filePayload['tmp_name'])
-            && (int)($filePayload['error'] ?? UPLOAD_ERR_OK) !== UPLOAD_ERR_NO_FILE;
+        $hasFile = is_array($filePayload) && (
+            (isset($filePayload['error']) && (int)$filePayload['error'] !== UPLOAD_ERR_NO_FILE)
+            || !empty($filePayload['tmp_name'])
+            || trim((string)($filePayload['name'] ?? '')) !== ''
+        );
 
         $cleanTestIds = [];
         $reportedDate = null;
         $extFacility = null;
         $seriesKey = null;
         if ($hasFile) {
+            $uploadErr = (int)($filePayload['error'] ?? UPLOAD_ERR_OK);
+            if ($uploadErr !== UPLOAD_ERR_OK) {
+                return ['ok' => false, 'code' => 422, 'errors' => ['file' => 'File upload failed (error code ' . $uploadErr . ').']];
+            }
             $rawTestIds = isset($input['test_ids']) && is_array($input['test_ids']) ? $input['test_ids'] : [];
             $cleanTestIds = array_values(array_unique(array_filter(array_map('intval', $rawTestIds), fn(int $id): bool => $id > 0)));
             if ($cleanTestIds === []) {

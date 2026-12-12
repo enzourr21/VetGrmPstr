@@ -58,6 +58,11 @@ $r->post('/pets', 'PetController', 'store');
 $r->get('/pets/{id}/edit', 'PetController', 'edit');
 $r->post('/pets/{id}', 'PetController', 'update');
 
+// Customer Veterinary Clinic Consultations & Digital Rx / Discharge (Stage 3)
+$r->get('/pets/{id}/consultations', 'CustomerClinicalController', 'petConsultations');
+$r->get('/customer/consultations/{id}', 'CustomerClinicalController', 'showConsultation');
+$r->get('/customer/consultations/{id}/discharge-summary', 'CustomerClinicalController', 'customerDischargeSummary');
+
 // Grooming appointments (customer)
 $r->get('/appointments', 'AppointmentController', 'index');
 $r->get('/appointments/new', 'AppointmentController', 'create');
@@ -338,6 +343,7 @@ $r->post('/vet/clinical/consultations/{id}/finalize', 'VetClinicalWorkflowContro
 $r->post('/vet/clinical/consultations/{id}/addendum', 'VetClinicalWorkflowController', 'addPostFinalizationAddendum');
 $r->post('/vet/clinical/consultations/{id}/close-incomplete', 'VetClinicalWorkflowController', 'closeIncomplete');
 $r->post('/vet/clinical/consultations/{id}/reopen', 'VetClinicalWorkflowController', 'reopenClosedIncomplete');
+$r->get('/vet/clinical/consultations/{id}/discharge-summary', 'CustomerClinicalController', 'staffDischargeSummary');
 
 // System Administrator Interface (Business-Unit Scoped)
 $r->get('/sysadmin', 'SysAdminController', 'dashboard');

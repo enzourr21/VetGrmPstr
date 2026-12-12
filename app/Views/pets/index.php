@@ -44,7 +44,8 @@
         <?php endif; ?>
       </div>
     </div>
-    <div class="overview-card-footer pet-card-footer">
+    <div class="overview-card-footer pet-card-footer" style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;">
+      <a class="action-link" href="/pets/<?= (int)$p['pet_id'] ?>/consultations">Medical History <span class="arrow" aria-hidden="true">&rarr;</span></a>
       <a class="action-link" href="/pets/<?= (int)$p['pet_id'] ?>/edit">Edit <span class="arrow" aria-hidden="true">&rarr;</span></a>
     </div>
   </article>
