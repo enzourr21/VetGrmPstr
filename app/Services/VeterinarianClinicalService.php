@@ -367,15 +367,19 @@ final class VeterinarianClinicalService
                     WHERE a.business_unit_id = ?
                       AND a.appointment_type = 'medical'
                       AND a.preferred_date = ?
-                      AND st.status_name NOT IN ('Cancelled', 'Rejected')";
+                      AND st.status_name NOT IN ('Cancelled', 'Rejected')
+                      AND NOT (a.is_walk_in = 1 AND a.walk_in_claimed_at IS NULL)";
         $apptParams = [self::UNIT_ID, $today];
         if (!$isSuper && $vetEmpId !== null) {
-            $apptSql .= " AND EXISTS (
-                            SELECT 1 FROM appointment_pet ap
-                            JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-                            WHERE ap.appointment_id = a.appointment_id
-                              AND ps.performer_employee_id = ?
-                              AND ps.performed_status <> 'cancelled'
+            $apptSql .= " AND (
+                            st.status_name = 'Confirmed'
+                            OR EXISTS (
+                                SELECT 1 FROM appointment_pet ap
+                                JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
+                                WHERE ap.appointment_id = a.appointment_id
+                                  AND ps.performer_employee_id = ?
+                                  AND ps.performed_status <> 'cancelled'
+                            )
                           )";
             $apptParams[] = $vetEmpId;
         }
@@ -498,7 +502,7 @@ final class VeterinarianClinicalService
                 'owner_name' => $rd['owner_name'],
                 'record_id' => (int)$rd['medical_record_id'],
                 'record_number' => $rd['record_number'],
-                'url' => '/vetclinic/vet/medical-records/' . (int)$rd['medical_record_id'],
+                'url' => '/vet/clinical/consultations/' . (int)$rd['medical_record_id'],
                 'action_label' => 'Open chart',
             ];
         }
@@ -518,8 +522,8 @@ final class VeterinarianClinicalService
                     'record_id' => $recId,
                     'record_number' => (string)($ta['record_number'] ?? ''),
                     'url' => $recId > 0
-                        ? '/vetclinic/vet/medical-records/' . $recId
-                        : '/vetclinic/vet/appointments/' . (int)$ta['appointment_id'],
+                        ? '/vet/clinical/consultations/' . $recId
+                        : '/vet/clinical/check-in?appointment_id=' . (int)$ta['appointment_id'],
                     'action_label' => $recId > 0 ? 'Continue chart' : 'Open consultation',
                 ];
             }
@@ -543,7 +547,7 @@ final class VeterinarianClinicalService
             $tType = (string)($actRow['target_type'] ?? '');
             $tId = (int)($actRow['target_id'] ?? 0);
             $actRow['target_url'] = match (true) {
-                $tType === 'medical_record' && $tId > 0 => '/vetclinic/vet/medical-records/' . $tId,
+                $tType === 'medical_record' && $tId > 0 => '/vet/clinical/consultations/' . $tId,
                 $tType === 'appointment' && $tId > 0 => '/vetclinic/vet/appointments/' . $tId,
                 $tType === 'medical_diagnostic_test' => '/vetclinic/vet/diagnostics',
                 $tType === 'medical_prescription' => '/vetclinic/vet/prescriptions',
@@ -618,16 +622,20 @@ final class VeterinarianClinicalService
                 LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
                 LEFT JOIN service_invoice si ON si.appointment_id = a.appointment_id
                 WHERE a.business_unit_id = ?
-                  AND a.appointment_type = 'medical'";
+                  AND a.appointment_type = 'medical'
+                  AND NOT (a.is_walk_in = 1 AND a.walk_in_claimed_at IS NULL)";
         $params = [self::UNIT_ID];
 
         if (!$isSuper && $vetEmpId !== null) {
-            $sql .= " AND EXISTS (
-                        SELECT 1 FROM appointment_pet ap
-                        JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-                        WHERE ap.appointment_id = a.appointment_id
-                          AND ps.performer_employee_id = ?
-                          AND ps.performed_status <> 'cancelled'
+            $sql .= " AND (
+                        st.status_name = 'Confirmed'
+                        OR EXISTS (
+                            SELECT 1 FROM appointment_pet ap
+                            JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
+                            WHERE ap.appointment_id = a.appointment_id
+                              AND ps.performer_employee_id = ?
+                              AND ps.performed_status <> 'cancelled'
+                        )
                       )";
             $params[] = $vetEmpId;
         }
@@ -726,7 +734,9 @@ final class VeterinarianClinicalService
             return ['ok' => false, 'code' => 404, 'appointment' => null, 'error' => 'Appointment not found.'];
         }
 
-        if (!$isSuper && $vetEmpId !== null) {
+        // Any active Unit-2 Veterinarian can inspect Confirmed appointments so they can start them themselves.
+        // Once In Progress or Completed, enforce assignment to the attending Veterinarian (unless Super Admin).
+        if (!$isSuper && $vetEmpId !== null && (string)$row['status_name'] !== 'Confirmed') {
             $chk = $db->prepare(
                 "SELECT 1 FROM appointment_pet ap
                  JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
@@ -818,12 +828,39 @@ final class VeterinarianClinicalService
 
         $db->beginTransaction();
         try {
+            // Lock appointment row to prevent two Vets from starting the same Confirmed appointment simultaneously
+            $lockStmt = $db->prepare(
+                "SELECT st.status_name
+                 FROM appointment a
+                 JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+                 WHERE a.appointment_id = ? AND a.business_unit_id = ? AND a.appointment_type = 'medical'
+                 FOR UPDATE"
+            );
+            $lockStmt->execute([$appointmentId, self::UNIT_ID]);
+            $lockedStatus = (string)$lockStmt->fetchColumn();
+            if ($lockedStatus !== $currentStatus) {
+                $db->rollBack();
+                return [
+                    'ok' => false,
+                    'code' => 409,
+                    'error' => "Appointment #$appointmentId status has already changed to {$lockedStatus}.",
+                ];
+            }
+
             if ($targetStatus === 'In Progress') {
                 $db->prepare(
                     "UPDATE appointment
-                     SET appointment_status_id = ?, appointment_begin = COALESCE(appointment_begin, NOW()), updated_at = NOW()
+                     SET appointment_status_id = ?,
+                         appointment_begin = COALESCE(appointment_begin, NOW()),
+                         started_at = COALESCE(started_at, UTC_TIMESTAMP()),
+                         updated_at = NOW()
                      WHERE appointment_id = ? AND business_unit_id = ? AND appointment_type = 'medical'"
                 )->execute([$targetStatusId, $appointmentId, self::UNIT_ID]);
+
+                // Assign the starting Veterinarian to all active pending performed_service rows on this appointment
+                if ($vetEmpId !== null && $vetEmpId > 0) {
+                    self::seedAndAssignVetPerformedServices($db, $appointmentId, $vetEmpId);
+                }
             } else {
                 $db->prepare(
                     "UPDATE appointment

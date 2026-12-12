@@ -40,9 +40,9 @@ $initials = strtoupper(substr((string)$pet['pet_name'], 0, 2));
     </div>
     <?php if (empty($vet['is_oversight'])): ?>
       <div class="vet-page-actions">
-        <a href="/vetclinic/vet/medical-records/new?pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary">
+        <a href="/vet/clinical/check-in?pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-          <span>New Medical Record</span>
+          <span>Start Consultation</span>
         </a>
       </div>
     <?php endif; ?>
@@ -65,7 +65,7 @@ $initials = strtoupper(substr((string)$pet['pet_name'], 0, 2));
             <p class="vet-empty-title">No medical records recorded yet</p>
             <p class="vet-empty-body">Start this patient's first clinical chart to record measurements, SOAP findings, diagnostics, and prescriptions.</p>
             <div class="vet-empty-actions">
-              <a href="/vetclinic/vet/medical-records/new?pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary vet-btn-sm">Start First Chart</a>
+              <a href="/vet/clinical/check-in?pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary vet-btn-sm">Start First Consultation</a>
             </div>
           </div>
         <?php else: ?>
@@ -78,7 +78,7 @@ $initials = strtoupper(substr((string)$pet['pet_name'], 0, 2));
                 </div>
                 <div class="vet-row-body">
                   <div class="vet-row-top">
-                    <a href="/vetclinic/vet/medical-records/<?= (int)$r['medical_record_id'] ?>" class="vet-row-title">
+                    <a href="/vet/clinical/consultations/<?= (int)$r['medical_record_id'] ?>" class="vet-row-title">
                       <span class="vet-code tabular"><?= e($r['record_number']) ?></span>
                       <span><?= e($r['chief_complaint'] ?: 'Clinical Consultation') ?></span>
                     </a>
@@ -96,7 +96,7 @@ $initials = strtoupper(substr((string)$pet['pet_name'], 0, 2));
                   </p>
                 </div>
                 <div class="vet-row-actions">
-                  <a href="/vetclinic/vet/medical-records/<?= (int)$r['medical_record_id'] ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Open Chart</a>
+                  <a href="/vet/clinical/consultations/<?= (int)$r['medical_record_id'] ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Open Chart</a>
                 </div>
               </article>
             <?php endforeach; ?>
@@ -151,7 +151,7 @@ $initials = strtoupper(substr((string)$pet['pet_name'], 0, 2));
             <?php else: ?>
               <div class="vet-compact-list">
                 <?php foreach ($diagnostics as $dg): ?>
-                  <a href="/vetclinic/vet/medical-records/<?= (int)$dg['medical_record_id'] ?>#diagnostics-section" class="vet-compact-item">
+                  <a href="/vet/clinical/consultations/<?= (int)$dg['medical_record_id'] ?>" class="vet-compact-item">
                     <div>
                       <span class="vet-compact-title">
                         <?= e($dg['test_name']) ?>
@@ -181,7 +181,7 @@ $initials = strtoupper(substr((string)$pet['pet_name'], 0, 2));
             <?php else: ?>
               <div class="vet-compact-list">
                 <?php foreach ($prescriptions as $rx): ?>
-                  <a href="/vetclinic/vet/medical-records/<?= (int)$rx['medical_record_id'] ?>#prescriptions-section" class="vet-compact-item">
+                  <a href="/vet/clinical/consultations/<?= (int)$rx['medical_record_id'] ?>" class="vet-compact-item">
                     <div>
                       <span class="vet-compact-title">
                         <span class="vet-code tabular"><?= e($rx['prescription_number']) ?></span>

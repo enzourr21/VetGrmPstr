@@ -4,15 +4,16 @@
 use App\Core\CSRF;
 require __DIR__ . '/_nav.php';
 ?>
-<section class="vc-shell">
-  <header class="vc-head">
-    <div>
-      <h1>Veterinary Clinic — Clinical Workflow Settings</h1>
-      <p class="vc-muted">Configure the official lab receiving email shown on Section 05 referral slips and the lost-to-follow-up threshold.</p>
+<section class="vet-shell vc-shell" data-vet-workspace>
+  <header class="vet-page-head">
+    <div class="vet-page-head-main">
+      <p class="vet-eyebrow">Veterinary Clinic · Administration</p>
+      <h1>Clinical Workflow Settings</h1>
+      <p class="vet-subtitle">Configure the official lab receiving email shown on Section 05 referral slips and the lost-to-follow-up threshold.</p>
     </div>
   </header>
 
-  <article class="vc-card">
+  <article class="vet-panel">
     <form method="post" action="/vet/clinical/settings" class="vc-form">
       <?= CSRF::field() ?>
       <input type="hidden" name="redirect_to" value="/vet/clinical/settings">

@@ -568,11 +568,11 @@ try {
     ], $jsonHdr);
     assertTrue($rCol['status'] === 200, "Receptionist updated prescription collection_status to COLLECTED independently");
 
-    // Render consultation view and check FINALIZED · Addendum Added + Referral Slip + labs@pawcarinovet.ph
+    // Render consultation view and check Finalized · Addendum Added + Referral Slip + labs@pawcarinovet.ph
     $rViewA = $vetClient->request('GET', "/vet/clinical/consultations/{$mrAId}");
     assertTrue(
         $rViewA['status'] === 200
-        && str_contains($rViewA['body'], 'FINALIZED · Addendum Added')
+        && str_contains($rViewA['body'], 'Finalized · Addendum Added')
         && str_contains($rViewA['body'], 'labs@pawcarinovet.ph')
         && str_contains($rViewA['body'], 'REF-S2-01'),
         "6-section consultation view renders header badge, referral slip with clinic lab email, and addenda"
@@ -706,6 +706,463 @@ try {
     assertTrue(
         $rRedirClose['status'] === 302 && ($rRedirClose['headers']['location'] ?? '') === "/vet/clinical/consultations/{$mrBId}",
         "Protocol-relative redirect_to=//evil.example rejected on /close-incomplete (fell back to safe internal route)"
+    );
+
+    echo "\n=== 12. Retired Legacy SOAP Routes, Chief Complaint Carry-Over & Legacy Read Path ===\n";
+    // 12a. Unit-2 Vet GET /vetclinic/vet/medical-records/new redirects 302 to /vet/clinical/check-in preserving appointment_id & pet_id
+    $rLegNewVet = $vetClient->request('GET', "/vetclinic/vet/medical-records/new?appointment_id={$apptId}&pet_id={$petAId}");
+    assertTrue(
+        $rLegNewVet['status'] === 302
+        && ($rLegNewVet['headers']['location'] ?? '') === "/vet/clinical/check-in?appointment_id={$apptId}&pet_id={$petAId}",
+        "Retired GET /vetclinic/vet/medical-records/new redirects Unit-2 Vet (302) to /vet/clinical/check-in preserving query params"
+    );
+
+    // 12b. Unit-1 staff & Receptionist still get 403 on retired GET route (auth enforced before redirect)
+    $rLegNewU1 = $psClient->request('GET', "/vetclinic/vet/medical-records/new?appointment_id={$apptId}");
+    assertTrue($rLegNewU1['status'] === 403, "Unit-1 Pet Store staff receives 403 on retired GET /vetclinic/vet/medical-records/new (got {$rLegNewU1['status']})");
+
+    $rLegNewRecep = $recepClient->request('GET', "/vetclinic/vet/medical-records/new?appointment_id={$apptId}");
+    assertTrue($rLegNewRecep['status'] === 403, "Receptionist receives 403 on retired GET /vetclinic/vet/medical-records/new (got {$rLegNewRecep['status']})");
+
+    // 12c. Retired GET /vetclinic/vet/medical-records/{id} redirects 302 to /vet/clinical/consultations/{id}
+    $rLegDetailVet = $vetClient->request('GET', "/vetclinic/vet/medical-records/{$mrAId}");
+    assertTrue(
+        $rLegDetailVet['status'] === 302
+        && ($rLegDetailVet['headers']['location'] ?? '') === "/vet/clinical/consultations/{$mrAId}",
+        "Retired GET /vetclinic/vet/medical-records/{id} redirects Unit-2 Vet (302) to /vet/clinical/consultations/{id}"
+    );
+
+    // 12d. Retired POST /vetclinic/vet/medical-records returns 410 Gone and inserts zero rows
+    $mrCountBefore = (int)$pdo->query("SELECT COUNT(*) FROM medical_record")->fetchColumn();
+    $rLegPost = $vetClient->request('POST', '/vetclinic/vet/medical-records', [
+        'csrf_token' => $vetClient->csrfToken,
+        'pet_id' => $petAId,
+        'chief_complaint' => 'Should be rejected by retired SOAP route',
+    ], $jsonHdr);
+    $mrCountAfter = (int)$pdo->query("SELECT COUNT(*) FROM medical_record")->fetchColumn();
+    assertTrue(
+        $rLegPost['status'] === 410 && $mrCountAfter === $mrCountBefore,
+        "Retired POST /vetclinic/vet/medical-records returns 410 Gone and creates zero rows (got HTTP {$rLegPost['status']})"
+    );
+
+    // 12e. Starting a consultation from an appointment keeps Section 01 presenting_complaint blank by default
+    $ccNotes = json_encode([
+        'walk_in' => false,
+        'chief_complaint' => 'Persistent coughing for 3 days',
+        'pet_complaints' => [['pet_id' => $petAId, 'name' => 'PetA', 'chief_complaint' => 'Persistent coughing for 3 days']],
+    ], JSON_UNESCAPED_SLASHES);
+    $pdo->prepare("UPDATE appointment SET notes = ? WHERE appointment_id = ?")->execute([$ccNotes, $apptId]);
+    $rStartCarry = $vetClient->request('POST', '/vet/clinical/consultations/start', [
+        'csrf_token' => $vetClient->csrfToken,
+        'pet_id' => $petAId,
+        'appointment_id' => $apptId,
+    ], $jsonHdr);
+    $carryMrId = (int)($rStartCarry['json']['medical_record_id'] ?? 0);
+    $carryEncId = (int)($rStartCarry['json']['encounter_id'] ?? 0);
+    $carryMrCc = (string)$pdo->query("SELECT COALESCE(chief_complaint, '') FROM medical_record WHERE medical_record_id = {$carryMrId}")->fetchColumn();
+    $carryEncCc = (string)$pdo->query("SELECT COALESCE(presenting_complaint, '') FROM clinical_encounter WHERE encounter_id = {$carryEncId}")->fetchColumn();
+    assertTrue(
+        $rStartCarry['status'] === 201
+        && $carryMrCc === 'Persistent coughing for 3 days'
+        && $carryEncCc === '',
+        "Starting consultation keeps Section 01 presenting_complaint blank by default (chief_complaint preserved on medical_record)"
+    );
+
+    // 12f. Pre-048 legacy record (no clinical_encounter rows) still opens cleanly at /vet/clinical/consultations/{id}
+    $pdo->prepare(
+        "INSERT INTO medical_record (
+            record_number, business_unit_id, pet_id, customer_id, attending_employee_id,
+            consultation_date, encounter_started_at, chief_complaint, soap_assessment, record_status,
+            created_by_user_id, updated_by_user_id
+         ) VALUES ('MR-LEG-001', 2, ?, ?, ?, '2026-10-01', '2026-10-01 02:00:00', 'Legacy ear infection', 'Otitis externa', 'FINALIZED', ?, ?)"
+    )->execute([$petAId, $custId, $vet['emp_id'], $vet['user_id'], $vet['user_id']]);
+    $legacyMrId = (int)$pdo->lastInsertId();
+    $rLegRead = $vetClient->request('GET', "/vet/clinical/consultations/{$legacyMrId}");
+    assertTrue(
+        $rLegRead['status'] === 200 && str_contains($rLegRead['body'], 'MR-LEG-001') && str_contains($rLegRead['body'], 'Legacy ear infection'),
+        "Pre-048 legacy medical record opens cleanly (200) at /vet/clinical/consultations/{$legacyMrId}"
+    );
+
+    // 12g. /vet/clinical/check-in and /vet/clinical/consultations/{id} render Vet Clinic staff navbar (never Customer Products/Cart or floating vc-subnav)
+    $rCheckInNav = $vetClient->request('GET', "/vet/clinical/check-in?appointment_id={$apptId}");
+    assertTrue(
+        $rCheckInNav['status'] === 200
+        && str_contains($rCheckInNav['body'], '/vetclinic/vet/appointments')
+        && str_contains($rCheckInNav['body'], '/vet/clinical/pending-followup')
+        && !str_contains($rCheckInNav['body'], 'href="/products"')
+        && !str_contains($rCheckInNav['body'], 'href="/cart"')
+        && !str_contains($rCheckInNav['body'], 'class="vc-subnav"')
+        && str_contains($rCheckInNav['body'], 'Change appointment'),
+        "/vet/clinical/check-in renders Vet Clinic staff navbar, omits Customer Products/Cart & vc-subnav, and collapses appointment picker"
+    );
+
+    $rConsultNav = $vetClient->request('GET', "/vet/clinical/consultations/{$mrAId}");
+    assertTrue(
+        $rConsultNav['status'] === 200
+        && str_contains($rConsultNav['body'], '/vetclinic/vet/medical-records')
+        && !str_contains($rConsultNav['body'], 'href="/products"')
+        && !str_contains($rConsultNav['body'], 'href="/cart"')
+        && !str_contains($rConsultNav['body'], 'class="vc-subnav"'),
+        "/vet/clinical/consultations/{id} renders Vet Clinic staff navbar and omits Customer Products/Cart & vc-subnav"
+    );
+
+    // =========================================================================
+    // 13. Staff Consultation UX Overhaul: Sequential Gating, Batch Diagnostics & Cleanup
+    // =========================================================================
+    echo "Testing Section 01 cleanup, collapsible gated sections, and Section 05 batch diagnostics...\n";
+
+    // 13a. Consultation HTML on fresh record ($carryMrId) omits Save Draft / Mark Skipped / prep_instructions,
+    //      renders collapsible accordions with locked Section 02-04/06 hints, and leaves presenting_complaint blank.
+    $rFreshHtml = $vetClient->request('GET', "/vet/clinical/consultations/{$carryMrId}");
+    assertTrue(
+        $rFreshHtml['status'] === 200
+        && !str_contains($rFreshHtml['body'], 'Save Draft')
+        && !str_contains($rFreshHtml['body'], 'Mark Skipped')
+        && !str_contains($rFreshHtml['body'], 'name="prep_instructions"')
+        && !str_contains($rFreshHtml['body'], 'Preparation Instructions')
+        && str_contains($rFreshHtml['body'], 'Complete Initial Assessment')
+        && str_contains($rFreshHtml['body'], 'disabled aria-disabled="true"')
+        && str_contains($rFreshHtml['body'], 'vc-emr-layout')
+        && str_contains($rFreshHtml['body'], 'vc-progress-strip')
+        && str_contains($rFreshHtml['body'], 'data-vc-diag-builder')
+        && str_contains($rFreshHtml['body'], '<textarea id="presenting_complaint" name="presenting_complaint" rows="3" class="vc-no-resize"></textarea>'),
+        "Fresh consultation HTML renders 2-column EMR layout & progress strip, omits Save Draft/Mark Skipped/prep_instructions, disables locked sections, and keeps presenting_complaint blank"
+    );
+
+    // 13b. Sequential write-gating rejects Section 02 before Section 01, Section 03 before Section 02, and Section 04/06 before Section 03
+    $rGate02 = $vetClient->request('POST', "/vet/clinical/encounters/{$carryEncId}/exam", [
+        'csrf_token' => $vetClient->csrfToken,
+        'vet_exam_findings' => 'Premature exam before Section 01.',
+    ], $jsonHdr);
+    assertTrue($rGate02['status'] === 422, "Section 02 Vet Exam rejected (422) before Section 01 intake is completed (got {$rGate02['status']})");
+
+    $rGate03 = $vetClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/assessment", [
+        'csrf_token' => $vetClient->csrfToken,
+        'assessment_stage' => 'PRELIMINARY',
+        'diagnosis_or_assessment' => 'Premature assessment',
+    ], $jsonHdr);
+    assertTrue($rGate03['status'] === 422, "Section 03 Assessment rejected (422) before Section 02 exam is completed (got {$rGate03['status']})");
+
+    $rGate04 = $nurseClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/treatments", [
+        'csrf_token' => $nurseClient->csrfToken,
+        'treatment_type' => 'MEDICATION',
+        'treatment_name' => 'Premature Fluid Therapy',
+    ], $jsonHdr);
+    assertTrue($rGate04['status'] === 422, "Section 04 Treatment rejected (422) before Section 03 assessment is completed (got {$rGate04['status']})");
+
+    $rGate06Dis = $vetClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/discharge", [
+        'csrf_token' => $vetClient->csrfToken,
+        'home_care_instructions' => 'Premature discharge instructions',
+    ], $jsonHdr);
+    assertTrue($rGate06Dis['status'] === 422, "Section 06 Discharge rejected (422) before Section 03 assessment is completed (got {$rGate06Dis['status']})");
+
+    $rGate06Rx = $vetClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/prescriptions", [
+        'csrf_token' => $vetClient->csrfToken,
+        'medication_name' => 'Premature Rx',
+        'dosage' => '1 tab',
+        'frequency' => 'BID',
+        'duration' => '5 days',
+        'instructions' => 'Give with food',
+    ], $jsonHdr);
+    assertTrue($rGate06Rx['status'] === 422, "Section 06 Prescription rejected (422) before Section 03 assessment is completed (got {$rGate06Rx['status']})");
+
+    // 13c. Section 05 is EXEMPT from sequential locking and supports batch multi-test ordering in one POST
+    $rBatchDiag = $vetClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/diagnostics", [
+        'csrf_token' => $vetClient->csrfToken,
+        'encounter_id' => $carryEncId,
+        'tests' => [
+            [
+                'test_name' => 'Batch In-House CBC',
+                'test_category' => 'BLOOD_WORK',
+                'testing_location' => 'IN_HOUSE',
+            ],
+            [
+                'test_name' => 'Batch External Chemistry Panel',
+                'test_category' => 'BLOOD_WORK',
+                'testing_location' => 'EXTERNAL_REFERRAL',
+                'referral_reference_code' => 'REF-BATCH-01',
+                'suggested_facility_name' => 'Metro Vet Diagnostics',
+                'suggested_facility_address' => '123 Makati Ave',
+            ],
+        ],
+    ], $jsonHdr);
+    $batchDiagIds = $rBatchDiag['json']['diagnostic_test_ids'] ?? [];
+    $batchDbCnt = (int)$pdo->query("SELECT COUNT(*) FROM medical_diagnostic_test WHERE medical_record_id = {$carryMrId}")->fetchColumn();
+    assertTrue(
+        $rBatchDiag['status'] === 201 && count($batchDiagIds) === 2 && $batchDbCnt === 2,
+        "Section 05 exempt from sequential lock and batch-orders 2 tests atomically (HTTP {$rBatchDiag['status']}, count={$batchDbCnt})"
+    );
+
+    // 13d. Completing Section 01 -> Section 02 -> Section 03 progressively unlocks Section 04 and Section 06
+    $rUnlock01 = $nurseClient->request('POST', "/vet/clinical/encounters/{$carryEncId}/intake", [
+        'csrf_token' => $nurseClient->csrfToken,
+        'intake_status' => 'COMPLETED',
+        'presenting_complaint' => 'Dry cough for 3 days',
+        'weight_kg' => '8.2',
+        'temperature_c' => '38.6',
+        'heart_rate_bpm' => '104',
+        'respiratory_rate_rpm' => '26',
+    ], $jsonHdr);
+    assertTrue($rUnlock01['status'] === 200, "Section 01 intake completed on fresh consultation (HTTP {$rUnlock01['status']})");
+
+    $rUnlock02 = $vetClient->request('POST', "/vet/clinical/encounters/{$carryEncId}/exam", [
+        'csrf_token' => $vetClient->csrfToken,
+        'vet_exam_findings' => 'Mild tracheal sensitivity; clear lung auscultation.',
+    ], $jsonHdr);
+    assertTrue($rUnlock02['status'] === 200, "Section 02 Vet Exam succeeds after Section 01 is completed (HTTP {$rUnlock02['status']})");
+
+    $rUnlock03 = $vetClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/assessment", [
+        'csrf_token' => $vetClient->csrfToken,
+        'assessment_stage' => 'PRELIMINARY',
+        'diagnosis_or_assessment' => 'Mild infectious tracheobronchitis',
+        'care_plan' => 'Supportive care and cough suppressant.',
+    ], $jsonHdr);
+    assertTrue($rUnlock03['status'] === 201, "Section 03 Assessment succeeds after Section 02 is completed (HTTP {$rUnlock03['status']})");
+
+    $rUnlock04 = $nurseClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/treatments", [
+        'csrf_token' => $nurseClient->csrfToken,
+        'treatment_type' => 'MEDICATION',
+        'treatment_name' => 'Nebulization Session',
+    ], $jsonHdr);
+    assertTrue($rUnlock04['status'] === 201, "Section 04 Treatment succeeds after Section 03 is completed (HTTP {$rUnlock04['status']})");
+
+    $rUnlock06 = $vetClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/discharge", [
+        'csrf_token' => $vetClient->csrfToken,
+        'home_care_instructions' => 'Rest indoors and avoid collar pulling.',
+    ], $jsonHdr);
+    assertTrue($rUnlock06['status'] === 200, "Section 06 Discharge succeeds after Section 03 is completed (HTTP {$rUnlock06['status']})");
+
+    // =========================================================================
+    // 14. Section 04 Multi-Treatment Batch Logging & Section 06 Conditional Quick-Confirm
+    // =========================================================================
+    echo "Testing Section 04 batch treatment logging & Section 06 conditional Final Diagnosis quick-confirm...\n";
+
+    // 14a. Nurse batch-logs 2 treatments atomically in one POST
+    $rBatchTrt = $nurseClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/treatments", [
+        'csrf_token' => $nurseClient->csrfToken,
+        'encounter_id' => $carryEncId,
+        'treatments' => [
+            [
+                'treatment_type' => 'MEDICATION',
+                'treatment_name' => 'Batch SubQ Fluid Therapy',
+                'dosage_or_details' => '150 mL LRS',
+                'route' => 'SC',
+                'owner_consent_logged' => '1',
+            ],
+            [
+                'treatment_type' => 'INJECTION',
+                'treatment_name' => 'Batch Maropitant Injection',
+                'dosage_or_details' => '0.8 mL',
+                'route' => 'SC',
+                'batch_lot_number' => 'LOT-2026-88',
+            ],
+        ],
+    ], $jsonHdr);
+    $batchTrtIds = $rBatchTrt['json']['treatment_ids'] ?? [];
+    assertTrue(
+        $rBatchTrt['status'] === 201 && count($batchTrtIds) === 2,
+        "Nurse batch-logged 2 Section 04 treatments in one POST (HTTP {$rBatchTrt['status']}, count=" . count($batchTrtIds) . ")"
+    );
+
+    // 14b. Nurse can subsequently append another treatment to the same open encounter
+    $rAppendTrt = $nurseClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/treatments", [
+        'csrf_token' => $nurseClient->csrfToken,
+        'encounter_id' => $carryEncId,
+        'treatments' => [
+            [
+                'treatment_type' => 'PROCEDURE',
+                'treatment_name' => 'Follow-up Ear Flush',
+                'dosage_or_details' => 'Saline rinse',
+            ],
+        ],
+    ], $jsonHdr);
+    $trtCountCarry = (int)$pdo->query("SELECT COUNT(*) FROM medical_treatment WHERE medical_record_id = {$carryMrId}")->fetchColumn();
+    assertTrue(
+        $rAppendTrt['status'] === 201 && $trtCountCarry === 4,
+        "Nurse appended additional treatment to open encounter (total treatments={$trtCountCarry})"
+    );
+
+    // 14c. Batch atomicity: missing treatment_name on row #2 rejects whole batch (422) and inserts zero rows
+    $rBadBatchTrt = $nurseClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/treatments", [
+        'csrf_token' => $nurseClient->csrfToken,
+        'encounter_id' => $carryEncId,
+        'treatments' => [
+            ['treatment_type' => 'MEDICATION', 'treatment_name' => 'Should Roll Back'],
+            ['treatment_type' => 'MEDICATION', 'treatment_name' => '   '],
+        ],
+    ], $jsonHdr);
+    $trtCountAfterBad = (int)$pdo->query("SELECT COUNT(*) FROM medical_treatment WHERE medical_record_id = {$carryMrId}")->fetchColumn();
+    assertTrue(
+        $rBadBatchTrt['status'] === 422 && $trtCountAfterBad === 4,
+        "Invalid Section 04 batch (blank row #2) rejected with 422 and inserts zero rows"
+    );
+
+    // 14d. Receptionist and Unit-1 Pet Store staff still get 403 on Section 04 batch POST
+    $rRecepBatchTrt = $recepClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/treatments", [
+        'csrf_token' => $recepClient->csrfToken,
+        'treatments' => [['treatment_type' => 'MEDICATION', 'treatment_name' => 'Forbidden Recep']],
+    ], $jsonHdr);
+    $rU1BatchTrt = $psClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/treatments", [
+        'csrf_token' => $psClient->csrfToken,
+        'treatments' => [['treatment_type' => 'MEDICATION', 'treatment_name' => 'Forbidden Unit1']],
+    ], $jsonHdr);
+    assertTrue(
+        $rRecepBatchTrt['status'] === 403 && $rU1BatchTrt['status'] === 403,
+        "Receptionist and Unit-1 staff blocked (403) from Section 04 batch logging"
+    );
+
+    // 14e. Section 06 renders quick-confirm when Section 03 is PRELIMINARY, and Section 05 does NOT render it
+    $rBeforeConfirm = $vetClient->request('GET', "/vet/clinical/consultations/{$carryMrId}");
+    $sec05Start = strpos($rBeforeConfirm['body'], 'id="section-05"');
+    $sec06Start = strpos($rBeforeConfirm['body'], 'id="section-06"');
+    $sec05Html = ($sec05Start !== false && $sec06Start !== false) ? substr($rBeforeConfirm['body'], $sec05Start, $sec06Start - $sec05Start) : '';
+    $sec06Html = ($sec06Start !== false) ? substr($rBeforeConfirm['body'], $sec06Start) : '';
+    assertTrue(
+        $rBeforeConfirm['status'] === 200
+        && !str_contains($sec05Html, 'Confirm Final Diagnosis')
+        && str_contains($sec06Html, 'data-vc-sec06-quick-confirm')
+        && str_contains($sec06Html, 'Confirm Final Diagnosis &amp; Care Plan')
+        && !str_contains($sec06Html, 'data-vc-sec06-confirmed-summary'),
+        "Section 05 omits Confirm Final Diagnosis while Section 06 renders quick-confirm form for PRELIMINARY assessment"
+    );
+
+    // 14f. Submitting CONFIRMED assessment appends to Section 03 and switches Section 06 to read-only confirmed summary
+    $rSec06Confirm = $vetClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/assessment", [
+        'csrf_token' => $vetClient->csrfToken,
+        'encounter_id' => $carryEncId,
+        'assessment_stage' => 'CONFIRMED',
+        'diagnosis_or_assessment' => 'Confirmed canine infectious tracheobronchitis',
+        'care_plan' => 'Continue cough suppressant for 5 days and rest indoors.',
+    ], $jsonHdr);
+    assertTrue($rSec06Confirm['status'] === 201, "Section 06 quick-confirm appends CONFIRMED entry to Section 03 (HTTP {$rSec06Confirm['status']})");
+
+    $rAfterConfirm = $vetClient->request('GET', "/vet/clinical/consultations/{$carryMrId}");
+    $sec06AfterStart = strpos($rAfterConfirm['body'], 'id="section-06"');
+    $sec06AfterHtml = ($sec06AfterStart !== false) ? substr($rAfterConfirm['body'], $sec06AfterStart) : '';
+    assertTrue(
+        $rAfterConfirm['status'] === 200
+        && str_contains($sec06AfterHtml, 'data-vc-sec06-confirmed-summary')
+        && str_contains($sec06AfterHtml, 'Confirmed canine infectious tracheobronchitis')
+        && !str_contains($sec06AfterHtml, 'data-vc-sec06-quick-confirm'),
+        "After confirmation, Section 06 renders compact read-only Confirmed Diagnosis summary instead of editable quick-confirm form"
+    );
+
+    // =========================================================================
+    // 15. Section 06 Prescriptions Modal CRUD & Discharge Guidance Cleanup
+    // =========================================================================
+    echo "Testing Section 06 multi-medication CRUD, finalization lock, RBAC & discharge cleanup...\n";
+
+    // 15a. Section 06 HTML renders + Add Medication & modal, omits Strength / Follow-Up Instructions / Revisit required, keeps Recommended Follow-Up Date & required Special Instructions
+    assertTrue(
+        str_contains($rAfterConfirm['body'], '+ Add Medication')
+        && str_contains($rAfterConfirm['body'], 'id="vc-rx-modal"')
+        && str_contains($rAfterConfirm['body'], 'Special Instructions *')
+        && str_contains($rAfterConfirm['body'], 'name="recommended_follow_up_date"')
+        && !str_contains($rAfterConfirm['body'], 'name="strength"')
+        && !str_contains($rAfterConfirm['body'], 'name="follow_up_instructions"')
+        && !str_contains($rAfterConfirm['body'], 'name="revisit_required"'),
+        "Section 06 HTML renders + Add Medication modal, omits Strength/Follow-Up Instructions/Revisit required, and keeps Recommended Follow-Up Date"
+    );
+
+    // 15b. Vet adds 2 medications to the same open consultation
+    $rAddRx1 = $vetClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/prescriptions", [
+        'csrf_token' => $vetClient->csrfToken,
+        'medication_name' => 'Amoxicillin-Clavulanate',
+        'quantity' => '14 tablets',
+        'route' => 'Oral (PO)',
+        'dosage' => '1 tablet',
+        'frequency' => 'BID',
+        'duration' => '7 days',
+        'instructions' => 'Give with meals.',
+        'is_clinic_pickup_only' => '1',
+    ], $jsonHdr);
+    $rAddRx2 = $vetClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/prescriptions", [
+        'csrf_token' => $vetClient->csrfToken,
+        'medication_name' => 'Tobramycin Eye Drops',
+        'quantity' => '1 bottle',
+        'route' => 'Ophthalmic',
+        'dosage' => '1 drop',
+        'frequency' => 'TID',
+        'duration' => '5 days',
+        'instructions' => 'Apply to affected eye.',
+    ], $jsonHdr);
+    $cRx1Id = (int)($rAddRx1['json']['prescription_id'] ?? 0);
+    $cRx2Id = (int)($rAddRx2['json']['prescription_id'] ?? 0);
+    assertTrue(
+        $rAddRx1['status'] === 201 && $rAddRx2['status'] === 201 && $cRx1Id > 0 && $cRx2Id > 0,
+        "Vet added 2 medications to open consultation (rx1={$cRx1Id}, rx2={$cRx2Id})"
+    );
+
+    // 15c. Vet edits medication #1 (dosage, quantity, instructions)
+    $rEditRx1 = $vetClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/prescriptions/{$cRx1Id}/update", [
+        'csrf_token' => $vetClient->csrfToken,
+        'medication_name' => 'Amoxicillin-Clavulanate',
+        'quantity' => '20 tablets',
+        'route' => 'Oral (PO)',
+        'dosage' => '1.5 tablets',
+        'frequency' => 'BID',
+        'duration' => '10 days',
+        'instructions' => 'Give with food and complete full 10-day course.',
+        'is_clinic_pickup_only' => '1',
+    ], $jsonHdr);
+    $rx1Row = $pdo->query("SELECT quantity, dosage, duration, instructions FROM medical_prescription WHERE prescription_id = {$cRx1Id}")->fetch();
+    assertTrue(
+        $rEditRx1['status'] === 200
+        && $rx1Row['quantity'] === '20 tablets'
+        && $rx1Row['dosage'] === '1.5 tablets'
+        && str_contains((string)$rx1Row['instructions'], '10-day course'),
+        "Vet updated medication #1 quantity, dosage, and special instructions (HTTP {$rEditRx1['status']})"
+    );
+
+    // 15d. Receptionist, Vet Nurse, and Unit-1 Pet Store staff receive 403 on edit & delete
+    $rNurseEditRx = $nurseClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/prescriptions/{$cRx1Id}/update", [
+        'csrf_token' => $nurseClient->csrfToken,
+        'medication_name' => 'Hacked',
+        'dosage' => '1', 'frequency' => 'OD', 'duration' => '1d', 'instructions' => 'No',
+    ], $jsonHdr);
+    $rRecepDelRx = $recepClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/prescriptions/{$cRx2Id}/delete", [
+        'csrf_token' => $recepClient->csrfToken,
+    ], $jsonHdr);
+    $rU1DelRx = $psClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/prescriptions/{$cRx2Id}/delete", [
+        'csrf_token' => $psClient->csrfToken,
+    ], $jsonHdr);
+    assertTrue(
+        $rNurseEditRx['status'] === 403 && $rRecepDelRx['status'] === 403 && $rU1DelRx['status'] === 403,
+        "Nurse, Receptionist, and Unit-1 staff blocked (403) from editing/deleting prescriptions"
+    );
+
+    // 15e. Vet deletes medication #2 while open
+    $rDelRx2 = $vetClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/prescriptions/{$cRx2Id}/delete", [
+        'csrf_token' => $vetClient->csrfToken,
+    ], $jsonHdr);
+    $rx2Exists = (int)$pdo->query("SELECT COUNT(*) FROM medical_prescription WHERE prescription_id = {$cRx2Id}")->fetchColumn();
+    assertTrue(
+        $rDelRx2['status'] === 200 && $rx2Exists === 0,
+        "Vet deleted medication #2 while consultation is open (HTTP {$rDelRx2['status']}, exists={$rx2Exists})"
+    );
+
+    // 15f. Finalizing consultation locks adding, editing, and deleting medications (409)
+    $rFinCarry = $vetClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/finalize", [
+        'csrf_token' => $vetClient->csrfToken,
+    ], $jsonHdr);
+    assertTrue($rFinCarry['status'] === 200, "Finalized consultation to verify prescription finalization lock");
+
+    $rPostFinAdd = $vetClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/prescriptions", [
+        'csrf_token' => $vetClient->csrfToken,
+        'medication_name' => 'Late Med',
+        'quantity' => '5', 'route' => 'Oral (PO)', 'dosage' => '1', 'frequency' => 'OD', 'duration' => '5d', 'instructions' => 'Late',
+    ], $jsonHdr);
+    $rPostFinEdit = $vetClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/prescriptions/{$cRx1Id}/update", [
+        'csrf_token' => $vetClient->csrfToken,
+        'medication_name' => 'Late Edit',
+        'quantity' => '5', 'route' => 'Oral (PO)', 'dosage' => '1', 'frequency' => 'OD', 'duration' => '5d', 'instructions' => 'Late',
+    ], $jsonHdr);
+    $rPostFinDel = $vetClient->request('POST', "/vet/clinical/consultations/{$carryMrId}/prescriptions/{$cRx1Id}/delete", [
+        'csrf_token' => $vetClient->csrfToken,
+    ], $jsonHdr);
+    assertTrue(
+        $rPostFinAdd['status'] === 409 && $rPostFinEdit['status'] === 409 && $rPostFinDel['status'] === 409,
+        "Adding, editing, and deleting prescriptions rejected (409) after finalization"
     );
 
     echo "\nALL STAGE 2 HTTP, RBAC, CSRF, ATOMICITY & FILE DOWNLOAD TESTS PASSED ({$passed} assertions)!\n";

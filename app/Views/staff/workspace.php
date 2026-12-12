@@ -23,6 +23,19 @@ $requestedUnitId = isset($_GET['unit_id']) && ctype_digit((string)$_GET['unit_id
 $viewingGroomingUnit = $requestedUnitId !== null
     ? ($requestedUnitId === \App\Services\InterfaceSwitcherService::UNIT_GROOMING)
     : ((int)($emp['business_unit_id'] ?? 0) === \App\Services\InterfaceSwitcherService::UNIT_GROOMING);
+$viewingVetClinicUnit = $requestedUnitId !== null
+    ? ($requestedUnitId === \App\Services\InterfaceSwitcherService::UNIT_VET_CLINIC)
+    : ((int)($emp['business_unit_id'] ?? 0) === \App\Services\InterfaceSwitcherService::UNIT_VET_CLINIC);
+$hasVetClinicalRole = false;
+foreach ($roles as $roleRow) {
+    if (($roleRow['business_unit_name'] ?? '') === 'Veterinary Clinic') {
+        $rName = (string)($roleRow['role_name'] ?? '');
+        if (in_array($rName, ['VETERINARY_NURSE_WORKSPACE', 'NURSE', 'VETERINARIAN_WORKSPACE', 'VETERINARIAN'], true)) {
+            $hasVetClinicalRole = true;
+        }
+    }
+}
+$canOpenVetWalkInQueue = $viewingVetClinicUnit && (!empty($isSuper) || $hasVetClinicalRole);
 $canViewGroomingAppts = $viewingGroomingUnit && (
     !empty($isSuper)
     || ($hasGroomingApptViewPerm && $hasGroomingOperationalRole)
@@ -42,6 +55,10 @@ $canViewGroomingAppts = $viewingGroomingUnit && (
   </div>
   <div class="row" style="gap: 0.5rem;">
     <a href="/staff/attendance" class="btn secondary btn-sm">My Attendance &rarr;</a>
+    <?php if ($canOpenVetWalkInQueue): ?>
+      <a href="/vet/clinical/walk-ins" class="btn primary btn-sm">Walk-in Queue &rarr;</a>
+      <a href="/vet/clinical/check-in" class="btn secondary btn-sm">Clinical Check-In &rarr;</a>
+    <?php endif; ?>
     <?php if ($canViewGroomingAppts): ?>
       <a href="/staff/appointments" class="btn primary btn-sm">Grooming Appointments &rarr;</a>
     <?php endif; ?>

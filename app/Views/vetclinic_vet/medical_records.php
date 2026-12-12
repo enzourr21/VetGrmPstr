@@ -20,9 +20,9 @@ $mineOnly = !empty($filters['mine']);
     </div>
     <?php if (empty($vet['is_oversight'])): ?>
       <div class="vet-page-actions">
-        <a href="/vetclinic/vet/medical-records/new" class="vet-btn vet-btn-primary">
+        <a href="/vet/clinical/check-in" class="vet-btn vet-btn-primary">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-          <span>New Medical Record</span>
+          <span>Start Consultation</span>
         </a>
       </div>
     <?php endif; ?>
@@ -92,7 +92,7 @@ $mineOnly = !empty($filters['mine']);
         <p class="vet-empty-title">No medical records match these filters</p>
         <p class="vet-empty-body">Create a clinical chart to begin recording physical measurements, SOAP assessments, diagnostics, treatments, and prescriptions.</p>
         <div class="vet-empty-actions">
-          <a href="/vetclinic/vet/medical-records/new" class="vet-btn vet-btn-primary vet-btn-sm">Create Medical Record</a>
+          <a href="/vet/clinical/check-in" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</a>
         </div>
       </div>
     <?php else: ?>
@@ -115,7 +115,7 @@ $mineOnly = !empty($filters['mine']);
             ?>
               <tr>
                 <td data-label="Record">
-                  <a href="/vetclinic/vet/medical-records/<?= $rid ?>" class="vet-code-link tabular"><?= e($r['record_number']) ?></a>
+                  <a href="/vet/clinical/consultations/<?= $rid ?>" class="vet-code-link tabular"><?= e($r['record_number']) ?></a>
                   <div class="vet-cell-sub tabular"><?= e(date('M j, Y', strtotime((string)$r['consultation_date']))) ?></div>
                 </td>
                 <td data-label="Patient &amp; Owner">
@@ -146,8 +146,8 @@ $mineOnly = !empty($filters['mine']);
                   <span><?= e($r['attending_name'] ?: 'Veterinarian') ?></span>
                 </td>
                 <td class="vet-td-actions">
-                  <a href="/vetclinic/vet/medical-records/<?= $rid ?>" class="vet-btn <?= in_array($st, ['IN_PROGRESS', 'AWAITING_TEST_RESULTS'], true) ? 'vet-btn-primary' : 'vet-btn-secondary' ?> vet-btn-sm">
-                    <?= in_array($st, ['IN_PROGRESS', 'AWAITING_TEST_RESULTS'], true) ? 'Continue' : 'View / Revise' ?>
+                  <a href="/vet/clinical/consultations/<?= $rid ?>" class="vet-btn <?= in_array($st, ['IN_PROGRESS', 'AWAITING_TEST_RESULTS'], true) ? 'vet-btn-primary' : 'vet-btn-secondary' ?> vet-btn-sm">
+                    <?= in_array($st, ['IN_PROGRESS', 'AWAITING_TEST_RESULTS'], true) ? 'Continue' : 'Open Chart' ?>
                   </a>
                 </td>
               </tr>

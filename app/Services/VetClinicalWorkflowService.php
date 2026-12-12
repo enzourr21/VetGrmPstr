@@ -463,6 +463,125 @@ final class VetClinicalWorkflowService
     }
 
     /**
+     * Remove an unlocked, non-initial follow-up clinical_encounter tab (Veterinarian or Veterinary Nurse only).
+     * Rejects deleting the initial visit, locked visits, finalized/closed consultations, or visits with linked clinical data.
+     *
+     * @return array{ok:bool, code:int, errors?:array<string,string>}
+     */
+    public static function deleteEncounter(
+        PDO $db,
+        int $recordId,
+        int $encounterId,
+        int $actorUserId,
+        ?int $actorEmployeeId
+    ): array {
+        $auth = VetClinicalAuthService::assertUnit2Role(
+            $db,
+            $actorUserId,
+            $actorEmployeeId,
+            array_merge(VetClinicalAuthService::ROLES_VETERINARIAN, VetClinicalAuthService::ROLES_NURSE),
+            'remove a follow-up visit tab'
+        );
+        if (!$auth['ok']) {
+            return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
+        }
+
+        $db->beginTransaction();
+        try {
+            $record = self::loadRecordForUpdate($db, $recordId);
+            if (!$record) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+            }
+            if (in_array((string)$record['record_status'], self::SIGNED_RECORD_STATUSES, true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Visit tabs cannot be removed after the consultation is finalized.']];
+            }
+            if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Visit tabs can only be removed on open consultations.']];
+            }
+
+            $eStmt = $db->prepare(
+                "SELECT encounter_id, encounter_type, is_locked
+                 FROM clinical_encounter
+                 WHERE medical_record_id = ? AND business_unit_id = ?
+                 ORDER BY encounter_started_at ASC, encounter_id ASC
+                 FOR UPDATE"
+            );
+            $eStmt->execute([$recordId, self::UNIT_ID]);
+            $allEncs = $eStmt->fetchAll();
+
+            if (count($allEncs) <= 1) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Cannot remove the initial consultation visit tab.']];
+            }
+
+            $firstEncId = (int)$allEncs[0]['encounter_id'];
+            $target = null;
+            foreach ($allEncs as $row) {
+                if ((int)$row['encounter_id'] === $encounterId) {
+                    $target = $row;
+                    break;
+                }
+            }
+            if (!$target) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit tab not found for this consultation.']];
+            }
+            if ($encounterId === $firstEncId) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Cannot remove the initial consultation visit tab.']];
+            }
+            if ((int)$target['is_locked'] === 1) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Locked visit tabs cannot be removed.']];
+            }
+
+            // Ensure no child clinical records reference this encounter (FK ON DELETE RESTRICT)
+            $checks = [
+                ['medical_record_revision', 'assessments or revisions'],
+                ['medical_treatment', 'in-clinic treatments'],
+                ['medical_diagnostic_test', 'diagnostic tests'],
+            ];
+            foreach ($checks as [$tbl, $label]) {
+                $cStmt = $db->prepare("SELECT 1 FROM {$tbl} WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? LIMIT 1");
+                $cStmt->execute([$encounterId, $recordId, self::UNIT_ID]);
+                if ($cStmt->fetchColumn() !== false) {
+                    $db->rollBack();
+                    return ['ok' => false, 'code' => 422, 'errors' => ['general' => "Cannot remove this visit tab because {$label} are already linked to it."]];
+                }
+            }
+
+            $db->prepare(
+                "DELETE FROM clinical_encounter
+                 WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ?"
+            )->execute([$encounterId, $recordId, self::UNIT_ID]);
+
+            Audit::record(
+                $db,
+                'vetclinic.encounter.deleted',
+                "Removed follow-up visit tab (#{$encounterId}, {$target['encounter_type']}) from {$record['record_number']}.",
+                self::UNIT_ID,
+                $actorUserId,
+                $auth['employee_id'],
+                (string)$target['encounter_type'],
+                'DELETED',
+                'clinical_encounter',
+                $encounterId
+            );
+
+            $db->commit();
+            return ['ok' => true, 'code' => 200];
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to remove visit tab: ' . $e->getMessage()]];
+        }
+    }
+
+    /**
      * Hold consultation for lab results: sets record_status = 'AWAITING_TEST_RESULTS',
      * locks all open clinical_encounter rows and open medical_treatment rows atomically.
      *
@@ -1663,6 +1782,176 @@ final class VetClinicalWorkflowService
     }
 
     /**
+     * Log multiple in-clinic treatments atomically in a single transaction.
+     *
+     * @param array<int, array<string, mixed>> $treatmentsInput
+     * @return array{ok:bool, code:int, errors?:array<string,string>, treatment_ids?:int[], treatment_id?:int|null}
+     */
+    public static function addTreatmentsBatch(
+        PDO $db,
+        int $recordId,
+        array $treatmentsInput,
+        int $actorUserId,
+        ?int $actorEmployeeId,
+        ?int $defaultEncounterId = null
+    ): array {
+        $auth = VetClinicalAuthService::assertTreatmentWriter($db, $actorUserId, $actorEmployeeId);
+        if (!$auth['ok']) {
+            return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
+        }
+
+        if ($treatmentsInput === []) {
+            return ['ok' => false, 'code' => 422, 'errors' => ['treatments' => 'Add at least one treatment or medication to log.']];
+        }
+
+        $nowUtc = VetClinicalSettingsService::utcNow();
+        $normalized = [];
+        $idx = 0;
+        foreach ($treatmentsInput as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $idx++;
+            $name = self::cleanNullableString($row['treatment_name'] ?? null, 200);
+            if ($name === null) {
+                return ['ok' => false, 'code' => 422, 'errors' => ['treatment_name' => "Treatment / medication name is required for treatment #{$idx}."]];
+            }
+
+            $type = strtoupper(trim((string)($row['treatment_type'] ?? 'PROCEDURE')));
+            if (!isset(VeterinarianClinicalService::TREATMENT_TYPES[$type])) {
+                $type = 'OTHER';
+            }
+
+            $status = strtoupper(trim((string)($row['status'] ?? 'ADMINISTERED')));
+            if (!in_array($status, VeterinarianClinicalService::TREATMENT_STATUSES, true)) {
+                $status = 'ADMINISTERED';
+            }
+
+            $adminAtUtc = self::normalizeUtcTimestamp(
+                isset($row['administered_at']) ? (string)$row['administered_at'] : null,
+                $status === 'ADMINISTERED' ? $nowUtc : null
+            );
+            if (isset($row['administered_at']) && trim((string)$row['administered_at']) !== '' && $adminAtUtc === null) {
+                return ['ok' => false, 'code' => 422, 'errors' => ['administered_at' => "Invalid UTC timestamp for treatment #{$idx}."]];
+            }
+
+            $encounterId = isset($row['encounter_id']) && (int)$row['encounter_id'] > 0
+                ? (int)$row['encounter_id']
+                : ($defaultEncounterId !== null && $defaultEncounterId > 0 ? $defaultEncounterId : null);
+
+            $normalized[] = [
+                'encounter_id' => $encounterId,
+                'treatment_type' => $type,
+                'treatment_name' => $name,
+                'dosage_or_details' => self::cleanNullableString($row['dosage_or_details'] ?? null, 255),
+                'route' => self::cleanNullableString($row['route'] ?? null, 80),
+                'batch_lot_number' => self::cleanNullableString($row['batch_lot_number'] ?? null, 80),
+                'status' => $status,
+                'administered_at' => $adminAtUtc,
+                'clinical_notes' => self::cleanNullableString($row['clinical_notes'] ?? null, 5000),
+                'owner_consent_logged' => !empty($row['owner_consent_logged']) ? 1 : 0,
+            ];
+        }
+
+        if ($normalized === []) {
+            return ['ok' => false, 'code' => 422, 'errors' => ['treatments' => 'Add at least one treatment or medication to log.']];
+        }
+
+        $db->beginTransaction();
+        try {
+            $record = self::loadRecordForUpdate($db, $recordId);
+            if (!$record) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+            }
+            if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Treatments cannot be added to a finalized or closed consultation.']];
+            }
+
+            $eStmt = $db->prepare("SELECT is_locked FROM clinical_encounter WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? LIMIT 1");
+            $ins = $db->prepare(
+                "INSERT INTO medical_treatment (
+                    medical_record_id, encounter_id, business_unit_id, pet_id,
+                    treatment_type, treatment_name, dosage_or_details, route,
+                    batch_lot_number, status, administered_by_employee_id, administered_at,
+                    clinical_notes, owner_consent_logged, is_locked
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)"
+            );
+
+            $checkedEncounters = [];
+            $createdIds = [];
+
+            foreach ($normalized as $item) {
+                if ($item['administered_at'] !== null && !self::isOnOrAfterFloor($item['administered_at'], (string)$record['encounter_started_at'])) {
+                    $db->rollBack();
+                    return ['ok' => false, 'code' => 422, 'errors' => ['administered_at' => 'Treatment timestamp cannot predate consultation start time.']];
+                }
+
+                $encId = $item['encounter_id'];
+                if ($encId !== null && !isset($checkedEncounters[$encId])) {
+                    $eStmt->execute([$encId, $recordId, self::UNIT_ID]);
+                    $encRow = $eStmt->fetch();
+                    if (!$encRow) {
+                        $db->rollBack();
+                        return ['ok' => false, 'code' => 422, 'errors' => ['encounter_id' => 'Linked encounter does not belong to this consultation.']];
+                    }
+                    if ((int)$encRow['is_locked'] === 1) {
+                        $db->rollBack();
+                        return ['ok' => false, 'code' => 422, 'errors' => ['encounter_id' => 'Cannot attach a new treatment to a locked encounter.']];
+                    }
+                    $checkedEncounters[$encId] = true;
+                }
+
+                $ins->execute([
+                    $recordId,
+                    $encId,
+                    self::UNIT_ID,
+                    (int)$record['pet_id'],
+                    $item['treatment_type'],
+                    $item['treatment_name'],
+                    $item['dosage_or_details'],
+                    $item['route'],
+                    $item['batch_lot_number'],
+                    $item['status'],
+                    $auth['employee_id'],
+                    $item['administered_at'],
+                    $item['clinical_notes'],
+                    $item['owner_consent_logged'],
+                ]);
+                $tid = (int)$db->lastInsertId();
+                $createdIds[] = $tid;
+
+                Audit::record(
+                    $db,
+                    'vetclinic.treatment.added',
+                    "Logged treatment '{$item['treatment_name']}' on {$record['record_number']}.",
+                    self::UNIT_ID,
+                    $actorUserId,
+                    $auth['employee_id'],
+                    null,
+                    $item['status'],
+                    'medical_treatment',
+                    $tid
+                );
+            }
+
+            $db->commit();
+            return [
+                'ok' => true,
+                'code' => 201,
+                'treatment_ids' => $createdIds,
+                'treatment_id' => $createdIds[0] ?? null,
+            ];
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to log treatments: ' . $e->getMessage()]];
+        }
+    }
+
+    /**
      * Guard against editing or deleting a locked medical_treatment row.
      *
      * @return array{ok:bool, code:int, errors?:array<string,string>}
@@ -1884,6 +2173,221 @@ final class VetClinicalWorkflowService
                 $db->rollBack();
             }
             return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to order diagnostic test: ' . $e->getMessage()]];
+        }
+    }
+
+    /**
+     * Order multiple diagnostic tests atomically in a single transaction.
+     *
+     * @param array<int, array<string, mixed>> $testsInput
+     * @return array{ok:bool, code:int, errors?:array<string,string>, diagnostic_test_ids?:int[], diagnostic_test_id?:int|null}
+     */
+    public static function orderDiagnosticTestsBatch(
+        PDO $db,
+        int $recordId,
+        array $testsInput,
+        int $actorUserId,
+        ?int $actorEmployeeId,
+        ?int $defaultEncounterId = null,
+        ?string $defaultOrderedAt = null
+    ): array {
+        $auth = VetClinicalAuthService::assertVeterinarian($db, $actorUserId, $actorEmployeeId, 'order diagnostic tests');
+        if (!$auth['ok']) {
+            return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
+        }
+
+        if ($testsInput === []) {
+            return ['ok' => false, 'code' => 422, 'errors' => ['tests' => 'Add at least one diagnostic test to order.']];
+        }
+
+        $normalized = [];
+        $idx = 0;
+        foreach ($testsInput as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $idx++;
+            $testName = self::cleanNullableString($row['test_name'] ?? null, 200);
+            if ($testName === null) {
+                return ['ok' => false, 'code' => 422, 'errors' => ['test_name' => "Diagnostic test name is required for test #{$idx}."]];
+            }
+
+            $category = strtoupper(trim((string)($row['test_category'] ?? 'BLOOD_WORK')));
+            if (!isset(VeterinarianClinicalService::DIAGNOSTIC_CATEGORIES[$category])) {
+                $category = 'OTHER';
+            }
+
+            $location = strtoupper(trim((string)($row['testing_location'] ?? 'IN_HOUSE')));
+            if (!in_array($location, self::TESTING_LOCATIONS, true)) {
+                return ['ok' => false, 'code' => 422, 'errors' => ['testing_location' => "Invalid testing location for test #{$idx}."]];
+            }
+
+            $referralCode = $location === 'EXTERNAL_REFERRAL'
+                ? self::cleanNullableString($row['referral_reference_code'] ?? null, 40)
+                : null;
+            $facilityName = $location === 'EXTERNAL_REFERRAL'
+                ? self::cleanNullableString($row['suggested_facility_name'] ?? null, 200)
+                : null;
+            $facilityAddr = $location === 'EXTERNAL_REFERRAL'
+                ? self::cleanNullableString($row['suggested_facility_address'] ?? null, 300)
+                : null;
+            $prep = self::cleanNullableString($row['prep_instructions'] ?? null, 5000);
+
+            $encounterId = isset($row['encounter_id']) && (int)$row['encounter_id'] > 0
+                ? (int)$row['encounter_id']
+                : ($defaultEncounterId !== null && $defaultEncounterId > 0 ? $defaultEncounterId : null);
+
+            $orderedAtUtc = self::normalizeUtcTimestamp(
+                isset($row['ordered_at']) ? (string)$row['ordered_at'] : $defaultOrderedAt,
+                VetClinicalSettingsService::utcNow()
+            );
+            if ($orderedAtUtc === null) {
+                return ['ok' => false, 'code' => 422, 'errors' => ['ordered_at' => "Invalid UTC timestamp for test #{$idx}."]];
+            }
+
+            $normalized[] = [
+                'test_name' => $testName,
+                'test_category' => $category,
+                'testing_location' => $location,
+                'referral_reference_code' => $referralCode,
+                'suggested_facility_name' => $facilityName,
+                'suggested_facility_address' => $facilityAddr,
+                'prep_instructions' => $prep,
+                'encounter_id' => $encounterId,
+                'ordered_at' => $orderedAtUtc,
+            ];
+        }
+
+        if ($normalized === []) {
+            return ['ok' => false, 'code' => 422, 'errors' => ['tests' => 'Add at least one diagnostic test to order.']];
+        }
+
+        $db->beginTransaction();
+        try {
+            $record = self::loadRecordForUpdate($db, $recordId);
+            if (!$record) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+            }
+            if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Diagnostic tests can only be ordered on open consultations.']];
+            }
+
+            $eStmt = $db->prepare("SELECT 1 FROM clinical_encounter WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? LIMIT 1");
+            $grpStmt = $db->prepare(
+                "SELECT testing_location, suggested_facility_name, suggested_facility_address, prep_instructions
+                 FROM medical_diagnostic_test
+                 WHERE medical_record_id = ? AND business_unit_id = ? AND referral_reference_code = ?
+                 LIMIT 1"
+            );
+            $ins = $db->prepare(
+                "INSERT INTO medical_diagnostic_test (
+                    medical_record_id, encounter_id, business_unit_id, pet_id,
+                    test_name, test_category, referral_reference_code, testing_location,
+                    suggested_facility_name, suggested_facility_address, prep_instructions,
+                    status, ordered_by_employee_id, ordered_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)"
+            );
+
+            $seenReferralGroups = [];
+            $createdIds = [];
+
+            foreach ($normalized as $item) {
+                if (!self::isOnOrAfterFloor($item['ordered_at'], (string)$record['encounter_started_at'])) {
+                    $db->rollBack();
+                    return ['ok' => false, 'code' => 422, 'errors' => ['ordered_at' => 'Diagnostic order timestamp cannot predate consultation start time.']];
+                }
+
+                if ($item['encounter_id'] !== null) {
+                    $eStmt->execute([$item['encounter_id'], $recordId, self::UNIT_ID]);
+                    if ($eStmt->fetchColumn() === false) {
+                        $db->rollBack();
+                        return ['ok' => false, 'code' => 422, 'errors' => ['encounter_id' => 'Linked encounter does not belong to this consultation.']];
+                    }
+                }
+
+                $refCode = $item['referral_reference_code'];
+                if ($refCode !== null) {
+                    if (!isset($seenReferralGroups[$refCode])) {
+                        $grpStmt->execute([$recordId, self::UNIT_ID, $refCode]);
+                        $existing = $grpStmt->fetch();
+                        if ($existing) {
+                            $seenReferralGroups[$refCode] = [
+                                'testing_location' => (string)$existing['testing_location'],
+                                'suggested_facility_name' => $existing['suggested_facility_name'] ?? null,
+                                'suggested_facility_address' => $existing['suggested_facility_address'] ?? null,
+                                'prep_instructions' => $existing['prep_instructions'] ?? null,
+                            ];
+                        } else {
+                            $seenReferralGroups[$refCode] = [
+                                'testing_location' => $item['testing_location'],
+                                'suggested_facility_name' => $item['suggested_facility_name'],
+                                'suggested_facility_address' => $item['suggested_facility_address'],
+                                'prep_instructions' => $item['prep_instructions'],
+                            ];
+                        }
+                    }
+
+                    $ref = $seenReferralGroups[$refCode];
+                    $mismatch = $ref['testing_location'] !== $item['testing_location']
+                        || $ref['suggested_facility_name'] !== $item['suggested_facility_name']
+                        || $ref['suggested_facility_address'] !== $item['suggested_facility_address']
+                        || $ref['prep_instructions'] !== $item['prep_instructions'];
+                    if ($mismatch) {
+                        $db->rollBack();
+                        return [
+                            'ok' => false,
+                            'code' => 422,
+                            'errors' => ['referral_reference_code' => "Referral group '{$refCode}' must have identical testing location, facility name, facility address, and prep instructions across all grouped tests."],
+                        ];
+                    }
+                }
+
+                $ins->execute([
+                    $recordId,
+                    $item['encounter_id'],
+                    self::UNIT_ID,
+                    (int)$record['pet_id'],
+                    $item['test_name'],
+                    $item['test_category'],
+                    $refCode,
+                    $item['testing_location'],
+                    $item['suggested_facility_name'],
+                    $item['suggested_facility_address'],
+                    $item['prep_instructions'],
+                    $auth['employee_id'],
+                    $item['ordered_at'],
+                ]);
+                $testId = (int)$db->lastInsertId();
+                $createdIds[] = $testId;
+
+                Audit::record(
+                    $db,
+                    'vetclinic.diagnostic.ordered',
+                    "Ordered diagnostic test '{$item['test_name']}' ({$item['testing_location']}) on {$record['record_number']}.",
+                    self::UNIT_ID,
+                    $actorUserId,
+                    $auth['employee_id'],
+                    null,
+                    'PENDING',
+                    'medical_diagnostic_test',
+                    $testId
+                );
+            }
+
+            $db->commit();
+            return [
+                'ok' => true,
+                'code' => 201,
+                'diagnostic_test_ids' => $createdIds,
+                'diagnostic_test_id' => $createdIds[0] ?? null,
+            ];
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to order diagnostic tests: ' . $e->getMessage()]];
         }
     }
 
@@ -2516,6 +3020,10 @@ final class VetClinicalWorkflowService
                 $db->rollBack();
                 return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Cannot issue prescriptions on a CLOSED_INCOMPLETE consultation.']];
             }
+            if (in_array((string)$record['record_status'], self::SIGNED_RECORD_STATUSES, true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Prescriptions cannot be added after the consultation is finalized.']];
+            }
             if (!self::isOnOrAfterFloor($issuedAtUtc, (string)$record['encounter_started_at'])) {
                 $db->rollBack();
                 return ['ok' => false, 'code' => 422, 'errors' => ['issued_at' => 'Prescription timestamp cannot predate consultation start time.']];
@@ -2578,6 +3086,204 @@ final class VetClinicalWorkflowService
                 $db->rollBack();
             }
             return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to issue prescription: ' . $e->getMessage()]];
+        }
+    }
+
+    /**
+     * Update an existing digital prescription while the consultation is open (Veterinarian only).
+     *
+     * @return array{ok:bool, code:int, errors?:array<string,string>}
+     */
+    public static function updatePrescription(
+        PDO $db,
+        int $recordId,
+        int $prescriptionId,
+        array $input,
+        int $actorUserId,
+        ?int $actorEmployeeId
+    ): array {
+        $auth = VetClinicalAuthService::assertVeterinarian($db, $actorUserId, $actorEmployeeId, 'update digital prescriptions');
+        if (!$auth['ok']) {
+            return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
+        }
+
+        $medName = self::cleanNullableString($input['medication_name'] ?? null, 200);
+        $dosage = self::cleanNullableString($input['dosage'] ?? null, 120);
+        $frequency = self::cleanNullableString($input['frequency'] ?? null, 120);
+        $duration = self::cleanNullableString($input['duration'] ?? null, 120);
+        $instructions = self::cleanNullableString($input['instructions'] ?? null, 5000);
+
+        $errors = [];
+        if ($medName === null) $errors['medication_name'] = 'Medication name is required.';
+        if ($dosage === null) $errors['dosage'] = 'Dosage is required.';
+        if ($frequency === null) $errors['frequency'] = 'Frequency is required.';
+        if ($duration === null) $errors['duration'] = 'Duration is required.';
+        if ($instructions === null) $errors['instructions'] = 'Special instructions are required.';
+        if ($errors !== []) {
+            return ['ok' => false, 'code' => 422, 'errors' => $errors];
+        }
+
+        $isPickupOnly = !empty($input['is_clinic_pickup_only']) ? 1 : 0;
+        $route = self::cleanNullableString($input['route'] ?? null, 60) ?? 'Oral (PO)';
+        $quantity = self::cleanNullableString($input['quantity'] ?? null, 80);
+
+        $db->beginTransaction();
+        try {
+            $record = self::loadRecordForUpdate($db, $recordId);
+            if (!$record) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+            }
+            if (in_array((string)$record['record_status'], self::SIGNED_RECORD_STATUSES, true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Prescriptions cannot be modified after the consultation is finalized.']];
+            }
+            if ((string)$record['record_status'] === 'CLOSED_INCOMPLETE') {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Cannot modify prescriptions on a CLOSED_INCOMPLETE consultation.']];
+            }
+
+            $rxStmt = $db->prepare(
+                "SELECT prescription_id, prescription_number, collection_status
+                 FROM medical_prescription
+                 WHERE prescription_id = ? AND medical_record_id = ? AND business_unit_id = ?
+                 LIMIT 1
+                 FOR UPDATE"
+            );
+            $rxStmt->execute([$prescriptionId, $recordId, self::UNIT_ID]);
+            $existing = $rxStmt->fetch();
+            if (!$existing) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Prescription not found for this consultation.']];
+            }
+
+            $nextCollection = (string)$existing['collection_status'];
+            if ($nextCollection !== 'COLLECTED') {
+                $nextCollection = $isPickupOnly ? 'PENDING_CLINIC_PICKUP' : 'EXTERNAL_OR_UNFULFILLED';
+            }
+
+            $db->prepare(
+                "UPDATE medical_prescription
+                 SET medication_name = ?,
+                     dosage = ?,
+                     route = ?,
+                     frequency = ?,
+                     duration = ?,
+                     quantity = ?,
+                     is_clinic_pickup_only = ?,
+                     instructions = ?,
+                     collection_status = ?
+                 WHERE prescription_id = ? AND medical_record_id = ? AND business_unit_id = ?"
+            )->execute([
+                $medName,
+                $dosage,
+                $route,
+                $frequency,
+                $duration,
+                $quantity,
+                $isPickupOnly,
+                $instructions,
+                $nextCollection,
+                $prescriptionId,
+                $recordId,
+                self::UNIT_ID,
+            ]);
+
+            Audit::record(
+                $db,
+                'vetclinic.prescription.updated',
+                "Updated prescription {$existing['prescription_number']} ({$medName}) on {$record['record_number']}.",
+                self::UNIT_ID,
+                $actorUserId,
+                $auth['employee_id'],
+                null,
+                $nextCollection,
+                'medical_prescription',
+                $prescriptionId
+            );
+
+            $db->commit();
+            return ['ok' => true, 'code' => 200];
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to update prescription: ' . $e->getMessage()]];
+        }
+    }
+
+    /**
+     * Delete an existing digital prescription while the consultation is open (Veterinarian only).
+     *
+     * @return array{ok:bool, code:int, errors?:array<string,string>}
+     */
+    public static function deletePrescription(
+        PDO $db,
+        int $recordId,
+        int $prescriptionId,
+        int $actorUserId,
+        ?int $actorEmployeeId
+    ): array {
+        $auth = VetClinicalAuthService::assertVeterinarian($db, $actorUserId, $actorEmployeeId, 'delete digital prescriptions');
+        if (!$auth['ok']) {
+            return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
+        }
+
+        $db->beginTransaction();
+        try {
+            $record = self::loadRecordForUpdate($db, $recordId);
+            if (!$record) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+            }
+            if (in_array((string)$record['record_status'], self::SIGNED_RECORD_STATUSES, true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Prescriptions cannot be deleted after the consultation is finalized.']];
+            }
+            if ((string)$record['record_status'] === 'CLOSED_INCOMPLETE') {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Cannot delete prescriptions on a CLOSED_INCOMPLETE consultation.']];
+            }
+
+            $rxStmt = $db->prepare(
+                "SELECT prescription_id, prescription_number, medication_name
+                 FROM medical_prescription
+                 WHERE prescription_id = ? AND medical_record_id = ? AND business_unit_id = ?
+                 LIMIT 1
+                 FOR UPDATE"
+            );
+            $rxStmt->execute([$prescriptionId, $recordId, self::UNIT_ID]);
+            $existing = $rxStmt->fetch();
+            if (!$existing) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Prescription not found for this consultation.']];
+            }
+
+            $db->prepare(
+                "DELETE FROM medical_prescription
+                 WHERE prescription_id = ? AND medical_record_id = ? AND business_unit_id = ?"
+            )->execute([$prescriptionId, $recordId, self::UNIT_ID]);
+
+            Audit::record(
+                $db,
+                'vetclinic.prescription.deleted',
+                "Deleted prescription {$existing['prescription_number']} ({$existing['medication_name']}) from {$record['record_number']}.",
+                self::UNIT_ID,
+                $actorUserId,
+                $auth['employee_id'],
+                (string)$existing['prescription_number'],
+                'DELETED',
+                'medical_prescription',
+                $prescriptionId
+            );
+
+            $db->commit();
+            return ['ok' => true, 'code' => 200];
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to delete prescription: ' . $e->getMessage()]];
         }
     }
 

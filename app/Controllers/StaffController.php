@@ -197,9 +197,11 @@ final class StaffController extends Controller
             return;
         }
 
+        $invKeyAvailable = class_exists(InventoryAccessKey::class);
         $hasPermanentInventoryAccess = $isSuper
             || in_array('BUSINESS_MANAGER', $roleNames, true);
-        $supportsTempInventoryKey = !$hasPermanentInventoryAccess
+        $supportsTempInventoryKey = $invKeyAvailable
+            && !$hasPermanentInventoryAccess
             && $empUnitId > 0
             && InventoryAccessKey::isUnitSupported($empUnitId);
 
@@ -226,7 +228,7 @@ final class StaffController extends Controller
             'roles' => $roles,
             'permissions' => $permissions,
             'isSuper' => $isSuper,
-            'hasPermanentInventoryAccess' => $hasPermanentInventoryAccess && InventoryAccessKey::isUnitSupported($empUnitId),
+            'hasPermanentInventoryAccess' => $hasPermanentInventoryAccess && ($invKeyAvailable ? InventoryAccessKey::isUnitSupported($empUnitId) : $empUnitId > 0),
             'supportsTempInventoryKey' => $supportsTempInventoryKey,
             'activeTempInventoryGrant' => $activeTempInventoryGrant,
         ]);
@@ -278,6 +280,10 @@ final class StaffController extends Controller
         }
 
         $keyInput = $this->post('inventory_key');
+        if (!class_exists(InventoryAccessKey::class)) {
+            Session::flash('error', 'Temporary inventory access keys are not enabled.');
+            $this->redirect('/staff/workspace');
+        }
         $verification = InventoryAccessKey::verifyKeyForUnit($this->db, $keyInput, $empUnitId);
 
         if (empty($verification['ok'])) {

@@ -19,9 +19,9 @@ $canWrite = empty($vet['is_oversight']);
     </div>
     <?php if ($canWrite): ?>
       <div class="vet-page-actions">
-        <a href="/vetclinic/vet/medical-records/new" class="vet-btn vet-btn-primary">
+        <a href="/vet/clinical/check-in" class="vet-btn vet-btn-primary">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-          <span>New Medical Record</span>
+          <span>Start Consultation</span>
         </a>
       </div>
     <?php endif; ?>
@@ -138,7 +138,7 @@ $canWrite = empty($vet['is_oversight']);
                 <td class="vet-td-actions">
                   <a href="/vetclinic/vet/patients/<?= $pid ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Profile</a>
                   <?php if ($canWrite): ?>
-                    <a href="/vetclinic/vet/medical-records/new?pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary vet-btn-sm">New Chart</a>
+                    <a href="/vet/clinical/check-in?pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</a>
                   <?php endif; ?>
                 </td>
               </tr>

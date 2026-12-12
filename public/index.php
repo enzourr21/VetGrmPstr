@@ -286,6 +286,7 @@ $r->post('/vetclinic/receptionist/appointments/requests/{id}/accept', 'VetClinic
 $r->post('/vetclinic/receptionist/appointments/requests/{id}/propose', 'VetClinicReceptionistController', 'proposeSchedule');
 $r->post('/vetclinic/receptionist/appointments/requests/{id}/reject', 'VetClinicReceptionistController', 'rejectRequest');
 $r->post('/vetclinic/receptionist/appointments/walk-in', 'VetClinicReceptionistController', 'createWalkIn');
+$r->post('/vetclinic/receptionist/appointments/walk-ins/{id}/cancel', 'VetClinicReceptionistController', 'cancelWalkIn');
 $r->get('/vetclinic/receptionist/customers/search', 'VetClinicReceptionistController', 'searchCustomers');
 $r->get('/vetclinic/receptionist/customers/{id}/pets', 'VetClinicReceptionistController', 'customerPets');
 $r->get('/vetclinic/receptionist/billing', 'VetClinicReceptionistController', 'billing');
@@ -324,10 +325,13 @@ $r->post('/vetclinic/vet/prescriptions/{id}/status', 'VeterinarianController', '
 $r->get('/vet/clinical/settings', 'VetClinicalWorkflowController', 'settings');
 $r->post('/vet/clinical/settings', 'VetClinicalWorkflowController', 'updateSettings');
 $r->get('/vet/clinical/pending-followup', 'VetClinicalWorkflowController', 'pendingFollowUp');
+$r->get('/vet/clinical/walk-ins', 'VetClinicalWorkflowController', 'walkInQueue');
+$r->post('/vet/clinical/walk-ins/{id}/claim', 'VetClinicalWorkflowController', 'claimWalkIn');
 $r->get('/vet/clinical/check-in', 'VetClinicalWorkflowController', 'checkIn');
 $r->post('/vet/clinical/consultations/start', 'VetClinicalWorkflowController', 'startConsultation');
 $r->get('/vet/clinical/consultations/{id}', 'VetClinicalWorkflowController', 'showConsultation');
 $r->post('/vet/clinical/consultations/{id}/encounters', 'VetClinicalWorkflowController', 'addEncounter');
+$r->post('/vet/clinical/consultations/{id}/encounters/{encId}/delete', 'VetClinicalWorkflowController', 'deleteEncounter');
 $r->post('/vet/clinical/encounters/{id}/intake', 'VetClinicalWorkflowController', 'saveIntake');
 $r->post('/vet/clinical/encounters/{id}/exam', 'VetClinicalWorkflowController', 'saveVetExam');
 $r->post('/vet/clinical/consultations/{id}/assessment', 'VetClinicalWorkflowController', 'recordAssessment');
@@ -339,6 +343,8 @@ $r->get('/vet/clinical/reports/{id}/download', 'VetClinicalWorkflowController', 
 $r->post('/vet/clinical/diagnostics/{id}/interpret', 'VetClinicalWorkflowController', 'interpretDiagnostic');
 $r->post('/vet/clinical/consultations/{id}/discharge', 'VetClinicalWorkflowController', 'saveDischarge');
 $r->post('/vet/clinical/consultations/{id}/prescriptions', 'VetClinicalWorkflowController', 'issuePrescription');
+$r->post('/vet/clinical/consultations/{id}/prescriptions/{rxId}/update', 'VetClinicalWorkflowController', 'updatePrescription');
+$r->post('/vet/clinical/consultations/{id}/prescriptions/{rxId}/delete', 'VetClinicalWorkflowController', 'deletePrescription');
 $r->post('/vet/clinical/prescriptions/{id}/collection', 'VetClinicalWorkflowController', 'updatePrescriptionCollection');
 $r->post('/vet/clinical/consultations/{id}/hold', 'VetClinicalWorkflowController', 'holdForLabResults');
 $r->post('/vet/clinical/consultations/{id}/finalize', 'VetClinicalWorkflowController', 'finalizeConsultation');

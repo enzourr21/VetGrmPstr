@@ -25,7 +25,7 @@ $q = (string)($filters['q'] ?? '');
             <span>Issue Prescription</span>
           </button>
         <?php else: ?>
-          <a href="/vetclinic/vet/medical-records/new" class="vet-btn vet-btn-primary">Start Chart to Prescribe</a>
+          <a href="/vet/clinical/check-in" class="vet-btn vet-btn-primary">Start Consultation to Prescribe</a>
         <?php endif; ?>
       </div>
     <?php endif; ?>
@@ -103,7 +103,7 @@ $q = (string)($filters['q'] ?? '');
                 <td data-label="Patient &amp; Chart">
                   <a href="/vetclinic/vet/patients/<?= (int)$rx['pet_id'] ?>" class="vet-cell-primary vet-inline-link"><?= e($rx['pet_name']) ?></a>
                   <div class="vet-cell-sub">
-                    <a href="/vetclinic/vet/medical-records/<?= (int)$rx['medical_record_id'] ?>#prescriptions-section" class="vet-code-link tabular"><?= e($rx['record_number']) ?></a>
+                    <a href="/vet/clinical/consultations/<?= (int)$rx['medical_record_id'] ?>" class="vet-code-link tabular"><?= e($rx['record_number']) ?></a>
                     · <?= e($rx['owner_name']) ?>
                   </div>
                 </td>
@@ -140,7 +140,7 @@ $q = (string)($filters['q'] ?? '');
                       Update
                     </button>
                   <?php else: ?>
-                    <a href="/vetclinic/vet/medical-records/<?= (int)$rx['medical_record_id'] ?>#prescriptions-section" class="vet-btn vet-btn-ghost vet-btn-sm">Chart</a>
+                    <a href="/vet/clinical/consultations/<?= (int)$rx['medical_record_id'] ?>" class="vet-btn vet-btn-ghost vet-btn-sm">Chart</a>
                   <?php endif; ?>
                 </td>
               </tr>

@@ -1,0 +1,617 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Models\Audit;
+use DateTimeImmutable;
+use DateTimeZone;
+use PDO;
+use Throwable;
+
+/**
+ * Veterinary Clinic (Unit 2) Walk-In Queue & Claim Workflow Service.
+ *
+ * Manages:
+ * - Listing and counting unclaimed Unit-2 walk-in arrivals ordered by arrival time ascending.
+ * - Concurrency-safe Nurse/Vet walk-in claim (`SELECT ... FOR UPDATE`), separating
+ *   UTC arrival time (`walk_in_arrived_at`) from UTC consultation start time (`walk_in_claimed_at` / `started_at`),
+ *   transitioning appointment status to `In Progress`, and initializing linked `medical_record` +
+ *   `clinical_encounter` via `VetClinicalWorkflowService::startConsultation()`.
+ * - Receptionist cancel / mark no-show for still-waiting walk-ins.
+ */
+final class VetWalkInQueueService
+{
+    public const UNIT_ID = 2;
+
+    /**
+     * Format elapsed wait duration between two UTC timestamps.
+     *
+     * @return array{minutes:int, label:string}
+     */
+    public static function computeWaitDuration(string $arrivedAtUtc, ?string $nowUtc = null): array
+    {
+        $nowStr = $nowUtc ?? VetClinicalSettingsService::utcNow();
+        try {
+            $utc = new DateTimeZone('UTC');
+            $start = new DateTimeImmutable($arrivedAtUtc, $utc);
+            $end = new DateTimeImmutable($nowStr, $utc);
+            $diffSec = max(0, $end->getTimestamp() - $start->getTimestamp());
+            $mins = (int)floor($diffSec / 60);
+        } catch (Throwable) {
+            $mins = 0;
+        }
+
+        if ($mins < 1) {
+            return ['minutes' => 0, 'label' => 'Just arrived'];
+        }
+        if ($mins < 60) {
+            return ['minutes' => $mins, 'label' => 'Waiting ' . $mins . ($mins === 1 ? ' min' : ' mins')];
+        }
+        $hrs = (int)floor($mins / 60);
+        $rem = $mins % 60;
+        $label = 'Waiting ' . $hrs . ($hrs === 1 ? ' hr' : ' hrs');
+        if ($rem > 0) {
+            $label .= ' ' . $rem . ($rem === 1 ? ' min' : ' mins');
+        }
+        return ['minutes' => $mins, 'label' => $label];
+    }
+
+    /**
+     * Count currently waiting (unclaimed) Unit-2 walk-ins.
+     */
+    public static function countWaitingQueue(PDO $db): int
+    {
+        $stmt = $db->prepare(
+            "SELECT COUNT(*)
+             FROM appointment a
+             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+             WHERE a.business_unit_id = ?
+               AND a.appointment_type = 'medical'
+               AND a.is_walk_in = 1
+               AND a.walk_in_claimed_at IS NULL
+               AND st.status_name NOT IN ('Cancelled', 'Rejected', 'No-Show', 'Completed')"
+        );
+        $stmt->execute([self::UNIT_ID]);
+        return (int)$stmt->fetchColumn();
+    }
+
+    /**
+     * List all unclaimed Unit-2 walk-in appointments ordered by arrival time ascending
+     * (longest waiting first). All timestamps formatted in clinic timezone at presentation.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function listWaitingQueue(PDO $db, ?string $tzOverride = null, ?string $nowUtcOverride = null): array
+    {
+        $settings = VetClinicalSettingsService::getSettings($db);
+        $tz = $tzOverride ?: (string)$settings['timezone'];
+        $nowUtc = $nowUtcOverride ?? VetClinicalSettingsService::utcNow();
+
+        $stmt = $db->prepare(
+            "SELECT a.appointment_id, a.business_unit_id, a.customer_id,
+                    a.preferred_date, a.walk_in_arrived_at, a.created_at, a.notes,
+                    st.status_name,
+                    c.first_name, c.last_name, c.phone AS cust_phone
+             FROM appointment a
+             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+             JOIN customer c ON c.customer_id = a.customer_id
+             WHERE a.business_unit_id = ?
+               AND a.appointment_type = 'medical'
+               AND a.is_walk_in = 1
+               AND a.walk_in_claimed_at IS NULL
+               AND st.status_name NOT IN ('Cancelled', 'Rejected', 'No-Show', 'Completed')
+             ORDER BY COALESCE(a.walk_in_arrived_at, a.created_at) ASC, a.appointment_id ASC"
+        );
+        $stmt->execute([self::UNIT_ID]);
+        $rows = $stmt->fetchAll();
+
+        $petStmt = $db->prepare(
+            "SELECT ap.appointment_pet_id, p.pet_id, p.pet_name, p.species, p.breed
+             FROM appointment_pet ap
+             JOIN pet p ON p.pet_id = ap.pet_id
+             WHERE ap.appointment_id = ?
+             ORDER BY ap.appointment_pet_id ASC"
+        );
+
+        $queue = [];
+        foreach ($rows as $r) {
+            $apptId = (int)$r['appointment_id'];
+            $notesRaw = (string)($r['notes'] ?? '');
+            $notesData = json_decode($notesRaw, true);
+            $isGuest = is_array($notesData) && ($notesData['customer_type'] ?? '') === 'guest';
+
+            if ($isGuest) {
+                $ownerName = trim((string)($notesData['customer_name'] ?? 'Walk-in Guest'));
+                $ownerPhone = trim((string)($notesData['customer_phone'] ?? ''));
+                $customerIdDisplay = null;
+            } else {
+                $ownerName = trim((string)($r['first_name'] ?? '') . ' ' . (string)($r['last_name'] ?? ''));
+                if ($ownerName === '') {
+                    $ownerName = 'Registered Customer';
+                }
+                $ownerPhone = trim((string)($r['cust_phone'] ?? ''));
+                $customerIdDisplay = (int)$r['customer_id'];
+            }
+
+            $chiefComplaint = '';
+            $receptionistNotes = '';
+            $petComplaintsById = [];
+            if (is_array($notesData)) {
+                $chiefComplaint = trim((string)($notesData['chief_complaint'] ?? ($notesData['reason_for_visit'] ?? '')));
+                $receptionistNotes = trim((string)($notesData['receptionist_notes'] ?? ''));
+                if (!empty($notesData['pet_complaints']) && is_array($notesData['pet_complaints'])) {
+                    foreach ($notesData['pet_complaints'] as $pc) {
+                        $pid = (int)($pc['pet_id'] ?? 0);
+                        if ($pid > 0) {
+                            $petComplaintsById[$pid] = trim((string)($pc['chief_complaint'] ?? ''));
+                        }
+                    }
+                }
+            } elseif ($notesRaw !== '') {
+                $chiefComplaint = trim($notesRaw);
+            }
+
+            $petStmt->execute([$apptId]);
+            $dbPets = $petStmt->fetchAll();
+
+            $pets = [];
+            $petSummaries = [];
+            if ($isGuest && is_array($notesData) && !empty($notesData['guest_pets']) && is_array($notesData['guest_pets'])) {
+                foreach ($notesData['guest_pets'] as $gp) {
+                    $pId = (int)($gp['pet_id'] ?? 0);
+                    $pName = trim((string)($gp['name'] ?? 'Pet'));
+                    $pSpecies = trim((string)($gp['species'] ?? 'Dog'));
+                    $pBreed = trim((string)($gp['breed'] ?? ''));
+                    $meta = $pBreed !== '' ? ($pSpecies . ' · ' . $pBreed) : $pSpecies;
+                    $pets[] = [
+                        'pet_id' => $pId,
+                        'name' => $pName,
+                        'species' => $pSpecies,
+                        'breed' => $pBreed,
+                        'display' => $pName . ' (' . $meta . ')',
+                        'chief_complaint' => trim((string)($gp['chief_complaint'] ?? ($petComplaintsById[$pId] ?? ''))),
+                    ];
+                    $petSummaries[] = $pName . ' (' . $meta . ')';
+                }
+            } else {
+                foreach ($dbPets as $pt) {
+                    $pId = (int)$pt['pet_id'];
+                    $pName = trim((string)$pt['pet_name']);
+                    $pSpecies = trim((string)($pt['species'] ?? 'Pet'));
+                    $pBreed = trim((string)($pt['breed'] ?? ''));
+                    $meta = $pBreed !== '' ? ($pSpecies . ' · ' . $pBreed) : $pSpecies;
+                    $pets[] = [
+                        'pet_id' => $pId,
+                        'name' => $pName,
+                        'species' => $pSpecies,
+                        'breed' => $pBreed,
+                        'display' => $pName . ' (' . $meta . ')',
+                        'chief_complaint' => $petComplaintsById[$pId] ?? '',
+                    ];
+                    $petSummaries[] = $pName . ' (' . $meta . ')';
+                }
+            }
+
+            $arrivedAtUtc = (string)($r['walk_in_arrived_at'] ?: $r['created_at']);
+            $wait = self::computeWaitDuration($arrivedAtUtc, $nowUtc);
+
+            $queue[] = [
+                'appointment_id' => $apptId,
+                'status_name' => (string)$r['status_name'],
+                'queue_status_label' => 'Waiting for Nurse/Vet',
+                'is_guest' => $isGuest,
+                'owner_name' => $ownerName,
+                'owner_phone' => $ownerPhone,
+                'customer_id_display' => $customerIdDisplay,
+                'pets' => $pets,
+                'pets_summary' => $petSummaries !== [] ? implode(', ', $petSummaries) : 'Patient',
+                'chief_complaint' => $chiefComplaint,
+                'receptionist_notes' => $receptionistNotes,
+                'walk_in_arrived_at_utc' => $arrivedAtUtc,
+                'arrived_at_formatted' => VetClinicalSettingsService::formatForClinic($arrivedAtUtc, $tz, 'M j, Y · g:i A'),
+                'arrived_time_short' => VetClinicalSettingsService::formatForClinic($arrivedAtUtc, $tz, 'g:i A'),
+                'timezone' => $tz,
+                'wait_minutes' => $wait['minutes'],
+                'wait_label' => $wait['label'],
+            ];
+        }
+
+        return $queue;
+    }
+
+    /**
+     * Claim an unclaimed Unit-2 walk-in appointment and immediately initialize its clinical consultation(s).
+     *
+     * Restricted strictly to active Unit-2 Veterinarians (`VETERINARIAN_WORKSPACE` / `VETERINARIAN`),
+     * Veterinary Nurses (`VETERINARY_NURSE_WORKSPACE` / `NURSE`), or Super Administrator.
+     * Uses `SELECT ... FOR UPDATE` inside a DB transaction to prevent concurrent double-claims.
+     *
+     * @return array{
+     *   ok:bool,
+     *   code:int,
+     *   error?:string,
+     *   appointment_id?:int,
+     *   walk_in_arrived_at?:string,
+     *   claimed_at_utc?:string,
+     *   medical_record_id?:int,
+     *   medical_record_ids?:int[],
+     *   encounter_ids?:int[]
+     * }
+     */
+    public static function claimWalkIn(
+        PDO $db,
+        int $appointmentId,
+        int $actorUserId,
+        ?int $actorEmployeeId,
+        ?string $claimedAtUtcOverride = null
+    ): array {
+        $allowedRoles = array_merge(
+            VetClinicalAuthService::ROLES_VETERINARIAN,
+            VetClinicalAuthService::ROLES_NURSE
+        );
+        $auth = VetClinicalAuthService::assertUnit2Role(
+            $db,
+            $actorUserId,
+            $actorEmployeeId,
+            $allowedRoles,
+            'claim a walk-in patient and start consultation'
+        );
+        if (!$auth['ok']) {
+            return ['ok' => false, 'code' => 403, 'error' => (string)$auth['error']];
+        }
+
+        $verifiedEmpId = $auth['employee_id'];
+        $vetAuth = VetClinicalAuthService::assertUnit2Role(
+            $db,
+            $actorUserId,
+            $actorEmployeeId,
+            VetClinicalAuthService::ROLES_VETERINARIAN,
+            'act as attending veterinarian'
+        );
+        $isVetActor = $vetAuth['ok'] && !$vetAuth['is_super_admin'];
+        $attendingEmpId = ($isVetActor && $verifiedEmpId !== null && $verifiedEmpId > 0) ? $verifiedEmpId : null;
+
+        $claimedAtUtc = $claimedAtUtcOverride !== null && trim($claimedAtUtcOverride) !== ''
+            ? VetClinicalWorkflowService::normalizeUtcTimestamp($claimedAtUtcOverride)
+            : VetClinicalSettingsService::utcNow();
+        if ($claimedAtUtc === null) {
+            return ['ok' => false, 'code' => 422, 'error' => 'Invalid consultation start timestamp.'];
+        }
+
+        $settings = VetClinicalSettingsService::getSettings($db);
+        $tzName = (string)$settings['timezone'];
+        $tzObj = new DateTimeZone($tzName);
+        $utcObj = new DateTimeZone('UTC');
+
+        $claimedUtcDt = new DateTimeImmutable($claimedAtUtc, $utcObj);
+        $claimedLocalDt = $claimedUtcDt->setTimezone($tzObj);
+
+        $inProgressStatusId = (int)$db->query(
+            "SELECT appointment_status_id FROM appointment_status WHERE status_name = 'In Progress' LIMIT 1"
+        )->fetchColumn();
+        if ($inProgressStatusId <= 0) {
+            return ['ok' => false, 'code' => 500, 'error' => 'Appointment status "In Progress" is not configured.'];
+        }
+
+        $petsToStart = [];
+        $petComplaintsById = [];
+        $fallbackComplaint = '';
+        $arrivedAtUtc = '';
+
+        $db->beginTransaction();
+        try {
+            $lockStmt = $db->prepare(
+                "SELECT a.appointment_id, a.business_unit_id, a.appointment_type,
+                        a.is_walk_in, a.walk_in_arrived_at, a.walk_in_claimed_at,
+                        a.notes, a.created_at, st.status_name
+                 FROM appointment a
+                 JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+                 WHERE a.appointment_id = ?
+                 FOR UPDATE"
+            );
+            $lockStmt->execute([$appointmentId]);
+            $appt = $lockStmt->fetch();
+
+            if (!$appt || (int)$appt['business_unit_id'] !== self::UNIT_ID || (string)$appt['appointment_type'] !== 'medical') {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'error' => 'Walk-in appointment was not found in the Veterinary Clinic.'];
+            }
+
+            if ((int)$appt['is_walk_in'] !== 1) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'error' => 'Only walk-in appointments can be claimed from the Walk-in Queue.'];
+            }
+
+            $statusName = (string)$appt['status_name'];
+            if (!empty($appt['walk_in_claimed_at']) || in_array($statusName, ['In Progress', 'Completed', 'Cancelled', 'Rejected', 'No-Show'], true)) {
+                $db->rollBack();
+                return [
+                    'ok' => false,
+                    'code' => 409,
+                    'error' => 'This walk-in patient has already been claimed or is no longer waiting in the queue.',
+                ];
+            }
+
+            $arrivedAtUtc = (string)($appt['walk_in_arrived_at'] ?: $appt['created_at']);
+
+            // Ensure claimed_at is never earlier than arrival_at (chronological integrity)
+            $arrivedDt = new DateTimeImmutable($arrivedAtUtc, $utcObj);
+            if ($claimedUtcDt < $arrivedDt) {
+                $claimedUtcDt = $arrivedDt;
+                $claimedAtUtc = $claimedUtcDt->format('Y-m-d H:i:s');
+                $claimedLocalDt = $claimedUtcDt->setTimezone($tzObj);
+            }
+
+            $apStmt = $db->prepare(
+                "SELECT ap.appointment_pet_id, ap.pet_id
+                 FROM appointment_pet ap
+                 WHERE ap.appointment_id = ?
+                 ORDER BY ap.appointment_pet_id ASC"
+            );
+            $apStmt->execute([$appointmentId]);
+            $petsToStart = $apStmt->fetchAll();
+
+            if ($petsToStart === []) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'error' => 'Walk-in appointment has no patient linked.'];
+            }
+
+            $notesData = json_decode((string)($appt['notes'] ?? ''), true);
+            if (is_array($notesData)) {
+                $fallbackComplaint = trim((string)($notesData['chief_complaint'] ?? ($notesData['reason_for_visit'] ?? '')));
+                if (!empty($notesData['pet_complaints']) && is_array($notesData['pet_complaints'])) {
+                    foreach ($notesData['pet_complaints'] as $pc) {
+                        $pid = (int)($pc['pet_id'] ?? 0);
+                        if ($pid > 0) {
+                            $petComplaintsById[$pid] = trim((string)($pc['chief_complaint'] ?? ''));
+                        }
+                    }
+                }
+            }
+
+            $petCount = count($petsToStart);
+            $durationMins = max(30, $petCount * 30);
+            $localDate = $claimedLocalDt->format('Y-m-d');
+            $localTime = $claimedLocalDt->format('H:i:s');
+            $beginLocal = $claimedLocalDt->format('Y-m-d H:i:s');
+            $endLocal = $claimedLocalDt->modify("+{$durationMins} minutes")->format('Y-m-d H:i:s');
+
+            $upd = $db->prepare(
+                "UPDATE appointment
+                 SET appointment_status_id = ?,
+                     preferred_date = ?,
+                     preferred_time = ?,
+                     appointment_begin = ?,
+                     appointment_end = ?,
+                     started_at = ?,
+                     walk_in_claimed_at = ?,
+                     walk_in_claimed_by_employee_id = ?,
+                     updated_at = NOW()
+                 WHERE appointment_id = ?"
+            );
+            $upd->execute([
+                $inProgressStatusId,
+                $localDate,
+                $localTime,
+                $beginLocal,
+                $endLocal,
+                $claimedAtUtc,
+                $claimedAtUtc,
+                $verifiedEmpId,
+                $appointmentId,
+            ]);
+
+            // Ensure performed_service rows exist and reflect the claiming clinician for active schedule visibility
+            $existingPsStmt = $db->prepare(
+                "SELECT COUNT(*)
+                 FROM performed_service ps
+                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+                 WHERE ap.appointment_id = ? AND ps.performed_status <> 'cancelled'"
+            );
+            $existingPsStmt->execute([$appointmentId]);
+            if ((int)$existingPsStmt->fetchColumn() > 0) {
+                if ($verifiedEmpId !== null && $verifiedEmpId > 0) {
+                    $db->prepare(
+                        "UPDATE performed_service ps
+                         JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+                         SET ps.performer_employee_id = ?, ps.updated_at = NOW()
+                         WHERE ap.appointment_id = ? AND ps.performed_status = 'pending'"
+                    )->execute([$verifiedEmpId, $appointmentId]);
+                }
+            } else {
+                $defaultConsultStmt = $db->query(
+                    "SELECT service_id, base_price
+                     FROM service
+                     WHERE service_category = 'medical' AND service_status = 'active'
+                     ORDER BY (
+                         LOWER(service_name) LIKE '%consult%'
+                         OR LOWER(service_name) LIKE '%check%'
+                         OR LOWER(service_name) LIKE '%exam%'
+                     ) DESC, service_id ASC
+                     LIMIT 1"
+                );
+                $defaultSvc = $defaultConsultStmt->fetch() ?: null;
+                if ($defaultSvc) {
+                    $insPs = $db->prepare(
+                        "INSERT INTO performed_service (
+                            requested_pet_service_id, appointment_pet_id, service_id,
+                            performed_price, quantity, performed_status, performer_employee_id, notes
+                         ) VALUES (NULL, ?, ?, ?, 1, 'pending', ?, ?)"
+                    );
+                    foreach ($petsToStart as $ptRow) {
+                        $pid = (int)$ptRow['pet_id'];
+                        $cText = $petComplaintsById[$pid] ?? $fallbackComplaint;
+                        $insPs->execute([
+                            (int)$ptRow['appointment_pet_id'],
+                            (int)$defaultSvc['service_id'],
+                            (float)$defaultSvc['base_price'],
+                            $verifiedEmpId,
+                            $cText !== '' ? ('Chief complaint: ' . $cText) : null,
+                        ]);
+                    }
+                }
+            }
+
+            Audit::record(
+                $db,
+                'vetclinic.walkin.claimed',
+                "Claimed walk-in appointment #{$appointmentId} and transitioned to In Progress.",
+                self::UNIT_ID,
+                $actorUserId,
+                $verifiedEmpId,
+                $statusName,
+                'In Progress',
+                'appointment',
+                $appointmentId
+            );
+
+            $db->commit();
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            return ['ok' => false, 'code' => 500, 'error' => 'Failed to claim walk-in: ' . $e->getMessage()];
+        }
+
+        // Delegate medical_record & initial clinical_encounter creation to VetClinicalWorkflowService
+        $createdRecordIds = [];
+        $createdEncounterIds = [];
+        $consultationDate = VetClinicalSettingsService::clinicDateFromUtc($claimedAtUtc, $tzName);
+
+        foreach ($petsToStart as $ptRow) {
+            $pid = (int)$ptRow['pet_id'];
+            $startRes = VetClinicalWorkflowService::startConsultation(
+                $db,
+                [
+                    'pet_id' => $pid,
+                    'appointment_id' => $appointmentId,
+                    'encounter_started_at' => $claimedAtUtc,
+                    'consultation_date' => $consultationDate,
+                    'attending_employee_id' => $attendingEmpId,
+                ],
+                $actorUserId,
+                $actorEmployeeId
+            );
+            if ($startRes['ok'] && !empty($startRes['medical_record_id'])) {
+                $recId = (int)$startRes['medical_record_id'];
+                $encId = !empty($startRes['encounter_id']) ? (int)$startRes['encounter_id'] : null;
+                $createdRecordIds[] = $recId;
+                if ($encId !== null) {
+                    $createdEncounterIds[] = $encId;
+                }
+
+                // Record chief complaint on medical_record while keeping Section 01 presenting_complaint blank by default
+                $complaint = $petComplaintsById[$pid] ?? $fallbackComplaint;
+                if ($complaint !== '') {
+                    $db->prepare("UPDATE medical_record SET chief_complaint = ? WHERE medical_record_id = ? AND chief_complaint IS NULL")
+                        ->execute([$complaint, $recId]);
+                }
+            }
+        }
+
+        if ($createdRecordIds === []) {
+            return ['ok' => false, 'code' => 500, 'error' => 'Walk-in was claimed, but consultation initialization failed.'];
+        }
+
+        return [
+            'ok' => true,
+            'code' => 200,
+            'appointment_id' => $appointmentId,
+            'walk_in_arrived_at' => $arrivedAtUtc,
+            'claimed_at_utc' => $claimedAtUtc,
+            'medical_record_id' => $createdRecordIds[0],
+            'medical_record_ids' => $createdRecordIds,
+            'encounter_ids' => $createdEncounterIds,
+        ];
+    }
+
+    /**
+     * Receptionist-scoped action to cancel or mark No-Show on a still-waiting walk-in.
+     *
+     * @return array{ok:bool, code:int, error?:string}
+     */
+    public static function cancelWaitingWalkIn(
+        PDO $db,
+        int $appointmentId,
+        int $actorUserId,
+        ?int $actorEmployeeId,
+        string $targetStatus = 'Cancelled',
+        string $reason = ''
+    ): array {
+        $auth = VetClinicalAuthService::assertUnit2Role(
+            $db,
+            $actorUserId,
+            $actorEmployeeId,
+            VetClinicalAuthService::ROLES_RECEPTIONIST,
+            'cancel a waiting walk-in'
+        );
+        if (!$auth['ok']) {
+            return ['ok' => false, 'code' => 403, 'error' => (string)$auth['error']];
+        }
+
+        $targetStatus = $targetStatus === 'No-Show' ? 'No-Show' : 'Cancelled';
+        $statusStmt = $db->prepare("SELECT appointment_status_id FROM appointment_status WHERE status_name = ? LIMIT 1");
+        $statusStmt->execute([$targetStatus]);
+        $targetStatusId = (int)$statusStmt->fetchColumn();
+        if ($targetStatusId <= 0) {
+            return ['ok' => false, 'code' => 500, 'error' => "Appointment status '{$targetStatus}' is not configured."];
+        }
+
+        $db->beginTransaction();
+        try {
+            $lockStmt = $db->prepare(
+                "SELECT a.appointment_id, a.business_unit_id, a.appointment_type,
+                        a.is_walk_in, a.walk_in_claimed_at, st.status_name
+                 FROM appointment a
+                 JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+                 WHERE a.appointment_id = ?
+                 FOR UPDATE"
+            );
+            $lockStmt->execute([$appointmentId]);
+            $appt = $lockStmt->fetch();
+
+            if (!$appt || (int)$appt['business_unit_id'] !== self::UNIT_ID || (string)$appt['appointment_type'] !== 'medical' || (int)$appt['is_walk_in'] !== 1) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'error' => 'Waiting walk-in appointment was not found.'];
+            }
+
+            if (!empty($appt['walk_in_claimed_at']) || in_array((string)$appt['status_name'], ['In Progress', 'Completed', 'Cancelled', 'Rejected', 'No-Show'], true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'error' => 'This walk-in has already been claimed or closed.'];
+            }
+
+            $db->prepare("UPDATE appointment SET appointment_status_id = ?, updated_at = NOW() WHERE appointment_id = ?")
+                ->execute([$targetStatusId, $appointmentId]);
+
+            $db->prepare(
+                "UPDATE performed_service ps
+                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+                 SET ps.performed_status = 'cancelled', ps.updated_at = NOW()
+                 WHERE ap.appointment_id = ? AND ps.performed_status = 'pending'"
+            )->execute([$appointmentId]);
+
+            $note = trim($reason) !== '' ? " Reason: {$reason}" : '';
+            Audit::record(
+                $db,
+                'vetclinic.walkin.' . strtolower(str_replace('-', '_', $targetStatus)),
+                "Marked waiting walk-in #{$appointmentId} as {$targetStatus}.{$note}",
+                self::UNIT_ID,
+                $actorUserId,
+                $auth['employee_id'],
+                (string)$appt['status_name'],
+                $targetStatus,
+                'appointment',
+                $appointmentId
+            );
+
+            $db->commit();
+            return ['ok' => true, 'code' => 200];
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            return ['ok' => false, 'code' => 500, 'error' => 'Failed to update waiting walk-in: ' . $e->getMessage()];
+        }
+    }
+}

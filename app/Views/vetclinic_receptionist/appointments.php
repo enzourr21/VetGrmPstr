@@ -2,6 +2,7 @@
 $title = $title ?? 'Appointments · Veterinary Clinic Receptionist';
 $activeTab = $activeTab ?? 'requests';
 $reqList = $requests ?? [];
+$walkInList = $walkInQueue ?? [];
 $svcs = $medicalServices ?? [];
 $cliniciansList = $clinicians ?? [];
 $wkOffset = $weekOffset ?? 0;
@@ -28,7 +29,7 @@ $selectedApptId = $selectedApptId ?? null;
   </div>
 </div>
 
-<!-- Navigation Tabs: Exactly 2 Tabs -->
+<!-- Navigation Tabs: Appointment Requests, Walk-in Queue, Appointments Calendar -->
 <div class="tabs-nav" style="margin-bottom: 1.5rem;">
   <a href="/vetclinic/receptionist/appointments?tab=requests"
      class="tab-link <?= $activeTab === 'requests' ? 'is-active' : '' ?>"
@@ -39,6 +40,14 @@ $selectedApptId = $selectedApptId ?? null;
         <?= count($reqList) ?>
       </span>
     <?php endif; ?>
+  </a>
+  <a href="/vetclinic/receptionist/appointments?tab=walkins"
+     class="tab-link <?= $activeTab === 'walkins' ? 'is-active' : '' ?>"
+    >
+    Walk-in Queue
+    <span class="status <?= count($walkInList) > 0 ? 'warn' : 'neutral' ?>" style="margin-left: 0.4rem;">
+      <?= count($walkInList) ?>
+    </span>
   </a>
   <a href="/vetclinic/receptionist/appointments?tab=calendar"
      class="tab-link <?= $activeTab === 'calendar' ? 'is-active' : '' ?>"
@@ -176,9 +185,102 @@ $selectedApptId = $selectedApptId ?? null;
     <?php endif; ?>
   </section>
 
+<?php elseif ($activeTab === 'walkins'): ?>
+  <!-- ========================================================================= -->
+  <!-- TAB 2: WALK-IN QUEUE (UNCLAIMED ARRIVALS ORDERED BY ARRIVAL TIME ASC)     -->
+  <!-- ========================================================================= -->
+  <section class="card" style="padding: 1.5rem;">
+    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1.25rem;">
+      <div>
+        <h2 style="margin: 0; font-size: 1.25rem;">Walk-in Queue (<?= count($walkInList) ?> waiting)</h2>
+        <p class="caption muted" style="margin: 0.25rem 0 0 0;">Ordered by arrival time (longest waiting first). Walk-ins remain off the scheduled calendar until claimed by a Veterinary Nurse or Veterinarian.</p>
+      </div>
+    </div>
+
+    <?php if (empty($walkInList)): ?>
+      <div class="empty" style="padding: 3rem 1rem; text-align: center;">
+        <div style="font-size: 2.25rem; margin-bottom: 0.5rem;" aria-hidden="true">🩺</div>
+        <h3 style="margin: 0 0 0.35rem 0; font-size: 1.1rem; color: var(--color-text, #111827);">No Walk-ins Waiting</h3>
+        <p class="muted" style="margin: 0; font-size: 0.9rem;">New walk-in arrivals will appear here with automatic arrival timestamps until claimed by clinical staff.</p>
+        <div style="margin-top: 1rem;">
+          <button type="button" class="btn primary btn-sm" onclick="openWalkinModal()">+ Register Walk-in</button>
+        </div>
+      </div>
+    <?php else: ?>
+      <div style="display: flex; flex-direction: column; gap: 1rem;">
+        <?php foreach ($walkInList as $wi): ?>
+          <article class="card" style="padding: 1.25rem; border: 1px solid var(--color-border, #e5e7eb); background: var(--color-bg-subtle, #f9fafb); border-radius: 8px;">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 0.75rem;">
+              <div>
+                <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                  <span style="font-size: 1.1rem; font-weight: 700; color: var(--color-text, #111827);">
+                    Walk-in #<?= (int)$wi['appointment_id'] ?>
+                  </span>
+                  <span class="status warn"><?= e($wi['queue_status_label']) ?></span>
+                  <?php if (!empty($wi['is_guest'])): ?>
+                    <span class="meta-label">Guest Walk-in</span>
+                  <?php endif; ?>
+                </div>
+                <div class="caption muted" style="margin-top: 0.25rem;">
+                  Arrived <?= e($wi['arrived_at_formatted']) ?> (<?= e($wi['timezone']) ?>)
+                  · <strong><?= e($wi['wait_label']) ?></strong>
+                </div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                <form method="post" action="/vetclinic/receptionist/appointments/walk-ins/<?= (int)$wi['appointment_id'] ?>/cancel" onsubmit="return confirm('Cancel waiting Walk-in #<?= (int)$wi['appointment_id'] ?>?');">
+                  <?= \App\Core\CSRF::field() ?>
+                  <input type="hidden" name="status" value="Cancelled">
+                  <button type="submit" class="btn ghost btn-sm" style="color: #dc2626;">Cancel</button>
+                </form>
+              </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid var(--color-border, #e5e7eb);">
+              <div>
+                <span class="caption muted" style="font-weight: 600; text-transform: uppercase;">Owner</span>
+                <div style="font-weight: 600; color: var(--color-text, #111827); margin-top: 0.2rem;">
+                  <?= e($wi['owner_name']) ?>
+                  <?php if (!empty($wi['customer_id_display'])): ?>
+                    <span class="caption muted">(#<?= (int)$wi['customer_id_display'] ?>)</span>
+                  <?php endif; ?>
+                </div>
+                <?php if (!empty($wi['owner_phone'])): ?>
+                  <div class="caption muted">📞 <?= e($wi['owner_phone']) ?></div>
+                <?php endif; ?>
+              </div>
+
+              <div>
+                <span class="caption muted" style="font-weight: 600; text-transform: uppercase;">Patient(s)</span>
+                <div style="margin-top: 0.2rem; display: flex; flex-direction: column; gap: 0.2rem;">
+                  <?php foreach ($wi['pets'] as $pt): ?>
+                    <div style="font-weight: 500;">🐾 <?= e($pt['display']) ?></div>
+                  <?php endforeach; ?>
+                </div>
+              </div>
+
+              <div>
+                <span class="caption muted" style="font-weight: 600; text-transform: uppercase;">Chief Complaint / Reason for Visit</span>
+                <div style="margin-top: 0.2rem; color: var(--color-text, #111827); white-space: pre-line;">
+                  <?= e($wi['chief_complaint'] !== '' ? $wi['chief_complaint'] : '—') ?>
+                </div>
+              </div>
+            </div>
+
+            <?php if (!empty($wi['receptionist_notes'])): ?>
+              <div style="margin-top: 0.75rem; padding: 0.6rem 0.85rem; background: #fff; border-radius: 6px; border: 1px solid var(--color-border, #e5e7eb); font-size: 0.85rem;">
+                <span style="font-weight: 600; color: var(--color-muted, #4b5563);">Receptionist Notes:</span>
+                <span><?= nl2br(e($wi['receptionist_notes'])) ?></span>
+              </div>
+            <?php endif; ?>
+          </article>
+        <?php endforeach; ?>
+      </div>
+    <?php endif; ?>
+  </section>
+
 <?php else: ?>
   <!-- ========================================================================= -->
-  <!-- TAB 2: APPOINTMENTS CALENDAR (7-Day Schedule with Overlap Layout)         -->
+  <!-- TAB 3: APPOINTMENTS CALENDAR (7-Day Schedule with Overlap Layout)         -->
   <!-- ========================================================================= -->
   <!-- Calendar Navigation Toolbar Matching BM Structure -->
   <div class="card grooming-cal-toolbar" style="padding: 0.75rem 1.25rem; margin-bottom: 0.85rem;">
@@ -218,17 +320,13 @@ $selectedApptId = $selectedApptId ?? null;
         </form>
       </div>
 
-      <!-- Far Right: Next 7-Day Range (arrow: ›) & + Walk-in Appointment Button -->
+      <!-- Far Right: Next 7-Day Range (arrow: ›) -->
       <div style="display: flex; align-items: center; gap: 0.75rem;">
         <a href="/vetclinic/receptionist/appointments?tab=calendar&start=<?= e($nextWeekStart) ?>"
            class="btn secondary btn-sm grooming-cal-nav-btn"
            id="grooming-cal-next"
            title="Next 7 days"
            aria-label="Next 7 days">&rsaquo;</a>
-
-        <button type="button" class="btn primary btn-sm" id="open-walkin-btn" onclick="openWalkinModal()">
-          + Walk-in Appointment
-        </button>
       </div>
     </div>
   </div>
@@ -372,6 +470,12 @@ $selectedApptId = $selectedApptId ?? null;
                 <dt>Patient (Pet)</dt>
                 <dd>🐾 <?= e($appt['pets_summary']) ?></dd>
               </div>
+              <?php if (!empty($appt['chief_complaint'])): ?>
+                <div>
+                  <dt>Reason for Visit / Chief Complaint</dt>
+                  <dd style="white-space: pre-line;"><?= e($appt['chief_complaint']) ?></dd>
+                </div>
+              <?php endif; ?>
               <div>
                 <dt>Medical Services</dt>
                 <dd><?= e($appt['services_summary']) ?></dd>
@@ -380,10 +484,10 @@ $selectedApptId = $selectedApptId ?? null;
                 <dt>Attending Clinician</dt>
                 <dd><strong>🩺 <?= e($appt['assigned_employee_display'] ?: 'Unassigned') ?></strong></dd>
               </div>
-              <?php if (!empty($appt['notes'])): ?>
+              <?php if (!empty($appt['display_notes'])): ?>
                 <div>
                   <dt>Notes</dt>
-                  <dd style="white-space: pre-line; font-size: 0.82rem;"><?= e($appt['notes']) ?></dd>
+                  <dd style="white-space: pre-line; font-size: 0.82rem;"><?= e($appt['display_notes']) ?></dd>
                 </div>
               <?php endif; ?>
             </dl>
@@ -414,7 +518,7 @@ $selectedApptId = $selectedApptId ?? null;
 <?php endif; ?>
 
 <!-- ========================================================================= -->
-<!-- MODAL: + WALK-IN APPOINTMENT (4-STEP WIZARD)                              -->
+<!-- MODAL: + WALK-IN APPOINTMENT (3-STEP WIZARD)                              -->
 <!-- ========================================================================= -->
 <dialog class="modal modal-wide" id="walkin-modal" aria-labelledby="walkin-modal-title">
   <div class="modal-head">
@@ -425,7 +529,7 @@ $selectedApptId = $selectedApptId ?? null;
   </div>
 
   <div class="modal-body" style="padding: 1.25rem;">
-    <!-- Step Indicator (4 Steps) -->
+    <!-- Step Indicator (3 Steps) -->
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; position: relative;">
       <div class="step-indicator" id="step-ind-1" style="flex: 1; text-align: center; font-weight: 600; font-size: 0.85rem; color: var(--brand, #0e8a75); border-bottom: 3px solid var(--brand, #0e8a75); padding-bottom: 0.4rem;">
         1. Owner Info
@@ -434,10 +538,7 @@ $selectedApptId = $selectedApptId ?? null;
         2. Pet Info
       </div>
       <div class="step-indicator" id="step-ind-3" style="flex: 1; text-align: center; font-weight: 600; font-size: 0.85rem; color: var(--color-muted, #9ca3af); border-bottom: 3px solid #e5e7eb; padding-bottom: 0.4rem;">
-        3. Medical Services
-      </div>
-      <div class="step-indicator" id="step-ind-4" style="flex: 1; text-align: center; font-weight: 600; font-size: 0.85rem; color: var(--color-muted, #9ca3af); border-bottom: 3px solid #e5e7eb; padding-bottom: 0.4rem;">
-        4. Date &amp; Time
+        3. Reason &amp; Confirm
       </div>
     </div>
 
@@ -515,28 +616,24 @@ $selectedApptId = $selectedApptId ?? null;
             &larr; Back to Owner Info
           </button>
           <button type="button" class="btn primary btn-sm" onclick="goToStep(3)">
-            Next: Medical Services &rarr;
+            Next: Reason &amp; Confirm &rarr;
           </button>
         </div>
       </div>
 
-      <!-- STEP 3: MEDICAL SERVICES -->
+      <!-- STEP 3: REASON FOR VISIT / CHIEF COMPLAINT & CONFIRM -->
       <div class="wizard-step" id="step-content-3" style="display: none;">
-        <h4 style="margin: 0 0 1rem 0; font-size: 1rem; color: var(--color-text, #111827);">Step 3: Medical Services</h4>
-        <p class="caption muted" style="margin-bottom: 1rem;">Select veterinary medical services for each patient. Multiple services per pet are allowed.</p>
+        <h4 style="margin: 0 0 1rem 0; font-size: 1rem; color: var(--color-text, #111827);">Step 3: Reason for Visit / Chief Complaint &amp; Confirm</h4>
 
-        <div id="services-per-pet-container">
-          <!-- Dynamically populated services selector for each pet from Step 2 -->
+        <div id="reason-per-pet-container">
+          <!-- Dynamically populated chief complaint input for each pet from Step 2 -->
         </div>
 
-        <div style="background: var(--color-bg-subtle, #f9fafb); padding: 0.75rem 1rem; border-radius: 6px; border: 1px solid var(--color-border, #e5e7eb); margin-top: 1rem; display: flex; justify-content: space-between; align-items: center;">
-          <div>
-            <span class="caption muted">Total Estimated Duration:</span>
-            <strong id="live-total-duration">30 mins</strong>
-          </div>
-          <div>
-            <span class="caption muted">Subtotal Services:</span>
-            <strong id="live-total-price" style="color: var(--brand, #0e8a75); font-size: 1.05rem;">₱0.00</strong>
+        <!-- Summary Review Box -->
+        <div style="background: var(--color-bg-subtle, #f9fafb); padding: 1rem; border-radius: 8px; border: 1px solid var(--color-border, #e5e7eb); margin-bottom: 1rem;">
+          <span class="caption muted" style="font-weight: 600; text-transform: uppercase;">Appointment Summary</span>
+          <div style="margin-top: 0.5rem; font-size: 0.875rem;" id="walkin-summary-content">
+            <!-- Populated via JS -->
           </div>
         </div>
 
@@ -544,47 +641,8 @@ $selectedApptId = $selectedApptId ?? null;
           <button type="button" class="btn ghost btn-sm" onclick="goToStep(2)">
             &larr; Back to Pet Info
           </button>
-          <button type="button" class="btn primary btn-sm" onclick="goToStep(4)">
-            Next: Date &amp; Time &rarr;
-          </button>
-        </div>
-      </div>
-
-      <!-- STEP 4: APPOINTMENT DATE & TIME -->
-      <div class="wizard-step" id="step-content-4" style="display: none;">
-        <h4 style="margin: 0 0 1rem 0; font-size: 1rem; color: var(--color-text, #111827);">Step 4: Appointment Schedule &amp; Confirmation</h4>
-
-        <div class="grid grid-2" style="gap: 1rem; margin-bottom: 1rem;">
-          <div class="field">
-            <label for="walkin-date" class="caption" style="display: block; margin-bottom: 0.25rem; font-weight: 600;">Appointment Date <span style="color: #dc2626;">*</span></label>
-            <input id="walkin-date" type="date" name="appointment_date" min="<?= date('Y-m-d') ?>" value="<?= date('Y-m-d') ?>" required style="width: 100%;">
-          </div>
-
-          <div class="field">
-            <label for="walkin-time" class="caption" style="display: block; margin-bottom: 0.25rem; font-weight: 600;">Start Time <span style="color: #dc2626;">*</span></label>
-            <input id="walkin-time" type="time" name="appointment_time" value="09:00" step="300" required style="width: 100%;">
-          </div>
-        </div>
-
-        <div class="field" style="margin-bottom: 1rem;">
-          <label for="walkin-notes" class="caption" style="display: block; margin-bottom: 0.25rem; font-weight: 600;">Receptionist / Visit Notes</label>
-          <textarea id="walkin-notes" name="walkin_notes" rows="2" placeholder="Primary concerns, patient symptoms, or special instructions..." style="width: 100%;"></textarea>
-        </div>
-
-        <!-- Summary Review Box -->
-        <div style="background: var(--color-bg-subtle, #f9fafb); padding: 1rem; border-radius: 8px; border: 1px solid var(--color-border, #e5e7eb); margin-bottom: 1rem;">
-          <span class="caption muted" style="font-weight: 600; text-transform: uppercase;">Appointment Summary</span>
-          <div style="margin-top: 0.5rem; font-size: 0.875rem;" id="walkin-summary-content">
-            <!-- Populated via JS before final submit -->
-          </div>
-        </div>
-
-        <div style="display: flex; justify-content: space-between; margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--color-border, #e5e7eb);">
-          <button type="button" class="btn ghost btn-sm" onclick="goToStep(3)">
-            &larr; Back to Medical Services
-          </button>
           <button type="submit" class="btn primary btn-sm" id="submit-walkin-btn">
-            ✓ Confirm Walk-in Appointment
+            ✓ Confirm Walk-in
           </button>
         </div>
       </div>
@@ -762,11 +820,35 @@ function selectRegisteredCustomer(id, name, label) {
     });
 }
 
+function buildManualPetFieldsHtml(pIdx, disabled) {
+  var disAttr = disabled ? ' disabled' : '';
+  return '<div class="grid grid-3" style="gap: 0.75rem; margin-bottom: 0.5rem;">' +
+    '<div class="field">' +
+    '<label class="caption" style="display: block; margin-bottom: 0.25rem; font-weight: 600;">Pet Name <span style="color: #dc2626;">*</span></label>' +
+    '<input type="text" name="pets[' + pIdx + '][name]" placeholder="e.g. Bruno" style="width: 100%;"' + disAttr + '>' +
+    '</div>' +
+    '<div class="field">' +
+    '<label class="caption" style="display: block; margin-bottom: 0.25rem; font-weight: 600;">Species <span style="color: #dc2626;">*</span></label>' +
+    '<select name="pets[' + pIdx + '][species]" style="width: 100%;"' + disAttr + '>' +
+    '<option value="Dog">Dog</option>' +
+    '<option value="Cat">Cat</option>' +
+    '<option value="Bird">Bird</option>' +
+    '<option value="Other">Other</option>' +
+    '</select>' +
+    '</div>' +
+    '<div class="field">' +
+    '<label class="caption" style="display: block; margin-bottom: 0.25rem; font-weight: 600;">Breed / Mix</label>' +
+    '<input type="text" name="pets[' + pIdx + '][breed]" placeholder="e.g. Golden Retriever" style="width: 100%;"' + disAttr + '>' +
+    '</div>' +
+    '</div>';
+}
+
 function addPetEntry() {
   petCount++;
   var container = document.getElementById('pets-container');
   var div = document.createElement('div');
   div.id = 'pet-card-' + petCount;
+  div.setAttribute('data-pet-idx', String(petCount));
   div.className = 'card';
   div.style.cssText = 'padding: 1rem; border: 1px solid var(--color-border, #e5e7eb); background: var(--color-bg-subtle, #f9fafb); margin-bottom: 1rem; border-radius: 6px;';
 
@@ -777,35 +859,28 @@ function addPetEntry() {
     '</div>';
 
   if (currentCustomerType === 'registered') {
-    html += '<div class="field" style="margin-bottom: 0.75rem;">' +
-      '<label class="caption" style="display: block; margin-bottom: 0.25rem; font-weight: 600;">Choose Registered Pet <span style="color: #dc2626;">*</span></label>' +
-      '<select name="pets[' + pIdx + '][pet_id]" class="registered-pet-select" style="width: 100%;" onchange="handlePetSelectChange(' + pIdx + ', this.value)">' +
-      '<option value="">-- Select a registered pet --</option>';
-    registeredPetsList.forEach(function(pt) {
-      var dName = pt.pet_name + ' (' + (pt.breed || pt.species) + ')';
-      html += '<option value="' + pt.pet_id + '">' + escapeHtml(dName) + '</option>';
-    });
-    html += '</select></div>';
+    if (registeredPetsList.length === 0) {
+      html += '<p class="caption muted" style="margin: 0 0 0.75rem 0;">This registered customer has no pets on file yet. Enter the pet&rsquo;s details below to register it under their profile.</p>' +
+        '<input type="hidden" name="pets[' + pIdx + '][pet_id]" value="">' +
+        buildManualPetFieldsHtml(pIdx, false);
+    } else {
+      html += '<div class="field" style="margin-bottom: 0.75rem;">' +
+        '<label class="caption" style="display: block; margin-bottom: 0.25rem; font-weight: 600;">Choose Registered Pet or Enter New Pet <span style="color: #dc2626;">*</span></label>' +
+        '<select name="pets[' + pIdx + '][pet_id]" class="registered-pet-select" style="width: 100%;" onchange="handlePetSelectChange(' + pIdx + ', this.value)">' +
+        '<option value="">-- Select a registered pet --</option>';
+      registeredPetsList.forEach(function(pt) {
+        var dName = pt.pet_name + ' (' + (pt.breed || pt.species) + ')';
+        html += '<option value="' + pt.pet_id + '">' + escapeHtml(dName) + '</option>';
+      });
+      html += '<option value="__new__">+ Unregistered / New Pet (enter details below)</option>';
+      html += '</select></div>';
+      html += '<div id="unregistered-pet-fields-' + pIdx + '" style="display: none; padding-top: 0.5rem; border-top: 1px dashed var(--color-border, #e5e7eb);">' +
+        '<p class="caption muted" style="margin: 0 0 0.6rem 0;">This unregistered pet will be saved under the customer&rsquo;s profile upon booking.</p>' +
+        buildManualPetFieldsHtml(pIdx, true) +
+        '</div>';
+    }
   } else {
-    html += '<div class="grid grid-3" style="gap: 0.75rem; margin-bottom: 0.75rem;">' +
-      '<div class="field">' +
-      '<label class="caption" style="display: block; margin-bottom: 0.25rem; font-weight: 600;">Pet Name <span style="color: #dc2626;">*</span></label>' +
-      '<input type="text" name="pets[' + pIdx + '][name]" placeholder="e.g. Bruno" required style="width: 100%;">' +
-      '</div>' +
-      '<div class="field">' +
-      '<label class="caption" style="display: block; margin-bottom: 0.25rem; font-weight: 600;">Species <span style="color: #dc2626;">*</span></label>' +
-      '<select name="pets[' + pIdx + '][species]" style="width: 100%;">' +
-      '<option value="Dog">Dog</option>' +
-      '<option value="Cat">Cat</option>' +
-      '<option value="Bird">Bird</option>' +
-      '<option value="Other">Other</option>' +
-      '</select>' +
-      '</div>' +
-      '<div class="field">' +
-      '<label class="caption" style="display: block; margin-bottom: 0.25rem; font-weight: 600;">Breed / Mix</label>' +
-      '<input type="text" name="pets[' + pIdx + '][breed]" placeholder="e.g. Golden Retriever" style="width: 100%;">' +
-      '</div>' +
-      '</div>';
+    html += buildManualPetFieldsHtml(pIdx, false);
   }
 
   div.innerHTML = html;
@@ -827,7 +902,13 @@ function rebuildPetEntries() {
 }
 
 function handlePetSelectChange(pIdx, petId) {
-  // Handled during service step build
+  var box = document.getElementById('unregistered-pet-fields-' + pIdx);
+  if (!box) return;
+  var isNew = (petId === '__new__');
+  box.style.display = isNew ? 'block' : 'none';
+  box.querySelectorAll('input, select').forEach(function(el) {
+    el.disabled = !isNew;
+  });
 }
 
 function goToStep(step) {
@@ -850,38 +931,49 @@ function goToStep(step) {
 
   // Validate Step 2
   if (currentStep === 2 && step > 2) {
-    if (currentCustomerType === 'guest') {
-      var inputs = document.querySelectorAll('#pets-container input[name*="[name]"]');
-      var valid = false;
-      inputs.forEach(function(inp) { if (inp.value.trim()) valid = true; });
-      if (!valid) {
-        alert('Please provide pet name.');
-        return;
-      }
-    } else {
-      var selects = document.querySelectorAll('.registered-pet-select');
-      var selValid = false;
-      selects.forEach(function(s) { if (s.value) selValid = true; });
-      if (!selValid) {
-        alert('Please select a registered pet.');
-        return;
-      }
-    }
-    buildServicesStep();
-  }
-
-  // Validate Step 3
-  if (currentStep === 3 && step > 3) {
-    var checkedServices = document.querySelectorAll('#services-per-pet-container input[type="checkbox"]:checked');
-    if (checkedServices.length === 0) {
-      alert('Please select at least one medical service.');
+    var petCards = document.querySelectorAll('#pets-container > div[data-pet-idx]');
+    if (petCards.length === 0) {
+      alert('Please add at least one pet.');
       return;
     }
+    for (var c = 0; c < petCards.length; c++) {
+      var card = petCards[c];
+      if (currentCustomerType === 'guest') {
+        var gPetName = card.querySelector('input[name*="[name]"]');
+        if (!gPetName || !gPetName.value.trim()) {
+          alert('Please provide a pet name for Pet #' + (c + 1) + '.');
+          return;
+        }
+      } else {
+        var sel = card.querySelector('select.registered-pet-select');
+        if (sel) {
+          if (!sel.value) {
+            alert('Please select a registered pet or choose "+ Unregistered / New Pet" for Pet #' + (c + 1) + '.');
+            return;
+          }
+          if (sel.value === '__new__') {
+            var newNameInp = card.querySelector('input[name*="[name]"]');
+            if (!newNameInp || !newNameInp.value.trim()) {
+              alert('Please provide a name for the unregistered pet (Pet #' + (c + 1) + ').');
+              return;
+            }
+          }
+        } else {
+          // Registered customer has no pets on file -> manual fields are active
+          var regNewName = card.querySelector('input[name*="[name]"]');
+          if (!regNewName || !regNewName.value.trim()) {
+            alert('Please provide a pet name for Pet #' + (c + 1) + '.');
+            return;
+          }
+        }
+      }
+    }
+    buildReasonStep();
     buildSummaryStep();
   }
 
-  // Show target step
-  for (var i = 1; i <= 4; i++) {
+  // Show target step (3 steps total)
+  for (var i = 1; i <= 3; i++) {
     var content = document.getElementById('step-content-' + i);
     var ind = document.getElementById('step-ind-' + i);
     if (content) {
@@ -903,94 +995,120 @@ function goToStep(step) {
   currentStep = step;
 }
 
-function buildServicesStep() {
-  var container = document.getElementById('services-per-pet-container');
+function getPetLabelFromCard(card, fallbackNum) {
+  var sel = card.querySelector('select.registered-pet-select');
+  if (currentCustomerType === 'registered' && sel && sel.value && sel.value !== '__new__' && sel.selectedIndex > 0) {
+    return sel.options[sel.selectedIndex].text;
+  }
+  var nInp = card.querySelector('input[name*="[name]"]');
+  if (nInp && nInp.value.trim()) {
+    return nInp.value.trim();
+  }
+  return 'Pet #' + fallbackNum;
+}
+
+function buildReasonStep() {
+  var container = document.getElementById('reason-per-pet-container');
+  // Preserve already-entered complaints when stepping back and forward
+  var prevValues = {};
+  container.querySelectorAll('textarea[data-pet-idx]').forEach(function(ta) {
+    prevValues[ta.getAttribute('data-pet-idx')] = ta.value;
+  });
   container.innerHTML = '';
 
-  var petCards = document.querySelectorAll('#pets-container > div');
+  var petCards = document.querySelectorAll('#pets-container > div[data-pet-idx]');
   petCards.forEach(function(card, idx) {
-    var pIdx = idx + 1;
-    var petLabel = 'Pet #' + pIdx;
-    if (currentCustomerType === 'guest') {
-      var nInp = card.querySelector('input[name*="[name]"]');
-      if (nInp && nInp.value.trim()) {
-        petLabel = nInp.value.trim();
-      }
-    } else {
-      var sel = card.querySelector('select');
-      if (sel && sel.selectedIndex > 0) {
-        petLabel = sel.options[sel.selectedIndex].text;
-      }
-    }
+    var pIdx = card.getAttribute('data-pet-idx') || String(idx + 1);
+    var petLabel = getPetLabelFromCard(card, idx + 1);
+    var prevVal = prevValues[pIdx] || '';
 
     var div = document.createElement('div');
     div.style.cssText = 'background: var(--color-bg-subtle, #f9fafb); padding: 1rem; border-radius: 6px; border: 1px solid var(--color-border, #e5e7eb); margin-bottom: 1rem;';
 
-    var html = '<div style="font-weight: 700; font-size: 0.95rem; color: var(--color-text, #111827); margin-bottom: 0.5rem;">🐾 Medical Services for ' + escapeHtml(petLabel) + '</div>' +
-      '<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.5rem;">';
+    var header = document.createElement('label');
+    header.className = 'caption';
+    header.setAttribute('for', 'pet-complaint-' + pIdx);
+    header.style.cssText = 'display: block; font-weight: 700; font-size: 0.92rem; color: var(--color-text, #111827); margin-bottom: 0.5rem;';
+    header.innerHTML = '🐾 Reason for Visit / Chief Complaint for ' + escapeHtml(petLabel) + ' <span style="color: #dc2626;">*</span>';
 
-    catalogServices.forEach(function(s) {
-      html += '<label style="display: flex; align-items: center; justify-content: space-between; padding: 0.5rem 0.75rem; background: #fff; border: 1px solid var(--color-border, #e5e7eb); border-radius: 6px; cursor: pointer;">' +
-        '<div style="display: flex; align-items: center; gap: 0.5rem;">' +
-        '<input type="checkbox" name="pets[' + pIdx + '][services][]" value="' + s.service_id + '" data-price="' + s.base_price + '" data-duration="' + s.estimated_duration_minutes + '" onchange="recalcServicesLive()">' +
-        '<span style="font-size: 0.85rem; font-weight: 500;">' + escapeHtml(s.service_name) + '</span>' +
-        '</div>' +
-        '<div style="text-align: right; font-size: 0.85rem; font-weight: 600; color: var(--brand, #0e8a75);">' +
-        '₱' + parseFloat(s.base_price).toFixed(2) +
-        '<div style="font-size: 0.7rem; color: #6b7280; font-weight: normal;">~' + s.estimated_duration_minutes + 'm</div>' +
-        '</div>' +
-        '</label>';
-    });
+    var ta = document.createElement('textarea');
+    ta.id = 'pet-complaint-' + pIdx;
+    ta.name = 'pets[' + pIdx + '][chief_complaint]';
+    ta.setAttribute('data-pet-idx', pIdx);
+    ta.rows = 3;
+    ta.maxLength = 500;
+    ta.required = true;
+    ta.style.width = '100%';
+    ta.placeholder = 'e.g. Lethargy and loss of appetite for 2 days, routine wellness check, limping on left hind leg...';
+    ta.value = prevVal;
+    ta.addEventListener('input', buildSummaryStep);
 
-    html += '</div>';
-    div.innerHTML = html;
+    div.appendChild(header);
+    div.appendChild(ta);
     container.appendChild(div);
   });
-  recalcServicesLive();
-}
-
-function recalcServicesLive() {
-  var checkboxes = document.querySelectorAll('#services-per-pet-container input[type="checkbox"]:checked');
-  var totalDur = 0;
-  var totalPrice = 0.0;
-  var seenDurations = {};
-
-  checkboxes.forEach(function(cb) {
-    var p = parseFloat(cb.getAttribute('data-price') || 0);
-    var d = parseInt(cb.getAttribute('data-duration') || 15, 10);
-    totalPrice += p;
-    totalDur += d;
-  });
-
-  if (totalDur <= 0) totalDur = 30;
-
-  document.getElementById('live-total-duration').textContent = totalDur + ' mins';
-  document.getElementById('live-total-price').textContent = '₱' + totalPrice.toFixed(2);
 }
 
 function buildSummaryStep() {
   var box = document.getElementById('walkin-summary-content');
+  if (!box) return;
   var custName = (currentCustomerType === 'guest')
     ? document.getElementById('guest-name').value.trim() + ' (Guest Walk-in)'
     : document.getElementById('registered-search').value.trim();
 
-  var checkboxes = document.querySelectorAll('#services-per-pet-container input[type="checkbox"]:checked');
-  var svcNames = [];
-  var totalPrice = 0.0;
-  var totalDur = 0;
-
-  checkboxes.forEach(function(cb) {
-    var label = cb.parentElement.textContent.trim();
-    svcNames.push(label);
-    totalPrice += parseFloat(cb.getAttribute('data-price') || 0);
-    totalDur += parseInt(cb.getAttribute('data-duration') || 15, 10);
+  var petCards = document.querySelectorAll('#pets-container > div[data-pet-idx]');
+  var petSummaryRows = '';
+  petCards.forEach(function(card, idx) {
+    var pIdx = card.getAttribute('data-pet-idx') || String(idx + 1);
+    var petLabel = getPetLabelFromCard(card, idx + 1);
+    var ta = document.getElementById('pet-complaint-' + pIdx);
+    var complaint = ta ? ta.value.trim() : '';
+    petSummaryRows += '<div style="margin-bottom: 0.45rem; padding-top: 0.35rem; border-top: 1px dashed #e5e7eb;">' +
+      '<div><strong>🐾 ' + escapeHtml(petLabel) + '</strong></div>' +
+      '<div class="caption muted" style="margin-top: 0.15rem;">Chief Complaint: <span style="color: var(--color-text, #111827);">' + escapeHtml(complaint || 'Enter above') + '</span></div>' +
+      '</div>';
   });
 
+  var arrivalTimeStr = '';
+  try {
+    arrivalTimeStr = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Manila',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true
+    }).format(new Date());
+  } catch (e) {
+    arrivalTimeStr = new Date().toLocaleString();
+  }
+
   box.innerHTML = '<div style="display: flex; justify-content: space-between; margin-bottom: 0.35rem;"><span>Customer:</span> <strong>' + escapeHtml(custName) + '</strong></div>' +
-    '<div style="display: flex; justify-content: space-between; margin-bottom: 0.35rem;"><span>Selected Services:</span> <strong>' + svcNames.length + ' service(s)</strong></div>' +
-    '<div style="display: flex; justify-content: space-between; margin-bottom: 0.35rem;"><span>Estimated Duration:</span> <strong>~' + totalDur + ' minutes</strong></div>' +
-    '<div style="display: flex; justify-content: space-between; font-size: 1rem; color: var(--brand, #0e8a75); padding-top: 0.35rem; border-top: 1px dashed #e5e7eb;"><span>Total Consultation Fee:</span> <strong>₱' + totalPrice.toFixed(2) + '</strong></div>';
+    '<div style="display: flex; justify-content: space-between; margin-bottom: 0.35rem;"><span>Arrival Time:</span> <strong>' + escapeHtml(arrivalTimeStr) + '</strong></div>' +
+    petSummaryRows;
 }
+
+(function bindWalkinSubmitValidation() {
+  var wf = document.getElementById('walkin-form');
+  if (!wf) return;
+  wf.addEventListener('submit', function(ev) {
+    var reasonFields = document.querySelectorAll('#reason-per-pet-container textarea[name*="[chief_complaint]"]');
+    if (reasonFields.length === 0) {
+      ev.preventDefault();
+      alert('Please enter the reason for visit / chief complaint.');
+      return;
+    }
+    for (var r = 0; r < reasonFields.length; r++) {
+      if (!reasonFields[r].value.trim()) {
+        ev.preventDefault();
+        alert('Please enter the reason for visit / chief complaint for each pet.');
+        reasonFields[r].focus();
+        return;
+      }
+    }
+  });
+})();
 
 document.addEventListener('click', function(e) {
   if (!e.target.closest('#registered-search') && !e.target.closest('#customer-suggestions')) {

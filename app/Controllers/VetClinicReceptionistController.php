@@ -9,6 +9,8 @@ use App\Core\Session;
 use App\Models\Audit;
 use App\Models\AppointmentScheduleValidator;
 use App\Models\Units;
+use App\Services\VetClinicalSettingsService;
+use App\Services\VetWalkInQueueService;
 use PDO;
 
 final class VetClinicReceptionistController extends Controller
@@ -196,9 +198,10 @@ final class VetClinicReceptionistController extends Controller
     {
         [$uid, , $unitId] = $this->checkVetReceptionist();
 
-        $activeTab = $this->get('tab') === 'calendar' ? 'calendar' : 'requests';
+        $rawTab = $this->get('tab');
+        $activeTab = in_array($rawTab, ['requests', 'walkins', 'calendar'], true) ? $rawTab : 'requests';
 
-        // 1. Appointment Requests: online incoming requests
+        // 1. Appointment Requests: online incoming requests (scheduled bookings only)
         $reqStmt = $this->db->prepare(
             "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.appointment_end,
                     a.notes, a.created_at, st.status_name,
@@ -209,6 +212,7 @@ final class VetClinicReceptionistController extends Controller
              JOIN customer c ON c.customer_id = a.customer_id
              LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
              WHERE a.business_unit_id = ?
+               AND a.is_walk_in = 0
                AND st.status_name IN ('Pending', 'Awaiting Customer Response')
              ORDER BY a.preferred_date ASC, COALESCE(a.preferred_time, '09:00:00') ASC, a.appointment_id ASC"
         );
@@ -220,7 +224,11 @@ final class VetClinicReceptionistController extends Controller
             $requests[] = $this->hydrateAppointmentDetails($row);
         }
 
+        // 1b. Walk-in Queue: unclaimed Unit-2 walk-ins ordered by arrival time ascending
+        $walkInQueue = VetWalkInQueueService::listWaitingQueue($this->db);
+
         // 2. Appointments Calendar: 7-day chronological week context & overlap layout matching BM
+        // Excludes unclaimed walk-ins (is_walk_in = 1 AND walk_in_claimed_at IS NULL)
         $weekParam = $this->get('week');
         $weekOffset = ($weekParam !== '' && is_numeric($weekParam)) ? (int)$weekParam : null;
         $calCtx = $this->buildCalendarWeekContext($this->get('start'), $this->get('month'), $weekOffset);
@@ -228,6 +236,7 @@ final class VetClinicReceptionistController extends Controller
         $calStmt = $this->db->prepare(
             "SELECT a.appointment_id, a.business_unit_id, a.preferred_date, a.preferred_time,
                     a.appointment_begin, a.appointment_end, a.notes,
+                    a.is_walk_in, a.walk_in_arrived_at, a.walk_in_claimed_at,
                     st.status_name,
                     c.customer_id, c.first_name, c.last_name, c.phone
              FROM appointment a
@@ -235,6 +244,7 @@ final class VetClinicReceptionistController extends Controller
              JOIN customer c ON c.customer_id = a.customer_id
              WHERE a.business_unit_id = ?
                AND a.preferred_date BETWEEN ? AND ?
+               AND NOT (a.is_walk_in = 1 AND a.walk_in_claimed_at IS NULL)
              ORDER BY a.preferred_date ASC, COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') ASC, a.appointment_id ASC"
         );
         $calStmt->execute([$unitId, $calCtx['startDateStr'], $calCtx['endDateStr']]);
@@ -290,6 +300,7 @@ final class VetClinicReceptionistController extends Controller
             'title' => 'Appointments · Veterinary Clinic Receptionist',
             'activeTab' => $activeTab,
             'requests' => $requests,
+            'walkInQueue' => $walkInQueue,
             'weekDays' => $calCtx['weekDays'],
             'startDateStr' => $calCtx['startDateStr'],
             'endDateStr' => $calCtx['endDateStr'],
@@ -324,6 +335,7 @@ final class VetClinicReceptionistController extends Controller
     {
         [$uid, $empId, $unitId] = $this->checkVetReceptionist();
         CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
         $stmt = $this->db->prepare(
             "SELECT a.*, st.status_name
@@ -414,8 +426,9 @@ final class VetClinicReceptionistController extends Controller
      */
     public function proposeSchedule(int $id): void
     {
-        [$uid, , $unitId] = $this->checkVetReceptionist();
+        [$uid, $empId, $unitId] = $this->checkVetReceptionist();
         CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
         $stmt = $this->db->prepare(
             "SELECT a.*, st.status_name
@@ -483,8 +496,9 @@ final class VetClinicReceptionistController extends Controller
      */
     public function rejectRequest(int $id): void
     {
-        [$uid, , $unitId] = $this->checkVetReceptionist();
+        [$uid, $empId, $unitId] = $this->checkVetReceptionist();
         CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
         $stmt = $this->db->prepare(
             "SELECT a.*, st.status_name
@@ -582,259 +596,266 @@ final class VetClinicReceptionistController extends Controller
     }
 
     /**
-     * Create Walk-in Appointment (Modal Submission):
-     * Handles 4 parts:
+     * Create Walk-in Appointment (3-Step Modal Submission):
      * - Step 1: Customer Information (Guest vs Registered)
-     * - Step 2: Pet Information (Guest temporary info vs Registered pets)
-     * - Step 3: Medical Services (Medical catalog only, no grooming)
-     * - Step 4: Appointment Date (Operating hours, overlap validation, automatic clinician qualification)
+     * - Step 2: Pet Information (Guest temporary info, Registered pets, or New/Unregistered pet for registered customer)
+     * - Step 3: Reason for Visit / Chief Complaint & Confirm
+     * - Automatically stamps server-side UTC arrival time (`walk_in_arrived_at`) and places the visit
+     *   in the unclaimed Walk-in Queue (off the scheduled calendar) until a Nurse or Vet claims it.
      */
     public function createWalkIn(): void
     {
         [$uid, $empId, $unitId] = $this->checkVetReceptionist();
         CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
         $custType = $this->post('customer_type') === 'registered' ? 'registered' : 'guest';
         $guestName = trim((string)$this->post('guest_name'));
         $guestPhone = trim((string)$this->post('guest_phone'));
         $registeredCustId = (int)$this->post('customer_id');
-
-        $apptDate = trim((string)$this->post('appointment_date'));
-        $apptTime = trim((string)$this->post('appointment_time'));
         $walkInNotes = trim((string)$this->post('walkin_notes'));
 
         // Step 1 Validation
         if ($custType === 'guest') {
             if ($guestName === '') {
                 $this->flash('error', 'Guest owner name is required.');
-                $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
+                $this->redirect('/vetclinic/receptionist/appointments?tab=walkins');
             }
             $targetCustomerId = $this->getOrCreateGuestPlaceholderCustomer();
             $customerDisplayName = $guestName;
         } else {
             if ($registeredCustId <= 0) {
                 $this->flash('error', 'Please select a registered customer from search suggestions.');
-                $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
+                $this->redirect('/vetclinic/receptionist/appointments?tab=walkins');
             }
             $cCheck = $this->db->prepare("SELECT customer_id, first_name, last_name, phone FROM customer WHERE customer_id = ? AND customer_status = 'active'");
             $cCheck->execute([$registeredCustId]);
             $cRow = $cCheck->fetch();
             if (!$cRow) {
                 $this->flash('error', 'Selected registered customer was not found.');
-                $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
+                $this->redirect('/vetclinic/receptionist/appointments?tab=walkins');
             }
             $targetCustomerId = $registeredCustId;
             $customerDisplayName = trim($cRow['first_name'] . ' ' . $cRow['last_name']);
         }
 
-        // Step 2 & 3 Validation: Pets and Services
+        // Step 2 & 3 Validation: Pets and Reason for Visit / Chief Complaint
         $rawPets = $_POST['pets'] ?? [];
         if (!is_array($rawPets) || empty($rawPets)) {
-            $this->flash('error', 'At least one pet and medical service selection is required.');
-            $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
+            $this->flash('error', 'At least one pet and a reason for visit / chief complaint are required.');
+            $this->redirect('/vetclinic/receptionist/appointments?tab=walkins');
         }
 
-        $allServicesCatalogStmt = $this->db->query("SELECT service_id, service_name, base_price, estimated_duration_minutes FROM service WHERE service_category = 'medical' AND service_status = 'active'");
-        $catalogServices = [];
-        foreach ($allServicesCatalogStmt->fetchAll() as $s) {
-            $catalogServices[(int)$s['service_id']] = $s;
-        }
-
+        $allowedSpecies = ['Dog', 'Cat', 'Bird', 'Other'];
         $processedPets = [];
-        $totalAppointmentDuration = 0;
-        $allUniqueServiceIds = [];
+        $complaintSummaryParts = [];
+        $petOrderNum = 0;
 
-        foreach ($rawPets as $idx => $pData) {
+        foreach ($rawPets as $pData) {
+            if (!is_array($pData)) {
+                continue;
+            }
+            $petOrderNum++;
             $pName = trim((string)($pData['name'] ?? ''));
             $pSpecies = trim((string)($pData['species'] ?? 'Dog'));
+            if (!in_array($pSpecies, $allowedSpecies, true)) {
+                $pSpecies = 'Dog';
+            }
             $pBreed = trim((string)($pData['breed'] ?? ''));
-            $existingPetId = isset($pData['pet_id']) ? (int)$pData['pet_id'] : 0;
-            $svcIds = isset($pData['services']) && is_array($pData['services']) ? array_filter(array_map('intval', $pData['services'])) : [];
+            $rawPetId = trim((string)($pData['pet_id'] ?? ''));
+            $existingPetId = ($rawPetId !== '' && ctype_digit($rawPetId)) ? (int)$rawPetId : 0;
+            $chiefComplaint = trim((string)($pData['chief_complaint'] ?? ''));
 
+            if (mb_strlen($pName) > 100) {
+                $pName = mb_substr($pName, 0, 100);
+            }
+            if (mb_strlen($pBreed) > 100) {
+                $pBreed = mb_substr($pBreed, 0, 100);
+            }
+
+            $isNewUnregisteredPet = false;
             if ($custType === 'registered') {
-                if ($existingPetId <= 0) {
-                    $this->flash('error', "Please select a valid registered pet for pet entry #" . ($idx + 1) . ".");
-                    $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
+                if ($existingPetId > 0) {
+                    $petCheck = $this->db->prepare("SELECT pet_id, pet_name, species, breed FROM pet WHERE pet_id = ? AND customer_id = ? AND pet_status = 'active'");
+                    $petCheck->execute([$existingPetId, $targetCustomerId]);
+                    $pRow = $petCheck->fetch();
+                    if (!$pRow) {
+                        $this->flash('error', "Pet entry #$petOrderNum does not belong to the selected registered customer.");
+                        $this->redirect('/vetclinic/receptionist/appointments?tab=walkins');
+                    }
+                    $finalPetId = $existingPetId;
+                    $pName = (string)$pRow['pet_name'];
+                    $pSpecies = (string)$pRow['species'];
+                    $pBreed = (string)($pRow['breed'] ?? '');
+                } else {
+                    // Registered customer has no pets on file or pet is unregistered: allow receptionist to input pet info
+                    if ($pName === '') {
+                        $this->flash('error', "Please select a registered pet or provide the unregistered pet's name for pet #$petOrderNum.");
+                        $this->redirect('/vetclinic/receptionist/appointments?tab=walkins');
+                    }
+                    $finalPetId = 0; // Created inside transaction under $targetCustomerId
+                    $isNewUnregisteredPet = true;
                 }
-                $petCheck = $this->db->prepare("SELECT pet_id, pet_name, species, breed FROM pet WHERE pet_id = ? AND customer_id = ? AND pet_status = 'active'");
-                $petCheck->execute([$existingPetId, $targetCustomerId]);
-                $pRow = $petCheck->fetch();
-                if (!$pRow) {
-                    $this->flash('error', "Pet entry does not belong to the selected registered customer.");
-                    $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
-                }
-                $finalPetId = $existingPetId;
-                $pName = $pRow['pet_name'];
-                $pSpecies = $pRow['species'];
-                $pBreed = (string)($pRow['breed'] ?? '');
             } else {
                 if ($pName === '') {
-                    $this->flash('error', "Please provide a name for guest pet #" . ($idx + 1) . ".");
-                    $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
+                    $this->flash('error', "Please provide a name for guest pet #$petOrderNum.");
+                    $this->redirect('/vetclinic/receptionist/appointments?tab=walkins');
                 }
-                $finalPetId = $this->getOrCreateGuestPlaceholderPet($targetCustomerId, $pName, $pSpecies);
+                $finalPetId = 0; // Created/resolved inside transaction under guest placeholder customer
+                $isNewUnregisteredPet = true;
             }
 
-            if (empty($svcIds)) {
-                $this->flash('error', "Please select at least one medical service for pet: $pName.");
-                $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
+            if ($chiefComplaint === '') {
+                $this->flash('error', "Please enter the reason for visit / chief complaint for pet: $pName.");
+                $this->redirect('/vetclinic/receptionist/appointments?tab=walkins');
+            }
+            if (mb_strlen($chiefComplaint) > 500) {
+                $this->flash('error', "Reason for visit / chief complaint for $pName must be 500 characters or fewer.");
+                $this->redirect('/vetclinic/receptionist/appointments?tab=walkins');
             }
 
-            // Prevent duplicate selection of same service for same pet
-            $svcIds = array_values(array_unique($svcIds));
-
-            $petDuration = 0;
-            foreach ($svcIds as $sid) {
-                if (!isset($catalogServices[$sid])) {
-                    $this->flash('error', "Selected service is not a valid active Veterinary Clinic medical service.");
-                    $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
-                }
-                $petDuration += max(15, (int)$catalogServices[$sid]['estimated_duration_minutes']);
-                $allUniqueServiceIds[] = $sid;
-            }
-
-            $totalAppointmentDuration += $petDuration;
+            $complaintSummaryParts[] = count($rawPets) > 1 ? ($pName . ': ' . $chiefComplaint) : $chiefComplaint;
             $processedPets[] = [
                 'pet_id' => $finalPetId,
+                'is_new_pet' => $isNewUnregisteredPet,
                 'name' => $pName,
                 'species' => $pSpecies,
                 'breed' => $pBreed,
-                'services' => $svcIds,
+                'chief_complaint' => $chiefComplaint,
             ];
         }
 
-        $allUniqueServiceIds = array_values(array_unique($allUniqueServiceIds));
-        if ($totalAppointmentDuration <= 0) {
-            $totalAppointmentDuration = 30;
+        if (empty($processedPets)) {
+            $this->flash('error', 'At least one pet and a reason for visit / chief complaint are required.');
+            $this->redirect('/vetclinic/receptionist/appointments?tab=walkins');
         }
 
-        // Step 4 Validation: Appointment Date & Time in configured business timezone
-        $tzRes = AppointmentScheduleValidator::resolveUnitTimezoneStrict($this->db, $unitId);
-        if (!$tzRes['valid'] || !$tzRes['timezone'] instanceof \DateTimeZone) {
-            $this->flash('error', (string)$tzRes['error']);
-            $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
-        }
-        $tz = $tzRes['timezone'];
-        $todayLocal = (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->setTimezone($tz)->format('Y-m-d');
-        $dObj = \DateTimeImmutable::createFromFormat('!Y-m-d', $apptDate, $tz);
-        if (!$dObj || $dObj->format('Y-m-d') !== $apptDate || $apptDate < $todayLocal) {
-            $this->flash('error', 'Appointment date must be today or a future date. Past dates are not allowed.');
-            $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
-        }
-
-        if ($apptTime === '' || !preg_match('/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/', $apptTime)) {
-            $this->flash('error', 'Please provide a valid appointment start time.');
-            $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
-        }
-
-        $timeFormatted = strlen($apptTime) === 5 ? $apptTime . ':00' : $apptTime;
+        // Ignore any client-supplied date/time: auto-stamp server-side UTC arrival time
+        $settings = VetClinicalSettingsService::getSettings($this->db);
+        $clinicTz = (string)$settings['timezone'];
+        $arrivedAtUtc = VetClinicalSettingsService::utcNow();
+        $arrivalLocalDate = VetClinicalSettingsService::clinicDateFromUtc($arrivedAtUtc, $clinicTz);
+        $arrivalLocalFormatted = VetClinicalSettingsService::formatForClinic($arrivedAtUtc, $clinicTz, 'g:i A');
 
         $confirmedStatusId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Confirmed'")->fetchColumn();
-
-        // Store guest details in structured notes payload
-        $notesPayload = [
-            'walk_in' => true,
-            'customer_type' => $custType,
-            'customer_name' => $customerDisplayName,
-            'customer_phone' => $custType === 'guest' ? $guestPhone : '',
-            'booked_by_employee_id' => $empId,
-            'booked_by_role' => 'RECEPTIONIST',
-            'receptionist_notes' => $walkInNotes,
-            'guest_pets' => $custType === 'guest' ? $processedPets : [],
-        ];
-        $notesEncoded = json_encode($notesPayload, JSON_UNESCAPED_SLASHES);
-
+        $chiefComplaintCombined = implode(' | ', $complaintSummaryParts);
         $branchId = Units::mainBranchId($unitId);
 
         $this->db->beginTransaction();
         try {
-            // Authoritative server-side overlap validation with business unit lock (FOR UPDATE)
-            $valResult = AppointmentScheduleValidator::validateAppointment(
-                $this->db,
-                $unitId,
-                $apptDate,
-                $timeFormatted,
-                $totalAppointmentDuration,
-                0,
-                null,
-                true
-            );
-
-            if (!$valResult['valid']) {
-                $this->db->rollBack();
-                $this->flash('error', "Scheduling conflict: " . $valResult['error']);
-                $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
-                return;
+            // Resolve or create any new/unregistered pets atomically inside the transaction
+            foreach ($processedPets as &$p) {
+                if (!empty($p['is_new_pet']) || (int)$p['pet_id'] <= 0) {
+                    if ($custType === 'registered') {
+                        $p['pet_id'] = $this->getOrCreateRegisteredCustomerPet(
+                            $targetCustomerId,
+                            (string)$p['name'],
+                            (string)$p['species'],
+                            (string)$p['breed']
+                        );
+                    } else {
+                        $p['pet_id'] = $this->getOrCreateGuestPlaceholderPet(
+                            $targetCustomerId,
+                            (string)$p['name'],
+                            (string)$p['species'],
+                            (string)$p['breed']
+                        );
+                    }
+                }
             }
+            unset($p);
 
-            $beginDt = $valResult['start_dt']->format('Y-m-d H:i:s');
-            $endDt = $valResult['end_dt']->format('Y-m-d H:i:s');
+            // Store walk-in details & chief complaint in structured notes payload
+            $notesPayload = [
+                'walk_in' => true,
+                'customer_type' => $custType,
+                'customer_name' => $customerDisplayName,
+                'customer_phone' => $custType === 'guest' ? $guestPhone : '',
+                'booked_by_employee_id' => $empId,
+                'booked_by_role' => 'RECEPTIONIST',
+                'chief_complaint' => $chiefComplaintCombined,
+                'reason_for_visit' => $chiefComplaintCombined,
+                'receptionist_notes' => $walkInNotes,
+                'pet_complaints' => array_map(static function (array $p): array {
+                    return [
+                        'pet_id' => (int)$p['pet_id'],
+                        'name' => (string)$p['name'],
+                        'chief_complaint' => (string)$p['chief_complaint'],
+                    ];
+                }, $processedPets),
+                'guest_pets' => $custType === 'guest' ? $processedPets : [],
+            ];
+            $notesEncoded = json_encode($notesPayload, JSON_UNESCAPED_SLASHES);
 
-            // Select highest-priority available qualified clinician inside the locked transaction (returns null => Unassigned)
-            $walkInServiceNames = \App\Services\VeterinarianClinicalService::loadServiceNamesByIds($this->db, $allUniqueServiceIds);
-            $assignedClinicianId = \App\Services\VeterinarianClinicalService::findAvailableQualifiedClinician(
-                $this->db,
-                $unitId,
-                $walkInServiceNames,
-                $apptDate,
-                $timeFormatted,
-                $totalAppointmentDuration,
-                0
-            );
-
-            // Insert into appointment table
+            // Insert into appointment table as an unclaimed waiting walk-in (off the scheduled calendar)
             $insAppt = $this->db->prepare(
-                "INSERT INTO appointment (business_unit_id, branch_id, customer_id, appointment_status_id, appointment_type, preferred_date, preferred_time, appointment_begin, appointment_end, notes, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, 'medical', ?, ?, ?, ?, ?, NOW(), NOW())"
+                "INSERT INTO appointment (
+                    business_unit_id, branch_id, customer_id, appointment_status_id, appointment_type,
+                    is_walk_in, walk_in_arrived_at, walk_in_claimed_at, walk_in_claimed_by_employee_id,
+                    preferred_date, preferred_time, appointment_begin, appointment_end, notes, created_at, updated_at
+                 ) VALUES (?, ?, ?, ?, 'medical', 1, ?, NULL, NULL, ?, NULL, NULL, NULL, ?, NOW(), NOW())"
             );
             $insAppt->execute([
                 $unitId,
                 $branchId,
                 $targetCustomerId,
                 $confirmedStatusId,
-                $apptDate,
-                $timeFormatted,
-                $beginDt,
-                $endDt,
+                $arrivedAtUtc,
+                $arrivalLocalDate,
                 $notesEncoded,
             ]);
             $newApptId = (int)$this->db->lastInsertId();
 
-            // Link pets and services
+            // Link pets (clinician & consultation start are assigned when a Nurse or Vet claims the walk-in)
+            $insAp = $this->db->prepare("INSERT INTO appointment_pet (appointment_id, pet_id) VALUES (?, ?)");
             foreach ($processedPets as $p) {
-                $insAp = $this->db->prepare("INSERT INTO appointment_pet (appointment_id, pet_id) VALUES (?, ?)");
-                $insAp->execute([$newApptId, $p['pet_id']]);
-                $apptPetId = (int)$this->db->lastInsertId();
-
-                foreach ($p['services'] as $sid) {
-                    $svcPrice = (float)($catalogServices[$sid]['base_price'] ?? 0);
-
-                    // Insert requested_pet_service
-                    $insRps = $this->db->prepare(
-                        "INSERT INTO requested_pet_service (appointment_pet_id, service_id, requested_price, request_status)
-                         VALUES (?, ?, ?, 'approved')"
-                    );
-                    $insRps->execute([$apptPetId, $sid, $svcPrice]);
-                    $rpsId = (int)$this->db->lastInsertId();
-
-                    // Insert performed_service
-                    $insPs = $this->db->prepare(
-                        "INSERT INTO performed_service (requested_pet_service_id, appointment_pet_id, service_id, performed_price, quantity, performed_status, performer_employee_id)
-                         VALUES (?, ?, ?, ?, 1, 'pending', ?)"
-                    );
-                    $insPs->execute([$rpsId, $apptPetId, $sid, $svcPrice, $assignedClinicianId]);
-                }
+                $insAp->execute([$newApptId, (int)$p['pet_id']]);
             }
 
-            Audit::log('vetclinic.appointment.walkin', "Booked walk-in medical appointment #$newApptId for $customerDisplayName on $apptDate at $timeFormatted.", $unitId, 'appointment', $newApptId, $uid);
+            Audit::record(
+                $this->db,
+                'vetclinic.appointment.walkin',
+                "Checked in walk-in medical appointment #$newApptId for $customerDisplayName into Walk-in Queue (arrived UTC: $arrivedAtUtc).",
+                $unitId,
+                $uid,
+                $empId,
+                null,
+                'Waiting',
+                'appointment',
+                $newApptId
+            );
             $this->db->commit();
-            $this->flash('success', "Walk-in appointment #$newApptId successfully booked and confirmed for $apptDate at " . date('g:i A', strtotime($timeFormatted)) . ".");
+            $this->flash('success', "Walk-in #$newApptId checked in at {$arrivalLocalFormatted} and added to the Walk-in Queue.");
         } catch (\Throwable $e) {
-            $this->db->rollBack();
-            $this->flash('error', 'Failed to create walk-in appointment: ' . $e->getMessage());
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            $this->flash('error', 'Failed to register walk-in: ' . $e->getMessage());
         }
 
-        $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
+        $this->redirect('/vetclinic/receptionist/appointments?tab=walkins');
+    }
+
+    /**
+     * Cancel or mark No-Show on a still-waiting walk-in from the Receptionist Walk-in Queue.
+     */
+    public function cancelWalkIn(int $id): void
+    {
+        [$uid, $empId, $unitId] = $this->checkVetReceptionist();
+        CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
+
+        $targetStatus = $this->post('status') === 'No-Show' ? 'No-Show' : 'Cancelled';
+        $reason = trim((string)$this->post('reason'));
+
+        $res = VetWalkInQueueService::cancelWaitingWalkIn($this->db, $id, $uid, $empId, $targetStatus, $reason);
+        if (!$res['ok']) {
+            $this->flash('error', (string)($res['error'] ?? 'Could not update waiting walk-in.'));
+        } else {
+            $this->flash('info', "Walk-in #$id has been marked as {$targetStatus}.");
+        }
+
+        $this->redirect('/vetclinic/receptionist/appointments?tab=walkins');
     }
 
     /**
@@ -1052,6 +1073,7 @@ final class VetClinicReceptionistController extends Controller
     {
         [$uid, $empId, $unitId] = $this->checkVetReceptionist();
         CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
         $apptId = (int)$this->post('appointment_id');
         $paymentMethod = strtolower(trim((string)$this->post('payment_method')));
@@ -1445,6 +1467,7 @@ final class VetClinicReceptionistController extends Controller
                  WHERE a.business_unit_id = ?
                    AND a.preferred_date = CURDATE()
                    AND st.status_name IN ('Confirmed', 'Pending', 'Awaiting Customer Response')
+                   AND NOT (a.is_walk_in = 1 AND a.walk_in_claimed_at IS NULL)
                  ORDER BY COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') ASC, a.appointment_id ASC
                  LIMIT 1"
             );
@@ -1663,11 +1686,20 @@ final class VetClinicReceptionistController extends Controller
             $badgeClass = $rawStatus === 'Completed' ? 'ok' : '';
         }
 
+        $chiefComplaint = '';
+        $displayNotes = $notesRaw;
+        if (is_array($notesData)) {
+            $chiefComplaint = trim((string)($notesData['chief_complaint'] ?? ($notesData['reason_for_visit'] ?? '')));
+            $displayNotes = trim((string)($notesData['receptionist_notes'] ?? ''));
+        }
+
         $appt['is_guest'] = $isGuest;
         $appt['customer_name'] = $customerName;
         $appt['customer_display_name'] = $customerName;
         $appt['customer_id_display'] = $customerIdDisplay;
         $appt['customer_phone'] = $customerPhone;
+        $appt['chief_complaint'] = $chiefComplaint;
+        $appt['display_notes'] = $displayNotes;
         $appt['pets'] = $petDetails;
         $appt['pets_summary'] = $petNames ? implode(', ', $petNames) : 'No pet recorded';
         $appt['pet_summary'] = $appt['pets_summary'];
@@ -1977,9 +2009,33 @@ final class VetClinicReceptionistController extends Controller
     }
 
     /**
+     * Find or create an active pet under a registered customer (for unregistered pets added at reception).
+     */
+    private function getOrCreateRegisteredCustomerPet(int $customerId, string $petName, string $species, string $breed = ''): int
+    {
+        $pStmt = $this->db->prepare(
+            "SELECT pet_id FROM pet
+             WHERE customer_id = ? AND LOWER(pet_name) = LOWER(?) AND LOWER(species) = LOWER(?) AND pet_status = 'active'
+             LIMIT 1"
+        );
+        $pStmt->execute([$customerId, $petName, $species]);
+        $id = $pStmt->fetchColumn();
+        if ($id) {
+            return (int)$id;
+        }
+
+        $ins = $this->db->prepare(
+            "INSERT INTO pet (customer_id, pet_name, species, breed, pet_status)
+             VALUES (?, ?, ?, ?, 'active')"
+        );
+        $ins->execute([$customerId, $petName, $species, $breed !== '' ? $breed : null]);
+        return (int)$this->db->lastInsertId();
+    }
+
+    /**
      * Internal System Guest Placeholder Pet:
      */
-    private function getOrCreateGuestPlaceholderPet(int $guestCustId, string $petName, string $species): int
+    private function getOrCreateGuestPlaceholderPet(int $guestCustId, string $petName, string $species, string $breed = ''): int
     {
         $pStmt = $this->db->prepare("SELECT pet_id FROM pet WHERE customer_id = ? AND pet_name = ? AND species = ? LIMIT 1");
         $pStmt->execute([$guestCustId, $petName, $species]);
@@ -1988,7 +2044,8 @@ final class VetClinicReceptionistController extends Controller
             return (int)$id;
         }
 
-        $this->db->prepare("INSERT INTO pet (customer_id, pet_name, species, pet_status) VALUES (?, ?, ?, 'active')")->execute([$guestCustId, $petName, $species]);
+        $this->db->prepare("INSERT INTO pet (customer_id, pet_name, species, breed, pet_status) VALUES (?, ?, ?, ?, 'active')")
+            ->execute([$guestCustId, $petName, $species, $breed !== '' ? $breed : null]);
         return (int)$this->db->lastInsertId();
     }
 }

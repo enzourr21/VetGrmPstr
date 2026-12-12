@@ -7,6 +7,7 @@ use App\Core\Controller;
 use App\Core\CSRF;
 use App\Core\Session;
 use App\Services\VeterinarianClinicalService;
+use App\Services\VetWalkInQueueService;
 
 /**
  * Veterinary Clinic Veterinarian Workspace Controller.
@@ -162,6 +163,44 @@ final class VeterinarianController extends Controller
         return $ctx;
     }
 
+    /**
+     * Return a lookup map [pet_id => true] for pets that currently have an open Unit-2 consultation
+     * (IN_PROGRESS or AWAITING_TEST_RESULTS) so UI can route to Check-In revisit linking vs 1-click start.
+     *
+     * @param array<int, array<string, mixed>> $appointments
+     * @return array<int, bool>
+     */
+    private function loadOpenConsultationPetIds(array $appointments): array
+    {
+        $petIds = [];
+        foreach ($appointments as $a) {
+            foreach (($a['pets'] ?? []) as $p) {
+                $pid = (int)($p['pet_id'] ?? 0);
+                if ($pid > 0) {
+                    $petIds[$pid] = $pid;
+                }
+            }
+        }
+        if ($petIds === []) {
+            return [];
+        }
+        $ids = array_values($petIds);
+        $ph = implode(',', array_fill(0, count($ids), '?'));
+        $stmt = $this->db->prepare(
+            "SELECT DISTINCT pet_id
+             FROM medical_record
+             WHERE business_unit_id = ?
+               AND record_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')
+               AND pet_id IN ({$ph})"
+        );
+        $stmt->execute(array_merge([self::UNIT_ID], $ids));
+        $open = [];
+        foreach ($stmt->fetchAll(\PDO::FETCH_COLUMN) as $pid) {
+            $open[(int)$pid] = true;
+        }
+        return $open;
+    }
+
     // =========================================================================
     // 1. OVERVIEW
     // =========================================================================
@@ -170,11 +209,13 @@ final class VeterinarianController extends Controller
     {
         $ctx = $this->requireVeterinarian();
         $data = VeterinarianClinicalService::getOverviewData($this->db, $ctx['employee_id'], !empty($ctx['is_oversight']));
+        $openConsultationPetIds = $this->loadOpenConsultationPetIds($data['today_appointments'] ?? []);
 
         $this->render('vetclinic_vet/overview', [
             'title' => 'Overview · Veterinarian Workspace',
             'vet' => $ctx,
             'overview' => $data,
+            'openConsultationPetIds' => $openConsultationPetIds,
         ]);
     }
 
@@ -185,8 +226,10 @@ final class VeterinarianController extends Controller
     public function appointments(): void
     {
         $ctx = $this->requireVeterinarian();
+        $rawView = $this->get('view', 'list');
+        $viewMode = in_array($rawView, ['list', 'calendar', 'walkins'], true) ? $rawView : 'list';
         $filters = [
-            'view' => $this->get('view', 'list'),
+            'view' => $viewMode,
             'status' => $this->get('status'),
             'range' => $this->get('range', 'upcoming'),
             'q' => $this->get('q'),
@@ -194,12 +237,17 @@ final class VeterinarianController extends Controller
         ];
 
         $data = VeterinarianClinicalService::listAppointments($this->db, $ctx['employee_id'], !empty($ctx['is_oversight']), $filters);
+        $data['view_mode'] = $viewMode;
+        $walkInQueue = VetWalkInQueueService::listWaitingQueue($this->db);
+        $openConsultationPetIds = $this->loadOpenConsultationPetIds($data['appointments'] ?? []);
 
         $this->render('vetclinic_vet/appointments', [
             'title' => 'Appointments · Veterinarian Workspace',
             'vet' => $ctx,
             'filters' => $filters,
             'schedule' => $data,
+            'walkInQueue' => $walkInQueue,
+            'openConsultationPetIds' => $openConsultationPetIds,
         ]);
     }
 
@@ -213,11 +261,13 @@ final class VeterinarianController extends Controller
             }
             $this->notFound();
         }
+        $openConsultationPetIds = $this->loadOpenConsultationPetIds([$res['appointment']]);
 
         $this->render('vetclinic_vet/appointment_detail', [
             'title' => "Appointment #$id · Veterinarian Workspace",
             'vet' => $ctx,
             'appointment' => $res['appointment'],
+            'openConsultationPetIds' => $openConsultationPetIds,
         ]);
     }
 
@@ -326,193 +376,75 @@ final class VeterinarianController extends Controller
 
     public function newMedicalRecord(): void
     {
-        $ctx = $this->requireVeterinarianClinicalWriter();
-        $petId = (int)$this->get('pet_id', '0');
+        $this->requireVeterinarian();
+
+        $params = [];
         $appointmentId = (int)$this->get('appointment_id', '0');
-
-        $selectedPet = null;
-        if ($petId > 0) {
-            $profile = VeterinarianClinicalService::getPatientProfile($this->db, $petId);
-            if (!$profile) {
-                $this->notFound();
-            }
-            $selectedPet = $profile['pet'];
-        }
-
-        $linkedAppt = null;
+        $petId = (int)$this->get('pet_id', '0');
         if ($appointmentId > 0) {
-            $aRes = VeterinarianClinicalService::getAppointmentDetail($this->db, $appointmentId, $ctx['employee_id'], false);
-            if (!$aRes['ok']) {
-                if ($aRes['code'] === 403) {
-                    $this->forbidden((string)$aRes['error']);
-                }
-                $this->notFound();
-            }
-            $linkedAppt = $aRes['appointment'];
-            if (!$selectedPet && !empty($linkedAppt['pets'][0]['pet_id'])) {
-                $pProf = VeterinarianClinicalService::getPatientProfile($this->db, (int)$linkedAppt['pets'][0]['pet_id']);
-                $selectedPet = $pProf ? $pProf['pet'] : null;
-            }
+            $params['appointment_id'] = $appointmentId;
+        }
+        if ($petId > 0) {
+            $params['pet_id'] = $petId;
         }
 
-        $patients = VeterinarianClinicalService::searchPatients($this->db, '', 50);
+        $target = '/vet/clinical/check-in' . ($params !== [] ? '?' . http_build_query($params) : '');
+        $this->redirect($target);
+    }
 
-        $this->render('vetclinic_vet/medical_record_new', [
-            'title' => 'New Medical Record · Veterinarian Workspace',
-            'vet' => $ctx,
-            'selectedPet' => $selectedPet,
-            'linkedAppointment' => $linkedAppt,
-            'patients' => $patients,
-            'old' => [],
-            'errors' => [],
+    private function respondRetiredSoapEndpoint(): never
+    {
+        $msg = 'The legacy SOAP medical record form has been retired. Please use the 6-section clinical workflow at /vet/clinical/check-in.';
+        $accept = strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? ''));
+        if ($this->isAsyncJsonRequest() || str_contains($accept, 'application/json')) {
+            $this->respondJsonPayload([
+                'ok' => false,
+                'code' => 410,
+                'error' => $msg,
+                'redirect_url' => '/vet/clinical/check-in',
+            ], 410);
+        }
+        http_response_code(410);
+        $this->render('errors/error', [
+            'title' => '410 Gone · Legacy Form Retired',
+            'code' => 410,
+            'message' => $msg,
         ]);
+        exit;
     }
 
     public function createMedicalRecord(): void
     {
-        $ctx = $this->requireVeterinarianClinicalWriter();
+        $this->requireVeterinarianClinicalWriter();
         CSRF::check();
-
-        $res = VeterinarianClinicalService::createMedicalRecord($this->db, $_POST, $ctx['uid'], $ctx['employee_id']);
-        if (!$res['ok']) {
-            if (($res['code'] ?? 422) === 403) {
-                $firstErr = is_array($res['errors'] ?? null) ? (string)reset($res['errors']) : 'You are not authorized to create this medical record.';
-                $this->forbidden($firstErr);
-            }
-            http_response_code(422);
-            $petId = (int)($_POST['pet_id'] ?? 0);
-            $selectedPet = null;
-            if ($petId > 0) {
-                $p = VeterinarianClinicalService::getPatientProfile($this->db, $petId);
-                $selectedPet = $p ? $p['pet'] : null;
-            }
-            $linkedAppt = null;
-            $apptId = (int)($_POST['appointment_id'] ?? 0);
-            if ($apptId > 0) {
-                $aRes = VeterinarianClinicalService::getAppointmentDetail($this->db, $apptId, $ctx['employee_id'], false);
-                if ($aRes['ok']) {
-                    $linkedAppt = $aRes['appointment'];
-                }
-            }
-            $firstErr = reset($res['errors']) ?: 'Please check the clinical fields and try again.';
-            Session::flash('error', (string)$firstErr);
-            $this->render('vetclinic_vet/medical_record_new', [
-                'title' => 'New Medical Record · Veterinarian Workspace',
-                'vet' => $ctx,
-                'selectedPet' => $selectedPet,
-                'linkedAppointment' => $linkedAppt,
-                'patients' => VeterinarianClinicalService::searchPatients($this->db, '', 50),
-                'old' => $_POST,
-                'errors' => $res['errors'],
-            ]);
-            return;
-        }
-
-        Session::flash('success', "Medical record {$res['record_number']} created.");
-        $this->redirect('/vetclinic/vet/medical-records/' . (int)$res['medical_record_id']);
+        $this->respondRetiredSoapEndpoint();
     }
 
     public function medicalRecordDetail(int $id): void
     {
-        $ctx = $this->requireVeterinarian();
-        $detail = VeterinarianClinicalService::getMedicalRecordDetail($this->db, $id);
-        if (!$detail) {
-            $this->notFound();
-        }
-
-        $formErrors = Session::get('_vet_form_errors', []);
-        Session::forget('_vet_form_errors');
-        $formOld = Session::get('_vet_form_old', []);
-        Session::forget('_vet_form_old');
-        $openRevision = !empty(Session::get('_vet_open_revision'));
-        Session::forget('_vet_open_revision');
-
-        $this->render('vetclinic_vet/medical_record_editor', [
-            'title' => $detail['record']['record_number'] . ' · ' . $detail['record']['pet_name'],
-            'vet' => $ctx,
-            'detail' => $detail,
-            'errors' => is_array($formErrors) ? $formErrors : [],
-            'old' => is_array($formOld) ? $formOld : [],
-            'openRevision' => $openRevision,
-        ]);
+        $this->requireVeterinarian();
+        $this->redirect('/vet/clinical/consultations/' . $id);
     }
 
     public function saveMedicalRecord(int $id): void
     {
-        $ctx = $this->requireVeterinarianClinicalWriter();
+        $this->requireVeterinarianClinicalWriter();
         CSRF::check();
-        $this->redirectIfModernConsultation($id);
-
-        $res = VeterinarianClinicalService::saveDraft($this->db, $id, $_POST, $ctx['uid'], $ctx['employee_id']);
-        if (!$res['ok']) {
-            if (($res['code'] ?? 422) === 403) {
-                $this->forbidden((string)(reset($res['errors']) ?: 'Unauthorized clinical action.'));
-            }
-            Session::set('_vet_form_errors', $res['errors'] ?? []);
-            Session::set('_vet_form_old', $_POST);
-            $firstErr = is_array($res['errors'] ?? null) ? (string)reset($res['errors']) : 'Unable to save medical record.';
-            Session::flash('error', $firstErr);
-            $this->redirect('/vetclinic/vet/medical-records/' . $id);
-        }
-
-        $stLabel = VeterinarianClinicalService::statusLabel((string)$res['status']);
-        Session::flash('success', "Clinical chart saved ($stLabel).");
-        $this->redirect('/vetclinic/vet/medical-records/' . $id);
-    }
-
-    private function redirectIfModernConsultation(int $recordId): void
-    {
-        $s = $this->db->prepare("SELECT 1 FROM clinical_encounter WHERE medical_record_id = ? AND business_unit_id = ? LIMIT 1");
-        $s->execute([$recordId, self::UNIT_ID]);
-        if ($s->fetchColumn() !== false) {
-            Session::flash('info', 'This consultation uses the 6-section clinical workflow.');
-            $this->redirect('/vet/clinical/consultations/' . $recordId);
-        }
+        $this->respondRetiredSoapEndpoint();
     }
 
     public function finalizeMedicalRecord(int $id): void
     {
-        $ctx = $this->requireVeterinarianClinicalWriter();
+        $this->requireVeterinarianClinicalWriter();
         CSRF::check();
-        $this->redirectIfModernConsultation($id);
-
-        $res = VeterinarianClinicalService::finalizeRecord($this->db, $id, $_POST, $ctx['uid'], $ctx['employee_id']);
-        if (!$res['ok']) {
-            if (($res['code'] ?? 422) === 403) {
-                $this->forbidden((string)(reset($res['errors']) ?: 'Unauthorized clinical action.'));
-            }
-            Session::set('_vet_form_errors', $res['errors'] ?? []);
-            Session::set('_vet_form_old', $_POST);
-            $firstErr = is_array($res['errors'] ?? null) ? (string)reset($res['errors']) : 'Unable to finalize medical record.';
-            Session::flash('error', $firstErr);
-            $this->redirect('/vetclinic/vet/medical-records/' . $id);
-        }
-
-        Session::flash('success', 'Medical record finalized and signed. Original clinical snapshot preserved in revision history.');
-        $this->redirect('/vetclinic/vet/medical-records/' . $id);
+        $this->respondRetiredSoapEndpoint();
     }
 
     public function reviseMedicalRecord(int $id): void
     {
-        $ctx = $this->requireVeterinarianClinicalWriter();
+        $this->requireVeterinarianClinicalWriter();
         CSRF::check();
-
-        $reason = $this->post('revision_reason');
-        $res = VeterinarianClinicalService::reviseFinalizedRecord($this->db, $id, $_POST, $reason, $ctx['uid'], $ctx['employee_id']);
-        if (!$res['ok']) {
-            if (($res['code'] ?? 422) === 403) {
-                $this->forbidden((string)(reset($res['errors']) ?: 'Unauthorized clinical action.'));
-            }
-            Session::set('_vet_form_errors', $res['errors'] ?? []);
-            Session::set('_vet_form_old', $_POST);
-            Session::set('_vet_open_revision', true);
-            $firstErr = is_array($res['errors'] ?? null) ? (string)reset($res['errors']) : 'Unable to record revision.';
-            Session::flash('error', $firstErr);
-            $this->redirect('/vetclinic/vet/medical-records/' . $id . '#revision-panel');
-        }
-
-        Session::flash('success', 'Authorized revision #' . (int)$res['revision_number'] . ' recorded. Original finalized snapshot preserved.');
-        $this->redirect('/vetclinic/vet/medical-records/' . $id);
+        $this->respondRetiredSoapEndpoint();
     }
 
     // =========================================================================
@@ -562,7 +494,7 @@ final class VeterinarianController extends Controller
         if ($returnTo !== '' && str_starts_with($returnTo, '/vetclinic/vet')) {
             $this->redirect($returnTo);
         }
-        $this->redirect('/vetclinic/vet/medical-records/' . $targetRecordId . '#diagnostics-section');
+        $this->redirect('/vet/clinical/consultations/' . $targetRecordId);
     }
 
     public function saveDiagnosticResult(int $id): void
@@ -585,7 +517,7 @@ final class VeterinarianController extends Controller
             $this->redirect($returnTo);
         }
         if (!empty($res['medical_record_id'])) {
-            $this->redirect('/vetclinic/vet/medical-records/' . (int)$res['medical_record_id'] . '#diagnostics-section');
+            $this->redirect('/vet/clinical/consultations/' . (int)$res['medical_record_id']);
         }
         $this->redirect('/vetclinic/vet/diagnostics');
     }
@@ -605,7 +537,7 @@ final class VeterinarianController extends Controller
             Session::flash('success', 'Clinical treatment recorded on the chart.');
         }
 
-        $this->redirect('/vetclinic/vet/medical-records/' . $id . '#treatments-section');
+        $this->redirect('/vet/clinical/consultations/' . $id);
     }
 
     // =========================================================================
@@ -654,7 +586,7 @@ final class VeterinarianController extends Controller
         if ($returnTo !== '' && str_starts_with($returnTo, '/vetclinic/vet')) {
             $this->redirect($returnTo);
         }
-        $this->redirect('/vetclinic/vet/medical-records/' . $targetRecordId . '#prescriptions-section');
+        $this->redirect('/vet/clinical/consultations/' . $targetRecordId);
     }
 
     public function updatePrescriptionStatus(int $id): void
@@ -680,7 +612,7 @@ final class VeterinarianController extends Controller
             $this->redirect($returnTo);
         }
         if (!empty($res['medical_record_id'])) {
-            $this->redirect('/vetclinic/vet/medical-records/' . (int)$res['medical_record_id'] . '#prescriptions-section');
+            $this->redirect('/vet/clinical/consultations/' . (int)$res['medical_record_id']);
         }
         $this->redirect('/vetclinic/vet/prescriptions');
     }

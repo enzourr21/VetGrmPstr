@@ -1224,6 +1224,7 @@ final class ManagerController extends Controller
              WHERE a.business_unit_id = ?
                AND a.appointment_type = 'medical'
                AND a.preferred_date BETWEEN ? AND ?
+               AND NOT (a.is_walk_in = 1 AND a.walk_in_claimed_at IS NULL)
              ORDER BY a.preferred_date ASC, COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') ASC, a.appointment_id ASC"
         );
         $apptStmt->execute([$unitId, $calCtx['startDateStr'], $calCtx['endDateStr']]);

@@ -37,12 +37,11 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
 
     <?php if (!$isOversight): ?>
       <div class="vet-ov-actions" style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-        <a href="/vet/clinical/check-in" class="vet-btn vet-btn-secondary">Clinical Check-In</a>
-        <a href="/vet/clinical/pending-followup" class="vet-btn vet-btn-secondary">Pending Follow-Up</a>
-        <a href="/vetclinic/vet/medical-records/new" class="vet-btn vet-btn-primary">
+        <a href="/vet/clinical/check-in" class="vet-btn vet-btn-primary">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-          <span>New Medical Record</span>
+          <span>Start Consultation</span>
         </a>
+        <a href="/vet/clinical/pending-followup" class="vet-btn vet-btn-secondary">Pending Follow-Up</a>
       </div>
     <?php endif; ?>
   </header>
@@ -107,10 +106,21 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
                 </p>
               </div>
               <div class="vet-row-actions">
-                <?php if ($recId > 0): ?>
-                  <a href="/vetclinic/vet/medical-records/<?= $recId ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Open Chart</a>
+                <?php
+                  $apptPetCount = count($appt['pets'] ?? []);
+                  $canOneClickStart = ($recId === 0 && $apptPetCount === 1 && $firstPetId > 0 && empty($openConsultationPetIds[$firstPetId]) && !$isOversight);
+                ?>
+                <?php if ($recId > 0 && $apptPetCount <= 1): ?>
+                  <a href="/vet/clinical/consultations/<?= $recId ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Open Chart</a>
+                <?php elseif ($canOneClickStart): ?>
+                  <form method="post" action="/vet/clinical/consultations/start" style="display:inline;">
+                    <?= \App\Core\CSRF::field() ?>
+                    <input type="hidden" name="appointment_id" value="<?= (int)$appt['appointment_id'] ?>">
+                    <input type="hidden" name="pet_id" value="<?= $firstPetId ?>">
+                    <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</button>
+                  </form>
                 <?php elseif ($firstPetId > 0): ?>
-                  <a href="/vetclinic/vet/medical-records/new?appointment_id=<?= (int)$appt['appointment_id'] ?>&amp;pet_id=<?= $firstPetId ?>" class="vet-btn vet-btn-primary vet-btn-sm">Start Chart</a>
+                  <a href="/vet/clinical/check-in?appointment_id=<?= (int)$appt['appointment_id'] ?><?= $apptPetCount === 1 ? '&amp;pet_id=' . $firstPetId : '' ?>" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</a>
                 <?php else: ?>
                   <a href="/vetclinic/vet/appointments/<?= (int)$appt['appointment_id'] ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Inspect</a>
                 <?php endif; ?>
@@ -155,8 +165,8 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
     </section>
   </div>
 
-  <!-- Band 2: 3. Open Medical Records + 4. Pending Diagnostic Results -->
-  <div class="vet-ov-band">
+  <!-- Band 2: 3. Open Medical Records (Full Width) -->
+  <div class="vet-ov-band" style="grid-template-columns: 1fr;">
     <section class="vet-ov-card" data-vet-stagger aria-labelledby="ov-records-title">
       <div class="vet-ov-card-head">
         <div class="vet-ov-card-title-wrap">
@@ -176,7 +186,7 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
             <article class="vet-ov-row" role="listitem">
               <div class="vet-row-body">
                 <div class="vet-row-top">
-                  <a href="/vetclinic/vet/medical-records/<?= (int)$rec['medical_record_id'] ?>" class="vet-row-title">
+                  <a href="/vet/clinical/consultations/<?= (int)$rec['medical_record_id'] ?>" class="vet-row-title">
                     <span class="vet-code tabular"><?= e($rec['record_number']) ?></span>
                     <span><?= e($rec['pet_name']) ?></span>
                   </a>
@@ -193,39 +203,9 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
                 </p>
               </div>
               <div class="vet-row-actions">
-                <a href="/vetclinic/vet/medical-records/<?= (int)$rec['medical_record_id'] ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Continue</a>
+                <a href="/vet/clinical/consultations/<?= (int)$rec['medical_record_id'] ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Continue</a>
               </div>
             </article>
-          <?php endforeach; ?>
-        </div>
-      <?php endif; ?>
-    </section>
-
-    <section class="vet-ov-card" data-vet-stagger aria-labelledby="ov-diag-title">
-      <div class="vet-ov-card-head">
-        <div class="vet-ov-card-title-wrap">
-          <h2 id="ov-diag-title">Pending Diagnostic Results</h2>
-          <?php if ($pendingDiag !== []): ?>
-            <span class="vet-ov-count tabular"><?= count($pendingDiag) ?></span>
-          <?php endif; ?>
-        </div>
-        <a href="/vetclinic/vet/diagnostics?status=PENDING_ALL" class="vet-link-action">Open queue &rarr;</a>
-      </div>
-
-      <?php if ($pendingDiag === []): ?>
-        <p class="vet-empty-plain">No pending diagnostic results.</p>
-      <?php else: ?>
-        <div class="vet-ov-list" role="list">
-          <?php foreach ($pendingDiag as $dg): ?>
-            <a href="/vetclinic/vet/diagnostics?status=PENDING_ALL&amp;q=<?= urlencode((string)$dg['record_number']) ?>" class="vet-ov-diag-row" role="listitem">
-              <div class="vet-row-body">
-                <span class="vet-compact-title"><?= e($dg['test_name']) ?></span>
-                <span class="vet-compact-sub"><?= e($dg['pet_name']) ?> · <span class="tabular"><?= e($dg['record_number']) ?></span></span>
-              </div>
-              <span class="vet-status vet-status-diag-<?= strtolower((string)$dg['status']) ?>">
-                <?= e(VeterinarianClinicalService::statusLabel((string)$dg['status'])) ?>
-              </span>
-            </a>
           <?php endforeach; ?>
         </div>
       <?php endif; ?>

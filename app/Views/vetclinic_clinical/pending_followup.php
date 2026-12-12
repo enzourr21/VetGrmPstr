@@ -11,18 +11,19 @@ $records = $queue['records'] ?? [];
 $daysThreshold = (int)($queue['threshold_days'] ?? 14);
 $nowTs = time();
 ?>
-<section class="vc-shell">
-  <header class="vc-head">
-    <div>
+<section class="vet-shell vc-shell" data-vet-workspace>
+  <header class="vet-page-head">
+    <div class="vet-page-head-main">
+      <p class="vet-eyebrow">Veterinary Clinic · Clinical Follow-Up</p>
       <h1>Pending Follow-Up Queue</h1>
-      <p class="vc-muted">
+      <p class="vet-subtitle">
         Consultations in <strong>Awaiting Test Results</strong> older than <strong><?= $daysThreshold ?> days</strong>
         (cutoff: <?= e(VetClinicalSettingsService::formatForClinic((string)$queue['cutoff_utc'], $tz)) ?>).
       </p>
     </div>
   </header>
 
-  <article class="vc-card">
+  <article class="vet-panel">
     <?php if ($records === []): ?>
       <p class="vc-empty">No overdue consultations in the Pending Follow-Up queue.</p>
     <?php else: ?>

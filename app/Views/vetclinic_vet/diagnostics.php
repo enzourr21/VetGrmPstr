@@ -27,7 +27,7 @@ $q = (string)($filters['q'] ?? '');
             <span>Order Diagnostic Test</span>
           </button>
         <?php else: ?>
-          <a href="/vetclinic/vet/medical-records/new" class="vet-btn vet-btn-primary">Start Chart to Order Test</a>
+          <a href="/vet/clinical/check-in" class="vet-btn vet-btn-primary">Start Consultation to Order Test</a>
         <?php endif; ?>
       </div>
     <?php endif; ?>
@@ -115,7 +115,7 @@ $q = (string)($filters['q'] ?? '');
                 <td data-label="Patient &amp; Record">
                   <a href="/vetclinic/vet/patients/<?= (int)$dg['pet_id'] ?>" class="vet-cell-primary vet-inline-link"><?= e($dg['pet_name']) ?></a>
                   <div class="vet-cell-sub">
-                    <a href="/vetclinic/vet/medical-records/<?= (int)$dg['medical_record_id'] ?>#diagnostics-section" class="vet-code-link tabular"><?= e($dg['record_number']) ?></a>
+                    <a href="/vet/clinical/consultations/<?= (int)$dg['medical_record_id'] ?>" class="vet-code-link tabular"><?= e($dg['record_number']) ?></a>
                     · <?= e($dg['owner_name']) ?>
                   </div>
                 </td>
@@ -151,7 +151,7 @@ $q = (string)($filters['q'] ?? '');
                       <?= in_array($dSt, ['PENDING', 'IN_PROGRESS'], true) ? 'Enter Result' : 'Review' ?>
                     </button>
                   <?php else: ?>
-                    <a href="/vetclinic/vet/medical-records/<?= (int)$dg['medical_record_id'] ?>#diagnostics-section" class="vet-btn vet-btn-ghost vet-btn-sm">Chart</a>
+                    <a href="/vet/clinical/consultations/<?= (int)$dg['medical_record_id'] ?>" class="vet-btn vet-btn-ghost vet-btn-sm">Chart</a>
                   <?php endif; ?>
                 </td>
               </tr>

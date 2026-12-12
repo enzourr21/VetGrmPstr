@@ -31,6 +31,7 @@ $addenda = $detail['addenda'];
 $treatments = $detail['treatments'];
 $diagnostics = $detail['diagnostics'];
 $prescriptions = $detail['prescriptions'];
+$latestVitals = $detail['latest_visit_summary'] ?? null;
 
 $isVet = !empty($staff['is_vet']);
 $isNurse = !empty($staff['is_nurse']);
@@ -45,16 +46,58 @@ $canUpdateCollection = ($isRecep || $isNurse || $isVet);
 $activeEncLocked = $activeEncounter !== null && ((int)$activeEncounter['is_locked'] === 1 || !$isOpen);
 $activeEncId = $activeEncounter !== null ? (int)$activeEncounter['encounter_id'] : 0;
 
+// Human-readable consultation status & assessment stage
 $statusBadgeClass = match ($status) {
     'FINALIZED', 'REVISED' => 'vc-badge-ok',
     'AWAITING_TEST_RESULTS' => 'vc-badge-warn',
     'CLOSED_INCOMPLETE' => 'vc-badge-danger',
     default => 'vc-badge-info',
 };
-$statusBadgeLabel = $status;
+$statusBadgeLabel = match ($status) {
+    'FINALIZED' => 'Finalized',
+    'REVISED' => 'Revised',
+    'AWAITING_TEST_RESULTS' => 'Awaiting Test Results',
+    'CLOSED_INCOMPLETE' => 'Closed (Incomplete)',
+    default => 'In Progress',
+};
 if ($isSigned && !empty($rec['has_post_finalization_addendum'])) {
-    $statusBadgeLabel = 'FINALIZED · Addendum Added';
+    $statusBadgeLabel = 'Finalized · Addendum Added';
 }
+
+$stageRaw = strtoupper((string)($rec['assessment_stage'] ?? 'PRELIMINARY'));
+[$stageBadgeLabel, $stageBadgeClass] = match ($stageRaw) {
+    'CONFIRMED' => ['Confirmed', 'vc-badge-ok'],
+    'INTERIM' => ['Interim', 'vc-badge-warn'],
+    default => ['Preliminary', 'vc-badge-info'],
+};
+
+// Compute pet age from date_of_birth when available
+$petAgeLabel = null;
+if (!empty($rec['date_of_birth'])) {
+    try {
+        $dob = new DateTimeImmutable((string)$rec['date_of_birth']);
+        $nowDate = new DateTimeImmutable('today');
+        if ($dob <= $nowDate) {
+            $diff = $dob->diff($nowDate);
+            if ($diff->y >= 1) {
+                $petAgeLabel = $diff->y . ($diff->y === 1 ? ' yr' : ' yrs') . ($diff->m > 0 ? ' ' . $diff->m . 'm' : '');
+            } elseif ($diff->m >= 1) {
+                $petAgeLabel = $diff->m . ($diff->m === 1 ? ' mo' : ' mos');
+            } else {
+                $petAgeLabel = max(1, (int)$diff->d) . ' d';
+            }
+        }
+    } catch (Throwable $e) {
+        $petAgeLabel = null;
+    }
+}
+
+$petSignalmentParts = array_values(array_filter([
+    trim((string)($rec['species'] ?? '')),
+    trim((string)($rec['breed'] ?? '')),
+    trim((string)($rec['sex'] ?? '')),
+    $petAgeLabel,
+], static fn(?string $v): bool => $v !== null && $v !== ''));
 
 // Group external referral tests by referral_reference_code for Digital Referral Slip preview
 $referralGroups = [];
@@ -64,28 +107,345 @@ foreach ($diagnostics as $d) {
         $referralGroups[$code][] = $d;
     }
 }
+
+// Sequential section completion & write-gating state
+$sec01Done = $isLegacy034;
+$sec02Done = $isLegacy034;
+if (!$isLegacy034) {
+    foreach ($encounters as $encRow) {
+        if (strtoupper((string)($encRow['intake_status'] ?? '')) === 'COMPLETED') {
+            $sec01Done = true;
+        }
+        if (!empty($encRow['examined_at']) || trim((string)($encRow['vet_exam_findings'] ?? '')) !== '') {
+            $sec02Done = true;
+        }
+    }
+}
+$sec03Done = $isLegacy034 || ($assessmentTabs !== []);
+
+$sec01Unlocked = true;
+$sec02Unlocked = $sec01Done;
+$sec03Unlocked = $sec02Done;
+$sec04Unlocked = $sec03Done;
+$sec05Unlocked = true; // Section 05 is exempt from sequential locking
+$sec06Unlocked = $sec03Done;
+
+// Diagnostic state counts (backend-derivable)
+$diagTotal = count($diagnostics);
+$diagAwaiting = 0;
+$diagPendingInterp = 0;
+$diagCompleted = 0;
+foreach ($diagnostics as $diagItem) {
+    $ds = strtoupper((string)($diagItem['status'] ?? 'PENDING'));
+    if ($ds === 'COMPLETED') {
+        $diagCompleted++;
+    } elseif ($ds === 'RESULTS_SUBMITTED') {
+        $diagPendingInterp++;
+    } elseif ($ds !== 'CANCELLED') {
+        $diagAwaiting++;
+    }
+}
+
+// Truncate helper for 1-line collapsed summaries
+$snippet = static function (?string $text, int $max = 90): string {
+    $clean = trim(preg_replace('/\s+/', ' ', (string)$text) ?? '');
+    if ($clean === '') {
+        return '';
+    }
+    return mb_strlen($clean) > $max ? mb_substr($clean, 0, $max - 1) . '…' : $clean;
+};
+
+// Section 01 status & summary
+$sec01HasDraftData = $activeEncounter !== null && (
+    trim((string)($activeEncounter['presenting_complaint'] ?? '')) !== ''
+    || $activeEncounter['weight_kg'] !== null
+    || $activeEncounter['temperature_c'] !== null
+    || $activeEncounter['heart_rate_bpm'] !== null
+    || $activeEncounter['respiratory_rate_rpm'] !== null
+);
+if ($isLegacy034 || $sec01Done) {
+    $sec01StatusLabel = 'Completed';
+    $sec01BadgeClass = 'vc-badge-ok';
+} elseif ($sec01HasDraftData) {
+    $sec01StatusLabel = 'In Progress';
+    $sec01BadgeClass = 'vc-badge-info';
+} else {
+    $sec01StatusLabel = 'Not Started';
+    $sec01BadgeClass = 'vc-badge-muted';
+}
+$sec01Attribution = '';
+if (!$isLegacy034 && $activeEncounter && !empty($activeEncounter['intake_recorded_by_name'])) {
+    $sec01Attribution = (string)$activeEncounter['intake_recorded_by_name'];
+    if (!empty($activeEncounter['intake_completed_at'])) {
+        $sec01Attribution .= ' · ' . VetClinicalSettingsService::formatForClinic((string)$activeEncounter['intake_completed_at'], $tz, 'M j, g:i A');
+    }
+}
+$sec01VitalParts = [];
+$vSrc = $isLegacy034 ? $rec : ($activeEncounter ?? []);
+if (isset($vSrc['weight_kg']) && $vSrc['weight_kg'] !== null && $vSrc['weight_kg'] !== '') {
+    $sec01VitalParts[] = $vSrc['weight_kg'] . ' kg';
+}
+if (isset($vSrc['temperature_c']) && $vSrc['temperature_c'] !== null && $vSrc['temperature_c'] !== '') {
+    $sec01VitalParts[] = $vSrc['temperature_c'] . ' °C';
+}
+if (isset($vSrc['heart_rate_bpm']) && $vSrc['heart_rate_bpm'] !== null && $vSrc['heart_rate_bpm'] !== '') {
+    $sec01VitalParts[] = 'HR ' . $vSrc['heart_rate_bpm'] . ' bpm';
+}
+if (isset($vSrc['respiratory_rate_rpm']) && $vSrc['respiratory_rate_rpm'] !== null && $vSrc['respiratory_rate_rpm'] !== '') {
+    $sec01VitalParts[] = 'RR ' . $vSrc['respiratory_rate_rpm'] . ' rpm';
+}
+$sec01Summary = $sec01VitalParts !== []
+    ? implode(' · ', $sec01VitalParts)
+    : ($snippet($isLegacy034 ? ($rec['chief_complaint'] ?? '') : ($activeEncounter['presenting_complaint'] ?? '')) ?: 'Record owner intake history and vital measurements');
+
+// Section 02 status & summary
+if (!$sec02Unlocked) {
+    $sec02StatusLabel = 'Locked';
+    $sec02BadgeClass = 'vc-badge-locked';
+    $sec02Summary = 'Complete Section 01 (Initial Assessment) to unlock';
+} elseif ($sec02Done) {
+    $sec02StatusLabel = 'Completed';
+    $sec02BadgeClass = 'vc-badge-ok';
+    $sec02Summary = $snippet($isLegacy034 ? ($rec['physical_notes'] ?? '') : ($activeEncounter['vet_exam_findings'] ?? ''), 95) ?: 'Examination findings recorded';
+} else {
+    $sec02StatusLabel = 'Not Started';
+    $sec02BadgeClass = 'vc-badge-muted';
+    $sec02Summary = 'Ready for veterinarian physical examination notes';
+}
+$sec02Attribution = '';
+if (!$isLegacy034 && $activeEncounter && !empty($activeEncounter['examined_by_name'])) {
+    $sec02Attribution = (string)$activeEncounter['examined_by_name'];
+    if (!empty($activeEncounter['examined_at'])) {
+        $sec02Attribution .= ' · ' . VetClinicalSettingsService::formatForClinic((string)$activeEncounter['examined_at'], $tz, 'M j, g:i A');
+    }
+}
+
+// Section 03 status & summary
+$latestAssessmentTab = $assessmentTabs !== [] ? $assessmentTabs[count($assessmentTabs) - 1] : null;
+$latestAssessmentDetails = $latestAssessmentTab !== null ? ($latestAssessmentTab['snapshot']['event_details'] ?? []) : [];
+$latestConfirmedTab = null;
+for ($i = count($assessmentTabs) - 1; $i >= 0; $i--) {
+    if (strtoupper((string)($assessmentTabs[$i]['assessment_stage'] ?? '')) === 'CONFIRMED') {
+        $latestConfirmedTab = $assessmentTabs[$i];
+        break;
+    }
+}
+$hasConfirmedAssessment = ($latestConfirmedTab !== null);
+$confirmedDetails = $latestConfirmedTab !== null ? ($latestConfirmedTab['snapshot']['event_details'] ?? []) : [];
+$prefillConfirmDx = trim((string)($latestAssessmentDetails['diagnosis_or_assessment'] ?? ''));
+$prefillConfirmPlan = trim((string)($latestAssessmentDetails['care_plan'] ?? ''));
+if (!$sec03Unlocked) {
+    $sec03StatusLabel = 'Locked';
+    $sec03BadgeClass = 'vc-badge-locked';
+    $sec03Summary = 'Complete Section 02 (Veterinary Examination) to unlock';
+} elseif ($sec03Done) {
+    $sec03StatusLabel = 'Completed';
+    $sec03BadgeClass = 'vc-badge-ok';
+    $dxSnap = $snippet($latestAssessmentDetails['diagnosis_or_assessment'] ?? ($isLegacy034 ? ($rec['soap_assessment'] ?? '') : ''), 80);
+    $sec03Summary = $stageBadgeLabel . ($dxSnap !== '' ? ': ' . $dxSnap : ' clinical assessment recorded');
+} else {
+    $sec03StatusLabel = 'Not Started';
+    $sec03BadgeClass = 'vc-badge-muted';
+    $sec03Summary = 'Record preliminary or confirmed diagnosis and care plan';
+}
+$sec03Attribution = '';
+if ($latestAssessmentTab !== null) {
+    $sec03Attribution = (string)($latestAssessmentTab['actor_name'] ?? 'Veterinarian')
+        . ' · ' . VetClinicalSettingsService::formatForClinic((string)($latestAssessmentDetails['recorded_at_utc'] ?? $latestAssessmentTab['created_at']), $tz, 'M j, g:i A');
+}
+
+// Section 04 status & summary
+$latestTreatment = $treatments !== [] ? $treatments[count($treatments) - 1] : null;
+if (!$sec04Unlocked) {
+    $sec04StatusLabel = 'Locked';
+    $sec04BadgeClass = 'vc-badge-locked';
+    $sec04Summary = 'Complete Section 03 (Clinical Assessment) to unlock';
+} elseif ($treatments !== []) {
+    $sec04StatusLabel = 'Completed';
+    $sec04BadgeClass = 'vc-badge-ok';
+    $sec04Summary = count($treatments) . (count($treatments) === 1 ? ' treatment logged' : ' treatments logged')
+        . ($latestTreatment ? ' · Latest: ' . $snippet((string)$latestTreatment['treatment_name'], 55) : '');
+} else {
+    $sec04StatusLabel = 'Not Started';
+    $sec04BadgeClass = 'vc-badge-muted';
+    $sec04Summary = 'Optional: log in-clinic procedures or administered medications';
+}
+$sec04Attribution = '';
+if ($latestTreatment !== null && !empty($latestTreatment['administered_by_name'])) {
+    $sec04Attribution = (string)$latestTreatment['administered_by_name'];
+    if (!empty($latestTreatment['administered_at'])) {
+        $sec04Attribution .= ' · ' . VetClinicalSettingsService::formatForClinic((string)$latestTreatment['administered_at'], $tz, 'M j, g:i A');
+    }
+}
+
+// Section 05 status & summary (always unlocked)
+$latestDiag = $diagnostics !== [] ? $diagnostics[count($diagnostics) - 1] : null;
+if ($diagTotal === 0) {
+    $sec05StatusLabel = 'Not Started';
+    $sec05BadgeClass = 'vc-badge-muted';
+    $sec05Summary = 'Order in-house or external referral diagnostic tests anytime';
+} elseif ($diagPendingInterp > 0) {
+    $sec05StatusLabel = 'Pending Interpretation';
+    $sec05BadgeClass = 'vc-badge-info';
+    $sec05Summary = "{$diagTotal} ordered · {$diagPendingInterp} awaiting vet interpretation" . ($diagCompleted > 0 ? " · {$diagCompleted} completed" : '');
+} elseif ($diagAwaiting > 0) {
+    $sec05StatusLabel = 'Awaiting Results';
+    $sec05BadgeClass = 'vc-badge-warn';
+    $sec05Summary = "{$diagTotal} ordered · {$diagAwaiting} awaiting lab results" . ($diagCompleted > 0 ? " · {$diagCompleted} completed" : '');
+} else {
+    $sec05StatusLabel = 'Completed';
+    $sec05BadgeClass = 'vc-badge-ok';
+    $sec05Summary = "{$diagCompleted} of {$diagTotal} diagnostic " . ($diagTotal === 1 ? 'test' : 'tests') . ' interpreted';
+}
+$sec05Attribution = '';
+if ($latestDiag !== null) {
+    $dActor = $latestDiag['reviewed_by_name'] ?? $latestDiag['ordered_by_name'] ?? '';
+    $dTime = $latestDiag['reviewed_at'] ?? $latestDiag['ordered_at'] ?? null;
+    if ($dActor !== '') {
+        $sec05Attribution = (string)$dActor . ($dTime ? ' · ' . VetClinicalSettingsService::formatForClinic((string)$dTime, $tz, 'M j, g:i A') : '');
+    }
+}
+
+// Section 06 status & summary
+$hasDischargeGuidance = trim((string)($rec['home_care_instructions'] ?? '')) !== ''
+    || trim((string)($rec['warning_signs'] ?? '')) !== ''
+    || trim((string)($rec['follow_up_instructions'] ?? '')) !== '';
+$sec06HasContent = ($prescriptions !== [] || $hasDischargeGuidance);
+if (!$sec06Unlocked) {
+    $sec06StatusLabel = 'Locked';
+    $sec06BadgeClass = 'vc-badge-locked';
+    $sec06Summary = 'Complete Section 03 (Clinical Assessment) to unlock';
+} elseif ($sec06HasContent) {
+    $sec06StatusLabel = 'Completed';
+    $sec06BadgeClass = 'vc-badge-ok';
+    $s6Parts = [];
+    if ($prescriptions !== []) {
+        $s6Parts[] = count($prescriptions) . (count($prescriptions) === 1 ? ' prescription' : ' prescriptions');
+    }
+    if ($hasDischargeGuidance) {
+        $s6Parts[] = 'Discharge guidance recorded';
+    }
+    $sec06Summary = implode(' · ', $s6Parts);
+} else {
+    $sec06StatusLabel = 'Not Started';
+    $sec06BadgeClass = 'vc-badge-muted';
+    $sec06Summary = 'Add home care instructions, warning signs, and take-home prescriptions';
+}
+$sec06Attribution = '';
+if (!empty($rec['discharge_issued_by_name'])) {
+    $sec06Attribution = (string)$rec['discharge_issued_by_name'];
+    if (!empty($rec['discharge_issued_at'])) {
+        $sec06Attribution .= ' · ' . VetClinicalSettingsService::formatForClinic((string)$rec['discharge_issued_at'], $tz, 'M j, g:i A');
+    }
+}
+
+// Horizontal 4-step Workflow Progress Strip (strictly backend-derived)
+$progStep1 = $sec01Done ? 'done' : 'active';
+$progStep2 = ($sec02Done && $sec03Done) ? 'done' : ($sec01Done ? 'active' : 'pending');
+if ($diagTotal === 0 && $status !== 'AWAITING_TEST_RESULTS') {
+    $progStep3 = 'neutral';
+    $progStep3Note = 'Optional';
+} elseif ($diagAwaiting > 0 || $diagPendingInterp > 0 || $status === 'AWAITING_TEST_RESULTS') {
+    $progStep3 = 'active';
+    $progStep3Note = $diagPendingInterp > 0 ? 'Pending Interpretation' : 'Awaiting Results';
+} else {
+    $progStep3 = 'done';
+    $progStep3Note = 'Reviewed';
+}
+if ($isSigned) {
+    $progStep4 = 'done';
+    $progStep4Note = 'Finalized';
+} elseif ($isClosedIncomplete) {
+    $progStep4 = 'warn';
+    $progStep4Note = 'Closed Incomplete';
+} elseif ($sec03Done) {
+    $progStep4 = 'active';
+    $progStep4Note = 'Ready';
+} else {
+    $progStep4 = 'pending';
+    $progStep4Note = 'Pending';
+}
+
+$chevronSvg = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
+$lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
 ?>
-<section class="vc-shell" data-vc-consultation="<?= $recordId ?>">
-  <!-- Consultation Header -->
-  <header class="vc-card vc-head">
-    <div>
-      <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;">
-        <h1 style="margin:0;"><?= e($rec['record_number']) ?></h1>
+<section class="vet-shell vc-shell vc-emr-shell" data-vet-workspace data-vc-consultation="<?= $recordId ?>">
+  <div class="vet-breadcrumb">
+    <a href="<?= !empty($staff['is_recep']) && empty($staff['is_vet']) ? '/vetclinic/receptionist/records' : '/vetclinic/vet/medical-records' ?>">&larr; Back to Medical Records</a>
+  </div>
+
+  <!-- Compact EMR Consultation Header -->
+  <header class="vc-card vc-emr-header">
+    <div class="vc-emr-header-top">
+      <div class="vc-consult-title-row">
+        <h1><?= e($rec['record_number']) ?></h1>
         <span class="vc-badge <?= $statusBadgeClass ?>"><?= e($statusBadgeLabel) ?></span>
-        <span class="vc-badge"><?= e($rec['assessment_stage']) ?></span>
+        <span class="vc-badge <?= $stageBadgeClass ?>"><?= e($stageBadgeLabel) ?></span>
       </div>
-      <p class="vc-muted" style="margin:0.35rem 0 0;">
-        Patient: <strong><?= e($rec['pet_name']) ?></strong> (<?= e($rec['species']) ?><?= !empty($rec['breed']) ? ' · ' . e($rec['breed']) : '' ?>)
-        · Owner: <strong><?= e($rec['owner_name']) ?></strong> (Customer #<?= (int)$rec['customer_id'] ?>)
-      </p>
-      <p class="vc-muted" style="margin:0.2rem 0 0;">
-        Consultation Date: <strong><?= e($rec['header_display_formatted']) ?></strong> (<?= e($tz) ?>)
+      <div class="vc-emr-header-meta-right">
+        <span><strong><?= e($rec['header_display_formatted']) ?></strong> <span class="vc-muted">(<?= e($tz) ?>)</span></span>
         <?php if (!empty($rec['attending_name'])): ?>
-          · Attending: <strong><?= e($rec['attending_name']) ?></strong>
+          <span class="vc-emr-sep" aria-hidden="true">|</span>
+          <span>Attending: <strong><?= e($rec['attending_name']) ?></strong></span>
         <?php endif; ?>
-      </p>
+      </div>
     </div>
+
+    <dl class="vc-meta-strip vc-emr-meta-strip">
+      <div class="vc-meta-cell">
+        <dt>Patient</dt>
+        <dd>
+          <strong class="vc-emr-patient-name"><?= e($rec['pet_name']) ?></strong>
+          <?php if ($petSignalmentParts !== []): ?>
+            <span class="vc-meta-sub"><?= e(implode(' · ', $petSignalmentParts)) ?></span>
+          <?php endif; ?>
+        </dd>
+      </div>
+      <div class="vc-meta-cell">
+        <dt>Owner &amp; Contact</dt>
+        <dd>
+          <strong><?= e($rec['owner_name']) ?></strong>
+          <span class="vc-meta-sub">
+            Customer #<?= (int)$rec['customer_id'] ?>
+            <?= !empty($rec['owner_phone']) ? ' · ' . e($rec['owner_phone']) : '' ?>
+            <?= !empty($rec['owner_email']) ? ' · ' . e($rec['owner_email']) : '' ?>
+          </span>
+        </dd>
+      </div>
+    </dl>
   </header>
+
+  <!-- Compact Horizontal Workflow Progress Strip -->
+  <ol class="vc-progress-strip" aria-label="Consultation workflow progress">
+    <li class="vc-progress-step is-<?= $progStep1 ?>">
+      <span class="vc-progress-dot" aria-hidden="true"><?= $progStep1 === 'done' ? '✓' : '1' ?></span>
+      <span class="vc-progress-text">
+        <span class="vc-progress-label">Initial Assessment</span>
+        <span class="vc-progress-sub"><?= $sec01Done ? 'Completed' : 'In Progress' ?></span>
+      </span>
+    </li>
+    <li class="vc-progress-step is-<?= $progStep2 ?>">
+      <span class="vc-progress-dot" aria-hidden="true"><?= $progStep2 === 'done' ? '✓' : '2' ?></span>
+      <span class="vc-progress-text">
+        <span class="vc-progress-label">Exam &amp; Assessment</span>
+        <span class="vc-progress-sub"><?= ($sec02Done && $sec03Done) ? $stageBadgeLabel : ($sec02Done ? 'Needs Section 03' : 'Pending') ?></span>
+      </span>
+    </li>
+    <li class="vc-progress-step is-<?= $progStep3 ?>">
+      <span class="vc-progress-dot" aria-hidden="true"><?= $progStep3 === 'done' ? '✓' : '3' ?></span>
+      <span class="vc-progress-text">
+        <span class="vc-progress-label">Diagnostic Review</span>
+        <span class="vc-progress-sub"><?= e($progStep3Note) ?></span>
+      </span>
+    </li>
+    <li class="vc-progress-step is-<?= $progStep4 ?>">
+      <span class="vc-progress-dot" aria-hidden="true"><?= $progStep4 === 'done' ? '✓' : '4' ?></span>
+      <span class="vc-progress-text">
+        <span class="vc-progress-label">Finalization &amp; Discharge</span>
+        <span class="vc-progress-sub"><?= e($progStep4Note) ?></span>
+      </span>
+    </li>
+  </ol>
 
   <?php if ($isLegacy034): ?>
     <div class="vc-notice vc-notice-warn">
@@ -96,7 +456,7 @@ foreach ($diagnostics as $d) {
 
   <?php if ($isClosedIncomplete): ?>
     <div class="vc-notice vc-notice-warn">
-      <strong>Closed — Incomplete:</strong>
+      <strong>Closed (Incomplete):</strong>
       <?= e($rec['closed_incomplete_reason'] ?? 'No reason recorded.') ?>
       <?php if (!empty($rec['closed_incomplete_at'])): ?>
         (Closed <?= e(VetClinicalSettingsService::formatForClinic((string)$rec['closed_incomplete_at'], $tz)) ?> by <?= e($rec['closed_incomplete_by_name'] ?? 'Veterinarian') ?>)
@@ -104,911 +464,1416 @@ foreach ($diagnostics as $d) {
     </div>
   <?php endif; ?>
 
-  <!-- Chrome-Style Date Tabs (Sections 01, 02, 03) -->
-  <?php if (!$isLegacy034): ?>
-    <div class="vc-tabs-bar" role="tablist" aria-label="Consultation visit date tabs">
-      <?php if (count($encounters) === 1): ?>
-        <span class="vc-tab is-active" role="tab" aria-selected="true">
-          <?= e($encounters[0]['tab_label']) ?>
-          <?php if ((int)$encounters[0]['is_locked'] === 1): ?><span class="vc-muted">🔒</span><?php endif; ?>
-        </span>
-      <?php else: ?>
-        <?php foreach ($encounters as $enc):
-          $eId = (int)$enc['encounter_id'];
-          $isCurrent = ($eId === $activeEncId);
-        ?>
-          <a
-            href="/vet/clinical/consultations/<?= $recordId ?>?encounter_id=<?= $eId ?>"
-            class="vc-tab <?= $isCurrent ? 'is-active' : '' ?>"
-            role="tab"
-            aria-selected="<?= $isCurrent ? 'true' : 'false' ?>"
-          >
-            <?= e($enc['tab_label']) ?>
-            <?php if ((int)$enc['is_locked'] === 1): ?><span title="Locked">🔒</span><?php endif; ?>
-          </a>
-        <?php endforeach; ?>
-      <?php endif; ?>
-
-      <?php if ($canAddEncounter): ?>
-        <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/encounters" style="display:inline;">
-          <?= CSRF::field() ?>
-          <button type="submit" class="vc-tab vc-tab-add" title="Add new visit / revisit date tab">+ New Visit Tab</button>
-        </form>
-      <?php endif; ?>
-    </div>
-  <?php endif; ?>
-
-  <!-- SECTION 01: INITIAL ASSESSMENT -->
-  <article class="vc-card" id="section-01">
-    <div class="vc-section-head">
-      <h2 class="vc-section-title">01 · Initial Assessment (Nurse Intake)</h2>
-      <?php if ($isLegacy034): ?>
-        <span class="vc-badge">Legacy 034</span>
-      <?php elseif ($activeEncounter): ?>
-        <span class="vc-badge <?= $activeEncounter['intake_status'] === 'COMPLETED' ? 'vc-badge-ok' : 'vc-badge-info' ?>">
-          <?= e($activeEncounter['intake_status']) ?><?= $activeEncLocked ? ' · Locked' : '' ?>
-        </span>
-      <?php endif; ?>
-    </div>
-
-    <?php if ($isLegacy034): ?>
-      <div class="vc-grid-4">
-        <div><strong>Weight:</strong> <?= e($rec['weight_kg'] ?? '—') ?> kg</div>
-        <div><strong>Temp:</strong> <?= e($rec['temperature_c'] ?? '—') ?> °C</div>
-        <div><strong>Heart Rate:</strong> <?= e($rec['heart_rate_bpm'] ?? '—') ?> bpm</div>
-        <div><strong>Resp Rate:</strong> <?= e($rec['respiratory_rate_rpm'] ?? '—') ?> rpm</div>
-      </div>
-      <p style="margin-top:0.75rem;"><strong>Chief Complaint:</strong> <?= e($rec['chief_complaint'] ?? '—') ?></p>
-      <p><strong>Subjective:</strong> <?= e($rec['soap_subjective'] ?? '—') ?></p>
-      <p><strong>Objective:</strong> <?= e($rec['soap_objective'] ?? '—') ?></p>
-    <?php elseif ($activeEncounter): ?>
-      <?php if ($activeEncLocked || !$canWriteIntake): ?>
-        <div class="vc-grid-4">
-          <div>
-            <strong>Weight:</strong> <?= $activeEncounter['weight_kg'] !== null ? e($activeEncounter['weight_kg']) . ' kg' : '<em>Omitted: ' . e($activeEncounter['weight_omitted_reason'] ?? '—') . '</em>' ?>
-          </div>
-          <div>
-            <strong>Temp:</strong> <?= $activeEncounter['temperature_c'] !== null ? e($activeEncounter['temperature_c']) . ' °C' : '<em>Omitted: ' . e($activeEncounter['temperature_omitted_reason'] ?? '—') . '</em>' ?>
-          </div>
-          <div>
-            <strong>Heart Rate:</strong> <?= $activeEncounter['heart_rate_bpm'] !== null ? e($activeEncounter['heart_rate_bpm']) . ' bpm' : '<em>Omitted: ' . e($activeEncounter['heart_rate_omitted_reason'] ?? '—') . '</em>' ?>
-          </div>
-          <div>
-            <strong>Resp Rate:</strong> <?= $activeEncounter['respiratory_rate_rpm'] !== null ? e($activeEncounter['respiratory_rate_rpm']) . ' rpm' : '<em>Omitted: ' . e($activeEncounter['respiratory_rate_omitted_reason'] ?? '—') . '</em>' ?>
-          </div>
-        </div>
-        <p style="margin-top:0.75rem;"><strong>Presenting Complaint:</strong> <?= e($activeEncounter['presenting_complaint'] ?? '—') ?></p>
-        <p><strong>Nursing Observations:</strong> <?= e($activeEncounter['nursing_observations'] ?? '—') ?></p>
-        <?php if (!empty($activeEncounter['intake_recorded_by_name'])): ?>
-          <p class="vc-muted">Recorded by <?= e($activeEncounter['intake_recorded_by_name']) ?><?= !empty($activeEncounter['intake_completed_at']) ? ' · Completed ' . e(VetClinicalSettingsService::formatForClinic((string)$activeEncounter['intake_completed_at'], $tz)) : '' ?></p>
-        <?php endif; ?>
-      <?php else: ?>
-        <form method="post" action="/vet/clinical/encounters/<?= $activeEncId ?>/intake" data-vc-intake-form>
-          <?= CSRF::field() ?>
-          <input type="hidden" name="intake_status" value="<?= e($activeEncounter['intake_status'] ?? 'DRAFT') ?>">
-
-          <div class="vc-grid-2">
-            <div class="vc-field">
-              <label for="presenting_complaint">Presenting Complaint</label>
-              <textarea id="presenting_complaint" name="presenting_complaint" rows="2"><?= e($activeEncounter['presenting_complaint'] ?? '') ?></textarea>
-            </div>
-            <div class="vc-field">
-              <label for="symptom_onset">Symptom Onset</label>
-              <input id="symptom_onset" name="symptom_onset" type="text" value="<?= e($activeEncounter['symptom_onset'] ?? '') ?>">
-            </div>
-            <div class="vc-field">
-              <label for="medical_history">Medical History</label>
-              <textarea id="medical_history" name="medical_history" rows="2"><?= e($activeEncounter['medical_history'] ?? '') ?></textarea>
-            </div>
-            <div class="vc-field">
-              <label for="current_medications">Current Medications / Allergies</label>
-              <input id="current_medications" name="current_medications" type="text" placeholder="Current meds" value="<?= e($activeEncounter['current_medications'] ?? '') ?>">
-              <input name="known_allergies" type="text" placeholder="Known allergies" value="<?= e($activeEncounter['known_allergies'] ?? '') ?>" style="margin-top:0.35rem;">
-            </div>
-          </div>
-
-          <div class="vc-grid-4">
-            <div class="vc-field">
-              <label for="weight_kg">Weight (kg)</label>
-              <input id="weight_kg" name="weight_kg" type="number" step="0.01" min="0.01" max="500" value="<?= e($activeEncounter['weight_kg'] ?? '') ?>">
-              <div class="vc-omitted-wrap" data-omitted-wrap="weight_omitted_reason">
-                <label for="weight_omitted_reason">Reason if weight omitted *</label>
-                <input id="weight_omitted_reason" name="weight_omitted_reason" type="text" maxlength="255" value="<?= e($activeEncounter['weight_omitted_reason'] ?? '') ?>" placeholder="Required if blank on Complete">
-              </div>
-            </div>
-
-            <div class="vc-field">
-              <label for="temperature_c">Temperature (°C)</label>
-              <input id="temperature_c" name="temperature_c" type="number" step="0.1" min="30" max="45" value="<?= e($activeEncounter['temperature_c'] ?? '') ?>">
-              <div class="vc-omitted-wrap" data-omitted-wrap="temperature_omitted_reason">
-                <label for="temperature_omitted_reason">Reason if temp omitted *</label>
-                <input id="temperature_omitted_reason" name="temperature_omitted_reason" type="text" maxlength="255" value="<?= e($activeEncounter['temperature_omitted_reason'] ?? '') ?>" placeholder="Required if blank on Complete">
-              </div>
-            </div>
-
-            <div class="vc-field">
-              <label for="heart_rate_bpm">Heart Rate (bpm)</label>
-              <input id="heart_rate_bpm" name="heart_rate_bpm" type="number" min="10" max="400" value="<?= e($activeEncounter['heart_rate_bpm'] ?? '') ?>">
-              <div class="vc-omitted-wrap" data-omitted-wrap="heart_rate_omitted_reason">
-                <label for="heart_rate_omitted_reason">Reason if HR omitted *</label>
-                <input id="heart_rate_omitted_reason" name="heart_rate_omitted_reason" type="text" maxlength="255" value="<?= e($activeEncounter['heart_rate_omitted_reason'] ?? '') ?>" placeholder="Required if blank on Complete">
-              </div>
-            </div>
-
-            <div class="vc-field">
-              <label for="respiratory_rate_rpm">Respiratory Rate (rpm)</label>
-              <input id="respiratory_rate_rpm" name="respiratory_rate_rpm" type="number" min="4" max="200" value="<?= e($activeEncounter['respiratory_rate_rpm'] ?? '') ?>">
-              <div class="vc-omitted-wrap" data-omitted-wrap="respiratory_rate_omitted_reason">
-                <label for="respiratory_rate_omitted_reason">Reason if RR omitted *</label>
-                <input id="respiratory_rate_omitted_reason" name="respiratory_rate_omitted_reason" type="text" maxlength="255" value="<?= e($activeEncounter['respiratory_rate_omitted_reason'] ?? '') ?>" placeholder="Required if blank on Complete">
-              </div>
-            </div>
-          </div>
-
-          <div class="vc-grid-4">
-            <div class="vc-field">
-              <label for="hydration_status">Hydration</label>
-              <select id="hydration_status" name="hydration_status">
-                <option value="">-- Optional --</option>
-                <?php foreach ($hydrationOptions as $opt): ?>
-                  <option value="<?= e($opt) ?>" <?= ($activeEncounter['hydration_status'] ?? '') === $opt ? 'selected' : '' ?>><?= e($opt) ?></option>
-                <?php endforeach; ?>
-              </select>
-            </div>
-            <div class="vc-field">
-              <label for="crt_seconds">CRT</label>
-              <select id="crt_seconds" name="crt_seconds">
-                <option value="">-- Optional --</option>
-                <?php foreach ($crtOptions as $opt): ?>
-                  <option value="<?= e($opt) ?>" <?= ($activeEncounter['crt_seconds'] ?? '') === $opt ? 'selected' : '' ?>><?= e($opt) ?></option>
-                <?php endforeach; ?>
-              </select>
-            </div>
-            <div class="vc-field">
-              <label for="mucous_membranes">Mucous Membranes</label>
-              <select id="mucous_membranes" name="mucous_membranes">
-                <option value="">-- Optional --</option>
-                <?php foreach ($mmOptions as $opt): ?>
-                  <option value="<?= e($opt) ?>" <?= ($activeEncounter['mucous_membranes'] ?? '') === $opt ? 'selected' : '' ?>><?= e($opt) ?></option>
-                <?php endforeach; ?>
-              </select>
-            </div>
-            <div class="vc-field">
-              <label for="body_condition_score">BCS (1-9)</label>
-              <input id="body_condition_score" name="body_condition_score" type="number" min="1" max="9" value="<?= e($activeEncounter['body_condition_score'] ?? '') ?>">
-            </div>
-          </div>
-
-          <div class="vc-field">
-            <label for="nursing_observations">Nursing Observations</label>
-            <textarea id="nursing_observations" name="nursing_observations" rows="2"><?= e($activeEncounter['nursing_observations'] ?? '') ?></textarea>
-          </div>
-
-          <div class="vc-actions-end">
-            <button type="submit" class="vc-btn vc-btn-secondary" data-intake-submit-status="DRAFT">Save Draft</button>
-            <button type="submit" class="vc-btn vc-btn-secondary" data-intake-submit-status="SKIPPED">Mark Skipped</button>
-            <button type="submit" class="vc-btn vc-btn-primary" data-intake-submit-status="COMPLETED">Complete Intake &amp; Queue for Vet</button>
-          </div>
-        </form>
-      <?php endif; ?>
-    <?php endif; ?>
-  </article>
-
-  <!-- SECTION 02: VETERINARY EXAMINATION -->
-  <article class="vc-card" id="section-02">
-    <div class="vc-section-head">
-      <h2 class="vc-section-title">02 · Veterinary Examination</h2>
-      <?php if ($activeEncounter && !empty($activeEncounter['examined_at'])): ?>
-        <span class="vc-badge vc-badge-ok">Examined</span>
-      <?php endif; ?>
-    </div>
-
-    <?php if ($isLegacy034): ?>
-      <p><?= e($rec['physical_notes'] ?? 'No legacy physical exam notes.') ?></p>
-    <?php elseif ($activeEncounter): ?>
-      <?php if ($activeEncLocked || !$canWriteExam): ?>
-        <p><?= nl2br(e($activeEncounter['vet_exam_findings'] ?? 'No examination findings recorded for this visit yet.')) ?></p>
-        <?php if (!empty($activeEncounter['examined_by_name'])): ?>
-          <p class="vc-muted">Examined by <?= e($activeEncounter['examined_by_name']) ?> · <?= e(VetClinicalSettingsService::formatForClinic((string)$activeEncounter['examined_at'], $tz)) ?></p>
-        <?php endif; ?>
-      <?php else: ?>
-        <form method="post" action="/vet/clinical/encounters/<?= $activeEncId ?>/exam">
-          <?= CSRF::field() ?>
-          <div class="vc-field">
-            <label for="vet_exam_findings">Physical Examination Findings *</label>
-            <textarea id="vet_exam_findings" name="vet_exam_findings" rows="4" required><?= e($activeEncounter['vet_exam_findings'] ?? '') ?></textarea>
-          </div>
-          <div class="vc-actions-end">
-            <button type="submit" class="vc-btn vc-btn-primary">Save Vet Exam</button>
-          </div>
-        </form>
-      <?php endif; ?>
-    <?php endif; ?>
-  </article>
-
-  <!-- SECTION 03: CLINICAL ASSESSMENT & CARE PLAN -->
-  <article class="vc-card" id="section-03">
-    <div class="vc-section-head">
-      <h2 class="vc-section-title">03 · Clinical Assessment &amp; Care Plan</h2>
-      <span class="vc-badge vc-badge-info"><?= e($rec['assessment_stage']) ?></span>
-    </div>
-
-    <?php if ($isLegacy034): ?>
-      <p><strong>Assessment:</strong> <?= nl2br(e($rec['soap_assessment'] ?? '—')) ?></p>
-      <p><strong>Plan:</strong> <?= nl2br(e($rec['soap_plan'] ?? '—')) ?></p>
-    <?php endif; ?>
-
-    <?php if (!empty($rec['declined_diagnostics_notes'])): ?>
-      <div class="vc-notice vc-notice-warn" style="margin-bottom:0.85rem;">
-        <strong>Declined Diagnostics (Logged Here Only):</strong> <?= nl2br(e($rec['declined_diagnostics_notes'])) ?>
-      </div>
-    <?php endif; ?>
-
-    <?php if ($assessmentTabs !== []): ?>
-      <div class="vc-table-wrap" style="margin-bottom:1rem;">
-        <table class="vc-table">
-          <thead>
-            <tr>
-              <th>Stage</th>
-              <th>Diagnosis / Assessment &amp; Care Plan</th>
-              <th>Clinician &amp; Date (<?= e($tz) ?>)</th>
-            </tr>
-          </thead>
-          <tbody>
-            <?php foreach ($assessmentTabs as $tab):
-              $ed = $tab['snapshot']['event_details'] ?? [];
-            ?>
-              <tr>
-                <td><span class="vc-badge"><?= e($tab['assessment_stage'] ?? 'PRELIMINARY') ?></span></td>
-                <td>
-                  <?php if (!empty($ed['diagnosis_or_assessment'])): ?>
-                    <div><strong>Assessment:</strong> <?= nl2br(e($ed['diagnosis_or_assessment'])) ?></div>
+  <!-- Desktop 2-Column EMR Workspace (~70% Main / ~30% Sticky Rail) -->
+  <div class="vc-emr-layout">
+    <div class="vc-emr-main">
+      <!-- Clinical Encounter Navigation (Flush Chrome-Style Date Tabs) -->
+      <?php if (!$isLegacy034): ?>
+        <div class="vc-tabs-bar vc-tabs-bar--flush" role="tablist" aria-label="Consultation visit date tabs">
+          <?php foreach ($encounters as $encIdx => $enc):
+            $eId = (int)$enc['encounter_id'];
+            $isCurrent = ($eId === $activeEncId);
+            $visitNum = $encIdx + 1;
+            $encLocked = ((int)$enc['is_locked'] === 1 || !$isOpen);
+            $canRemoveEnc = ($encIdx > 0 && !$encLocked && $isOpen && ($isVet || $isNurse));
+            $encTimeFormatted = VetClinicalSettingsService::formatForClinic((string)$enc['encounter_started_at'], $tz, 'M j · g:i A');
+          ?>
+            <?php if (count($encounters) === 1): ?>
+              <span class="vc-tab is-active" role="tab" aria-selected="true">
+                <span class="vc-tab-visit">Visit <?= $visitNum ?></span>
+                <span class="vc-tab-time"><?= e($encTimeFormatted) ?></span>
+                <?php if ($encLocked): ?>
+                  <span class="vc-lock-icon" title="Read-only / Locked"><?= $lockSvg ?></span>
+                <?php endif; ?>
+              </span>
+            <?php else: ?>
+              <div class="vc-tab vc-tab-item <?= $isCurrent ? 'is-active' : '' ?> <?= $encLocked ? 'is-readonly' : '' ?>">
+                <a
+                  href="/vet/clinical/consultations/<?= $recordId ?>?encounter_id=<?= $eId ?>"
+                  class="vc-tab-link"
+                  role="tab"
+                  aria-selected="<?= $isCurrent ? 'true' : 'false' ?>"
+                >
+                  <span class="vc-tab-visit">Visit <?= $visitNum ?></span>
+                  <span class="vc-tab-time"><?= e($encTimeFormatted) ?></span>
+                  <?php if ($encLocked): ?>
+                    <span class="vc-lock-icon" title="Read-only / Locked"><?= $lockSvg ?></span>
                   <?php endif; ?>
-                  <?php if (!empty($ed['care_plan'])): ?>
-                    <div><strong>Care Plan:</strong> <?= nl2br(e($ed['care_plan'])) ?></div>
-                  <?php endif; ?>
-                </td>
-                <td class="vc-muted">
-                  <?= e($tab['actor_name']) ?><br>
-                  <?= e(VetClinicalSettingsService::formatForClinic((string)($ed['recorded_at_utc'] ?? $tab['created_at']), $tz)) ?>
-                </td>
-              </tr>
-            <?php endforeach; ?>
-          </tbody>
-        </table>
-      </div>
-    <?php endif; ?>
+                </a>
+                <?php if ($canRemoveEnc): ?>
+                  <button
+                    type="button"
+                    class="vc-tab-remove"
+                    data-vc-del-visit-btn
+                    data-del-url="/vet/clinical/consultations/<?= $recordId ?>/encounters/<?= $eId ?>/delete"
+                    data-visit-label="Visit <?= $visitNum ?>"
+                    title="Remove Visit <?= $visitNum ?>"
+                    aria-label="Remove Visit <?= $visitNum ?>"
+                  >&times;</button>
+                <?php endif; ?>
+              </div>
+            <?php endif; ?>
+          <?php endforeach; ?>
 
-    <?php if ($isOpen && $isVet): ?>
-      <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/assessment">
-        <?= CSRF::field() ?>
-        <?php if ($activeEncId > 0): ?>
-          <input type="hidden" name="encounter_id" value="<?= $activeEncId ?>">
-        <?php endif; ?>
-        <div class="vc-grid-2">
-          <div class="vc-field">
-            <label for="assessment_stage">Assessment Stage *</label>
-            <select id="assessment_stage" name="assessment_stage">
-              <?php foreach (VetClinicalWorkflowService::ASSESSMENT_STAGES as $st): ?>
-                <option value="<?= e($st) ?>" <?= $rec['assessment_stage'] === $st ? 'selected' : '' ?>><?= e($st) ?></option>
-              <?php endforeach; ?>
-            </select>
-          </div>
-          <div class="vc-field">
-            <label for="declined_diagnostics_notes">Declined Diagnostics Notes (Optional)</label>
-            <input id="declined_diagnostics_notes" name="declined_diagnostics_notes" type="text" value="<?= e($rec['declined_diagnostics_notes'] ?? '') ?>" placeholder="Document tests refused by owner (never creates Section 05 rows)">
-          </div>
-        </div>
-        <div class="vc-grid-2">
-          <div class="vc-field">
-            <label for="diagnosis_or_assessment">Clinical Assessment / Diagnosis</label>
-            <textarea id="diagnosis_or_assessment" name="diagnosis_or_assessment" rows="3"></textarea>
-          </div>
-          <div class="vc-field">
-            <label for="care_plan">Care Plan</label>
-            <textarea id="care_plan" name="care_plan" rows="3"></textarea>
-          </div>
-        </div>
-        <div class="vc-actions-end">
-          <button type="submit" class="vc-btn vc-btn-primary">Append Assessment Entry</button>
-        </div>
-      </form>
-    <?php endif; ?>
-  </article>
-
-  <!-- SECTION 04: TREATMENT & MEDICATION RECORD -->
-  <article class="vc-card" id="section-04">
-    <div class="vc-section-head">
-      <h2 class="vc-section-title">04 · Treatment &amp; Medication Record (In-Clinic)</h2>
-      <span class="vc-muted">Append-only clinical log (decoupled from billing)</span>
-    </div>
-
-    <?php if ($treatments === []): ?>
-      <p class="vc-empty">No in-clinic treatments logged yet.</p>
-    <?php else: ?>
-      <div class="vc-table-wrap" style="margin-bottom:1rem;">
-        <table class="vc-table">
-          <thead>
-            <tr>
-              <th>Treatment</th>
-              <th>Dosage / Route / Lot</th>
-              <th>Status</th>
-              <th>Administered By &amp; Time</th>
-            </tr>
-          </thead>
-          <tbody>
-            <?php foreach ($treatments as $t): ?>
-              <tr>
-                <td>
-                  <strong><?= e($t['treatment_name']) ?></strong>
-                  <div class="vc-muted"><?= e($t['treatment_type']) ?><?= !empty($t['owner_consent_logged']) ? ' · Consent Logged' : '' ?></div>
-                  <?php if (!empty($t['clinical_notes'])): ?>
-                    <div class="vc-muted"><?= e($t['clinical_notes']) ?></div>
-                  <?php endif; ?>
-                </td>
-                <td>
-                  <?= e($t['dosage_or_details'] ?? '—') ?>
-                  <?= !empty($t['route']) ? ' · ' . e($t['route']) : '' ?>
-                  <?= !empty($t['batch_lot_number']) ? '<br><span class="vc-muted">Lot: ' . e($t['batch_lot_number']) . '</span>' : '' ?>
-                </td>
-                <td>
-                  <span class="vc-badge"><?= e($t['status']) ?></span>
-                  <?php if ((int)$t['is_locked'] === 1): ?><span class="vc-muted" title="Locked">🔒</span><?php endif; ?>
-                </td>
-                <td class="vc-muted">
-                  <?= e($t['administered_by_name'] ?? '—') ?><br>
-                  <?= e(VetClinicalSettingsService::formatForClinic($t['administered_at'] ?? null, $tz)) ?>
-                </td>
-              </tr>
-            <?php endforeach; ?>
-          </tbody>
-        </table>
-      </div>
-    <?php endif; ?>
-
-    <?php if ($canWriteTreatment): ?>
-      <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/treatments">
-        <?= CSRF::field() ?>
-        <?php if ($activeEncId > 0 && !$activeEncLocked): ?>
-          <input type="hidden" name="encounter_id" value="<?= $activeEncId ?>">
-        <?php endif; ?>
-        <div class="vc-grid-4">
-          <div class="vc-field">
-            <label for="treatment_type">Type</label>
-            <select id="treatment_type" name="treatment_type">
-              <?php foreach ($treatmentTypes as $k => $lbl): ?>
-                <option value="<?= e($k) ?>"><?= e($lbl) ?></option>
-              <?php endforeach; ?>
-            </select>
-          </div>
-          <div class="vc-field">
-            <label for="treatment_name">Treatment / Medication Name *</label>
-            <input id="treatment_name" name="treatment_name" type="text" required maxlength="200">
-          </div>
-          <div class="vc-field">
-            <label for="dosage_or_details">Dosage / Details</label>
-            <input id="dosage_or_details" name="dosage_or_details" type="text" maxlength="255">
-          </div>
-          <div class="vc-field">
-            <label for="batch_lot_number">Batch / Lot Number</label>
-            <input id="batch_lot_number" name="batch_lot_number" type="text" maxlength="80">
-          </div>
-        </div>
-        <div class="vc-grid-2">
-          <div class="vc-field">
-            <label for="treatment_route">Route</label>
-            <input id="treatment_route" name="route" type="text" maxlength="80" placeholder="e.g. SC, IV, IM, Oral">
-          </div>
-          <div class="vc-field">
-            <label for="treatment_notes">Clinical Notes</label>
-            <input id="treatment_notes" name="clinical_notes" type="text">
-          </div>
-        </div>
-        <label style="display:inline-flex;align-items:center;gap:0.4rem;font-size:0.86rem;">
-          <input type="checkbox" name="owner_consent_logged" value="1"> Owner consent documented
-        </label>
-        <div class="vc-actions-end">
-          <button type="submit" class="vc-btn vc-btn-primary">Log Treatment</button>
-        </div>
-      </form>
-    <?php endif; ?>
-  </article>
-
-  <!-- SECTION 05: DIAGNOSTIC TESTS & RESULTS -->
-  <article class="vc-card" id="section-05">
-    <div class="vc-section-head">
-      <h2 class="vc-section-title">05 · Diagnostic Tests &amp; Results</h2>
-      <span class="vc-muted"><?= count($diagnostics) ?> test(s)</span>
-    </div>
-
-    <?php if ($referralGroups !== []): ?>
-      <div class="vc-referral-slip">
-        <strong>Digital Referral Slip Preview</strong>
-        <div class="vc-muted">
-          Customer ID: #<?= (int)$rec['customer_id'] ?> · Patient: <?= e($rec['pet_name']) ?>
-          <?php if (!empty($settings['vet_lab_receiving_email'])): ?>
-            · Clinic Lab Email: <strong><?= e($settings['vet_lab_receiving_email']) ?></strong>
+          <?php if ($canAddEncounter): ?>
+            <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/encounters" class="vc-tab-add-form" data-vc-new-visit-form>
+              <?= CSRF::field() ?>
+              <button type="button" class="vc-tab vc-tab-add" data-vc-new-visit-trigger title="Add new visit / revisit date tab">+ New Visit Tab</button>
+            </form>
           <?php endif; ?>
         </div>
-        <?php foreach ($referralGroups as $refCode => $gTests): $first = $gTests[0]; ?>
-          <div style="margin-top:0.5rem;">
-            <strong>Referral Code: <?= e($refCode) ?></strong>
-            <?php if (!empty($first['suggested_facility_name'])): ?>
-              — <?= e($first['suggested_facility_name']) ?><?= !empty($first['suggested_facility_address']) ? ' (' . e($first['suggested_facility_address']) . ')' : '' ?>
-            <?php endif; ?>
-            <?php if (!empty($first['prep_instructions'])): ?>
-              <div class="vc-muted">Prep: <?= e($first['prep_instructions']) ?></div>
-            <?php endif; ?>
-            <div class="vc-muted">Tests: <?= e(implode(', ', array_column($gTests, 'test_name'))) ?></div>
-          </div>
-        <?php endforeach; ?>
-      </div>
-    <?php endif; ?>
+        <form method="post" action="" data-vc-del-visit-form hidden>
+          <?= CSRF::field() ?>
+        </form>
+      <?php endif; ?>
 
-    <?php if ($diagnostics !== []): ?>
-      <div class="vc-table-wrap" style="margin-bottom:1rem;">
-        <table class="vc-table">
-          <thead>
-            <tr>
-              <th>Test &amp; Location</th>
-              <th>Status</th>
-              <th>Attached Report Versions</th>
-              <th>Vet Interpretation</th>
-            </tr>
-          </thead>
-          <tbody>
-            <?php foreach ($diagnostics as $diag):
-              $tid = (int)$diag['diagnostic_test_id'];
-              $dStatus = (string)$diag['status'];
-              $dBadge = match ($dStatus) {
-                  'COMPLETED' => 'vc-badge-ok',
-                  'RESULTS_SUBMITTED' => 'vc-badge-info',
-                  'CANCELLED' => 'vc-badge-danger',
-                  default => 'vc-badge-warn',
-              };
-            ?>
-              <tr>
-                <td>
-                  <strong><?= e($diag['test_name']) ?></strong>
-                  <div class="vc-muted"><?= e($diag['test_category']) ?> · <?= e($diag['testing_location']) ?></div>
-                  <?php if (!empty($diag['referral_reference_code'])): ?>
-                    <div class="vc-muted">Ref: <?= e($diag['referral_reference_code']) ?></div>
+      <!-- 6 COLLAPSIBLE CLINICAL SECTION CARDS -->
+      <div class="vc-emr-sections">
+
+        <!-- SECTION 01: INITIAL ASSESSMENT -->
+        <article class="vc-card vc-sec-acc" id="section-01" data-vc-sec-acc data-locked="0">
+          <button type="button" class="vc-sec-acc-trigger" data-vc-sec-trigger aria-expanded="false" aria-controls="section-01-body">
+            <span class="vc-sec-acc-left">
+              <span class="vc-sec-num">01</span>
+              <span class="vc-sec-acc-title-wrap">
+                <span class="vc-sec-title-line">
+                  <span class="vc-section-title">Initial Assessment</span>
+                  <span class="vc-sec-role">Vet Nurse</span>
+                  <?php if ($sec01Attribution !== ''): ?>
+                    <span class="vc-sec-attrib"><?= e($sec01Attribution) ?></span>
                   <?php endif; ?>
-                </td>
-                <td><span class="vc-badge <?= $dBadge ?>"><?= e($dStatus) ?></span></td>
-                <td>
-                  <?php if (empty($diag['report_files'])): ?>
-                    <span class="vc-muted">No files uploaded</span>
-                  <?php else: ?>
-                    <?php foreach ($diag['report_files'] as $rf):
-                      $rfId = (int)$rf['report_file_id'];
-                      $rfActive = (int)$rf['is_active'] === 1;
-                    ?>
-                      <div style="margin-bottom:0.45rem;">
-                        <a href="/vet/clinical/reports/<?= $rfId ?>/download" target="_blank" rel="noopener">
-                          <?= e($rf['original_filename']) ?>
-                        </a>
-                        <span class="vc-badge <?= $rfActive ? 'vc-badge-ok' : '' ?>">
-                          v<?= (int)$rf['version_number'] ?> <?= $rfActive ? 'Active' : 'Superseded' ?>
-                        </span>
-                        <?php if (!$rfActive && !empty($rf['superseded_reason'])): ?>
-                          <div class="vc-muted">Superseded: <?= e($rf['superseded_reason']) ?></div>
-                        <?php endif; ?>
-                        <?php if ($rfActive && $canUploadReport): ?>
-                          <details class="vc-inline-details" style="margin-top:0.25rem;">
-                            <summary class="vc-btn vc-btn-secondary vc-btn-sm">Replace / Supersede</summary>
-                            <form method="post" action="/vet/clinical/reports/<?= $rfId ?>/supersede" enctype="multipart/form-data" class="vc-inline-popover">
-                              <?= CSRF::field() ?>
-                              <label>Replacement File (PDF/JPG/PNG) *</label>
-                              <input type="file" name="report_file" accept=".pdf,.jpg,.jpeg,.png" required>
-                              <label>Reason for Superseding *</label>
-                              <input type="text" name="superseded_reason" required maxlength="500" placeholder="e.g. Lab issued corrected report">
-                              <button type="submit" class="vc-btn vc-btn-warn vc-btn-sm">Upload Replacement</button>
-                            </form>
-                          </details>
-                        <?php endif; ?>
+                </span>
+                <span class="vc-sec-summary"><?= e($sec01Summary) ?></span>
+              </span>
+            </span>
+            <span class="vc-sec-acc-right">
+              <span class="vc-badge <?= $sec01BadgeClass ?>"><?= e($sec01StatusLabel) ?></span>
+              <span class="vc-acc-chevron" aria-hidden="true"><?= $chevronSvg ?></span>
+            </span>
+          </button>
+
+          <div class="vc-sec-acc-panel" id="section-01-body" aria-hidden="true">
+            <div class="vc-sec-acc-panel-inner">
+              <div class="vc-sec-acc-content">
+                <?php if ($isLegacy034): ?>
+                  <div class="vc-emr-group">
+                    <div class="vc-emr-group-label">Recorded Vitals (Legacy 034)</div>
+                    <div class="vc-vitals-grid">
+                      <div class="vc-vital-tile"><span>Weight</span><strong><?= e($rec['weight_kg'] ?? '—') ?> kg</strong></div>
+                      <div class="vc-vital-tile"><span>Temperature</span><strong><?= e($rec['temperature_c'] ?? '—') ?> °C</strong></div>
+                      <div class="vc-vital-tile"><span>Heart Rate</span><strong><?= e($rec['heart_rate_bpm'] ?? '—') ?> bpm</strong></div>
+                      <div class="vc-vital-tile"><span>Resp Rate</span><strong><?= e($rec['respiratory_rate_rpm'] ?? '—') ?> rpm</strong></div>
+                    </div>
+                  </div>
+                  <div class="vc-emr-group">
+                    <div class="vc-emr-group-label">Legacy Intake &amp; SOAP Notes</div>
+                    <p><strong>Chief Complaint:</strong> <?= e($rec['chief_complaint'] ?? '—') ?></p>
+                    <p><strong>Subjective:</strong> <?= e($rec['soap_subjective'] ?? '—') ?></p>
+                    <p><strong>Objective:</strong> <?= e($rec['soap_objective'] ?? '—') ?></p>
+                  </div>
+                <?php elseif ($activeEncounter): ?>
+                  <?php if ($activeEncLocked || !$canWriteIntake): ?>
+                    <div class="vc-emr-group">
+                      <div class="vc-emr-group-label">Owner-Reported Intake</div>
+                      <div class="vc-grid-2">
+                        <div class="vc-note-box">
+                          <div class="vc-note-label">Presenting Complaint</div>
+                          <p><?= nl2br(e($activeEncounter['presenting_complaint'] ?? '—')) ?></p>
+                        </div>
+                        <div class="vc-note-box">
+                          <div class="vc-note-label">Medical History</div>
+                          <p><?= nl2br(e($activeEncounter['medical_history'] ?? '—')) ?></p>
+                        </div>
                       </div>
-                    <?php endforeach; ?>
-                  <?php endif; ?>
-                </td>
-                <td>
-                  <?php if ($dStatus === 'COMPLETED'): ?>
-                    <div><?= nl2br(e($diag['clinical_interpretation'] ?? '')) ?></div>
-                    <?php if (!empty($diag['result_summary'])): ?>
-                      <div class="vc-muted">Summary: <?= e($diag['result_summary']) ?></div>
-                    <?php endif; ?>
-                    <div class="vc-muted">Interpreted by <?= e($diag['reviewed_by_name'] ?? 'Veterinarian') ?></div>
-                  <?php elseif ($isVet && !$isClosedIncomplete && $dStatus !== 'CANCELLED'): ?>
-                    <form method="post" action="/vet/clinical/diagnostics/<?= $tid ?>/interpret">
+                      <div class="vc-grid-3" style="margin-top:0.65rem;">
+                        <div class="vc-kv-pill"><span>Symptom Onset</span><strong><?= e($activeEncounter['symptom_onset'] ?: '—') ?></strong></div>
+                        <div class="vc-kv-pill"><span>Current Medications</span><strong><?= e($activeEncounter['current_medications'] ?: 'None') ?></strong></div>
+                        <div class="vc-kv-pill"><span>Known Allergies</span><strong><?= e($activeEncounter['known_allergies'] ?: 'None') ?></strong></div>
+                      </div>
+                    </div>
+
+                    <div class="vc-emr-group">
+                      <div class="vc-emr-group-label">Nurse-Recorded Vitals</div>
+                      <div class="vc-vitals-grid">
+                        <div class="vc-vital-tile <?= $activeEncounter['weight_kg'] === null ? 'is-omitted' : '' ?>">
+                          <span>Weight</span>
+                          <?php if ($activeEncounter['weight_kg'] !== null): ?>
+                            <strong><?= e($activeEncounter['weight_kg']) ?> kg</strong>
+                          <?php else: ?>
+                            <strong>Omitted</strong>
+                            <small><?= e($activeEncounter['weight_omitted_reason'] ?? 'No reason recorded') ?></small>
+                          <?php endif; ?>
+                        </div>
+                        <div class="vc-vital-tile <?= $activeEncounter['temperature_c'] === null ? 'is-omitted' : '' ?>">
+                          <span>Temperature</span>
+                          <?php if ($activeEncounter['temperature_c'] !== null): ?>
+                            <strong><?= e($activeEncounter['temperature_c']) ?> °C</strong>
+                          <?php else: ?>
+                            <strong>Omitted</strong>
+                            <small><?= e($activeEncounter['temperature_omitted_reason'] ?? 'No reason recorded') ?></small>
+                          <?php endif; ?>
+                        </div>
+                        <div class="vc-vital-tile <?= $activeEncounter['heart_rate_bpm'] === null ? 'is-omitted' : '' ?>">
+                          <span>Heart Rate</span>
+                          <?php if ($activeEncounter['heart_rate_bpm'] !== null): ?>
+                            <strong><?= e($activeEncounter['heart_rate_bpm']) ?> bpm</strong>
+                          <?php else: ?>
+                            <strong>Omitted</strong>
+                            <small><?= e($activeEncounter['heart_rate_omitted_reason'] ?? 'No reason recorded') ?></small>
+                          <?php endif; ?>
+                        </div>
+                        <div class="vc-vital-tile <?= $activeEncounter['respiratory_rate_rpm'] === null ? 'is-omitted' : '' ?>">
+                          <span>Respiratory Rate</span>
+                          <?php if ($activeEncounter['respiratory_rate_rpm'] !== null): ?>
+                            <strong><?= e($activeEncounter['respiratory_rate_rpm']) ?> rpm</strong>
+                          <?php else: ?>
+                            <strong>Omitted</strong>
+                            <small><?= e($activeEncounter['respiratory_rate_omitted_reason'] ?? 'No reason recorded') ?></small>
+                          <?php endif; ?>
+                        </div>
+                        <div class="vc-vital-tile"><span>Hydration</span><strong><?= e($activeEncounter['hydration_status'] ?: '—') ?></strong></div>
+                        <div class="vc-vital-tile"><span>CRT</span><strong><?= e($activeEncounter['crt_seconds'] ?: '—') ?></strong></div>
+                        <div class="vc-vital-tile"><span>Mucous Membranes</span><strong><?= e($activeEncounter['mucous_membranes'] ?: '—') ?></strong></div>
+                        <div class="vc-vital-tile"><span>BCS (1-9)</span><strong><?= e($activeEncounter['body_condition_score'] ?: '—') ?></strong></div>
+                      </div>
+                    </div>
+
+                    <div class="vc-emr-group">
+                      <div class="vc-emr-group-label">Nursing Observations</div>
+                      <div class="vc-note-box">
+                        <p><?= nl2br(e($activeEncounter['nursing_observations'] ?: 'No nursing observations recorded.')) ?></p>
+                      </div>
+                      <?php if (!empty($activeEncounter['intake_recorded_by_name'])): ?>
+                        <p class="vc-muted" style="margin:0.5rem 0 0;">Recorded by <?= e($activeEncounter['intake_recorded_by_name']) ?><?= !empty($activeEncounter['intake_completed_at']) ? ' · Completed ' . e(VetClinicalSettingsService::formatForClinic((string)$activeEncounter['intake_completed_at'], $tz)) : '' ?></p>
+                      <?php endif; ?>
+                    </div>
+                  <?php else: ?>
+                    <form method="post" action="/vet/clinical/encounters/<?= $activeEncId ?>/intake" data-vc-intake-form>
                       <?= CSRF::field() ?>
-                      <input type="text" name="result_summary" placeholder="Result summary (optional)" style="width:100%;margin-bottom:0.35rem;">
-                      <textarea name="clinical_interpretation" rows="2" required placeholder="Enter Vet clinical interpretation..." style="width:100%;margin-bottom:0.35rem;"></textarea>
-                      <label style="font-size:0.82rem;display:block;margin-bottom:0.35rem;">
-                        <input type="checkbox" name="is_abnormal" value="1"> Flag Abnormal
-                      </label>
-                      <button type="submit" class="vc-btn vc-btn-primary vc-btn-sm">Mark Interpreted</button>
-                    </form>
-                  <?php else: ?>
-                    <span class="vc-muted">Pending Vet interpretation</span>
-                  <?php endif; ?>
-                </td>
-              </tr>
-            <?php endforeach; ?>
-          </tbody>
-        </table>
-      </div>
-    <?php endif; ?>
+                      <input type="hidden" name="intake_status" value="COMPLETED">
 
-    <!-- Upload Combined/Single Lab Report (Nurse / Vet) -->
-    <?php if ($canUploadReport && $diagnostics !== []): ?>
-      <div class="vc-subblock">
-        <h3>Upload Diagnostic Report File (PDF / JPEG / PNG)</h3>
-        <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/reports/upload" enctype="multipart/form-data">
-          <?= CSRF::field() ?>
-          <div class="vc-field">
-            <label>Link to Ordered Test(s) *</label>
-            <div style="display:flex;gap:0.75rem;flex-wrap:wrap;">
-              <?php foreach ($diagnostics as $diag): ?>
-                <label style="display:inline-flex;align-items:center;gap:0.35rem;font-weight:500;">
-                  <input type="checkbox" name="test_ids[]" value="<?= (int)$diag['diagnostic_test_id'] ?>">
-                  <?= e($diag['test_name']) ?> (<?= e($diag['status']) ?>)
-                </label>
-              <?php endforeach; ?>
-            </div>
-          </div>
-          <div class="vc-grid-4">
-            <div class="vc-field">
-              <label for="report_file">Report File *</label>
-              <input id="report_file" name="report_file" type="file" accept=".pdf,.jpg,.jpeg,.png" required>
-            </div>
-            <div class="vc-field">
-              <label for="external_facility_name">Lab / Facility Name</label>
-              <input id="external_facility_name" name="external_facility_name" type="text" maxlength="200">
-            </div>
-            <div class="vc-field">
-              <label for="result_reported_date">Result Reported Date</label>
-              <input id="result_reported_date" name="result_reported_date" type="date">
-            </div>
-            <div class="vc-field">
-              <label for="report_series_key">Series Key (Optional)</label>
-              <input id="report_series_key" name="report_series_key" type="text" maxlength="64" placeholder="Auto-generated if blank">
-            </div>
-          </div>
-          <div class="vc-actions-end">
-            <button type="submit" class="vc-btn vc-btn-secondary">Upload &amp; Link Report</button>
-          </div>
-        </form>
-      </div>
-    <?php endif; ?>
-
-    <!-- Order New Diagnostic Test (Vet Only) -->
-    <?php if ($isOpen && $isVet): ?>
-      <div class="vc-subblock">
-        <h3>Order Diagnostic Test</h3>
-        <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/diagnostics">
-          <?= CSRF::field() ?>
-          <?php if ($activeEncId > 0): ?>
-            <input type="hidden" name="encounter_id" value="<?= $activeEncId ?>">
-          <?php endif; ?>
-          <div class="vc-grid-4">
-            <div class="vc-field">
-              <label for="test_name">Test Name *</label>
-              <input id="test_name" name="test_name" type="text" required maxlength="200">
-            </div>
-            <div class="vc-field">
-              <label for="test_category">Category</label>
-              <select id="test_category" name="test_category">
-                <?php foreach ($diagnosticCategories as $k => $lbl): ?>
-                  <option value="<?= e($k) ?>"><?= e($lbl) ?></option>
-                <?php endforeach; ?>
-              </select>
-            </div>
-            <div class="vc-field">
-              <label for="testing_location">Testing Location</label>
-              <select id="testing_location" name="testing_location">
-                <option value="IN_HOUSE">In-House</option>
-                <option value="EXTERNAL_REFERRAL">External Referral</option>
-              </select>
-            </div>
-            <div class="vc-field">
-              <label for="referral_reference_code">Referral Group Code</label>
-              <input id="referral_reference_code" name="referral_reference_code" type="text" maxlength="40" placeholder="e.g. REF-2026-001">
-            </div>
-          </div>
-          <div class="vc-grid-2">
-            <div class="vc-field">
-              <label for="suggested_facility_name">Suggested Facility Name</label>
-              <input id="suggested_facility_name" name="suggested_facility_name" type="text" maxlength="200">
-            </div>
-            <div class="vc-field">
-              <label for="suggested_facility_address">Suggested Facility Address</label>
-              <input id="suggested_facility_address" name="suggested_facility_address" type="text" maxlength="300">
-            </div>
-          </div>
-          <div class="vc-field">
-            <label for="prep_instructions">Preparation Instructions</label>
-            <input id="prep_instructions" name="prep_instructions" type="text" placeholder="e.g. Fast 8-12 hours prior to blood draw">
-          </div>
-          <div class="vc-actions-end">
-            <button type="submit" class="vc-btn vc-btn-primary">Order Test</button>
-          </div>
-        </form>
-      </div>
-
-      <!-- Inline Confirm Final Diagnosis & Care Plan (Directly Beneath Section 05) -->
-      <div class="vc-inline-confirm">
-        <h3 style="margin-top:0;">Confirm Final Diagnosis &amp; Care Plan</h3>
-        <p class="vc-muted">Appends a <strong>CONFIRMED</strong> assessment entry directly into Section 03 without leaving Section 05.</p>
-        <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/assessment">
-          <?= CSRF::field() ?>
-          <input type="hidden" name="assessment_stage" value="CONFIRMED">
-          <?php if ($activeEncId > 0): ?>
-            <input type="hidden" name="encounter_id" value="<?= $activeEncId ?>">
-          <?php endif; ?>
-          <div class="vc-grid-2">
-            <div class="vc-field">
-              <label for="inline_confirmed_dx">Confirmed Diagnosis *</label>
-              <textarea id="inline_confirmed_dx" name="diagnosis_or_assessment" rows="2" required></textarea>
-            </div>
-            <div class="vc-field">
-              <label for="inline_confirmed_plan">Confirmed Care Plan *</label>
-              <textarea id="inline_confirmed_plan" name="care_plan" rows="2" required></textarea>
-            </div>
-          </div>
-          <div class="vc-actions-end">
-            <button type="submit" class="vc-btn vc-btn-primary">Confirm Final Diagnosis &amp; Care Plan</button>
-          </div>
-        </form>
-      </div>
-    <?php endif; ?>
-  </article>
-
-  <!-- SECTION 06: PRESCRIPTIONS & DISCHARGE INSTRUCTIONS -->
-  <article class="vc-card" id="section-06">
-    <div class="vc-section-head">
-      <h2 class="vc-section-title">06 · Prescriptions &amp; Discharge Instructions</h2>
-      <span class="vc-muted"><?= count($prescriptions) ?> prescription(s)</span>
-    </div>
-
-    <!-- Discharge Instructions -->
-    <div style="margin-bottom:1.25rem;">
-      <h3>Consultation Discharge Guidance</h3>
-      <?php if ($isOpen && $isVet): ?>
-        <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/discharge">
-          <?= CSRF::field() ?>
-          <div class="vc-grid-2">
-            <div class="vc-field">
-              <label for="home_care_instructions">Home Care Instructions</label>
-              <textarea id="home_care_instructions" name="home_care_instructions" rows="2"><?= e($rec['home_care_instructions'] ?? '') ?></textarea>
-            </div>
-            <div class="vc-field">
-              <label for="warning_signs">Warning Signs (When to Return Immediately)</label>
-              <textarea id="warning_signs" name="warning_signs" rows="2"><?= e($rec['warning_signs'] ?? '') ?></textarea>
-            </div>
-          </div>
-          <div class="vc-grid-2">
-            <div class="vc-field">
-              <label for="follow_up_instructions">Follow-Up Instructions</label>
-              <textarea id="follow_up_instructions" name="follow_up_instructions" rows="2"><?= e($rec['follow_up_instructions'] ?? '') ?></textarea>
-            </div>
-            <div class="vc-field">
-              <label for="recommended_follow_up_date">Recommended Follow-Up Date</label>
-              <input id="recommended_follow_up_date" name="recommended_follow_up_date" type="date" value="<?= e($rec['recommended_follow_up_date'] ?? '') ?>">
-              <label style="display:inline-flex;align-items:center;gap:0.4rem;margin-top:0.5rem;font-weight:500;">
-                <input type="checkbox" name="revisit_required" value="1" <?= !empty($rec['revisit_required']) ? 'checked' : '' ?>> Revisit required
-              </label>
-            </div>
-          </div>
-          <div class="vc-actions-end">
-            <button type="submit" class="vc-btn vc-btn-primary">Save Discharge Instructions</button>
-          </div>
-        </form>
-      <?php else: ?>
-        <p><strong>Home Care:</strong> <?= nl2br(e($rec['home_care_instructions'] ?? '—')) ?></p>
-        <p><strong>Warning Signs:</strong> <?= nl2br(e($rec['warning_signs'] ?? '—')) ?></p>
-        <p><strong>Follow-Up:</strong> <?= nl2br(e($rec['follow_up_instructions'] ?? '—')) ?>
-          <?= !empty($rec['recommended_follow_up_date']) ? ' (Recommended: ' . e($rec['recommended_follow_up_date']) . ')' : '' ?>
-        </p>
-      <?php endif; ?>
-    </div>
-
-    <!-- Take-Home Prescriptions & Independent Collection Status -->
-    <div class="vc-subblock">
-      <h3>Take-Home Prescriptions &amp; Medication Collection</h3>
-      <?php if ($prescriptions === []): ?>
-        <p class="vc-empty">No take-home prescriptions issued yet.</p>
-      <?php else: ?>
-        <div class="vc-table-wrap" style="margin-bottom:1rem;">
-          <table class="vc-table">
-            <thead>
-              <tr>
-                <th>Rx # &amp; Medication</th>
-                <th>Sig / Instructions</th>
-                <th>Collection Status (Independent of Billing)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <?php foreach ($prescriptions as $rx):
-                $rxId = (int)$rx['prescription_id'];
-                $cStat = (string)$rx['collection_status'];
-              ?>
-                <tr>
-                  <td>
-                    <strong><?= e($rx['prescription_number']) ?></strong> · <?= e($rx['medication_name']) ?>
-                    <?php if (!empty($rx['strength'])): ?><span class="vc-muted">(<?= e($rx['strength']) ?>)</span><?php endif; ?>
-                    <?php if (!empty($rx['is_clinic_pickup_only'])): ?>
-                      <div><span class="vc-badge vc-badge-warn">Clinic Pickup Only</span></div>
-                    <?php endif; ?>
-                  </td>
-                  <td>
-                    <?= e($rx['dosage']) ?> · <?= e($rx['route']) ?> · <?= e($rx['frequency']) ?> · <?= e($rx['duration']) ?>
-                    <div class="vc-muted"><?= e($rx['instructions']) ?></div>
-                  </td>
-                  <td>
-                    <span class="vc-badge <?= $cStat === 'COLLECTED' ? 'vc-badge-ok' : 'vc-badge-info' ?>"><?= e($cStat) ?></span>
-                    <?php if (!empty($rx['collected_at'])): ?>
-                      <div class="vc-muted">
-                        Collected <?= e(VetClinicalSettingsService::formatForClinic((string)$rx['collected_at'], $tz)) ?>
-                        <?= !empty($rx['collected_by_name']) ? ' by ' . e($rx['collected_by_name']) : '' ?>
+                      <div class="vc-emr-group">
+                        <div class="vc-emr-group-label">Owner-Reported Intake</div>
+                        <div class="vc-grid-2 vc-intake-row-1">
+                          <div class="vc-field">
+                            <label for="presenting_complaint">Presenting Complaint</label>
+                            <textarea id="presenting_complaint" name="presenting_complaint" rows="3" class="vc-no-resize"><?= e($activeEncounter['presenting_complaint'] ?? '') ?></textarea>
+                          </div>
+                          <div class="vc-field">
+                            <label for="medical_history">Medical History</label>
+                            <textarea id="medical_history" name="medical_history" rows="3" class="vc-no-resize"><?= e($activeEncounter['medical_history'] ?? '') ?></textarea>
+                          </div>
+                        </div>
+                        <div class="vc-grid-3">
+                          <div class="vc-field">
+                            <label for="symptom_onset">Symptom Onset</label>
+                            <input id="symptom_onset" name="symptom_onset" type="text" placeholder="e.g., 2 days ago" value="<?= e($activeEncounter['symptom_onset'] ?? '') ?>">
+                          </div>
+                          <div class="vc-field">
+                            <label for="current_medications">Current Medications</label>
+                            <input id="current_medications" name="current_medications" type="text" placeholder="None" value="<?= e($activeEncounter['current_medications'] ?? '') ?>">
+                          </div>
+                          <div class="vc-field">
+                            <label for="known_allergies">Known Allergies</label>
+                            <input id="known_allergies" name="known_allergies" type="text" placeholder="None" value="<?= e($activeEncounter['known_allergies'] ?? '') ?>">
+                          </div>
+                        </div>
                       </div>
-                    <?php endif; ?>
-                    <?php if ($canUpdateCollection): ?>
-                      <form method="post" action="/vet/clinical/prescriptions/<?= $rxId ?>/collection" class="vc-inline-form" style="margin-top:0.4rem;">
+
+                      <div class="vc-emr-group">
+                        <div class="vc-emr-group-label">Nurse-Recorded Vitals &amp; Physical Indicators</div>
+                        <div class="vc-grid-4">
+                          <div class="vc-field">
+                            <label for="weight_kg">Weight (kg)</label>
+                            <input id="weight_kg" name="weight_kg" type="number" step="0.01" min="0.01" max="500" value="<?= e($activeEncounter['weight_kg'] ?? '') ?>">
+                          </div>
+                          <div class="vc-field">
+                            <label for="temperature_c">Temperature (°C)</label>
+                            <input id="temperature_c" name="temperature_c" type="number" step="0.1" min="30" max="45" value="<?= e($activeEncounter['temperature_c'] ?? '') ?>">
+                          </div>
+                          <div class="vc-field">
+                            <label for="heart_rate_bpm">Heart Rate (bpm)</label>
+                            <input id="heart_rate_bpm" name="heart_rate_bpm" type="number" min="10" max="400" value="<?= e($activeEncounter['heart_rate_bpm'] ?? '') ?>">
+                          </div>
+                          <div class="vc-field">
+                            <label for="respiratory_rate_rpm">Respiratory Rate (rpm)</label>
+                            <input id="respiratory_rate_rpm" name="respiratory_rate_rpm" type="number" min="4" max="200" value="<?= e($activeEncounter['respiratory_rate_rpm'] ?? '') ?>">
+                          </div>
+                        </div>
+
+                        <input type="hidden" name="weight_omitted_reason" value="<?= e($activeEncounter['weight_omitted_reason'] ?? '') ?>">
+                        <input type="hidden" name="temperature_omitted_reason" value="<?= e($activeEncounter['temperature_omitted_reason'] ?? '') ?>">
+                        <input type="hidden" name="heart_rate_omitted_reason" value="<?= e($activeEncounter['heart_rate_omitted_reason'] ?? '') ?>">
+                        <input type="hidden" name="respiratory_rate_omitted_reason" value="<?= e($activeEncounter['respiratory_rate_omitted_reason'] ?? '') ?>">
+
+                        <div class="vc-grid-4">
+                          <div class="vc-field">
+                            <label for="hydration_status">Hydration</label>
+                            <select id="hydration_status" name="hydration_status">
+                              <option value="">-- Optional --</option>
+                              <?php foreach ($hydrationOptions as $opt): ?>
+                                <option value="<?= e($opt) ?>" <?= ($activeEncounter['hydration_status'] ?? '') === $opt ? 'selected' : '' ?>><?= e($opt) ?></option>
+                              <?php endforeach; ?>
+                            </select>
+                          </div>
+                          <div class="vc-field">
+                            <label for="crt_seconds">CRT</label>
+                            <select id="crt_seconds" name="crt_seconds">
+                              <option value="">-- Optional --</option>
+                              <?php foreach ($crtOptions as $opt): ?>
+                                <option value="<?= e($opt) ?>" <?= ($activeEncounter['crt_seconds'] ?? '') === $opt ? 'selected' : '' ?>><?= e($opt) ?></option>
+                              <?php endforeach; ?>
+                            </select>
+                          </div>
+                          <div class="vc-field">
+                            <label for="mucous_membranes">Mucous Membranes</label>
+                            <select id="mucous_membranes" name="mucous_membranes">
+                              <option value="">-- Optional --</option>
+                              <?php foreach ($mmOptions as $opt): ?>
+                                <option value="<?= e($opt) ?>" <?= ($activeEncounter['mucous_membranes'] ?? '') === $opt ? 'selected' : '' ?>><?= e($opt) ?></option>
+                              <?php endforeach; ?>
+                            </select>
+                          </div>
+                          <div class="vc-field">
+                            <label for="body_condition_score">BCS (1-9)</label>
+                            <input id="body_condition_score" name="body_condition_score" type="number" min="1" max="9" value="<?= e($activeEncounter['body_condition_score'] ?? '') ?>">
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="vc-emr-group">
+                        <div class="vc-emr-group-label">Nursing Observations</div>
+                        <div class="vc-field">
+                          <label for="nursing_observations">Observations &amp; Handling Notes</label>
+                          <textarea id="nursing_observations" name="nursing_observations" rows="2" class="vc-no-resize"><?= e($activeEncounter['nursing_observations'] ?? '') ?></textarea>
+                        </div>
+                      </div>
+
+                      <div class="vc-actions-end">
+                        <button type="submit" class="vc-btn vc-btn-primary" data-intake-submit-status="COMPLETED">Complete Initial Assessment</button>
+                      </div>
+                    </form>
+                  <?php endif; ?>
+                <?php endif; ?>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- SECTION 02: VETERINARY EXAMINATION -->
+        <article class="vc-card vc-sec-acc <?= !$sec02Unlocked ? 'is-locked' : '' ?>" id="section-02" data-vc-sec-acc data-locked="<?= !$sec02Unlocked ? '1' : '0' ?>">
+          <button
+            type="button"
+            class="vc-sec-acc-trigger"
+            data-vc-sec-trigger
+            aria-expanded="false"
+            aria-controls="section-02-body"
+            <?= !$sec02Unlocked ? 'disabled aria-disabled="true"' : '' ?>
+          >
+            <span class="vc-sec-acc-left">
+              <span class="vc-sec-num">02</span>
+              <span class="vc-sec-acc-title-wrap">
+                <span class="vc-sec-title-line">
+                  <span class="vc-section-title">Veterinary Examination</span>
+                  <span class="vc-sec-role">Veterinarian</span>
+                  <?php if ($sec02Attribution !== ''): ?>
+                    <span class="vc-sec-attrib"><?= e($sec02Attribution) ?></span>
+                  <?php endif; ?>
+                </span>
+                <span class="vc-sec-summary"><?= e($sec02Summary) ?></span>
+              </span>
+            </span>
+            <span class="vc-sec-acc-right">
+              <span class="vc-badge <?= $sec02BadgeClass ?>"><?= e($sec02StatusLabel) ?></span>
+              <?php if ($sec02Unlocked): ?>
+                <span class="vc-acc-chevron" aria-hidden="true"><?= $chevronSvg ?></span>
+              <?php endif; ?>
+            </span>
+          </button>
+
+          <?php if ($sec02Unlocked): ?>
+            <div class="vc-sec-acc-panel" id="section-02-body" aria-hidden="true">
+              <div class="vc-sec-acc-panel-inner">
+                <div class="vc-sec-acc-content">
+                  <?php if ($isLegacy034): ?>
+                    <div class="vc-clinical-note">
+                      <p><?= nl2br(e($rec['physical_notes'] ?? 'No legacy physical exam notes.')) ?></p>
+                    </div>
+                  <?php elseif ($activeEncounter): ?>
+                    <?php if ($activeEncLocked || !$canWriteExam): ?>
+                      <div class="vc-clinical-note">
+                        <p><?= nl2br(e($activeEncounter['vet_exam_findings'] ?? 'No examination findings recorded for this visit yet.')) ?></p>
+                      </div>
+                      <?php if (!empty($activeEncounter['examined_by_name'])): ?>
+                        <p class="vc-muted" style="margin:0.5rem 0 0;">Examined by <?= e($activeEncounter['examined_by_name']) ?> · <?= e(VetClinicalSettingsService::formatForClinic((string)$activeEncounter['examined_at'], $tz)) ?></p>
+                      <?php endif; ?>
+                    <?php else: ?>
+                      <form method="post" action="/vet/clinical/encounters/<?= $activeEncId ?>/exam">
                         <?= CSRF::field() ?>
-                        <select name="collection_status" aria-label="Update collection status">
-                          <?php foreach (VetClinicalWorkflowService::COLLECTION_STATUSES as $cs): ?>
-                            <option value="<?= e($cs) ?>" <?= $cStat === $cs ? 'selected' : '' ?>><?= e($cs) ?></option>
-                          <?php endforeach; ?>
-                        </select>
-                        <button type="submit" class="vc-btn vc-btn-secondary vc-btn-sm">Update</button>
+                        <div class="vc-field">
+                          <label for="vet_exam_findings">Physical Examination Findings *</label>
+                          <textarea id="vet_exam_findings" name="vet_exam_findings" rows="4" required><?= e($activeEncounter['vet_exam_findings'] ?? '') ?></textarea>
+                        </div>
+                        <div class="vc-actions-end">
+                          <button type="submit" class="vc-btn vc-btn-primary">Save Vet Exam</button>
+                        </div>
                       </form>
                     <?php endif; ?>
-                  </td>
-                </tr>
-              <?php endforeach; ?>
-            </tbody>
-          </table>
-        </div>
-      <?php endif; ?>
+                  <?php endif; ?>
+                </div>
+              </div>
+            </div>
+          <?php endif; ?>
+        </article>
 
-      <?php if (!$isClosedIncomplete && $isVet): ?>
-        <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/prescriptions">
-          <?= CSRF::field() ?>
-          <div class="vc-grid-4">
-            <div class="vc-field">
-              <label for="medication_name">Medication *</label>
-              <input id="medication_name" name="medication_name" type="text" required maxlength="200">
+        <!-- SECTION 03: CLINICAL ASSESSMENT & CARE PLAN -->
+        <article class="vc-card vc-sec-acc <?= !$sec03Unlocked ? 'is-locked' : '' ?>" id="section-03" data-vc-sec-acc data-locked="<?= !$sec03Unlocked ? '1' : '0' ?>">
+          <button
+            type="button"
+            class="vc-sec-acc-trigger"
+            data-vc-sec-trigger
+            aria-expanded="false"
+            aria-controls="section-03-body"
+            <?= !$sec03Unlocked ? 'disabled aria-disabled="true"' : '' ?>
+          >
+            <span class="vc-sec-acc-left">
+              <span class="vc-sec-num">03</span>
+              <span class="vc-sec-acc-title-wrap">
+                <span class="vc-sec-title-line">
+                  <span class="vc-section-title">Clinical Assessment &amp; Care Plan</span>
+                  <span class="vc-sec-role">Veterinarian</span>
+                  <?php if ($sec03Attribution !== ''): ?>
+                    <span class="vc-sec-attrib"><?= e($sec03Attribution) ?></span>
+                  <?php endif; ?>
+                </span>
+                <span class="vc-sec-summary"><?= e($sec03Summary) ?></span>
+              </span>
+            </span>
+            <span class="vc-sec-acc-right">
+              <span class="vc-badge <?= $sec03BadgeClass ?>"><?= e($sec03StatusLabel) ?></span>
+              <?php if ($sec03Unlocked): ?>
+                <span class="vc-acc-chevron" aria-hidden="true"><?= $chevronSvg ?></span>
+              <?php endif; ?>
+            </span>
+          </button>
+
+          <?php if ($sec03Unlocked): ?>
+            <div class="vc-sec-acc-panel" id="section-03-body" aria-hidden="true">
+              <div class="vc-sec-acc-panel-inner">
+                <div class="vc-sec-acc-content">
+                  <?php if ($isLegacy034): ?>
+                    <div class="vc-assessment-grid" style="margin-bottom:0.85rem;">
+                      <div class="vc-assessment-pane">
+                        <div class="vc-assessment-label">Legacy Assessment</div>
+                        <p class="vc-assessment-text"><?= nl2br(e($rec['soap_assessment'] ?? '—')) ?></p>
+                      </div>
+                      <div class="vc-assessment-pane">
+                        <div class="vc-assessment-label">Legacy Plan</div>
+                        <p class="vc-assessment-text"><?= nl2br(e($rec['soap_plan'] ?? '—')) ?></p>
+                      </div>
+                    </div>
+                  <?php endif; ?>
+
+                  <?php if (!empty($rec['declined_diagnostics_notes'])): ?>
+                    <div class="vc-notice vc-notice-warn" style="margin-bottom:0.85rem;">
+                      <strong>Declined Diagnostics:</strong> <?= nl2br(e($rec['declined_diagnostics_notes'])) ?>
+                    </div>
+                  <?php endif; ?>
+
+                  <?php if ($assessmentTabs !== []): ?>
+                    <div class="vc-entry-list" style="margin-bottom:1rem;">
+                      <?php foreach ($assessmentTabs as $tab):
+                        $ed = $tab['snapshot']['event_details'] ?? [];
+                        $tabStageRaw = strtoupper((string)($tab['assessment_stage'] ?? 'PRELIMINARY'));
+                        [$tabStageLbl, $tabStageCls] = match ($tabStageRaw) {
+                            'CONFIRMED' => ['Confirmed', 'vc-badge-ok'],
+                            'INTERIM' => ['Interim', 'vc-badge-warn'],
+                            default => ['Preliminary', 'vc-badge-info'],
+                        };
+                      ?>
+                        <div class="vc-entry-card">
+                          <div class="vc-entry-head">
+                            <span class="vc-badge <?= $tabStageCls ?>"><?= e($tabStageLbl) ?></span>
+                            <span class="vc-muted"><?= e($tab['actor_name']) ?> · <?= e(VetClinicalSettingsService::formatForClinic((string)($ed['recorded_at_utc'] ?? $tab['created_at']), $tz)) ?></span>
+                          </div>
+                          <div class="vc-assessment-grid">
+                            <?php if (!empty($ed['diagnosis_or_assessment'])): ?>
+                              <div class="vc-assessment-pane">
+                                <div class="vc-assessment-label">Assessment / Diagnosis</div>
+                                <p class="vc-assessment-text"><?= nl2br(e($ed['diagnosis_or_assessment'])) ?></p>
+                              </div>
+                            <?php endif; ?>
+                            <?php if (!empty($ed['care_plan'])): ?>
+                              <div class="vc-assessment-pane">
+                                <div class="vc-assessment-label">Care Plan</div>
+                                <p class="vc-assessment-text"><?= nl2br(e($ed['care_plan'])) ?></p>
+                              </div>
+                            <?php endif; ?>
+                          </div>
+                        </div>
+                      <?php endforeach; ?>
+                    </div>
+                  <?php endif; ?>
+
+                  <?php if ($isOpen && $isVet): ?>
+                    <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/assessment">
+                      <?= CSRF::field() ?>
+                      <?php if ($activeEncId > 0): ?>
+                        <input type="hidden" name="encounter_id" value="<?= $activeEncId ?>">
+                      <?php endif; ?>
+                      <div class="vc-grid-2">
+                        <div class="vc-field">
+                          <label for="assessment_stage">Assessment Stage *</label>
+                          <select id="assessment_stage" name="assessment_stage">
+                            <?php foreach (VetClinicalWorkflowService::ASSESSMENT_STAGES as $st): ?>
+                              <option value="<?= e($st) ?>" <?= $rec['assessment_stage'] === $st ? 'selected' : '' ?>><?= e(ucfirst(strtolower($st))) ?></option>
+                            <?php endforeach; ?>
+                          </select>
+                        </div>
+                        <div class="vc-field">
+                          <label for="declined_diagnostics_notes">Declined Diagnostics Notes (Optional)</label>
+                          <input id="declined_diagnostics_notes" name="declined_diagnostics_notes" type="text" value="<?= e($rec['declined_diagnostics_notes'] ?? '') ?>" placeholder="Document any tests declined by the owner...">
+                        </div>
+                      </div>
+                      <div class="vc-grid-2">
+                        <div class="vc-field">
+                          <label for="diagnosis_or_assessment">Clinical Assessment / Diagnosis</label>
+                          <textarea id="diagnosis_or_assessment" name="diagnosis_or_assessment" rows="3"></textarea>
+                        </div>
+                        <div class="vc-field">
+                          <label for="care_plan">Care Plan</label>
+                          <textarea id="care_plan" name="care_plan" rows="3"></textarea>
+                        </div>
+                      </div>
+                      <div class="vc-actions-end">
+                        <button type="submit" class="vc-btn vc-btn-primary">Save Assessment Entry</button>
+                      </div>
+                    </form>
+                  <?php endif; ?>
+                </div>
+              </div>
             </div>
-            <div class="vc-field">
-              <label for="rx_dosage">Dosage *</label>
-              <input id="rx_dosage" name="dosage" type="text" required maxlength="120" placeholder="e.g. 1 tablet">
+          <?php endif; ?>
+        </article>
+
+        <!-- SECTION 04: TREATMENT & MEDICATION RECORD -->
+        <article class="vc-card vc-sec-acc <?= !$sec04Unlocked ? 'is-locked' : '' ?>" id="section-04" data-vc-sec-acc data-locked="<?= !$sec04Unlocked ? '1' : '0' ?>">
+          <button
+            type="button"
+            class="vc-sec-acc-trigger"
+            data-vc-sec-trigger
+            aria-expanded="false"
+            aria-controls="section-04-body"
+            <?= !$sec04Unlocked ? 'disabled aria-disabled="true"' : '' ?>
+          >
+            <span class="vc-sec-acc-left">
+              <span class="vc-sec-num">04</span>
+              <span class="vc-sec-acc-title-wrap">
+                <span class="vc-sec-title-line">
+                  <span class="vc-section-title">Treatment &amp; Medication Record (In-Clinic)</span>
+                  <span class="vc-sec-role">Clinical Team</span>
+                  <?php if ($sec04Attribution !== ''): ?>
+                    <span class="vc-sec-attrib"><?= e($sec04Attribution) ?></span>
+                  <?php endif; ?>
+                </span>
+                <span class="vc-sec-summary"><?= e($sec04Summary) ?></span>
+              </span>
+            </span>
+            <span class="vc-sec-acc-right">
+              <span class="vc-badge <?= $sec04BadgeClass ?>"><?= e($sec04StatusLabel) ?></span>
+              <?php if ($sec04Unlocked): ?>
+                <span class="vc-acc-chevron" aria-hidden="true"><?= $chevronSvg ?></span>
+              <?php endif; ?>
+            </span>
+          </button>
+
+          <?php if ($sec04Unlocked): ?>
+            <div class="vc-sec-acc-panel" id="section-04-body" aria-hidden="true">
+              <div class="vc-sec-acc-panel-inner">
+                <div class="vc-sec-acc-content">
+                  <?php if ($treatments === []): ?>
+                    <p class="vc-empty">No in-clinic treatments logged yet.</p>
+                  <?php else: ?>
+                    <div class="vc-entry-list" style="margin-bottom:1rem;">
+                      <?php foreach ($treatments as $t): ?>
+                        <div class="vc-entry-card">
+                          <div class="vc-entry-head">
+                            <div>
+                              <strong><?= e($t['treatment_name']) ?></strong>
+                              <span class="vc-badge vc-badge-muted" style="margin-left:0.35rem;"><?= e($treatmentTypes[$t['treatment_type']] ?? $t['treatment_type']) ?></span>
+                              <?php if (!empty($t['owner_consent_logged'])): ?>
+                                <span class="vc-badge vc-badge-ok" style="margin-left:0.25rem;">Owner Consent Logged</span>
+                              <?php endif; ?>
+                            </div>
+                            <div class="vc-entry-meta">
+                              <span class="vc-badge"><?= e(ucfirst(strtolower((string)$t['status']))) ?></span>
+                              <?php if ((int)$t['is_locked'] === 1): ?>
+                                <span class="vc-lock-icon" title="Locked"><?= $lockSvg ?></span>
+                              <?php endif; ?>
+                            </div>
+                          </div>
+                          <div class="vc-entry-details">
+                            <?php if (!empty($t['dosage_or_details'])): ?><span><strong>Dosage:</strong> <?= e($t['dosage_or_details']) ?></span><?php endif; ?>
+                            <?php if (!empty($t['route'])): ?><span><strong>Route:</strong> <?= e($t['route']) ?></span><?php endif; ?>
+                            <?php if (!empty($t['batch_lot_number'])): ?><span><strong>Lot:</strong> <?= e($t['batch_lot_number']) ?></span><?php endif; ?>
+                          </div>
+                          <?php if (!empty($t['clinical_notes'])): ?>
+                            <p class="vc-muted" style="margin:0.35rem 0 0;"><?= e($t['clinical_notes']) ?></p>
+                          <?php endif; ?>
+                          <div class="vc-muted" style="margin-top:0.4rem;font-size:0.8rem;">
+                            Administered by <?= e($t['administered_by_name'] ?? 'Clinical Staff') ?> · <?= e(VetClinicalSettingsService::formatForClinic($t['administered_at'] ?? null, $tz)) ?>
+                          </div>
+                        </div>
+                      <?php endforeach; ?>
+                    </div>
+                  <?php endif; ?>
+
+                  <?php if ($canWriteTreatment && !$activeEncLocked): ?>
+                    <div class="vc-subblock">
+                      <h3>Log In-Clinic Treatment(s)</h3>
+                      <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/treatments" data-vc-treat-builder>
+                        <?= CSRF::field() ?>
+                        <?php if ($activeEncId > 0): ?>
+                          <input type="hidden" name="encounter_id" value="<?= $activeEncId ?>">
+                        <?php endif; ?>
+
+                        <div class="vc-diag-rows" data-vc-treat-rows>
+                          <div class="vc-diag-order-row" data-vc-treat-row>
+                            <div class="vc-diag-row-head">
+                              <span class="vc-diag-row-label" data-vc-treat-row-label>Treatment #1</span>
+                              <button type="button" class="vc-diag-row-remove" data-vc-treat-remove hidden aria-label="Remove treatment">&times;</button>
+                            </div>
+                            <div class="vc-grid-4">
+                              <div class="vc-field">
+                                <label>Type</label>
+                                <select name="treatments[0][treatment_type]">
+                                  <?php foreach ($treatmentTypes as $k => $lbl): ?>
+                                    <option value="<?= e($k) ?>"><?= e($lbl) ?></option>
+                                  <?php endforeach; ?>
+                                </select>
+                              </div>
+                              <div class="vc-field">
+                                <label>Treatment / Medication Name *</label>
+                                <input name="treatments[0][treatment_name]" type="text" required maxlength="200" placeholder="e.g. Lactated Ringer's Solution">
+                              </div>
+                              <div class="vc-field">
+                                <label>Dosage / Details</label>
+                                <input name="treatments[0][dosage_or_details]" type="text" maxlength="255">
+                              </div>
+                              <div class="vc-field">
+                                <label>Batch / Lot Number</label>
+                                <input name="treatments[0][batch_lot_number]" type="text" maxlength="80">
+                              </div>
+                            </div>
+                            <div class="vc-grid-2">
+                              <div class="vc-field">
+                                <label>Route</label>
+                                <input name="treatments[0][route]" type="text" maxlength="80" placeholder="e.g. SC, IV, IM, Oral">
+                              </div>
+                              <div class="vc-field">
+                                <label>Clinical Notes</label>
+                                <input name="treatments[0][clinical_notes]" type="text">
+                              </div>
+                            </div>
+                            <label class="vc-check-inline">
+                              <input type="checkbox" name="treatments[0][owner_consent_logged]" value="1"> Owner consent documented
+                            </label>
+                          </div>
+                        </div>
+
+                        <div class="vc-diag-builder-actions">
+                          <button type="button" class="vc-btn vc-btn-secondary" data-vc-treat-add>+ Add Treatment / Medication</button>
+                          <button type="submit" class="vc-btn vc-btn-primary">Log Treatment(s)</button>
+                        </div>
+                      </form>
+                    </div>
+                  <?php endif; ?>
+                </div>
+              </div>
             </div>
-            <div class="vc-field">
-              <label for="rx_frequency">Frequency *</label>
-              <input id="rx_frequency" name="frequency" type="text" required maxlength="120" placeholder="e.g. BID">
-            </div>
-            <div class="vc-field">
-              <label for="rx_duration">Duration *</label>
-              <input id="rx_duration" name="duration" type="text" required maxlength="120" placeholder="e.g. 7 days">
+          <?php endif; ?>
+        </article>
+
+        <!-- SECTION 05: DIAGNOSTIC TESTS & RESULTS -->
+        <article class="vc-card vc-sec-acc" id="section-05" data-vc-sec-acc data-locked="0">
+          <button type="button" class="vc-sec-acc-trigger" data-vc-sec-trigger aria-expanded="false" aria-controls="section-05-body">
+            <span class="vc-sec-acc-left">
+              <span class="vc-sec-num">05</span>
+              <span class="vc-sec-acc-title-wrap">
+                <span class="vc-sec-title-line">
+                  <span class="vc-section-title">Diagnostic Tests &amp; Results</span>
+                  <span class="vc-sec-role">Clinical Team</span>
+                  <?php if ($sec05Attribution !== ''): ?>
+                    <span class="vc-sec-attrib"><?= e($sec05Attribution) ?></span>
+                  <?php endif; ?>
+                </span>
+                <span class="vc-sec-summary"><?= e($sec05Summary) ?></span>
+              </span>
+            </span>
+            <span class="vc-sec-acc-right">
+              <span class="vc-badge <?= $sec05BadgeClass ?>"><?= e($sec05StatusLabel) ?></span>
+              <span class="vc-acc-chevron" aria-hidden="true"><?= $chevronSvg ?></span>
+            </span>
+          </button>
+
+          <div class="vc-sec-acc-panel" id="section-05-body" aria-hidden="true">
+            <div class="vc-sec-acc-panel-inner">
+              <div class="vc-sec-acc-content">
+                <!-- Order Diagnostic Test(s) — Dynamic Multi-Test Builder (Vet Only) -->
+                <?php if ($isOpen && $isVet): ?>
+                  <div class="vc-emr-group">
+                    <div class="vc-emr-group-label">Order Diagnostic Test(s)</div>
+                    <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/diagnostics" data-vc-diag-builder>
+                      <?= CSRF::field() ?>
+                      <?php if ($activeEncId > 0): ?>
+                        <input type="hidden" name="encounter_id" value="<?= $activeEncId ?>">
+                      <?php endif; ?>
+
+                      <div class="vc-diag-rows" data-vc-diag-rows>
+                        <div class="vc-diag-order-row" data-vc-diag-row>
+                          <div class="vc-diag-row-head">
+                            <span class="vc-diag-row-label" data-vc-diag-row-label>Test #1</span>
+                            <button type="button" class="vc-diag-row-remove" data-vc-diag-remove hidden aria-label="Remove diagnostic test">&times;</button>
+                          </div>
+                          <div class="vc-grid-3">
+                            <div class="vc-field">
+                              <label>Test Name *</label>
+                              <input name="tests[0][test_name]" type="text" required maxlength="200" placeholder="e.g. Complete Blood Count (CBC)">
+                            </div>
+                            <div class="vc-field">
+                              <label>Category</label>
+                              <select name="tests[0][test_category]">
+                                <?php foreach ($diagnosticCategories as $k => $lbl): ?>
+                                  <option value="<?= e($k) ?>"><?= e($lbl) ?></option>
+                                <?php endforeach; ?>
+                              </select>
+                            </div>
+                            <div class="vc-field">
+                              <label>Testing Location</label>
+                              <select name="tests[0][testing_location]" data-vc-diag-location>
+                                <option value="IN_HOUSE" selected>In-House</option>
+                                <option value="EXTERNAL_REFERRAL">External Referral</option>
+                              </select>
+                            </div>
+                          </div>
+                          <div class="vc-grid-3 vc-diag-referral-fields" data-vc-diag-referral-fields hidden>
+                            <div class="vc-field">
+                              <label>Referral Group Code</label>
+                              <input name="tests[0][referral_reference_code]" type="text" maxlength="40" placeholder="e.g. REF-2026-001">
+                            </div>
+                            <div class="vc-field">
+                              <label>Suggested Facility Name</label>
+                              <input name="tests[0][suggested_facility_name]" type="text" maxlength="200">
+                            </div>
+                            <div class="vc-field">
+                              <label>Suggested Facility Address</label>
+                              <input name="tests[0][suggested_facility_address]" type="text" maxlength="300">
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="vc-diag-builder-actions">
+                        <button type="button" class="vc-btn vc-btn-secondary" data-vc-diag-add>+ Add Diagnostic Test</button>
+                        <button type="submit" class="vc-btn vc-btn-primary">Order Test(s)</button>
+                      </div>
+                    </form>
+                  </div>
+                <?php endif; ?>
+
+                <?php if ($referralGroups !== []): ?>
+                  <div class="vc-referral-slip">
+                    <strong>Digital Referral Slip Preview</strong>
+                    <div class="vc-muted">
+                      Customer ID: #<?= (int)$rec['customer_id'] ?> · Patient: <?= e($rec['pet_name']) ?>
+                      <?php if (!empty($settings['vet_lab_receiving_email'])): ?>
+                        · Clinic Lab Email: <strong><?= e($settings['vet_lab_receiving_email']) ?></strong>
+                      <?php endif; ?>
+                    </div>
+                    <?php foreach ($referralGroups as $refCode => $gTests): $first = $gTests[0]; ?>
+                      <div style="margin-top:0.5rem;">
+                        <strong>Referral Code: <?= e($refCode) ?></strong>
+                        <?php if (!empty($first['suggested_facility_name'])): ?>
+                          · <?= e($first['suggested_facility_name']) ?><?= !empty($first['suggested_facility_address']) ? ' (' . e($first['suggested_facility_address']) . ')' : '' ?>
+                        <?php endif; ?>
+                        <?php if (!empty($first['prep_instructions'])): ?>
+                          <div class="vc-muted">Prep: <?= e($first['prep_instructions']) ?></div>
+                        <?php endif; ?>
+                        <div class="vc-muted">Tests: <?= e(implode(', ', array_column($gTests, 'test_name'))) ?></div>
+                      </div>
+                    <?php endforeach; ?>
+                  </div>
+                <?php endif; ?>
+
+                <?php if ($diagnostics !== []): ?>
+                  <div class="vc-entry-list" style="margin-bottom:1rem;">
+                    <?php foreach ($diagnostics as $diag):
+                      $tid = (int)$diag['diagnostic_test_id'];
+                      $dStatus = strtoupper((string)$diag['status']);
+                      [$dStatusLbl, $dBadge] = match ($dStatus) {
+                          'COMPLETED' => ['Completed', 'vc-badge-ok'],
+                          'RESULTS_SUBMITTED' => ['Pending Interpretation', 'vc-badge-info'],
+                          'CANCELLED' => ['Cancelled', 'vc-badge-danger'],
+                          default => ['Awaiting Results', 'vc-badge-warn'],
+                      };
+                      $locLabel = (string)($diag['testing_location'] ?? 'IN_HOUSE') === 'EXTERNAL_REFERRAL' ? 'External Referral' : 'In-House';
+                      $catLabel = $diagnosticCategories[$diag['test_category']] ?? $diag['test_category'];
+                      $activeFiles = [];
+                      $supersededFiles = [];
+                      foreach (($diag['report_files'] ?? []) as $rf) {
+                          if ((int)$rf['is_active'] === 1) {
+                              $activeFiles[] = $rf;
+                          } else {
+                              $supersededFiles[] = $rf;
+                          }
+                      }
+                    ?>
+                      <div class="vc-entry-card">
+                        <div class="vc-entry-head">
+                          <div>
+                            <strong><?= e($diag['test_name']) ?></strong>
+                            <div class="vc-muted">
+                              <?= e($catLabel) ?> · <?= e($locLabel) ?>
+                              <?php if (!empty($diag['referral_reference_code'])): ?>
+                                · Ref: <?= e($diag['referral_reference_code']) ?>
+                              <?php endif; ?>
+                            </div>
+                          </div>
+                          <span class="vc-badge <?= $dBadge ?>"><?= e($dStatusLbl) ?></span>
+                        </div>
+
+                        <div class="vc-diag-card-body">
+                          <div class="vc-diag-reports-col">
+                            <div class="vc-note-label">Report Files</div>
+                            <?php if ($activeFiles === [] && $supersededFiles === []): ?>
+                              <span class="vc-muted">No report uploaded yet</span>
+                            <?php else: ?>
+                              <?php foreach ($activeFiles as $rf): $rfId = (int)$rf['report_file_id']; ?>
+                                <div class="vc-report-item is-active">
+                                  <div class="vc-report-item-row">
+                                    <a href="/vet/clinical/reports/<?= $rfId ?>/download" target="_blank" rel="noopener"><?= e($rf['original_filename']) ?></a>
+                                    <span class="vc-badge vc-badge-ok">v<?= (int)$rf['version_number'] ?> Active</span>
+                                  </div>
+                                  <?php if ($canUploadReport): ?>
+                                    <details class="vc-inline-details" style="margin-top:0.35rem;">
+                                      <summary class="vc-btn vc-btn-secondary vc-btn-sm">Replace / Supersede</summary>
+                                      <form method="post" action="/vet/clinical/reports/<?= $rfId ?>/supersede" enctype="multipart/form-data" class="vc-inline-popover">
+                                        <?= CSRF::field() ?>
+                                        <label>Replacement File (PDF/JPG/PNG) *</label>
+                                        <input type="file" name="report_file" accept=".pdf,.jpg,.jpeg,.png" required>
+                                        <label>Reason for Superseding *</label>
+                                        <input type="text" name="superseded_reason" required maxlength="500" placeholder="e.g. Lab issued corrected report">
+                                        <button type="submit" class="vc-btn vc-btn-warn vc-btn-sm">Upload Replacement</button>
+                                      </form>
+                                    </details>
+                                  <?php endif; ?>
+                                </div>
+                              <?php endforeach; ?>
+
+                              <?php if ($supersededFiles !== []): ?>
+                                <div class="vc-superseded-block">
+                                  <div class="vc-superseded-heading">Historical Superseded Versions</div>
+                                  <?php foreach ($supersededFiles as $rf): $rfId = (int)$rf['report_file_id']; ?>
+                                    <div class="vc-report-item is-superseded">
+                                      <div class="vc-report-item-row">
+                                        <a href="/vet/clinical/reports/<?= $rfId ?>/download" target="_blank" rel="noopener"><?= e($rf['original_filename']) ?></a>
+                                        <span class="vc-badge vc-badge-muted">v<?= (int)$rf['version_number'] ?> Superseded</span>
+                                      </div>
+                                      <?php if (!empty($rf['superseded_reason'])): ?>
+                                        <div class="vc-muted" style="font-size:0.78rem;">Reason: <?= e($rf['superseded_reason']) ?></div>
+                                      <?php endif; ?>
+                                    </div>
+                                  <?php endforeach; ?>
+                                </div>
+                              <?php endif; ?>
+                            <?php endif; ?>
+                          </div>
+
+                          <div class="vc-diag-interp-col">
+                            <div class="vc-note-label">Veterinarian Interpretation</div>
+                            <?php if ($dStatus === 'COMPLETED'): ?>
+                              <p style="margin:0;"><?= nl2br(e($diag['clinical_interpretation'] ?? '')) ?></p>
+                              <?php if (!empty($diag['result_summary'])): ?>
+                                <div class="vc-muted" style="margin-top:0.25rem;">Summary: <?= e($diag['result_summary']) ?></div>
+                              <?php endif; ?>
+                              <div class="vc-muted" style="margin-top:0.25rem;font-size:0.8rem;">Interpreted by <?= e($diag['reviewed_by_name'] ?? 'Veterinarian') ?></div>
+                            <?php elseif ($isVet && !$isClosedIncomplete && $dStatus !== 'CANCELLED'): ?>
+                              <form method="post" action="/vet/clinical/diagnostics/<?= $tid ?>/interpret">
+                                <?= CSRF::field() ?>
+                                <input type="text" name="result_summary" placeholder="Result summary (optional)" class="vc-compact-input">
+                                <textarea name="clinical_interpretation" rows="2" required placeholder="Enter Vet clinical interpretation..." class="vc-compact-input"></textarea>
+                                <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                                  <label class="vc-check-inline">
+                                    <input type="checkbox" name="is_abnormal" value="1"> Flag Abnormal
+                                  </label>
+                                  <button type="submit" class="vc-btn vc-btn-primary vc-btn-sm">Mark Interpreted</button>
+                                </div>
+                              </form>
+                            <?php else: ?>
+                              <span class="vc-muted">Pending Vet interpretation</span>
+                            <?php endif; ?>
+                          </div>
+                        </div>
+                      </div>
+                    <?php endforeach; ?>
+                  </div>
+                <?php endif; ?>
+
+                <!-- Upload Combined/Single Lab Report (Nurse / Vet) -->
+                <?php if ($canUploadReport && $diagnostics !== []): ?>
+                  <div class="vc-subblock">
+                    <h3>Upload Diagnostic Report File (PDF / JPEG / PNG)</h3>
+                    <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/reports/upload" enctype="multipart/form-data">
+                      <?= CSRF::field() ?>
+                      <div class="vc-field">
+                        <label>Link to Ordered Test(s) *</label>
+                        <div style="display:flex;gap:0.75rem;flex-wrap:wrap;">
+                          <?php foreach ($diagnostics as $diag): ?>
+                            <label class="vc-check-inline">
+                              <input type="checkbox" name="test_ids[]" value="<?= (int)$diag['diagnostic_test_id'] ?>">
+                              <?= e($diag['test_name']) ?> (<?= e($diag['status']) ?>)
+                            </label>
+                          <?php endforeach; ?>
+                        </div>
+                      </div>
+                      <div class="vc-grid-4">
+                        <div class="vc-field">
+                          <label for="report_file">Report File *</label>
+                          <input id="report_file" name="report_file" type="file" accept=".pdf,.jpg,.jpeg,.png" required>
+                        </div>
+                        <div class="vc-field">
+                          <label for="external_facility_name">Lab / Facility Name</label>
+                          <input id="external_facility_name" name="external_facility_name" type="text" maxlength="200">
+                        </div>
+                        <div class="vc-field">
+                          <label for="result_reported_date">Result Reported Date</label>
+                          <input id="result_reported_date" name="result_reported_date" type="date">
+                        </div>
+                        <div class="vc-field">
+                          <label for="report_series_key">Series Key (Optional)</label>
+                          <input id="report_series_key" name="report_series_key" type="text" maxlength="64" placeholder="Auto-generated if blank">
+                        </div>
+                      </div>
+                      <div class="vc-actions-end">
+                        <button type="submit" class="vc-btn vc-btn-secondary">Upload &amp; Link Report</button>
+                      </div>
+                    </form>
+                  </div>
+                <?php endif; ?>
+              </div>
             </div>
           </div>
-          <div class="vc-grid-4">
+        </article>
+
+        <!-- SECTION 06: PRESCRIPTIONS & DISCHARGE INSTRUCTIONS -->
+        <article class="vc-card vc-sec-acc <?= !$sec06Unlocked ? 'is-locked' : '' ?>" id="section-06" data-vc-sec-acc data-locked="<?= !$sec06Unlocked ? '1' : '0' ?>">
+          <button
+            type="button"
+            class="vc-sec-acc-trigger"
+            data-vc-sec-trigger
+            aria-expanded="false"
+            aria-controls="section-06-body"
+            <?= !$sec06Unlocked ? 'disabled aria-disabled="true"' : '' ?>
+          >
+            <span class="vc-sec-acc-left">
+              <span class="vc-sec-num">06</span>
+              <span class="vc-sec-acc-title-wrap">
+                <span class="vc-sec-title-line">
+                  <span class="vc-section-title">Prescriptions &amp; Discharge Instructions</span>
+                  <span class="vc-sec-role">Veterinarian</span>
+                  <?php if ($sec06Attribution !== ''): ?>
+                    <span class="vc-sec-attrib"><?= e($sec06Attribution) ?></span>
+                  <?php endif; ?>
+                </span>
+                <span class="vc-sec-summary"><?= e($sec06Summary) ?></span>
+              </span>
+            </span>
+            <span class="vc-sec-acc-right">
+              <span class="vc-badge <?= $sec06BadgeClass ?>"><?= e($sec06StatusLabel) ?></span>
+              <?php if ($sec06Unlocked): ?>
+                <span class="vc-acc-chevron" aria-hidden="true"><?= $chevronSvg ?></span>
+              <?php endif; ?>
+            </span>
+          </button>
+
+          <?php if ($sec06Unlocked): ?>
+            <div class="vc-sec-acc-panel" id="section-06-body" aria-hidden="true">
+              <div class="vc-sec-acc-panel-inner">
+                <div class="vc-sec-acc-content">
+                  <!-- Conditional Final Diagnosis & Care Plan Quick-Confirm / Confirmed Summary -->
+                  <?php if ($hasConfirmedAssessment): ?>
+                    <div class="vc-confirmed-summary" data-vc-sec06-confirmed-summary>
+                      <div class="vc-entry-head" style="margin-bottom:6px;">
+                        <div>
+                          <span class="vc-badge vc-badge-ok">Confirmed Diagnosis &amp; Care Plan</span>
+                        </div>
+                        <span class="vc-muted" style="font-size:0.8rem;">
+                          <?= e($latestConfirmedTab['actor_name'] ?? 'Veterinarian') ?> · <?= e(VetClinicalSettingsService::formatForClinic((string)($confirmedDetails['recorded_at_utc'] ?? $latestConfirmedTab['created_at']), $tz)) ?>
+                        </span>
+                      </div>
+                      <div class="vc-assessment-grid">
+                        <?php if (!empty($confirmedDetails['diagnosis_or_assessment'])): ?>
+                          <div class="vc-assessment-pane">
+                            <div class="vc-assessment-label">Confirmed Diagnosis</div>
+                            <p class="vc-assessment-text"><?= nl2br(e($confirmedDetails['diagnosis_or_assessment'])) ?></p>
+                          </div>
+                        <?php endif; ?>
+                        <?php if (!empty($confirmedDetails['care_plan'])): ?>
+                          <div class="vc-assessment-pane">
+                            <div class="vc-assessment-label">Confirmed Care Plan</div>
+                            <p class="vc-assessment-text"><?= nl2br(e($confirmedDetails['care_plan'])) ?></p>
+                          </div>
+                        <?php endif; ?>
+                      </div>
+                    </div>
+                  <?php elseif ($isOpen && $isVet): ?>
+                    <div class="vc-inline-confirm" style="margin-top:0;margin-bottom:1rem;" data-vc-sec06-quick-confirm>
+                      <h3 style="margin-top:0;">Confirm Final Diagnosis &amp; Care Plan</h3>
+                      <p class="vc-muted">Current Section 03 assessment is <strong><?= e($stageBadgeLabel) ?></strong>. Confirming here appends a <strong>Confirmed</strong> entry to Section 03 before discharge.</p>
+                      <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/assessment">
+                        <?= CSRF::field() ?>
+                        <input type="hidden" name="assessment_stage" value="CONFIRMED">
+                        <?php if ($activeEncId > 0): ?>
+                          <input type="hidden" name="encounter_id" value="<?= $activeEncId ?>">
+                        <?php endif; ?>
+                        <div class="vc-grid-2">
+                          <div class="vc-field">
+                            <label for="inline_confirmed_dx">Confirmed Diagnosis *</label>
+                            <textarea id="inline_confirmed_dx" name="diagnosis_or_assessment" rows="2" required><?= e($prefillConfirmDx) ?></textarea>
+                          </div>
+                          <div class="vc-field">
+                            <label for="inline_confirmed_plan">Confirmed Care Plan *</label>
+                            <textarea id="inline_confirmed_plan" name="care_plan" rows="2" required><?= e($prefillConfirmPlan) ?></textarea>
+                          </div>
+                        </div>
+                        <div class="vc-actions-end">
+                          <button type="submit" class="vc-btn vc-btn-primary">Confirm Final Diagnosis &amp; Care Plan</button>
+                        </div>
+                      </form>
+                    </div>
+                  <?php endif; ?>
+
+                  <!-- Take-Home Prescriptions -->
+                  <div class="vc-emr-group">
+                    <div class="vc-subhead-row">
+                      <div class="vc-emr-group-label" style="margin-bottom:0;">Prescriptions</div>
+                      <?php if ($isOpen && $isVet): ?>
+                        <button type="button" class="vc-btn vc-btn-primary vc-btn-sm" data-vc-rx-open-add>+ Add Medication</button>
+                      <?php endif; ?>
+                    </div>
+                    <?php if ($prescriptions === []): ?>
+                      <p class="vc-empty">No medications prescribed yet.</p>
+                    <?php else: ?>
+                      <div class="vc-entry-list" style="margin-bottom:1rem;">
+                        <?php foreach ($prescriptions as $rx):
+                          $rxId = (int)$rx['prescription_id'];
+                          $rxPayload = [
+                              'prescription_id' => $rxId,
+                              'prescription_number' => (string)$rx['prescription_number'],
+                              'medication_name' => (string)$rx['medication_name'],
+                              'quantity' => (string)($rx['quantity'] ?? ''),
+                              'route' => (string)($rx['route'] ?? 'Oral (PO)'),
+                              'dosage' => (string)$rx['dosage'],
+                              'frequency' => (string)$rx['frequency'],
+                              'duration' => (string)$rx['duration'],
+                              'instructions' => (string)($rx['instructions'] ?? ''),
+                              'is_clinic_pickup_only' => !empty($rx['is_clinic_pickup_only']) ? 1 : 0,
+                          ];
+                        ?>
+                          <div
+                            class="vc-rx-card vc-rx-card--clickable"
+                            role="button"
+                            tabindex="0"
+                            data-vc-rx-card
+                            data-rx-json="<?= e(json_encode($rxPayload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)) ?>"
+                          >
+                            <div class="vc-rx-card-head" style="margin-bottom:6px;">
+                              <div class="vc-rx-med-title">
+                                <strong><?= e($rx['medication_name']) ?></strong>
+                                <?php if (!empty($rx['quantity'])): ?>
+                                  <span class="vc-rx-qty">Qty: <?= e($rx['quantity']) ?></span>
+                                <?php endif; ?>
+                                <span class="vc-rx-number"><?= e($rx['prescription_number']) ?></span>
+                              </div>
+                              <?php if (!empty($rx['is_clinic_pickup_only'])): ?>
+                                <span class="vc-badge vc-badge-pickup" style="margin-top:0;">Clinic Pickup Only</span>
+                              <?php endif; ?>
+                            </div>
+
+                            <div class="vc-rx-summary-line" style="margin-bottom:0;">
+                              <span><?= e($rx['dosage']) ?> · <?= e($rx['frequency']) ?> · <?= e($rx['duration']) ?></span>
+                              <span class="vc-emr-sep" aria-hidden="true">|</span>
+                              <span>Route: <strong><?= e($rx['route']) ?></strong></span>
+                            </div>
+                          </div>
+                        <?php endforeach; ?>
+                      </div>
+                    <?php endif; ?>
+                  </div>
+
+                  <!-- Home Care & Warning Signs -->
+                  <div class="vc-emr-group vc-subblock">
+                    <div class="vc-emr-group-label">Home Care &amp; Warning Signs</div>
+                    <?php if ($isOpen && $isVet): ?>
+                      <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/discharge">
+                        <?= CSRF::field() ?>
+                        <div class="vc-grid-2 vc-discharge-grid">
+                          <div class="vc-field">
+                            <label for="home_care_instructions">Home Care Instructions</label>
+                            <textarea id="home_care_instructions" name="home_care_instructions" rows="3" class="vc-no-resize"><?= e($rec['home_care_instructions'] ?? '') ?></textarea>
+                          </div>
+                          <div class="vc-field">
+                            <label for="warning_signs">Warning Signs (When to Return Immediately)</label>
+                            <textarea id="warning_signs" name="warning_signs" rows="3" class="vc-no-resize"><?= e($rec['warning_signs'] ?? '') ?></textarea>
+                          </div>
+                        </div>
+                        <div class="vc-discharge-footer">
+                          <div class="vc-field vc-discharge-date-field">
+                            <label for="recommended_follow_up_date">Recommended Follow-Up Date</label>
+                            <input id="recommended_follow_up_date" name="recommended_follow_up_date" type="date" value="<?= e($rec['recommended_follow_up_date'] ?? '') ?>">
+                          </div>
+                          <button type="submit" class="vc-btn vc-btn-primary">Save Discharge Instructions</button>
+                        </div>
+                      </form>
+                    <?php else: ?>
+                      <div class="vc-grid-2">
+                        <div class="vc-note-box">
+                          <div class="vc-note-label">Home Care Instructions</div>
+                          <p><?= nl2br(e($rec['home_care_instructions'] ?: '—')) ?></p>
+                        </div>
+                        <div class="vc-note-box vc-note-box--warn">
+                          <div class="vc-note-label">Warning Signs</div>
+                          <p><?= nl2br(e($rec['warning_signs'] ?: '—')) ?></p>
+                        </div>
+                      </div>
+                      <?php if (!empty($rec['recommended_follow_up_date'])): ?>
+                        <div class="vc-note-box" style="margin-top:0.65rem;">
+                          <div class="vc-note-label">Recommended Follow-Up Date</div>
+                          <p><?= e($rec['recommended_follow_up_date']) ?></p>
+                        </div>
+                      <?php endif; ?>
+                    <?php endif; ?>
+                  </div>
+                </div>
+              </div>
+            </div>
+          <?php endif; ?>
+        </article>
+
+        <!-- POST-FINALIZATION ADDENDA LOG -->
+        <?php if ($addenda !== []): ?>
+          <article class="vc-card" id="addenda">
+            <div class="vc-section-head">
+              <h2 class="vc-section-title">Post-Finalization Addenda</h2>
+              <span class="vc-badge vc-badge-info"><?= count($addenda) ?> addendum(s)</span>
+            </div>
+            <?php foreach ($addenda as $add): $ed = $add['snapshot']['event_details'] ?? []; ?>
+              <div class="vc-subblock" style="margin-top:0.5rem;">
+                <strong>Revision #<?= (int)$add['revision_number'] ?>: <?= e($add['revision_reason']) ?></strong>
+                <?php if (!empty($ed['addendum_notes'])): ?>
+                  <p><?= nl2br(e($ed['addendum_notes'])) ?></p>
+                <?php endif; ?>
+                <div class="vc-muted">Appended by <?= e($add['actor_name']) ?> · <?= e(VetClinicalSettingsService::formatForClinic((string)($ed['recorded_at_utc'] ?? $add['created_at']), $tz)) ?></div>
+              </div>
+            <?php endforeach; ?>
+          </article>
+        <?php endif; ?>
+      </div>
+    </div>
+
+    <!-- RIGHT STICKY RAIL (~30%): Contextual Actions + Patient & Latest Vitals Snapshot -->
+    <aside class="vc-emr-rail" aria-label="Consultation Actions and Patient Snapshot">
+      <div class="vc-card vc-rail-card">
+        <div class="vc-rail-head">
+          <h2>Consultation Actions</h2>
+          <span class="vc-badge <?= $statusBadgeClass ?>"><?= e($statusBadgeLabel) ?></span>
+        </div>
+
+        <?php if ($isVet): ?>
+          <div class="vc-rail-actions">
+            <?php if ($isOpen): ?>
+              <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/finalize">
+                <?= CSRF::field() ?>
+                <button type="submit" class="vc-btn vc-btn-primary vc-btn-block">Finalize Record</button>
+              </form>
+              <?php if (!$sec03Done): ?>
+                <p class="vc-rail-hint">Complete Sections 01 to 03 before finalizing so diagnosis and care plan are locked into the permanent record.</p>
+              <?php elseif ($diagAwaiting > 0 || $diagPendingInterp > 0): ?>
+                <p class="vc-rail-hint"><?= $diagAwaiting + $diagPendingInterp ?> diagnostic test(s) still open. Use Hold for Lab Results if awaiting external reports.</p>
+              <?php endif; ?>
+
+              <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/hold">
+                <?= CSRF::field() ?>
+                <button type="submit" class="vc-btn vc-btn-secondary vc-btn-block">Hold for Lab Results</button>
+              </form>
+
+              <details class="vc-inline-details vc-details-block">
+                <summary class="vc-btn vc-btn-danger-outline vc-btn-block">Close Incomplete</summary>
+                <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/close-incomplete" class="vc-inline-popover vc-rail-popover">
+                  <?= CSRF::field() ?>
+                  <label for="bar-close-reason">Mandatory Closure Reason *</label>
+                  <textarea id="bar-close-reason" name="closed_incomplete_reason" rows="2" required></textarea>
+                  <button type="submit" class="vc-btn vc-btn-danger vc-btn-sm">Confirm Close Incomplete</button>
+                </form>
+              </details>
+            <?php elseif ($isSigned): ?>
+              <details class="vc-inline-details vc-details-block">
+                <summary class="vc-btn vc-btn-primary vc-btn-block">Add Post-Finalization Addendum</summary>
+                <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/addendum" enctype="multipart/form-data" class="vc-inline-popover vc-rail-popover">
+                  <?= CSRF::field() ?>
+                  <label for="addendum-reason">Reason *</label>
+                  <input id="addendum-reason" name="reason" type="text" required maxlength="500" placeholder="e.g. Late lab report received">
+                  <label for="addendum-notes">Addendum Notes</label>
+                  <textarea id="addendum-notes" name="addendum_notes" rows="3"></textarea>
+                  <?php if ($diagnostics !== []): ?>
+                    <label>Optional Late Lab File</label>
+                    <input type="file" name="report_file" accept=".pdf,.jpg,.jpeg,.png">
+                    <div style="font-size:0.8rem;">
+                      <?php foreach ($diagnostics as $diag): ?>
+                        <label style="display:block;">
+                          <input type="checkbox" name="test_ids[]" value="<?= (int)$diag['diagnostic_test_id'] ?>"> <?= e($diag['test_name']) ?>
+                        </label>
+                      <?php endforeach; ?>
+                    </div>
+                  <?php endif; ?>
+                  <button type="submit" class="vc-btn vc-btn-primary vc-btn-sm">Append Addendum</button>
+                </form>
+              </details>
+            <?php elseif ($isClosedIncomplete): ?>
+              <details class="vc-inline-details vc-details-block">
+                <summary class="vc-btn vc-btn-primary vc-btn-block">Reopen Consultation</summary>
+                <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/reopen" class="vc-inline-popover vc-rail-popover">
+                  <?= CSRF::field() ?>
+                  <label for="reopen-reason">Mandatory Reopen Reason *</label>
+                  <textarea id="reopen-reason" name="reason" rows="2" required></textarea>
+                  <label for="reopen-target">Target Status</label>
+                  <select id="reopen-target" name="target_status">
+                    <option value="AWAITING_TEST_RESULTS">Awaiting Test Results</option>
+                    <option value="IN_PROGRESS">In Progress</option>
+                  </select>
+                  <button type="submit" class="vc-btn vc-btn-primary vc-btn-sm">Confirm Reopen</button>
+                </form>
+              </details>
+            <?php endif; ?>
+          </div>
+        <?php else: ?>
+          <p class="vc-rail-hint" style="margin-top:0;">Lifecycle transitions (Hold for Lab Results, Finalize Record, Close Incomplete, and Addenda) require a Veterinarian role.</p>
+        <?php endif; ?>
+
+        <?php if (!$isClosedIncomplete): ?>
+          <div class="vc-rail-divider"></div>
+          <a href="/vet/clinical/consultations/<?= $recordId ?>/discharge-summary" target="_blank" rel="noopener" class="vc-btn vc-btn-secondary vc-btn-block">
+            Print Discharge Summary
+          </a>
+        <?php endif; ?>
+      </div>
+
+      <!-- Patient & Latest Vitals Snapshot -->
+      <div class="vc-card vc-rail-card">
+        <div class="vc-rail-head">
+          <h2>Patient &amp; Latest Vitals</h2>
+        </div>
+        <div class="vc-rail-patient">
+          <strong><?= e($rec['pet_name']) ?></strong>
+          <?php if ($petSignalmentParts !== []): ?>
+            <div class="vc-muted"><?= e(implode(' · ', $petSignalmentParts)) ?></div>
+          <?php endif; ?>
+        </div>
+        <div class="vc-rail-vitals">
+          <div class="vc-rail-vital">
+            <span>Weight</span>
+            <strong><?= isset($latestVitals['weight_kg']) && $latestVitals['weight_kg'] !== null ? e($latestVitals['weight_kg']) . ' kg' : '—' ?></strong>
+          </div>
+          <div class="vc-rail-vital">
+            <span>Temp</span>
+            <strong><?= isset($latestVitals['temperature_c']) && $latestVitals['temperature_c'] !== null ? e($latestVitals['temperature_c']) . ' °C' : '—' ?></strong>
+          </div>
+          <div class="vc-rail-vital">
+            <span>Heart Rate</span>
+            <strong><?= isset($latestVitals['heart_rate_bpm']) && $latestVitals['heart_rate_bpm'] !== null ? e($latestVitals['heart_rate_bpm']) . ' bpm' : '—' ?></strong>
+          </div>
+          <div class="vc-rail-vital">
+            <span>Resp Rate</span>
+            <strong><?= isset($latestVitals['respiratory_rate_rpm']) && $latestVitals['respiratory_rate_rpm'] !== null ? e($latestVitals['respiratory_rate_rpm']) . ' rpm' : '—' ?></strong>
+          </div>
+        </div>
+        <?php if (!empty($latestVitals['visited_at_utc'])): ?>
+          <p class="vc-muted" style="margin:0.65rem 0 0;font-size:0.78rem;">
+            Latest visit: <?= e(VetClinicalSettingsService::formatForClinic((string)$latestVitals['visited_at_utc'], $tz, 'M j, g:i A')) ?>
+          </p>
+        <?php endif; ?>
+      </div>
+    </aside>
+  </div>
+
+  <?php if (!$isLegacy034 && $activeEncounter && !$activeEncLocked && $canWriteIntake): ?>
+    <!-- On-Demand Modal: Omitted Vital Measurements Reason Required -->
+    <div
+      id="vc-omission-modal"
+      class="vc-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="vc-omission-modal-title"
+      data-vc-omission-modal
+      hidden
+    >
+      <div class="vc-modal-dialog" style="max-width: 540px;">
+        <div class="vc-modal-header">
+          <div>
+            <h2 id="vc-omission-modal-title">Omitted Measurements: Reason Required</h2>
+            <p class="vc-muted" style="margin: 0.25rem 0 0;">Provide a brief clinical reason for each vital sign left blank before completing intake.</p>
+          </div>
+          <button type="button" class="vc-modal-close" data-vc-omission-close aria-label="Close modal">&times;</button>
+        </div>
+        <div class="vc-modal-body">
+          <div class="vc-warn-box" data-vc-omission-error hidden role="alert"></div>
+          <div data-vc-omission-fields></div>
+        </div>
+        <div class="vc-modal-footer">
+          <button type="button" class="vc-btn vc-btn-secondary" data-vc-omission-close>Cancel</button>
+          <button type="button" class="vc-btn vc-btn-primary" data-vc-omission-confirm>Confirm &amp; Complete Intake</button>
+        </div>
+      </div>
+    </div>
+  <?php endif; ?>
+  <!-- Medication Modal (Section 06: Add / View / Edit / Delete) -->
+  <div
+    id="vc-rx-modal"
+    class="vc-modal-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="vc-rx-modal-title"
+    data-vc-rx-modal
+    data-record-id="<?= $recordId ?>"
+    data-can-edit="<?= ($isOpen && $isVet) ? '1' : '0' ?>"
+    hidden
+  >
+    <div class="vc-modal-dialog" style="max-width: 640px;">
+      <div class="vc-modal-header">
+        <div>
+          <h2 id="vc-rx-modal-title" data-vc-rx-modal-title>Add Medication</h2>
+          <p class="vc-muted" style="margin: 0.25rem 0 0;" data-vc-rx-modal-subtitle>Prescribe take-home medication for <?= e($rec['pet_name']) ?>.</p>
+        </div>
+        <button type="button" class="vc-modal-close" data-vc-rx-close aria-label="Close modal">&times;</button>
+      </div>
+      <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/prescriptions" data-vc-rx-form>
+        <?= CSRF::field() ?>
+        <div class="vc-modal-body">
+          <div class="vc-grid-2">
             <div class="vc-field">
-              <label for="rx_strength">Strength</label>
-              <input id="rx_strength" name="strength" type="text" maxlength="80">
+              <label for="vc-rx-medication-name">Medication Name *</label>
+              <input id="vc-rx-medication-name" name="medication_name" type="text" required maxlength="200" placeholder="e.g. Amoxicillin-Clavulanate">
             </div>
             <div class="vc-field">
-              <label for="rx_route">Route</label>
-              <select id="rx_route" name="route">
-                <?php foreach ($rxRoutes as $rt): ?>
-                  <option value="<?= e($rt) ?>"><?= e($rt) ?></option>
-                <?php endforeach; ?>
+              <label for="vc-rx-quantity">Quantity *</label>
+              <input id="vc-rx-quantity" name="quantity" type="text" required maxlength="80" placeholder="e.g. 14 tablets">
+            </div>
+          </div>
+
+          <div class="vc-grid-2">
+            <div class="vc-field">
+              <label for="vc-rx-med-type">Medication Type</label>
+              <select id="vc-rx-med-type" data-vc-rx-type>
+                <option value="">-- Select Type --</option>
+                <option value="Tablet / Pill">Tablet / Pill</option>
+                <option value="Capsule">Capsule</option>
+                <option value="Chewable">Chewable</option>
+                <option value="Oral Liquid / Syrup">Oral Liquid / Syrup</option>
+                <option value="Ointment / Cream">Ointment / Cream</option>
+                <option value="Spot-On / Shampoo">Spot-On / Shampoo</option>
+                <option value="Eye Drops">Eye Drops</option>
+                <option value="Ear Drops">Ear Drops</option>
+                <option value="Injection">Injection</option>
               </select>
             </div>
             <div class="vc-field">
-              <label for="rx_quantity">Quantity</label>
-              <input id="rx_quantity" name="quantity" type="text" maxlength="80">
-            </div>
-            <div class="vc-field" style="justify-content:center;">
-              <label style="display:inline-flex;align-items:center;gap:0.4rem;">
-                <input type="checkbox" name="is_clinic_pickup_only" value="1"> Clinic Pickup Only
-              </label>
+              <label for="vc-rx-route">Route</label>
+              <input id="vc-rx-route" name="route" type="text" maxlength="60" list="vc-rx-route-list" value="Oral (PO)" placeholder="e.g. Oral (PO)">
+              <datalist id="vc-rx-route-list">
+                <option value="Oral (PO)">
+                <option value="Topical">
+                <option value="Ophthalmic">
+                <option value="Otic">
+                <option value="Subcutaneous (SC)">
+                <option value="Intramuscular (IM)">
+                <option value="Intravenous (IV)">
+                <option value="Inhaled">
+              </datalist>
             </div>
           </div>
+
+          <div class="vc-grid-3">
+            <div class="vc-field">
+              <label for="vc-rx-dosage">Dosage *</label>
+              <input id="vc-rx-dosage" name="dosage" type="text" required maxlength="120" placeholder="e.g. 1 tablet">
+            </div>
+            <div class="vc-field">
+              <label for="vc-rx-frequency">Frequency *</label>
+              <input id="vc-rx-frequency" name="frequency" type="text" required maxlength="120" placeholder="e.g. Every 12 hours (BID)">
+            </div>
+            <div class="vc-field">
+              <label for="vc-rx-duration">Duration *</label>
+              <input id="vc-rx-duration" name="duration" type="text" required maxlength="120" placeholder="e.g. 7 days">
+            </div>
+          </div>
+
           <div class="vc-field">
-            <label for="rx_instructions">Instructions *</label>
-            <textarea id="rx_instructions" name="instructions" rows="2" required></textarea>
+            <label for="vc-rx-instructions">Special Instructions *</label>
+            <textarea id="vc-rx-instructions" name="instructions" rows="3" required class="vc-no-resize" placeholder="e.g. Give with food; finish full course."></textarea>
           </div>
-          <div class="vc-actions-end">
-            <button type="submit" class="vc-btn vc-btn-primary">Issue Prescription</button>
-          </div>
-        </form>
-      <?php endif; ?>
-    </div>
-  </article>
 
-  <!-- POST-FINALIZATION ADDENDA LOG -->
-  <?php if ($addenda !== []): ?>
-    <article class="vc-card" id="addenda">
-      <div class="vc-section-head">
-        <h2 class="vc-section-title">Post-Finalization Addenda</h2>
-        <span class="vc-badge vc-badge-info"><?= count($addenda) ?> addendum(s)</span>
-      </div>
-      <?php foreach ($addenda as $add): $ed = $add['snapshot']['event_details'] ?? []; ?>
-        <div class="vc-subblock" style="margin-top:0.5rem;">
-          <strong>Revision #<?= (int)$add['revision_number'] ?> — <?= e($add['revision_reason']) ?></strong>
-          <?php if (!empty($ed['addendum_notes'])): ?>
-            <p><?= nl2br(e($ed['addendum_notes'])) ?></p>
-          <?php endif; ?>
-          <div class="vc-muted">Appended by <?= e($add['actor_name']) ?> · <?= e(VetClinicalSettingsService::formatForClinic((string)($ed['recorded_at_utc'] ?? $add['created_at']), $tz)) ?></div>
+          <div class="vc-rx-checkbox-wrap">
+            <label class="vc-rx-checkbox-label">
+              <input type="checkbox" id="vc-rx-pickup-only" name="is_clinic_pickup_only" value="1">
+              <span>Clinic Pickup Only</span>
+            </label>
+          </div>
         </div>
-      <?php endforeach; ?>
-    </article>
-  <?php endif; ?>
 
-  <!-- LIFECYCLE ACTION BAR (VETERINARIAN ONLY) -->
-  <?php if ($isVet): ?>
-    <section class="vc-lifecycle-bar" aria-label="Consultation Lifecycle Actions">
-      <?php if ($isOpen): ?>
-        <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/hold">
-          <?= CSRF::field() ?>
-          <button type="submit" class="vc-btn vc-btn-warn">Hold for Lab Results</button>
-        </form>
-
-        <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/finalize">
-          <?= CSRF::field() ?>
-          <button type="submit" class="vc-btn vc-btn-primary">Finalize Record</button>
-        </form>
-
-        <details class="vc-inline-details">
-          <summary class="vc-btn vc-btn-danger">Close — Incomplete</summary>
-          <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/close-incomplete" class="vc-inline-popover">
-            <?= CSRF::field() ?>
-            <label for="bar-close-reason">Mandatory Closure Reason *</label>
-            <textarea id="bar-close-reason" name="closed_incomplete_reason" rows="2" required></textarea>
-            <button type="submit" class="vc-btn vc-btn-danger vc-btn-sm">Confirm Close Incomplete</button>
-          </form>
-        </details>
-      <?php elseif ($isSigned): ?>
-        <details class="vc-inline-details">
-          <summary class="vc-btn vc-btn-primary">Add Post-Finalization Addendum</summary>
-          <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/addendum" enctype="multipart/form-data" class="vc-inline-popover">
-            <?= CSRF::field() ?>
-            <label for="addendum-reason">Reason *</label>
-            <input id="addendum-reason" name="reason" type="text" required maxlength="500" placeholder="e.g. Late lab report received">
-            <label for="addendum-notes">Addendum Notes</label>
-            <textarea id="addendum-notes" name="addendum_notes" rows="3"></textarea>
-            <?php if ($diagnostics !== []): ?>
-              <label>Optional Late Lab File</label>
-              <input type="file" name="report_file" accept=".pdf,.jpg,.jpeg,.png">
-              <div style="font-size:0.8rem;">
-                <?php foreach ($diagnostics as $diag): ?>
-                  <label style="display:block;">
-                    <input type="checkbox" name="test_ids[]" value="<?= (int)$diag['diagnostic_test_id'] ?>"> <?= e($diag['test_name']) ?>
-                  </label>
-                <?php endforeach; ?>
-              </div>
-            <?php endif; ?>
-            <button type="submit" class="vc-btn vc-btn-primary vc-btn-sm">Append Addendum</button>
-          </form>
-        </details>
-      <?php elseif ($isClosedIncomplete): ?>
-        <details class="vc-inline-details">
-          <summary class="vc-btn vc-btn-primary">Reopen Consultation</summary>
-          <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/reopen" class="vc-inline-popover">
-            <?= CSRF::field() ?>
-            <label for="reopen-reason">Mandatory Reopen Reason *</label>
-            <textarea id="reopen-reason" name="reason" rows="2" required></textarea>
-            <label for="reopen-target">Target Status</label>
-            <select id="reopen-target" name="target_status">
-              <option value="AWAITING_TEST_RESULTS">Awaiting Test Results</option>
-              <option value="IN_PROGRESS">In Progress</option>
-            </select>
-            <button type="submit" class="vc-btn vc-btn-primary vc-btn-sm">Confirm Reopen</button>
-          </form>
-        </details>
-      <?php endif; ?>
-    </section>
+        <div class="vc-modal-footer vc-rx-modal-footer">
+          <div class="vc-rx-footer-left">
+            <button type="button" class="vc-btn vc-btn-danger-outline" data-vc-rx-delete hidden>Delete Medication</button>
+          </div>
+          <div class="vc-rx-footer-right">
+            <button type="button" class="vc-btn vc-btn-secondary" data-vc-rx-close>Cancel</button>
+            <button type="submit" class="vc-btn vc-btn-primary" data-vc-rx-submit>Add Medication</button>
+          </div>
+        </div>
+      </form>
+      <form method="post" action="" data-vc-rx-delete-form hidden>
+        <?= CSRF::field() ?>
+      </form>
+    </div>
+  </div>
+  <?php if (!$isLegacy034 && $canAddEncounter): ?>
+    <!-- Confirmation Modal: Record a Follow-Up Consultation Visit -->
+    <div
+      id="vc-new-visit-modal"
+      class="vc-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="vc-new-visit-modal-title"
+      data-vc-new-visit-modal
+      hidden
+    >
+      <div class="vc-modal-dialog" style="max-width: 460px;">
+        <div class="vc-modal-header">
+          <div>
+            <h2 id="vc-new-visit-modal-title">Record Follow-Up Consultation?</h2>
+          </div>
+          <button type="button" class="vc-modal-close" data-vc-new-visit-close aria-label="Close modal">&times;</button>
+        </div>
+        <div class="vc-modal-body">
+          <p style="margin:0;color:#374151;line-height:1.5;">
+            Do you want to record a follow-up consultation visit under <strong><?= e($rec['record_number']) ?></strong> for <strong><?= e($rec['pet_name']) ?></strong>? This will add a new visit tab for documenting follow-up vitals and examination notes.
+          </p>
+        </div>
+        <div class="vc-modal-footer">
+          <button type="button" class="vc-btn vc-btn-secondary" data-vc-new-visit-close>Cancel</button>
+          <button type="button" class="vc-btn vc-btn-primary" data-vc-new-visit-confirm>Confirm &amp; Add Visit</button>
+        </div>
+      </div>
+    </div>
   <?php endif; ?>
 </section>
-<script src="/assets/js/vetclinic_clinical.js" defer></script>
+<script src="/assets/js/vetclinic_clinical.js?v=<?= file_exists(APP_ROOT . '/public/assets/js/vetclinic_clinical.js') ? filemtime(APP_ROOT . '/public/assets/js/vetclinic_clinical.js') : time() ?>" defer></script>

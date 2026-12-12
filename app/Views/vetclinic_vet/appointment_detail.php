@@ -84,12 +84,19 @@ $recordsByPet = $a['records_by_pet'] ?? [];
                 <div class="vet-row-actions">
                   <a href="/vetclinic/vet/patients/<?= $pid ?>" class="vet-btn vet-btn-ghost vet-btn-sm">Profile</a>
                   <?php if ($existingMr): ?>
-                    <a href="/vetclinic/vet/medical-records/<?= (int)$existingMr['medical_record_id'] ?>" class="vet-btn vet-btn-primary vet-btn-sm">
+                    <a href="/vet/clinical/consultations/<?= (int)$existingMr['medical_record_id'] ?>" class="vet-btn vet-btn-primary vet-btn-sm">
                       Open <?= e($existingMr['record_number']) ?>
                     </a>
+                  <?php elseif (empty($openConsultationPetIds[$pid]) && empty($vet['is_oversight'])): ?>
+                    <form method="post" action="/vet/clinical/consultations/start" style="display:inline;">
+                      <?= CSRF::field() ?>
+                      <input type="hidden" name="appointment_id" value="<?= (int)$a['appointment_id'] ?>">
+                      <input type="hidden" name="pet_id" value="<?= $pid ?>">
+                      <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</button>
+                    </form>
                   <?php else: ?>
-                    <a href="/vetclinic/vet/medical-records/new?appointment_id=<?= (int)$a['appointment_id'] ?>&amp;pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary vet-btn-sm">
-                      Start Medical Record
+                    <a href="/vet/clinical/check-in?appointment_id=<?= (int)$a['appointment_id'] ?>&amp;pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary vet-btn-sm">
+                      Start Consultation
                     </a>
                   <?php endif; ?>
                 </div>
