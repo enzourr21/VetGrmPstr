@@ -1,0 +1,57 @@
+/* PawCariño Veterinary Clinic — 6-Section Clinical Workflow (Stage 2) */
+.vc-shell { max-width: 1120px; margin: 0 auto 3rem; padding: 0 1rem; display: flex; flex-direction: column; gap: 1.25rem; }
+.vc-subnav { max-width: 1120px; margin: 1rem auto 1.25rem; padding: 0.75rem 1rem; background: var(--surface, #fff); border: 1px solid var(--line, #e5e7eb); border-radius: 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; }
+.vc-subnav-links { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.vc-subnav-link { padding: 0.45rem 0.85rem; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 0.88rem; color: var(--ink, #1f2937); }
+.vc-subnav-link.is-active, .vc-subnav-link:hover { background: var(--surface-raised, #f3f4f6); color: var(--brand-emerald, #059669); }
+.vc-head { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 1rem; }
+.vc-head h1 { margin: 0 0 0.25rem; font-size: 1.55rem; }
+.vc-muted { color: var(--muted, #6b7280); font-size: 0.88rem; }
+.vc-card { background: var(--surface, #fff); border: 1px solid var(--line, #e5e7eb); border-radius: 12px; padding: 1.25rem; }
+.vc-section-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; padding-bottom: 0.65rem; border-bottom: 1px solid var(--line, #e5e7eb); }
+.vc-section-title { margin: 0; font-size: 1.1rem; font-weight: 700; }
+.vc-badge { display: inline-block; padding: 0.2rem 0.6rem; border-radius: 999px; font-size: 0.76rem; font-weight: 700; background: #e5e7eb; color: #1f2937; }
+.vc-badge-ok { background: #d1fae5; color: #065f46; }
+.vc-badge-warn { background: #fef3c7; color: #92400e; }
+.vc-badge-info { background: #dbeafe; color: #1e40af; }
+.vc-badge-danger { background: #fee2e2; color: #991b1b; }
+.vc-notice { padding: 0.85rem 1rem; border-radius: 10px; border: 1px solid #bfdbfe; background: #eff6ff; color: #1e3a8a; font-size: 0.9rem; }
+.vc-notice-warn { border-color: #fde68a; background: #fffbeb; color: #92400e; }
+
+/* Chrome-style date tabs */
+.vc-tabs-bar { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; border-bottom: 1px solid var(--line, #e5e7eb); padding-bottom: 0.5rem; margin-bottom: 1rem; }
+.vc-tab { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.45rem 0.9rem; border-radius: 8px 8px 0 0; border: 1px solid var(--line, #e5e7eb); background: var(--surface-raised, #f9fafb); color: var(--ink, #1f2937); text-decoration: none; font-size: 0.86rem; font-weight: 600; }
+.vc-tab.is-active { background: var(--surface, #fff); border-bottom-color: var(--surface, #fff); color: var(--brand-emerald, #059669); box-shadow: inset 0 2px 0 var(--brand-emerald, #059669); }
+.vc-tab-add { border-style: dashed; cursor: pointer; background: transparent; }
+
+/* Forms & Grids */
+.vc-grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.9rem; }
+.vc-grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.85rem; }
+.vc-field { display: flex; flex-direction: column; gap: 0.3rem; margin-bottom: 0.75rem; }
+.vc-field label { font-weight: 600; font-size: 0.85rem; }
+.vc-field input, .vc-field select, .vc-field textarea { padding: 0.5rem 0.65rem; border: 1px solid var(--line, #d1d5db); border-radius: 8px; font-size: 0.9rem; width: 100%; box-sizing: border-box; }
+.vc-omitted-wrap { margin-top: 0.35rem; padding: 0.5rem; border-radius: 8px; background: #fffbeb; border: 1px solid #fde68a; }
+.vc-help { font-size: 0.78rem; color: var(--muted, #6b7280); }
+.vc-actions-end { display: flex; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.75rem; }
+.vc-btn { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.55rem 1rem; border-radius: 8px; border: 1px solid transparent; font-weight: 600; font-size: 0.88rem; cursor: pointer; text-decoration: none; }
+.vc-btn-sm { padding: 0.35rem 0.7rem; font-size: 0.82rem; }
+.vc-btn-primary { background: #059669; color: #fff; }
+.vc-btn-secondary { background: #f3f4f6; color: #1f2937; border-color: #d1d5db; }
+.vc-btn-danger { background: #dc2626; color: #fff; }
+.vc-btn-warn { background: #d97706; color: #fff; }
+
+/* Tables & Lists */
+.vc-table-wrap { overflow-x: auto; }
+.vc-table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+.vc-table th, .vc-table td { text-align: left; padding: 0.65rem 0.75rem; border-bottom: 1px solid var(--line, #e5e7eb); vertical-align: top; }
+.vc-table th { background: var(--surface-raised, #f9fafb); font-weight: 700; }
+.vc-inline-form { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+.vc-pet-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; }
+.vc-subblock { margin-top: 1rem; padding-top: 0.85rem; border-top: 1px solid var(--line, #e5e7eb); }
+.vc-open-consult-row { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.6rem 0; border-bottom: 1px dashed var(--line, #e5e7eb); }
+.vc-referral-slip { background: #f8fafc; border: 1px dashed #94a3b8; border-radius: 10px; padding: 0.9rem 1rem; margin: 0.85rem 0; }
+.vc-inline-confirm { background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; padding: 1rem; margin-top: 1rem; }
+.vc-lifecycle-bar { display: flex; gap: 0.65rem; flex-wrap: wrap; align-items: flex-start; padding: 1rem 1.25rem; background: var(--surface-raised, #f9fafb); border: 1px solid var(--line, #e5e7eb); border-radius: 12px; }
+.vc-inline-details { position: relative; display: inline-block; }
+.vc-inline-popover { margin-top: 0.5rem; padding: 0.75rem; border: 1px solid var(--line, #d1d5db); border-radius: 10px; background: var(--surface, #fff); min-width: 260px; display: flex; flex-direction: column; gap: 0.5rem; }
+.vc-empty { color: var(--muted, #6b7280); font-style: italic; margin: 0.5rem 0; }

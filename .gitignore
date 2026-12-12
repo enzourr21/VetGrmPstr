@@ -15,6 +15,7 @@
 
 # Uploaded files
 /storage/uploads/*
+/storage/clinical_reports/
 
 # Operating system files
 .DS_Store

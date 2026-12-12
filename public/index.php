@@ -313,6 +313,32 @@ $r->post('/vetclinic/vet/diagnostics/{id}/result', 'VeterinarianController', 'sa
 $r->get('/vetclinic/vet/prescriptions', 'VeterinarianController', 'prescriptions');
 $r->post('/vetclinic/vet/prescriptions/{id}/status', 'VeterinarianController', 'updatePrescriptionStatus');
 
+// Veterinary Clinic 6-Section Clinical Workflow (Stage 2 Staff Routes — Unit 2)
+$r->get('/vet/clinical/settings', 'VetClinicalWorkflowController', 'settings');
+$r->post('/vet/clinical/settings', 'VetClinicalWorkflowController', 'updateSettings');
+$r->get('/vet/clinical/pending-followup', 'VetClinicalWorkflowController', 'pendingFollowUp');
+$r->get('/vet/clinical/check-in', 'VetClinicalWorkflowController', 'checkIn');
+$r->post('/vet/clinical/consultations/start', 'VetClinicalWorkflowController', 'startConsultation');
+$r->get('/vet/clinical/consultations/{id}', 'VetClinicalWorkflowController', 'showConsultation');
+$r->post('/vet/clinical/consultations/{id}/encounters', 'VetClinicalWorkflowController', 'addEncounter');
+$r->post('/vet/clinical/encounters/{id}/intake', 'VetClinicalWorkflowController', 'saveIntake');
+$r->post('/vet/clinical/encounters/{id}/exam', 'VetClinicalWorkflowController', 'saveVetExam');
+$r->post('/vet/clinical/consultations/{id}/assessment', 'VetClinicalWorkflowController', 'recordAssessment');
+$r->post('/vet/clinical/consultations/{id}/treatments', 'VetClinicalWorkflowController', 'addTreatment');
+$r->post('/vet/clinical/consultations/{id}/diagnostics', 'VetClinicalWorkflowController', 'orderDiagnostic');
+$r->post('/vet/clinical/consultations/{id}/reports/upload', 'VetClinicalWorkflowController', 'uploadReport');
+$r->post('/vet/clinical/reports/{id}/supersede', 'VetClinicalWorkflowController', 'supersedeReport');
+$r->get('/vet/clinical/reports/{id}/download', 'VetClinicalWorkflowController', 'downloadReport');
+$r->post('/vet/clinical/diagnostics/{id}/interpret', 'VetClinicalWorkflowController', 'interpretDiagnostic');
+$r->post('/vet/clinical/consultations/{id}/discharge', 'VetClinicalWorkflowController', 'saveDischarge');
+$r->post('/vet/clinical/consultations/{id}/prescriptions', 'VetClinicalWorkflowController', 'issuePrescription');
+$r->post('/vet/clinical/prescriptions/{id}/collection', 'VetClinicalWorkflowController', 'updatePrescriptionCollection');
+$r->post('/vet/clinical/consultations/{id}/hold', 'VetClinicalWorkflowController', 'holdForLabResults');
+$r->post('/vet/clinical/consultations/{id}/finalize', 'VetClinicalWorkflowController', 'finalizeConsultation');
+$r->post('/vet/clinical/consultations/{id}/addendum', 'VetClinicalWorkflowController', 'addPostFinalizationAddendum');
+$r->post('/vet/clinical/consultations/{id}/close-incomplete', 'VetClinicalWorkflowController', 'closeIncomplete');
+$r->post('/vet/clinical/consultations/{id}/reopen', 'VetClinicalWorkflowController', 'reopenClosedIncomplete');
+
 // System Administrator Interface (Business-Unit Scoped)
 $r->get('/sysadmin', 'SysAdminController', 'dashboard');
 $r->get('/sysadmin/units/{id}', 'SysAdminController', 'dashboard');

@@ -441,6 +441,7 @@ final class VeterinarianController extends Controller
     {
         $ctx = $this->requireVeterinarianClinicalWriter();
         CSRF::check();
+        $this->redirectIfModernConsultation($id);
 
         $res = VeterinarianClinicalService::saveDraft($this->db, $id, $_POST, $ctx['uid'], $ctx['employee_id']);
         if (!$res['ok']) {
@@ -459,10 +460,21 @@ final class VeterinarianController extends Controller
         $this->redirect('/vetclinic/vet/medical-records/' . $id);
     }
 
+    private function redirectIfModernConsultation(int $recordId): void
+    {
+        $s = $this->db->prepare("SELECT 1 FROM clinical_encounter WHERE medical_record_id = ? AND business_unit_id = ? LIMIT 1");
+        $s->execute([$recordId, self::UNIT_ID]);
+        if ($s->fetchColumn() !== false) {
+            Session::flash('info', 'This consultation uses the 6-section clinical workflow.');
+            $this->redirect('/vet/clinical/consultations/' . $recordId);
+        }
+    }
+
     public function finalizeMedicalRecord(int $id): void
     {
         $ctx = $this->requireVeterinarianClinicalWriter();
         CSRF::check();
+        $this->redirectIfModernConsultation($id);
 
         $res = VeterinarianClinicalService::finalizeRecord($this->db, $id, $_POST, $ctx['uid'], $ctx['employee_id']);
         if (!$res['ok']) {

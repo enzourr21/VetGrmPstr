@@ -494,3 +494,31 @@ require __DIR__ . '/_nav.php';
     <?php endif; ?>
   </div>
 </section>
+
+<?php if ((int)($unitId ?? 0) === 2): ?>
+<!-- SECTION: VETERINARY CLINIC CLINICAL WORKFLOW SETTINGS -->
+<section class="card settings-section-card" id="vet-clinical-settings-section" style="margin-top: 1.5rem;">
+  <div class="settings-card-head">
+    <div>
+      <h2 class="settings-card-title">Veterinary Clinic — Clinical Workflow Settings</h2>
+    </div>
+  </div>
+  <form method="post" action="/vet/clinical/settings">
+    <?= \App\Core\CSRF::field() ?>
+    <input type="hidden" name="redirect_to" value="/manager/units/2/settings">
+    <div class="settings-profile-grid">
+      <div class="field" style="margin: 0;">
+        <label for="mgr-vet-lab-email" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Official Lab Receiving Email</label>
+        <input id="mgr-vet-lab-email" name="vet_lab_receiving_email" type="email" maxlength="255" value="<?= e($settings['vet_lab_receiving_email'] ?? '') ?>" placeholder="e.g. labresults@pawcarinovet.com" style="width: 100%; height: 40px;">
+      </div>
+      <div class="field" style="margin: 0;">
+        <label for="mgr-vet-ltfu-days" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Lost-to-Follow-Up Threshold (Days) *</label>
+        <input id="mgr-vet-ltfu-days" name="vet_lost_to_followup_days" type="number" min="1" max="365" required value="<?= (int)($settings['vet_lost_to_followup_days'] ?? 14) ?>" style="width: 100%; height: 40px;">
+      </div>
+    </div>
+    <div style="margin-top: 1.25rem; display: flex; justify-content: flex-end;">
+      <button type="submit" class="btn primary" style="height: 40px; padding: 0 1.25rem; font-weight: 600;">Save Clinical Settings</button>
+    </div>
+  </form>
+</section>
+<?php endif; ?>
