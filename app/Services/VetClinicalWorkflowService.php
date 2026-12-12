@@ -674,15 +674,19 @@ final class VetClinicalWorkflowService
 
     /**
      * Append a POST_FINALIZATION_ADDENDUM without unlocking or modifying signed entries.
+     * Optionally uploads and links a late diagnostic_report_file inside the same atomic transaction,
+     * with compensating disk cleanup if the transaction rolls back.
      *
-     * @return array{ok:bool, code:int, errors?:array<string,string>, revision_number?:int}
+     * @return array{ok:bool, code:int, errors?:array<string,string>, revision_number?:int, report_file_id?:?int}
      */
     public static function addPostFinalizationAddendum(
         PDO $db,
         int $recordId,
         array $input,
         int $actorUserId,
-        ?int $actorEmployeeId
+        ?int $actorEmployeeId,
+        ?array $filePayload = null,
+        ?DiagnosticReportStorageService $storage = null
     ): array {
         $auth = VetClinicalAuthService::assertVeterinarian($db, $actorUserId, $actorEmployeeId, 'append a post-finalization addendum');
         if (!$auth['ok']) {
@@ -703,6 +707,32 @@ final class VetClinicalWorkflowService
             return ['ok' => false, 'code' => 422, 'errors' => ['recorded_at' => 'Invalid UTC timestamp.']];
         }
 
+        $hasFile = is_array($filePayload)
+            && !empty($filePayload['tmp_name'])
+            && (int)($filePayload['error'] ?? UPLOAD_ERR_OK) !== UPLOAD_ERR_NO_FILE;
+
+        $cleanTestIds = [];
+        $reportedDate = null;
+        $extFacility = null;
+        $seriesKey = null;
+        if ($hasFile) {
+            $rawTestIds = isset($input['test_ids']) && is_array($input['test_ids']) ? $input['test_ids'] : [];
+            $cleanTestIds = array_values(array_unique(array_filter(array_map('intval', $rawTestIds), fn(int $id): bool => $id > 0)));
+            if ($cleanTestIds === []) {
+                return ['ok' => false, 'code' => 422, 'errors' => ['test_ids' => 'Select at least one diagnostic test to link with the late report file.']];
+            }
+            $reportedDateRaw = trim((string)($input['result_reported_date'] ?? ''));
+            if ($reportedDateRaw !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $reportedDateRaw)) {
+                return ['ok' => false, 'code' => 422, 'errors' => ['result_reported_date' => 'Result reported date must be YYYY-MM-DD.']];
+            }
+            $reportedDate = $reportedDateRaw !== '' ? $reportedDateRaw : null;
+            $extFacility = self::cleanNullableString($input['external_facility_name'] ?? null, 200);
+            $seriesKey = self::cleanNullableString($input['report_series_key'] ?? null, 64) ?? ('series_' . bin2hex(random_bytes(8)));
+        }
+
+        $storage ??= new DiagnosticReportStorageService();
+        $writtenAbsPath = null;
+
         $db->beginTransaction();
         try {
             $record = self::loadRecordForUpdate($db, $recordId);
@@ -719,11 +749,79 @@ final class VetClinicalWorkflowService
                 return ['ok' => false, 'code' => 422, 'errors' => ['recorded_at' => 'Addendum timestamp cannot predate consultation start time.']];
             }
 
+            $reportFileId = isset($input['report_file_id']) && (int)$input['report_file_id'] > 0
+                ? (int)$input['report_file_id']
+                : null;
+
+            if ($hasFile) {
+                $ph = implode(', ', array_fill(0, count($cleanTestIds), '?'));
+                $tStmt = $db->prepare(
+                    "SELECT diagnostic_test_id
+                     FROM medical_diagnostic_test
+                     WHERE medical_record_id = ? AND business_unit_id = ? AND diagnostic_test_id IN ({$ph})
+                     FOR UPDATE"
+                );
+                $tStmt->execute(array_merge([$recordId, self::UNIT_ID], $cleanTestIds));
+                if (count($tStmt->fetchAll()) !== count($cleanTestIds)) {
+                    $db->rollBack();
+                    return ['ok' => false, 'code' => 422, 'errors' => ['test_ids' => 'All linked diagnostic tests must belong to this consultation.']];
+                }
+
+                $stored = $storage->store($recordId, $filePayload);
+                if (!$stored['ok']) {
+                    $db->rollBack();
+                    return ['ok' => false, 'code' => 422, 'errors' => ['file' => (string)$stored['error']]];
+                }
+                $writtenAbsPath = $storage->resolveSafePath((string)$stored['file_path']);
+
+                $insFile = $db->prepare(
+                    "INSERT INTO diagnostic_report_file (
+                        medical_record_id, business_unit_id, pet_id, report_series_key,
+                        version_number, is_active, file_path, original_filename, mime_type,
+                        file_size_bytes, external_facility_name, result_reported_date,
+                        uploaded_by_employee_id, uploaded_by_user_id, uploaded_at
+                    ) VALUES (?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                );
+                $insFile->execute([
+                    $recordId,
+                    self::UNIT_ID,
+                    (int)$record['pet_id'],
+                    $seriesKey,
+                    $stored['file_path'],
+                    $stored['original_filename'],
+                    $stored['mime_type'],
+                    $stored['file_size_bytes'],
+                    $extFacility,
+                    $reportedDate,
+                    $auth['employee_id'],
+                    $actorUserId,
+                    $nowUtc,
+                ]);
+                $reportFileId = (int)$db->lastInsertId();
+
+                $linkIns = $db->prepare(
+                    "INSERT INTO diagnostic_test_report_file (diagnostic_test_id, report_file_id, medical_record_id, business_unit_id, linked_at)
+                     VALUES (?, ?, ?, ?, ?)"
+                );
+                $statusUpd = $db->prepare(
+                    "UPDATE medical_diagnostic_test
+                     SET status = 'RESULTS_SUBMITTED',
+                         result_recorded_by_employee_id = COALESCE(result_recorded_by_employee_id, ?),
+                         result_recorded_at = COALESCE(result_recorded_at, ?)
+                     WHERE diagnostic_test_id = ? AND medical_record_id = ? AND business_unit_id = ?
+                       AND status IN ('PENDING','IN_PROGRESS')"
+                );
+                foreach ($cleanTestIds as $tid) {
+                    $linkIns->execute([$tid, $reportFileId, $recordId, self::UNIT_ID, $nowUtc]);
+                    $statusUpd->execute([$auth['employee_id'], $nowUtc, $tid, $recordId, self::UNIT_ID]);
+                }
+            }
+
             $revNum = self::nextRevisionNumber($db, $recordId);
             $snapshot = self::buildSnapshot($db, $recordId, [
                 'addendum_notes' => $addendumText,
                 'recorded_at_utc' => $nowUtc,
-                'report_file_id' => isset($input['report_file_id']) ? (int)$input['report_file_id'] : null,
+                'report_file_id' => $reportFileId,
             ]);
 
             $db->prepare(
@@ -757,7 +855,7 @@ final class VetClinicalWorkflowService
             Audit::record(
                 $db,
                 'vetclinic.consultation.post_finalization_addendum',
-                "Appended post-finalization addendum #{$revNum} to {$record['record_number']}.",
+                "Appended post-finalization addendum #{$revNum} to {$record['record_number']}" . ($reportFileId !== null ? " (report #{$reportFileId})." : '.'),
                 self::UNIT_ID,
                 $actorUserId,
                 $auth['employee_id'],
@@ -768,10 +866,13 @@ final class VetClinicalWorkflowService
             );
 
             $db->commit();
-            return ['ok' => true, 'code' => 201, 'revision_number' => $revNum];
+            return ['ok' => true, 'code' => 201, 'revision_number' => $revNum, 'report_file_id' => $reportFileId];
         } catch (Throwable $e) {
             if ($db->inTransaction()) {
                 $db->rollBack();
+            }
+            if ($writtenAbsPath !== null && is_file($writtenAbsPath)) {
+                @unlink($writtenAbsPath);
             }
             return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to append addendum: ' . $e->getMessage()]];
         }

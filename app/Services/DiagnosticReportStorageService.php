@@ -30,7 +30,16 @@ final class DiagnosticReportStorageService
 
     public function __construct(?string $baseDir = null)
     {
-        $root = $baseDir ?? (defined('APP_ROOT') ? APP_ROOT : dirname(__DIR__, 2)) . '/storage/clinical_reports';
+        if ($baseDir !== null && trim($baseDir) !== '') {
+            $root = $baseDir;
+        } else {
+            $envOverride = getenv('PAWCARINO_CLINICAL_REPORT_DIR');
+            if (is_string($envOverride) && trim($envOverride) !== '') {
+                $root = trim($envOverride);
+            } else {
+                $root = (defined('APP_ROOT') ? APP_ROOT : dirname(__DIR__, 2)) . '/storage/clinical_reports';
+            }
+        }
         $this->baseDir = rtrim(str_replace('\\', '/', $root), '/');
     }
 

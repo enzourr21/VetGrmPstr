@@ -20,7 +20,8 @@ $host = $env['DB_HOST'] ?? '127.0.0.1';
 $port = $env['DB_PORT'] ?? '3310';
 $user = $env['DB_USERNAME'] ?? 'root';
 $pass = $env['DB_PASSWORD'] ?? '';
-$testDb = 'vetgrpet_test_regression';
+$prodDb = (string)($env['DB_DATABASE'] ?? 'vetgrpet_db');
+$testDb = ($prodDb === 'vetgrpet_test_regression') ? 'vetgrpet_test_phase2_mysql' : 'vetgrpet_test_regression';
 
 $pdo = new PDO(
     "mysql:host={$host};port={$port};dbname={$testDb};charset=utf8mb4",
@@ -58,7 +59,13 @@ function runSqlFile(PDO $pdo, string $filePath): void {
     }
 }
 
-function wipeDb(PDO $pdo): void {
+function wipeDb(PDO $pdo, string $expectedDb, string $prodDb): void {
+    $activeDb = (string)$pdo->query('SELECT DATABASE()')->fetchColumn();
+    if ($activeDb !== $expectedDb || $activeDb === $prodDb || $activeDb === 'vetgrpet_db' || $activeDb === '') {
+        throw new RuntimeException(
+            "REFUSING wipeDb(): active database '{$activeDb}' does not strictly match expected disposable DB '{$expectedDb}' (prod='{$prodDb}')."
+        );
+    }
     $pdo->exec('SET FOREIGN_KEY_CHECKS = 0');
     $tables = $pdo->query("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'")->fetchAll(PDO::FETCH_COLUMN);
     foreach ($tables as $t) {
@@ -69,6 +76,16 @@ function wipeDb(PDO $pdo): void {
         $pdo->exec("DROP VIEW IF EXISTS `{$v}`");
     }
     $pdo->exec('SET FOREIGN_KEY_CHECKS = 1');
+}
+
+function countFilesRecursive(string $dir): int {
+    if (!is_dir($dir)) return 0;
+    $count = 0;
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS));
+    foreach ($it as $f) {
+        if ($f->isFile()) $count++;
+    }
+    return $count;
 }
 
 function rrmdir(string $dir): void {
@@ -191,13 +208,13 @@ final class TestHttpClient
 }
 
 $tmpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'pawcarino_stage2_test_' . bin2hex(random_bytes(4));
-@mkdir($tmpDir, 0770, true);
-$createdReportRecordIds = [];
+$tmpReportDir = $tmpDir . DIRECTORY_SEPARATOR . 'clinical_reports';
+@mkdir($tmpReportDir, 0770, true);
 $serverProc = null;
 
 try {
     echo "=== 0. Initialize disposable DB ({$testDb}) through Migrations 001-048 ===\n";
-    wipeDb($pdo);
+    wipeDb($pdo, $testDb, $prodDb);
     $pdo->exec("CREATE TABLE schema_migrations (filename VARCHAR(255) NOT NULL PRIMARY KEY, applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
     $files = glob($rootDir . '/database/migrations/[0-9][0-9][0-9]_*.sql');
@@ -273,6 +290,7 @@ try {
     $cmd = [$phpBin, '-S', "127.0.0.1:{$httpPort}", '-t', $rootDir . '/public'];
     $procEnv = array_merge($_ENV, getenv(), [
         'PAWCARINO_TEST_DB' => $testDb,
+        'PAWCARINO_CLINICAL_REPORT_DIR' => $tmpReportDir,
         'MAIL_DRIVER' => 'null',
         'APP_ENV' => 'local',
     ]);
@@ -358,7 +376,6 @@ try {
     assertTrue($rStartA['status'] === 201 && !empty($rStartA['json']['medical_record_id']), "Receptionist started Consultation A for Pet A");
     $mrAId = (int)$rStartA['json']['medical_record_id'];
     $encA1 = (int)$rStartA['json']['encounter_id'];
-    $createdReportRecordIds[] = $mrAId;
 
     $rStartB = $recepClient->request('POST', '/vet/clinical/consultations/start', [
         'csrf_token' => $recepClient->csrfToken,
@@ -589,16 +606,115 @@ try {
         "Pre-048 legacy medical_record renders cleanly with read-only legacy notice"
     );
 
-    echo "\nALL STAGE 2 HTTP, RBAC, CSRF & FILE DOWNLOAD TESTS PASSED ({$passed} assertions)!\n";
+    echo "\n=== 9. Receptionist Read-Only Policy (Allowed Reads & All 15 Forbidden Clinical Writes) ===\n";
+    $rRecReadNew = $recepClient->request('GET', "/vet/clinical/consultations/{$mrAId}");
+    $rRecReadLeg = $recepClient->request('GET', "/vet/clinical/consultations/{$legacyId}");
+    $rRecDl = $recepClient->request('GET', "/vet/clinical/reports/{$fileV2Id}/download");
+    assertTrue($rRecReadNew['status'] === 200 && $rRecReadLeg['status'] === 200, "Receptionist can read both modern and legacy consultation views (200)");
+    assertTrue($rRecDl['status'] === 403, "Receptionist blocked from diagnostic report download per VetClinicalAuthService policy (403)");
+
+    $recepForbiddenWrites = [
+        ['intake', "/vet/clinical/encounters/{$encA1}/intake", ['intake_status' => 'DRAFT']],
+        ['exam', "/vet/clinical/encounters/{$encA1}/exam", ['vet_exam_findings' => 'Denied']],
+        ['assessment', "/vet/clinical/consultations/{$mrAId}/assessment", ['assessment_stage' => 'PRELIMINARY', 'diagnosis_or_assessment' => 'Denied']],
+        ['treatments', "/vet/clinical/consultations/{$mrAId}/treatments", ['treatment_name' => 'Denied']],
+        ['diagnostics', "/vet/clinical/consultations/{$mrAId}/diagnostics", ['test_name' => 'Denied']],
+        ['reports/upload', "/vet/clinical/consultations/{$mrAId}/reports/upload", ['test_ids' => [$t1Id]]],
+        ['reports/supersede', "/vet/clinical/reports/{$fileV2Id}/supersede", ['superseded_reason' => 'Denied']],
+        ['diagnostics/interpret', "/vet/clinical/diagnostics/{$t1Id}/interpret", ['clinical_interpretation' => 'Denied']],
+        ['discharge', "/vet/clinical/consultations/{$mrAId}/discharge", ['home_care_instructions' => 'Denied']],
+        ['prescriptions', "/vet/clinical/consultations/{$mrAId}/prescriptions", ['medication_name' => 'Denied', 'dosage' => '1', 'frequency' => 'SID', 'duration' => '1d', 'instructions' => 'No']],
+        ['hold', "/vet/clinical/consultations/{$mrAId}/hold", []],
+        ['finalize', "/vet/clinical/consultations/{$mrAId}/finalize", []],
+        ['addendum', "/vet/clinical/consultations/{$mrAId}/addendum", ['reason' => 'Denied']],
+        ['close-incomplete', "/vet/clinical/consultations/{$mrBId}/close-incomplete", ['closed_incomplete_reason' => 'Denied']],
+        ['reopen', "/vet/clinical/consultations/{$mrBId}/reopen", ['reason' => 'Denied']],
+    ];
+    foreach ($recepForbiddenWrites as [$label, $path, $payload]) {
+        $payload['csrf_token'] = $recepClient->csrfToken;
+        $resp = $recepClient->request('POST', $path, $payload, $jsonHdr);
+        assertTrue($resp['status'] === 403, "Receptionist blocked (403) on POST {$label}");
+    }
+
+    echo "\n=== 10. Post-Finalization Addendum + Late Lab Upload Atomicity ===\n";
+    $pdfLate = $tmpDir . '/late_lab.pdf';
+    file_put_contents($pdfLate, "%PDF-1.4\n% Late Lab Addendum\n%%EOF\n");
+
+    $dbFilesBefore = (int)$pdo->query("SELECT COUNT(*) FROM diagnostic_report_file")->fetchColumn();
+    $diskFilesBefore = countFilesRecursive($tmpReportDir);
+
+    // 10a. Vet Nurse POST /addendum with valid PDF -> 403, zero DB rows & zero files written
+    $rNurseAddFile = $nurseClient->request('POST', "/vet/clinical/consultations/{$mrAId}/addendum", [
+        'csrf_token' => $nurseClient->csrfToken,
+        'reason' => 'Nurse should be blocked before upload',
+        'test_ids' => [$t2Id],
+    ], $jsonHdr, ['field' => 'report_file', 'path' => $pdfLate, 'mime' => 'application/pdf', 'name' => 'late_lab.pdf']);
+    assertTrue(
+        $rNurseAddFile['status'] === 403
+        && (int)$pdo->query("SELECT COUNT(*) FROM diagnostic_report_file")->fetchColumn() === $dbFilesBefore
+        && countFilesRecursive($tmpReportDir) === $diskFilesBefore,
+        "Vet Nurse POST /addendum with PDF returns 403 and creates zero DB rows or files on disk"
+    );
+
+    // 10b. Vet POST /addendum with valid PDF and empty reason -> 422, zero DB rows & zero files written
+    $rVetAddEmpty = $vetClient->request('POST', "/vet/clinical/consultations/{$mrAId}/addendum", [
+        'csrf_token' => $vetClient->csrfToken,
+        'reason' => '   ',
+        'test_ids' => [$t2Id],
+    ], $jsonHdr, ['field' => 'report_file', 'path' => $pdfLate, 'mime' => 'application/pdf', 'name' => 'late_lab.pdf']);
+    assertTrue(
+        $rVetAddEmpty['status'] === 422
+        && (int)$pdo->query("SELECT COUNT(*) FROM diagnostic_report_file")->fetchColumn() === $dbFilesBefore
+        && countFilesRecursive($tmpReportDir) === $diskFilesBefore,
+        "Vet POST /addendum with PDF and empty reason returns 422 and creates zero DB rows or files on disk"
+    );
+
+    // 10c. Vet POST /addendum with valid PDF and valid reason -> 201, persists BOTH report and addendum atomically
+    $rVetAddOk = $vetClient->request('POST', "/vet/clinical/consultations/{$mrAId}/addendum", [
+        'csrf_token' => $vetClient->csrfToken,
+        'reason' => 'Late external chemistry report received',
+        'addendum_notes' => 'Uploaded late chemistry PDF and verified values',
+        'test_ids' => [$t2Id],
+        'recorded_at' => '2026-12-04 02:00:00',
+    ], $jsonHdr, ['field' => 'report_file', 'path' => $pdfLate, 'mime' => 'application/pdf', 'name' => 'late_lab.pdf']);
+    assertTrue(
+        $rVetAddOk['status'] === 201
+        && !empty($rVetAddOk['json']['report_file_id'])
+        && !empty($rVetAddOk['json']['revision_number'])
+        && (int)$pdo->query("SELECT COUNT(*) FROM diagnostic_report_file")->fetchColumn() === $dbFilesBefore + 1
+        && countFilesRecursive($tmpReportDir) === $diskFilesBefore + 1,
+        "Vet POST /addendum with PDF and valid reason returns 201 and atomically persists report + addendum"
+    );
+
+    echo "\n=== 11. Protocol-Relative Redirect Rejection ===\n";
+    $rRedirSet = $bmClient->request('POST', '/vet/clinical/settings', [
+        'csrf_token' => $bmClient->csrfToken,
+        'vet_lab_receiving_email' => 'labs@pawcarinovet.ph',
+        'vet_lost_to_followup_days' => '14',
+        'redirect_to' => '//evil.example/phish',
+    ]);
+    assertTrue(
+        $rRedirSet['status'] === 302 && ($rRedirSet['headers']['location'] ?? '') === '/vet/clinical/settings',
+        "Protocol-relative redirect_to=//evil.example rejected on /vet/clinical/settings (fell back to safe internal route)"
+    );
+
+    $rRedirClose = $vetClient->request('POST', "/vet/clinical/consultations/{$mrBId}/close-incomplete", [
+        'csrf_token' => $vetClient->csrfToken,
+        'closed_incomplete_reason' => 'Testing redirect safety',
+        'redirect_to' => '//evil.example/phish',
+    ]);
+    assertTrue(
+        $rRedirClose['status'] === 302 && ($rRedirClose['headers']['location'] ?? '') === "/vet/clinical/consultations/{$mrBId}",
+        "Protocol-relative redirect_to=//evil.example rejected on /close-incomplete (fell back to safe internal route)"
+    );
+
+    echo "\nALL STAGE 2 HTTP, RBAC, CSRF, ATOMICITY & FILE DOWNLOAD TESTS PASSED ({$passed} assertions)!\n";
 } finally {
-    echo "Cleaning up test server, disposable DB, and uploaded test files...\n";
+    echo "Cleaning up test server, disposable DB, and isolated temp report storage...\n";
     if (is_resource($serverProc)) {
         proc_terminate($serverProc);
         proc_close($serverProc);
     }
-    foreach ($createdReportRecordIds as $rid) {
-        rrmdir($rootDir . '/storage/clinical_reports/record_' . $rid);
-    }
-    wipeDb($pdo);
+    wipeDb($pdo, $testDb, $prodDb);
     rrmdir($tmpDir);
 }

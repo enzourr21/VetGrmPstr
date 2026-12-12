@@ -51,7 +51,7 @@ final class VetClinicalWorkflowController extends Controller
         if ($status === 404) {
             $this->notFound();
         }
-        $this->flash('error', $message);
+        Session::flash('error', $message);
         $this->redirect($redirectUrl);
     }
 
@@ -63,7 +63,7 @@ final class VetClinicalWorkflowController extends Controller
                 'message' => $message,
             ], $extra), $status);
         }
-        $this->flash('success', $message);
+        Session::flash('success', $message);
         $this->redirect($redirectUrl);
     }
 
@@ -205,7 +205,7 @@ final class VetClinicalWorkflowController extends Controller
         CSRF::check();
 
         $redirectUrl = trim((string)($_POST['redirect_to'] ?? ''));
-        if ($redirectUrl === '' || !str_starts_with($redirectUrl, '/')) {
+        if ($redirectUrl === '' || !str_starts_with($redirectUrl, '/') || str_starts_with($redirectUrl, '//')) {
             $redirectUrl = '/vet/clinical/settings';
         }
 
@@ -806,31 +806,18 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = $id;
         $redirectUrl = "/vet/clinical/consultations/{$recordId}";
-        $input = $_POST;
+        $filePayload = isset($_FILES['report_file']) && is_array($_FILES['report_file'])
+            ? $_FILES['report_file']
+            : null;
 
-        // Optional late lab file upload attached alongside the addendum
-        if (!empty($_FILES['report_file']['tmp_name']) && !empty($_POST['test_ids']) && is_array($_POST['test_ids'])) {
-            $up = VetClinicalWorkflowService::uploadDiagnosticReport(
-                $this->db,
-                $recordId,
-                $_POST['test_ids'],
-                $_FILES['report_file'],
-                $_POST,
-                $staff['uid'],
-                $staff['employee_id']
-            );
-            if (!$up['ok']) {
-                $this->respondError(
-                    $this->firstErrorMessage($up, 'Could not upload late diagnostic report for addendum.'),
-                    $redirectUrl,
-                    (int)($up['code'] ?? 422),
-                    $up['errors'] ?? []
-                );
-            }
-            $input['report_file_id'] = $up['report_file_id'] ?? null;
-        }
-
-        $res = VetClinicalWorkflowService::addPostFinalizationAddendum($this->db, $recordId, $input, $staff['uid'], $staff['employee_id']);
+        $res = VetClinicalWorkflowService::addPostFinalizationAddendum(
+            $this->db,
+            $recordId,
+            $_POST,
+            $staff['uid'],
+            $staff['employee_id'],
+            $filePayload
+        );
         if (!$res['ok']) {
             $this->respondError(
                 $this->firstErrorMessage($res, 'Could not append post-finalization addendum.'),
@@ -842,6 +829,7 @@ final class VetClinicalWorkflowController extends Controller
 
         $this->respondSuccess('Post-finalization addendum recorded.', $redirectUrl, [
             'revision_number' => $res['revision_number'] ?? null,
+            'report_file_id' => $res['report_file_id'] ?? null,
         ], 201);
     }
 
@@ -852,7 +840,7 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = $id;
         $redirectUrl = trim((string)($_POST['redirect_to'] ?? ''));
-        if ($redirectUrl === '' || !str_starts_with($redirectUrl, '/')) {
+        if ($redirectUrl === '' || !str_starts_with($redirectUrl, '/') || str_starts_with($redirectUrl, '//')) {
             $redirectUrl = "/vet/clinical/consultations/{$recordId}";
         }
 
@@ -910,11 +898,21 @@ final class VetClinicalWorkflowController extends Controller
         }
 
         $uid = (int)$userId;
+        $acctStmt = $this->db->prepare("SELECT account_status FROM user_account WHERE user_account_id = ? LIMIT 1");
+        $acctStmt->execute([$uid]);
+        if ((string)$acctStmt->fetchColumn() !== 'active') {
+            $this->forbidden('Your account is not active.');
+        }
+
         $baseContext = Session::get('base_context', Session::get('employee_id') ? 'employee' : 'customer');
         $activeContext = Session::get('active_context', $baseContext);
         $authMethod = Session::get('auth_method', 'email');
 
         if ($baseContext === 'employee' && $activeContext !== 'customer' && $authMethod !== 'username') {
+            $this->requireInvitationAcceptedForSession(
+                $uid,
+                'Your employee account must complete invitation activation before downloading clinical reports.'
+            );
             $empStmt = $this->db->prepare(
                 "SELECT employee_id FROM employee WHERE user_account_id = ? AND business_unit_id = ? AND employee_status = 'active' LIMIT 1"
             );
