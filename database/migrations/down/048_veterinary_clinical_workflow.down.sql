@@ -149,10 +149,11 @@ EXECUTE stmt_048;
 DEALLOCATE PREPARE stmt_048;
 
 -- 0E. Block rollback if medical_record has populated 048 clinical/discharge/closure data
+--     or a custom encounter_started_at that diverges from the backfilled UTC floor
 SET @cnt_mr_048_data = 0;
 SET @sql_048 = IF(
     @mr_048_all_cols_cnt = 16,
-    "SELECT COUNT(*) INTO @cnt_mr_048_data FROM medical_record WHERE initial_assessment_completed_at IS NOT NULL OR assessment_stage <> 'PRELIMINARY' OR declined_diagnostics_notes IS NOT NULL OR has_post_finalization_addendum <> 0 OR closed_incomplete_at IS NOT NULL OR closed_incomplete_by_employee_id IS NOT NULL OR closed_incomplete_by_user_id IS NOT NULL OR closed_incomplete_reason IS NOT NULL OR home_care_instructions IS NOT NULL OR warning_signs IS NOT NULL OR follow_up_instructions IS NOT NULL OR recommended_follow_up_date IS NOT NULL OR revisit_required <> 0 OR discharge_issued_by_employee_id IS NOT NULL OR discharge_issued_at IS NOT NULL",
+    "SELECT COUNT(*) INTO @cnt_mr_048_data FROM medical_record WHERE initial_assessment_completed_at IS NOT NULL OR assessment_stage <> 'PRELIMINARY' OR declined_diagnostics_notes IS NOT NULL OR has_post_finalization_addendum <> 0 OR closed_incomplete_at IS NOT NULL OR closed_incomplete_by_employee_id IS NOT NULL OR closed_incomplete_by_user_id IS NOT NULL OR closed_incomplete_reason IS NOT NULL OR home_care_instructions IS NOT NULL OR warning_signs IS NOT NULL OR follow_up_instructions IS NOT NULL OR recommended_follow_up_date IS NOT NULL OR revisit_required <> 0 OR discharge_issued_by_employee_id IS NOT NULL OR discharge_issued_at IS NOT NULL OR encounter_started_at <> COALESCE(created_at, TIMESTAMP(consultation_date))",
     'DO 0'
 );
 PREPARE stmt_048 FROM @sql_048;

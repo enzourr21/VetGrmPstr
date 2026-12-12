@@ -1851,19 +1851,20 @@ final class VeterinarianClinicalService
         $db->beginTransaction();
         try {
             $tmpNum = 'MR-TMP-' . bin2hex(random_bytes(5));
+            $nowUtc = gmdate('Y-m-d H:i:s');
             $ins = $db->prepare(
                 "INSERT INTO medical_record (
                     record_number, business_unit_id, appointment_id, appointment_pet_id,
-                    pet_id, customer_id, attending_employee_id, consultation_date, record_status,
+                    pet_id, customer_id, attending_employee_id, consultation_date, encounter_started_at, record_status,
                     weight_kg, temperature_c, heart_rate_bpm, respiratory_rate_rpm,
                     hydration_status, crt_seconds, mucous_membranes, body_condition_score, physical_notes,
                     chief_complaint, soap_subjective, soap_objective, soap_assessment, soap_plan,
                     created_by_user_id, updated_by_user_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             );
             $ins->execute([
                 $tmpNum, self::UNIT_ID, $validAppointmentId, $appointmentPetId,
-                (int)$pet['pet_id'], (int)$pet['customer_id'], $vetEmpId, $consultationDate, $initialStatus,
+                (int)$pet['pet_id'], (int)$pet['customer_id'], $vetEmpId, $consultationDate, $nowUtc, $initialStatus,
                 $d['weight_kg'], $d['temperature_c'], $d['heart_rate_bpm'], $d['respiratory_rate_rpm'],
                 $d['hydration_status'], $d['crt_seconds'], $d['mucous_membranes'], $d['body_condition_score'], $d['physical_notes'],
                 $d['chief_complaint'], $d['soap_subjective'], $d['soap_objective'], $d['soap_assessment'], $d['soap_plan'],
