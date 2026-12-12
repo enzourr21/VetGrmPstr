@@ -88,7 +88,7 @@ PREPARE stmt_048 FROM @sql_048;
 EXECUTE stmt_048;
 DEALLOCATE PREPARE stmt_048;
 
--- 0D. Block rollback if medical_record has CLOSED_INCOMPLETE rows
+-- 0D. Fail closed on partial 048 schema on medical_record, then block if CLOSED_INCOMPLETE rows exist
 SET @has_mr_closed_enum_048 = (
     SELECT COUNT(*) FROM information_schema.COLUMNS
     WHERE TABLE_SCHEMA = DATABASE()
@@ -96,6 +96,39 @@ SET @has_mr_closed_enum_048 = (
       AND COLUMN_NAME = 'record_status'
       AND COLUMN_TYPE LIKE '%''CLOSED_INCOMPLETE''%'
 );
+SET @mr_048_all_cols_cnt = (
+    SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'medical_record'
+      AND COLUMN_NAME IN (
+          'encounter_started_at',
+          'initial_assessment_completed_at',
+          'assessment_stage',
+          'declined_diagnostics_notes',
+          'has_post_finalization_addendum',
+          'closed_incomplete_at',
+          'closed_incomplete_by_employee_id',
+          'closed_incomplete_by_user_id',
+          'closed_incomplete_reason',
+          'home_care_instructions',
+          'warning_signs',
+          'follow_up_instructions',
+          'recommended_follow_up_date',
+          'revisit_required',
+          'discharge_issued_by_employee_id',
+          'discharge_issued_at'
+      )
+);
+SET @mr_048_parts = @mr_048_all_cols_cnt + @has_mr_closed_enum_048;
+SET @sql_048 = IF(
+    @mr_048_parts > 0 AND @mr_048_parts < 17,
+    'ABORT_MIG_048_DOWN: partial 048 schema detected on medical_record; inspect manually',
+    'DO 0'
+);
+PREPARE stmt_048 FROM @sql_048;
+EXECUTE stmt_048;
+DEALLOCATE PREPARE stmt_048;
+
 SET @cnt_mr_closed_048 = 0;
 SET @sql_048 = IF(
     @has_mr_closed_enum_048 > 0,
@@ -116,31 +149,9 @@ EXECUTE stmt_048;
 DEALLOCATE PREPARE stmt_048;
 
 -- 0E. Block rollback if medical_record has populated 048 clinical/discharge/closure data
-SET @mr_048_cols_cnt = (
-    SELECT COUNT(*) FROM information_schema.COLUMNS
-    WHERE TABLE_SCHEMA = DATABASE()
-      AND TABLE_NAME = 'medical_record'
-      AND COLUMN_NAME IN (
-          'initial_assessment_completed_at',
-          'assessment_stage',
-          'declined_diagnostics_notes',
-          'has_post_finalization_addendum',
-          'closed_incomplete_at',
-          'closed_incomplete_by_employee_id',
-          'closed_incomplete_by_user_id',
-          'closed_incomplete_reason',
-          'home_care_instructions',
-          'warning_signs',
-          'follow_up_instructions',
-          'recommended_follow_up_date',
-          'revisit_required',
-          'discharge_issued_by_employee_id',
-          'discharge_issued_at'
-      )
-);
 SET @cnt_mr_048_data = 0;
 SET @sql_048 = IF(
-    @mr_048_cols_cnt = 15,
+    @mr_048_all_cols_cnt = 16,
     "SELECT COUNT(*) INTO @cnt_mr_048_data FROM medical_record WHERE initial_assessment_completed_at IS NOT NULL OR assessment_stage <> 'PRELIMINARY' OR declined_diagnostics_notes IS NOT NULL OR has_post_finalization_addendum <> 0 OR closed_incomplete_at IS NOT NULL OR closed_incomplete_by_employee_id IS NOT NULL OR closed_incomplete_by_user_id IS NOT NULL OR closed_incomplete_reason IS NOT NULL OR home_care_instructions IS NOT NULL OR warning_signs IS NOT NULL OR follow_up_instructions IS NOT NULL OR recommended_follow_up_date IS NOT NULL OR revisit_required <> 0 OR discharge_issued_by_employee_id IS NOT NULL OR discharge_issued_at IS NOT NULL",
     'DO 0'
 );
@@ -157,7 +168,7 @@ PREPARE stmt_048 FROM @sql_048;
 EXECUTE stmt_048;
 DEALLOCATE PREPARE stmt_048;
 
--- 0F. Block rollback if medical_record_revision uses 048 event_type values or encounter/stage data
+-- 0F. Fail closed on partial 048 schema on medical_record_revision, then block if 048 event_type/data exists
 SET @mrr_048_cols_cnt = (
     SELECT COUNT(*) FROM information_schema.COLUMNS
     WHERE TABLE_SCHEMA = DATABASE()
@@ -171,9 +182,19 @@ SET @has_mrr_enum_down_048 = (
       AND COLUMN_NAME = 'event_type'
       AND COLUMN_TYPE LIKE '%''POST_FINALIZATION_ADDENDUM''%'
 );
+SET @mrr_048_parts = @mrr_048_cols_cnt + @has_mrr_enum_down_048;
+SET @sql_048 = IF(
+    @mrr_048_parts > 0 AND @mrr_048_parts < 3,
+    'ABORT_MIG_048_DOWN: partial 048 schema detected on medical_record_revision; inspect manually',
+    'DO 0'
+);
+PREPARE stmt_048 FROM @sql_048;
+EXECUTE stmt_048;
+DEALLOCATE PREPARE stmt_048;
+
 SET @cnt_mrr_048_data = 0;
 SET @sql_048 = IF(
-    @has_mrr_enum_down_048 > 0 AND @mrr_048_cols_cnt = 2,
+    @mrr_048_parts = 3,
     "SELECT COUNT(*) INTO @cnt_mrr_048_data FROM medical_record_revision WHERE event_type IN ('ASSESSMENT_TAB','POST_FINALIZATION_ADDENDUM','CLOSED_INCOMPLETE','REOPENED') OR encounter_id IS NOT NULL OR assessment_stage IS NOT NULL",
     'DO 0'
 );
@@ -190,13 +211,22 @@ PREPARE stmt_048 FROM @sql_048;
 EXECUTE stmt_048;
 DEALLOCATE PREPARE stmt_048;
 
--- 0G. Block rollback if medical_treatment has populated 048 data
+-- 0G. Fail closed on partial 048 schema on medical_treatment, then block if populated 048 data exists
 SET @mt_048_cols_cnt = (
     SELECT COUNT(*) FROM information_schema.COLUMNS
     WHERE TABLE_SCHEMA = DATABASE()
       AND TABLE_NAME = 'medical_treatment'
       AND COLUMN_NAME IN ('encounter_id', 'batch_lot_number', 'owner_consent_logged', 'is_locked')
 );
+SET @sql_048 = IF(
+    @mt_048_cols_cnt > 0 AND @mt_048_cols_cnt < 4,
+    'ABORT_MIG_048_DOWN: partial 048 schema detected on medical_treatment; inspect manually',
+    'DO 0'
+);
+PREPARE stmt_048 FROM @sql_048;
+EXECUTE stmt_048;
+DEALLOCATE PREPARE stmt_048;
+
 SET @cnt_mt_048_data = 0;
 SET @sql_048 = IF(
     @mt_048_cols_cnt = 4,
@@ -216,7 +246,7 @@ PREPARE stmt_048 FROM @sql_048;
 EXECUTE stmt_048;
 DEALLOCATE PREPARE stmt_048;
 
--- 0H. Block rollback if medical_diagnostic_test has RESULTS_SUBMITTED or populated 048 referral data
+-- 0H. Fail closed on partial 048 schema on medical_diagnostic_test, then block if RESULTS_SUBMITTED or referral data exists
 SET @mdt_048_cols_cnt = (
     SELECT COUNT(*) FROM information_schema.COLUMNS
     WHERE TABLE_SCHEMA = DATABASE()
@@ -237,9 +267,19 @@ SET @has_mdt_enum_down_048 = (
       AND COLUMN_NAME = 'status'
       AND COLUMN_TYPE LIKE '%''RESULTS_SUBMITTED''%'
 );
+SET @mdt_048_parts = @mdt_048_cols_cnt + @has_mdt_enum_down_048;
+SET @sql_048 = IF(
+    @mdt_048_parts > 0 AND @mdt_048_parts < 7,
+    'ABORT_MIG_048_DOWN: partial 048 schema detected on medical_diagnostic_test; inspect manually',
+    'DO 0'
+);
+PREPARE stmt_048 FROM @sql_048;
+EXECUTE stmt_048;
+DEALLOCATE PREPARE stmt_048;
+
 SET @cnt_mdt_048_data = 0;
 SET @sql_048 = IF(
-    @has_mdt_enum_down_048 > 0 AND @mdt_048_cols_cnt = 6,
+    @mdt_048_parts = 7,
     "SELECT COUNT(*) INTO @cnt_mdt_048_data FROM medical_diagnostic_test WHERE status = 'RESULTS_SUBMITTED' OR encounter_id IS NOT NULL OR referral_reference_code IS NOT NULL OR testing_location <> 'IN_HOUSE' OR suggested_facility_name IS NOT NULL OR suggested_facility_address IS NOT NULL OR prep_instructions IS NOT NULL",
     'DO 0'
 );
@@ -256,7 +296,7 @@ PREPARE stmt_048 FROM @sql_048;
 EXECUTE stmt_048;
 DEALLOCATE PREPARE stmt_048;
 
--- 0I. Block rollback if medical_prescription has populated 048 collection data
+-- 0I. Fail closed on partial 048 schema on medical_prescription, then block if populated 048 collection data exists
 SET @mp_048_cols_cnt = (
     SELECT COUNT(*) FROM information_schema.COLUMNS
     WHERE TABLE_SCHEMA = DATABASE()
@@ -268,6 +308,15 @@ SET @mp_048_cols_cnt = (
           'collected_by_employee_id'
       )
 );
+SET @sql_048 = IF(
+    @mp_048_cols_cnt > 0 AND @mp_048_cols_cnt < 4,
+    'ABORT_MIG_048_DOWN: partial 048 schema detected on medical_prescription; inspect manually',
+    'DO 0'
+);
+PREPARE stmt_048 FROM @sql_048;
+EXECUTE stmt_048;
+DEALLOCATE PREPARE stmt_048;
+
 SET @cnt_mp_048_data = 0;
 SET @sql_048 = IF(
     @mp_048_cols_cnt = 4,
@@ -287,13 +336,22 @@ PREPARE stmt_048 FROM @sql_048;
 EXECUTE stmt_048;
 DEALLOCATE PREPARE stmt_048;
 
--- 0J. Block rollback if business_settings has custom 048 clinic settings
+-- 0J. Fail closed on partial 048 schema on business_settings, then block if custom 048 clinic settings exist
 SET @bs_048_cols_cnt = (
     SELECT COUNT(*) FROM information_schema.COLUMNS
     WHERE TABLE_SCHEMA = DATABASE()
       AND TABLE_NAME = 'business_settings'
       AND COLUMN_NAME IN ('vet_lab_receiving_email', 'vet_lost_to_followup_days')
 );
+SET @sql_048 = IF(
+    @bs_048_cols_cnt > 0 AND @bs_048_cols_cnt < 2,
+    'ABORT_MIG_048_DOWN: partial 048 schema detected on business_settings; inspect manually',
+    'DO 0'
+);
+PREPARE stmt_048 FROM @sql_048;
+EXECUTE stmt_048;
+DEALLOCATE PREPARE stmt_048;
+
 SET @cnt_bs_048_data = 0;
 SET @sql_048 = IF(
     @bs_048_cols_cnt = 2,
