@@ -59,6 +59,12 @@ $attendingEmpId = !empty($rec['attending_employee_id']) ? (int)$rec['attending_e
 $attendingRoleType = (string)($rec['attending_role_type'] ?? 'none');
 $isUnassignedWalkIn = ($attendingEmpId === null && empty($rec['walk_in_claimed_at']) && !empty($rec['is_walk_in']) && !empty($rec['appointment_id']) && $status === 'IN_PROGRESS');
 $isVetJoiningNurse = ($isVet && $attendingRoleType === 'nurse' && $isOpen);
+$careTrack = strtoupper((string)($rec['care_track'] ?? VetClinicalWorkflowService::CARE_TRACK_STANDARD));
+$isNurseLed = ($careTrack === VetClinicalWorkflowService::CARE_TRACK_NURSE_LED);
+$careTrackBlockingSections = is_array($careTrackBlockingSections ?? null) ? $careTrackBlockingSections : [];
+$finalizedByRole = !empty($rec['finalized_by_role'])
+    ? (string)$rec['finalized_by_role']
+    : (((string)($rec['finalization_type'] ?? '')) === VetClinicalWorkflowService::FINALIZATION_TYPE_NURSE_PROCEDURE ? 'Vet Nurse' : 'Veterinarian');
 
 $activeEncLocked = $activeEncounter !== null && ((int)$activeEncounter['is_locked'] === 1 || !$isOpen);
 $activeEncId = $activeEncounter !== null ? (int)$activeEncounter['encounter_id'] : 0;
@@ -146,11 +152,15 @@ if (!$isLegacy034 && $activeEncounter !== null) {
 $sec03Done = $isLegacy034 || ($assessmentTabs !== []);
 
 $sec01Unlocked = true;
-$sec02Unlocked = $sec01Done;
-$sec03Unlocked = $sec02Done;
+$sec02Unlocked = $sec01Done && !$isNurseLed;
+$sec03Unlocked = $sec02Done && !$isNurseLed;
 $sec04Unlocked = $sec01Done; // Pass 3: Section 04 unlocks immediately after Section 01
 $sec05Unlocked = true; // Section 05 is exempt from sequential locking
-$sec06Unlocked = $sec03Done;
+$sec06Unlocked = $sec03Done || ($isNurseLed && $sec01Done);
+
+$canSwitchToNurseLed = (!$isLegacy034 && $isOpen && $status === 'IN_PROGRESS' && !$isNurseLed && $sec01Done && $careTrackBlockingSections === [] && ($isVet || $isNurse));
+$canEscalateToVet = (!$isLegacy034 && $isOpen && $isNurseLed && ($isVet || $isNurse));
+$showCareTrackBanner = (!$isAssistantOnly && ($canSwitchToNurseLed || $canEscalateToVet));
 
 // Diagnostic state counts (two-state lifecycle: Awaiting Results vs Result Uploaded)
 $diagTotal = 0;
@@ -236,7 +246,13 @@ $sec01Summary = $sec01VitalParts !== []
     : ($snippet($isLegacy034 ? ($rec['chief_complaint'] ?? '') : ($activeEncounter['presenting_complaint'] ?? '')) ?: 'Record owner intake history and vital measurements');
 
 // Section 02 status & summary
-if (!$sec02Unlocked) {
+if ($isNurseLed) {
+    $sec02StatusLabel = 'Skipped · Nurse-Led Procedure';
+    $sec02BadgeClass = 'vc-badge-skipped';
+    $sec02Summary = $isOpen
+        ? 'Skipped in Nurse-Led Procedure mode. Click Escalate to Veterinarian to unlock.'
+        : 'Skipped · Nurse-Led Procedure';
+} elseif (!$sec02Unlocked) {
     $sec02StatusLabel = 'Locked';
     $sec02BadgeClass = 'vc-badge-locked';
     $sec02Summary = 'Complete Section 01 (Initial Assessment) to unlock';
@@ -269,7 +285,13 @@ for ($i = count($assessmentTabs) - 1; $i >= 0; $i--) {
 }
 $hasConfirmedAssessment = ($latestConfirmedTab !== null);
 $confirmedDetails = $latestConfirmedTab !== null ? ($latestConfirmedTab['snapshot']['event_details'] ?? []) : [];
-if (!$sec03Unlocked) {
+if ($isNurseLed) {
+    $sec03StatusLabel = 'Skipped · Nurse-Led Procedure';
+    $sec03BadgeClass = 'vc-badge-skipped';
+    $sec03Summary = $isOpen
+        ? 'Skipped in Nurse-Led Procedure mode. Click Escalate to Veterinarian to unlock.'
+        : 'Skipped · Nurse-Led Procedure';
+} elseif (!$sec03Unlocked) {
     $sec03StatusLabel = 'Locked';
     $sec03BadgeClass = 'vc-badge-locked';
     $sec03Summary = 'Complete Section 02 (Veterinary Examination) to unlock';
@@ -300,6 +322,10 @@ if (!$sec04Unlocked) {
     $sec04BadgeClass = 'vc-badge-ok';
     $sec04Summary = count($treatments) . (count($treatments) === 1 ? ' treatment logged' : ' treatments logged')
         . ($latestTreatment ? ' · Latest: ' . $snippet((string)$latestTreatment['treatment_name'], 55) : '');
+} elseif ($isNurseLed) {
+    $sec04StatusLabel = 'Required';
+    $sec04BadgeClass = 'vc-badge-warn';
+    $sec04Summary = 'Required: log at least 1 treatment, vaccine, or procedure to finalize';
 } else {
     $sec04StatusLabel = 'Not Started';
     $sec04BadgeClass = 'vc-badge-muted';
@@ -372,7 +398,13 @@ if (!empty($rec['discharge_issued_by_name'])) {
 
 // Horizontal 4-step Workflow Progress Strip (strictly backend-derived)
 $progStep1 = $sec01Done ? 'done' : 'active';
-$progStep2 = ($sec02Done && $sec03Done) ? 'done' : ($sec01Done ? 'active' : 'pending');
+if ($isNurseLed) {
+    $progStep2 = 'skipped';
+    $progStep2Note = 'Skipped (Nurse-Led)';
+} else {
+    $progStep2 = ($sec02Done && $sec03Done) ? 'done' : ($sec01Done ? 'active' : 'pending');
+    $progStep2Note = ($sec02Done && $sec03Done) ? $stageBadgeLabel : ($sec02Done ? 'Needs Section 03' : 'Pending');
+}
 if ($diagTotal === 0 && $status !== 'AWAITING_TEST_RESULTS') {
     $progStep3 = 'neutral';
     $progStep3Note = 'Optional';
@@ -417,14 +449,21 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
       <div class="vc-consult-title-row">
         <h1><?= e($rec['record_number']) ?></h1>
         <span class="vc-badge <?= $statusBadgeClass ?>"><?= e($statusBadgeLabel) ?></span>
-        <span class="vc-badge <?= $stageBadgeClass ?>"><?= e($stageBadgeLabel) ?></span>
+        <?php if ($isNurseLed): ?>
+          <span class="vc-badge vc-badge-nurse-track">Nurse-Led Procedure</span>
+        <?php else: ?>
+          <span class="vc-badge <?= $stageBadgeClass ?>"><?= e($stageBadgeLabel) ?></span>
+        <?php endif; ?>
         <?php if ($isUnassignedWalkIn): ?>
           <span class="vc-badge vc-badge-warn">Intake Started · Needs Clinician</span>
         <?php endif; ?>
       </div>
       <div class="vc-emr-header-meta-right">
         <span><strong><?= e($rec['header_display_formatted']) ?></strong> <span class="vc-muted">(<?= e($tz) ?>)</span></span>
-        <?php if (!empty($rec['attending_name'])): ?>
+        <?php if ($isSigned && !empty($rec['finalized_by_name'])): ?>
+          <span class="vc-emr-sep" aria-hidden="true">|</span>
+          <span>Finalized by <strong><?= e((string)$rec['finalized_by_name']) ?></strong> · <?= e($finalizedByRole) ?></span>
+        <?php elseif (!empty($rec['attending_name'])): ?>
           <span class="vc-emr-sep" aria-hidden="true">|</span>
           <span>Attending: <strong><?= e($rec['attending_name']) ?></strong></span>
         <?php elseif ($isUnassignedWalkIn): ?>
@@ -479,10 +518,10 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
       </span>
     </li>
     <li class="vc-progress-step is-<?= $progStep2 ?>">
-      <span class="vc-progress-dot" aria-hidden="true"><?= $progStep2 === 'done' ? '✓' : '2' ?></span>
+      <span class="vc-progress-dot" aria-hidden="true"><?= $progStep2 === 'done' ? '✓' : ($progStep2 === 'skipped' ? '–' : '2') ?></span>
       <span class="vc-progress-text">
         <span class="vc-progress-label">Exam &amp; Assessment</span>
-        <span class="vc-progress-sub"><?= ($sec02Done && $sec03Done) ? $stageBadgeLabel : ($sec02Done ? 'Needs Section 03' : 'Pending') ?></span>
+        <span class="vc-progress-sub"><?= e($progStep2Note) ?></span>
       </span>
     </li>
     <li class="vc-progress-step is-<?= $progStep3 ?>">
@@ -1097,7 +1136,7 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
         <?php endif; // !$isAssistantOnly (Sections 02 & 03) ?>
 
         <!-- SECTION 04: TREATMENT & MEDICATION RECORD -->
-        <article class="vc-card vc-sec-acc <?= !$sec04Unlocked ? 'is-locked' : '' ?>" id="section-04" data-vc-sec-acc data-locked="<?= !$sec04Unlocked ? '1' : '0' ?>">
+        <article class="vc-card vc-sec-acc <?= !$sec04Unlocked ? 'is-locked' : '' ?> <?= ($isNurseLed && $isOpen && $treatments === []) ? 'vc-sec-acc--required' : '' ?>" id="section-04" data-vc-sec-acc data-locked="<?= !$sec04Unlocked ? '1' : '0' ?>">
           <button
             type="button"
             class="vc-sec-acc-trigger"
@@ -1643,9 +1682,45 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
           <h2>Consultation Actions</h2>
         </div>
 
+        <?php if ($showCareTrackBanner): ?>
+          <form
+            method="post"
+            action="/vet/clinical/consultations/<?= $recordId ?>/care-track"
+            class="vc-track-toggle-row <?= $isNurseLed ? 'is-on' : '' ?>"
+            data-vc-care-track-form
+          >
+            <?= CSRF::field() ?>
+            <?php if ($activeEncId > 0): ?>
+              <input type="hidden" name="visit_id" value="<?= $activeEncId ?>">
+            <?php endif; ?>
+            <input
+              type="hidden"
+              name="care_track"
+              value="<?= $isNurseLed ? VetClinicalWorkflowService::CARE_TRACK_STANDARD : VetClinicalWorkflowService::CARE_TRACK_NURSE_LED ?>"
+              data-vc-care-track-input
+            >
+            <label class="vc-track-toggle-label" for="vc-nurse-led-toggle">
+              <span class="vc-track-toggle-text">Nurse-Led Procedure</span>
+              <span class="vc-switch">
+                <input
+                  id="vc-nurse-led-toggle"
+                  type="checkbox"
+                  role="switch"
+                  class="vc-switch-input"
+                  data-vc-care-track-toggle
+                  <?= $isNurseLed ? 'checked' : '' ?>
+                  aria-checked="<?= $isNurseLed ? 'true' : 'false' ?>"
+                >
+                <span class="vc-switch-slider" aria-hidden="true"></span>
+              </span>
+            </label>
+          </form>
+        <?php endif; ?>
+
         <?php if ($isVet):
           $awaitingLabCount = isset($awaitingLabTestsCount) ? (int)$awaitingLabTestsCount : (int)$diagAwaiting;
           $finalizeBlockers = is_array($finalizationReadiness['blockers'] ?? null) ? $finalizationReadiness['blockers'] : [];
+          $finalizeBtnLabel = $isNurseLed ? 'Finalize Visit' : 'Finalize Record';
         ?>
           <div class="vc-rail-actions">
             <?php if ($isOpen): ?>
@@ -1655,16 +1730,17 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
                   <?php if ($activeEncId > 0): ?>
                     <input type="hidden" name="visit_id" value="<?= $activeEncId ?>">
                   <?php endif; ?>
-                  <button type="submit" class="vc-btn vc-btn-primary vc-btn-block">Finalize Visit</button>
+                  <button type="submit" class="vc-btn vc-btn-primary vc-btn-block" data-vc-finalize-btn><?= e($finalizeBtnLabel) ?></button>
                 </form>
               <?php else: ?>
                 <button
                   type="button"
-                  class="vc-btn vc-btn-primary vc-btn-block"
+                  class="vc-btn vc-btn-muted-disabled vc-btn-block"
                   disabled
                   aria-disabled="true"
+                  data-vc-finalize-btn
                   title="<?= e(implode(' ', $finalizeBlockers)) ?>"
-                >Finalize Visit</button>
+                ><?= e($finalizeBtnLabel) ?></button>
                 <?php if ($finalizeBlockers !== []): ?>
                   <p class="vc-rail-hint" style="margin:0.35rem 0 0.25rem;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:0.45rem 0.6rem;font-size:0.78rem;line-height:1.4;">
                     <?= e($finalizeBlockers[0]) ?>
@@ -1711,12 +1787,37 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
               </details>
             <?php endif; ?>
           </div>
-        <?php elseif ($isNurse): ?>
+        <?php elseif ($isNurse):
+          $nurseBlockers = is_array($finalizationReadiness['blockers'] ?? null) ? $finalizationReadiness['blockers'] : [];
+          $nurseFinalizeBtnLabel = $isNurseLed ? 'Finalize Visit' : 'Finalize Record';
+        ?>
           <div class="vc-rail-actions">
             <?php if ($isSigned): ?>
               <button type="button" class="vc-btn vc-btn-primary vc-btn-block" data-vc-addendum-open>+ Add Addendum</button>
             <?php elseif ($isOpen): ?>
-              <p class="vc-rail-hint" style="margin-top:0;">Finalizing or closing this visit requires a Veterinarian.</p>
+              <?php if ($isNurseLed && $canFinalize): ?>
+                <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/finalize">
+                  <?= CSRF::field() ?>
+                  <?php if ($activeEncId > 0): ?>
+                    <input type="hidden" name="visit_id" value="<?= $activeEncId ?>">
+                  <?php endif; ?>
+                  <button type="submit" class="vc-btn vc-btn-primary vc-btn-block" data-vc-finalize-btn><?= e($nurseFinalizeBtnLabel) ?></button>
+                </form>
+              <?php else: ?>
+                <button
+                  type="button"
+                  class="vc-btn vc-btn-muted-disabled vc-btn-block"
+                  disabled
+                  aria-disabled="true"
+                  data-vc-finalize-btn
+                  title="<?= e(implode(' ', $nurseBlockers)) ?>"
+                ><?= e($nurseFinalizeBtnLabel) ?></button>
+                <?php if ($nurseBlockers !== []): ?>
+                  <p class="vc-rail-hint" style="margin:0.35rem 0 0.25rem;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:0.45rem 0.6rem;font-size:0.78rem;line-height:1.4;">
+                    <?= e($nurseBlockers[0]) ?>
+                  </p>
+                <?php endif; ?>
+              <?php endif; ?>
             <?php else: ?>
               <p class="vc-rail-hint" style="margin-top:0;">Reopening a closed-incomplete visit requires a Veterinarian.</p>
             <?php endif; ?>

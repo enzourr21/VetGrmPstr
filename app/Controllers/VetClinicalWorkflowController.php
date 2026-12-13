@@ -598,11 +598,12 @@ final class VetClinicalWorkflowController extends Controller
             $detail['encounters'] = $activeEncounter !== null ? [$activeEncounter] : [];
         }
 
+        $isClinician = !empty($staff['is_vet']) || !empty($staff['is_nurse']);
         $finalizationReadiness = VetClinicalWorkflowService::getFinalizationReadiness(
             $this->db,
             $recordId,
-            !empty($staff['is_vet']) ? $staff['uid'] : null,
-            !empty($staff['is_vet']) ? $staff['employee_id'] : null,
+            $isClinician ? $staff['uid'] : null,
+            $isClinician ? $staff['employee_id'] : null,
             empty($staff['is_super']),
             $activeEncId > 0 ? $activeEncId : null
         );
@@ -611,6 +612,9 @@ final class VetClinicalWorkflowController extends Controller
             $recordId,
             $activeEncId > 0 ? $activeEncId : null
         );
+        $careTrackBlockingSections = ($activeEncounter !== null)
+            ? VetClinicalWorkflowService::getCareTrackSwitchBlockingSections($this->db, $activeEncounter)
+            : [];
 
         $this->render('vetclinic_clinical/consultation', [
             'title' => 'Consultation ' . $detail['record']['record_number'] . ($activeEncounter ? (' · Visit ' . (int)$activeEncounter['visit_number']) : '') . ' - Veterinary Clinic',
@@ -619,6 +623,7 @@ final class VetClinicalWorkflowController extends Controller
             'activeEncounter' => $activeEncounter,
             'finalizationReadiness' => $finalizationReadiness,
             'awaitingLabTestsCount' => $awaitingLabTestsCount,
+            'careTrackBlockingSections' => $careTrackBlockingSections,
             'hydrationOptions' => VeterinarianClinicalService::HYDRATION_OPTIONS,
             'crtOptions' => VeterinarianClinicalService::CRT_OPTIONS,
             'mmOptions' => VeterinarianClinicalService::MUCOUS_MEMBRANE_OPTIONS,
@@ -1034,7 +1039,9 @@ final class VetClinicalWorkflowController extends Controller
             $this->respondError('Only Veterinarians can save Section 06 discharge instructions.', $redirectUrl, 403);
         }
         $gate = $this->getRecordGateState($recordId, $visitId);
-        if ($gate !== null && !$gate['is_legacy'] && !$gate['sec03_done']) {
+        $sec06UnlockedByTrack = $gate !== null
+            && ($gate['sec03_done'] || ($gate['care_track'] === VetClinicalWorkflowService::CARE_TRACK_NURSE_LED && $gate['sec01_done']));
+        if ($gate !== null && !$gate['is_legacy'] && !$sec06UnlockedByTrack) {
             $this->respondError(
                 'Complete Section 03 (Clinical Assessment & Care Plan) before saving Section 06 discharge instructions.',
                 $redirectUrl,
@@ -1067,7 +1074,9 @@ final class VetClinicalWorkflowController extends Controller
             $this->respondError('Only Veterinarians can issue Section 06 prescriptions.', $redirectUrl, 403);
         }
         $gate = $this->getRecordGateState($recordId, $visitId);
-        if ($gate !== null && !$gate['is_legacy'] && !$gate['sec03_done']) {
+        $sec06UnlockedByTrack = $gate !== null
+            && ($gate['sec03_done'] || ($gate['care_track'] === VetClinicalWorkflowService::CARE_TRACK_NURSE_LED && $gate['sec01_done']));
+        if ($gate !== null && !$gate['is_legacy'] && !$sec06UnlockedByTrack) {
             $this->respondError(
                 'Complete Section 03 (Clinical Assessment & Care Plan) before issuing Section 06 prescriptions.',
                 $redirectUrl,
@@ -1102,7 +1111,9 @@ final class VetClinicalWorkflowController extends Controller
             $this->respondError('Only Veterinarians can edit Section 06 prescriptions.', $redirectUrl, 403);
         }
         $gate = $this->getRecordGateState($recordId);
-        if ($gate !== null && !$gate['is_legacy'] && !$gate['sec03_done']) {
+        $sec06UnlockedByTrack = $gate !== null
+            && ($gate['sec03_done'] || ($gate['care_track'] === VetClinicalWorkflowService::CARE_TRACK_NURSE_LED && $gate['sec01_done']));
+        if ($gate !== null && !$gate['is_legacy'] && !$sec06UnlockedByTrack) {
             $this->respondError(
                 'Complete Section 03 (Clinical Assessment & Care Plan) before editing Section 06 prescriptions.',
                 $redirectUrl,
@@ -1134,7 +1145,9 @@ final class VetClinicalWorkflowController extends Controller
             $this->respondError('Only Veterinarians can delete Section 06 prescriptions.', $redirectUrl, 403);
         }
         $gate = $this->getRecordGateState($recordId);
-        if ($gate !== null && !$gate['is_legacy'] && !$gate['sec03_done']) {
+        $sec06UnlockedByTrack = $gate !== null
+            && ($gate['sec03_done'] || ($gate['care_track'] === VetClinicalWorkflowService::CARE_TRACK_NURSE_LED && $gate['sec01_done']));
+        if ($gate !== null && !$gate['is_legacy'] && !$sec06UnlockedByTrack) {
             $this->respondError(
                 'Complete Section 03 (Clinical Assessment & Care Plan) before deleting Section 06 prescriptions.',
                 $redirectUrl,
@@ -1211,6 +1224,48 @@ final class VetClinicalWorkflowController extends Controller
         ]);
     }
 
+    public function switchCareTrack(int $id): void
+    {
+        $staff = $this->requireUnit2Staff();
+        CSRF::check();
+
+        $recordId = $id;
+        $visitId = $this->postedVisitId();
+        $redirectUrl = "/vet/clinical/consultations/{$recordId}" . ($visitId ? "?visit_id={$visitId}" : '');
+
+        if (empty($staff['is_vet']) && empty($staff['is_nurse'])) {
+            $this->respondError('Only Veterinarians and Vet Nurses can switch the visit care track.', $redirectUrl, 403);
+        }
+
+        $targetTrack = (string)($_POST['care_track'] ?? '');
+        $res = VetClinicalWorkflowService::switchCareTrack(
+            $this->db,
+            $recordId,
+            $targetTrack,
+            $staff['uid'],
+            $staff['employee_id'],
+            $visitId
+        );
+        if (!$res['ok']) {
+            $this->respondError(
+                $this->firstErrorMessage($res, 'Could not switch visit care track.'),
+                $redirectUrl,
+                (int)($res['code'] ?? 422),
+                $res['errors'] ?? []
+            );
+        }
+
+        $newTrack = (string)($res['care_track'] ?? VetClinicalWorkflowService::CARE_TRACK_STANDARD);
+        $msg = $newTrack === VetClinicalWorkflowService::CARE_TRACK_NURSE_LED
+            ? 'Switched to Nurse-Led Procedure Mode. Sections 02 & 03 are skipped; log the procedure in Section 04 to finalize.'
+            : 'Escalated visit back to Standard Consultation. Sections 02 & 03 are re-enabled and Veterinarian finalization is required.';
+
+        $this->respondSuccess($msg, $redirectUrl, [
+            'care_track' => $newTrack,
+            'visit_id' => $res['visit_id'] ?? $visitId,
+        ]);
+    }
+
     public function finalizeConsultation(int $id): void
     {
         $staff = $this->requireUnit2Staff();
@@ -1219,8 +1274,8 @@ final class VetClinicalWorkflowController extends Controller
         $recordId = $id;
         $visitId = $this->postedVisitId();
         $redirectUrl = "/vet/clinical/consultations/{$recordId}" . ($visitId ? "?visit_id={$visitId}" : '');
-        if (empty($staff['is_vet'])) {
-            $this->respondError('Only Veterinarians can finalize a visit.', $redirectUrl, 403);
+        if (empty($staff['is_vet']) && empty($staff['is_nurse'])) {
+            $this->respondError('Only Veterinarians and Vet Nurses can finalize a visit.', $redirectUrl, 403);
         }
         $res = VetClinicalWorkflowService::finalizeConsultation(
             $this->db,
@@ -1242,9 +1297,16 @@ final class VetClinicalWorkflowController extends Controller
             );
         }
 
-        $this->respondSuccess('Consultation finalized and permanently signed.', $redirectUrl, [
+        $isNurseFinalized = (($res['care_track'] ?? '') === VetClinicalWorkflowService::CARE_TRACK_NURSE_LED);
+        $successMsg = $isNurseFinalized
+            ? 'Nurse-Led Procedure visit finalized and permanently signed.'
+            : 'Consultation finalized and permanently signed.';
+
+        $this->respondSuccess($successMsg, $redirectUrl, [
             'revision_number' => $res['revision_number'] ?? null,
-            'finalization_type' => VetClinicalWorkflowService::FINALIZATION_TYPE_VETERINARIAN,
+            'finalization_type' => $res['finalization_type'] ?? VetClinicalWorkflowService::FINALIZATION_TYPE_VETERINARIAN,
+            'finalized_by_role' => $res['finalized_by_role'] ?? null,
+            'care_track' => $res['care_track'] ?? VetClinicalWorkflowService::CARE_TRACK_STANDARD,
         ]);
     }
 
@@ -1494,7 +1556,7 @@ final class VetClinicalWorkflowController extends Controller
     {
         if ($visitId !== null && $visitId > 0) {
             $encStmt = $this->db->prepare(
-                "SELECT encounter_id, intake_status, examined_at, vet_exam_findings
+                "SELECT encounter_id, care_track, intake_status, examined_at, vet_exam_findings
                  FROM clinical_encounter
                  WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ?
                  LIMIT 1"
@@ -1502,7 +1564,7 @@ final class VetClinicalWorkflowController extends Controller
             $encStmt->execute([$visitId, $recordId, self::UNIT_ID]);
         } else {
             $encStmt = $this->db->prepare(
-                "SELECT encounter_id, intake_status, examined_at, vet_exam_findings
+                "SELECT encounter_id, care_track, intake_status, examined_at, vet_exam_findings
                  FROM clinical_encounter
                  WHERE medical_record_id = ? AND business_unit_id = ?
                  ORDER BY visit_number DESC, encounter_id DESC
@@ -1515,6 +1577,7 @@ final class VetClinicalWorkflowController extends Controller
             return null;
         }
         $resolvedEncId = (int)$enc['encounter_id'];
+        $careTrack = strtoupper((string)($enc['care_track'] ?? VetClinicalWorkflowService::CARE_TRACK_STANDARD));
         $sec01Done = strtoupper((string)($enc['intake_status'] ?? '')) === 'COMPLETED';
         $sec02Done = !empty($enc['examined_at']) || trim((string)($enc['vet_exam_findings'] ?? '')) !== '';
 
@@ -1529,6 +1592,7 @@ final class VetClinicalWorkflowController extends Controller
 
         return [
             'is_legacy' => false,
+            'care_track' => $careTrack,
             'sec01_done' => $sec01Done,
             'sec02_done' => $sec02Done,
             'sec03_done' => $sec03Done,

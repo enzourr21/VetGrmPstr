@@ -135,9 +135,11 @@ final class VetClinicDailySummaryService
              WHERE p.pet_status = 'active'"
         )->fetchColumn();
 
-        // 6. Clinic Item Sales today (paid Unit-2 product line-items ONLY: sale_item + order_item).
-        //    Strictly excludes consultation/medical services (service_invoice / invoice_item),
-        //    delivery fees, voided/cancelled transactions, and Unit-1 Pet Store sales.
+        // 6. Clinic Item Sales today:
+        //    - Paid Unit-2 product line-items (sale_item + order_item), PLUS
+        //    - Paid Unit-2 hybrid invoice `MEDICATION` line-items (`invoice_item.line_total`).
+        //    Strictly excludes `SERVICE` rows, waived ₱0.00 invoices, delivery fees,
+        //    voided/cancelled transactions, and Unit-1 Pet Store sales.
         $posItemSalesStmt = $db->prepare(
             "SELECT COALESCE(SUM(si.unit_price * si.quantity), 0)
              FROM sale_item si
@@ -190,7 +192,49 @@ final class VetClinicDailySummaryService
         ]);
         $orderItemSalesToday = (float)$orderItemSalesStmt->fetchColumn();
 
-        $clinicItemSalesToday = round($posItemSalesToday + $orderItemSalesToday, 2);
+        $invoiceMedSalesStmt = $db->prepare(
+            "SELECT COALESCE(SUM(ii.line_total), 0)
+             FROM invoice_item ii
+             JOIN service_invoice si ON si.invoice_id = ii.invoice_id
+             JOIN appointment a ON a.appointment_id = si.appointment_id
+             WHERE a.business_unit_id = :unit_id
+               AND si.invoice_status = 'paid'
+               AND si.is_waived = 0
+               AND si.total_amount > 0
+               AND ii.item_type = 'MEDICATION'
+               AND (
+                   EXISTS (
+                       SELECT 1
+                       FROM payment p
+                       WHERE p.invoice_id = si.invoice_id
+                         AND p.payment_type = 'payment'
+                         AND p.payment_status = 'completed'
+                         AND COALESCE(p.collected_at, p.payment_date) >= :day_start_utc_1
+                         AND COALESCE(p.collected_at, p.payment_date) < :day_end_utc_1
+                   )
+                   OR (
+                       NOT EXISTS (
+                           SELECT 1
+                           FROM payment p2
+                           WHERE p2.invoice_id = si.invoice_id
+                             AND p2.payment_type = 'payment'
+                             AND p2.payment_status = 'completed'
+                       )
+                       AND COALESCE(si.invoice_date, si.updated_at) >= :day_start_utc_2
+                       AND COALESCE(si.invoice_date, si.updated_at) < :day_end_utc_2
+                   )
+               )"
+        );
+        $invoiceMedSalesStmt->execute([
+            ':unit_id' => $unitId,
+            ':day_start_utc_1' => $dayStartUtc,
+            ':day_end_utc_1' => $dayEndUtc,
+            ':day_start_utc_2' => $dayStartUtc,
+            ':day_end_utc_2' => $dayEndUtc,
+        ]);
+        $invoiceMedSalesToday = (float)$invoiceMedSalesStmt->fetchColumn();
+
+        $clinicItemSalesToday = round($posItemSalesToday + $orderItemSalesToday + $invoiceMedSalesToday, 2);
 
         return [
             'today_manila_date' => $todayManilaDate,

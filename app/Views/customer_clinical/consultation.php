@@ -136,8 +136,13 @@ $sec04Subtitle = $latestTreatment !== null
     : 'In-clinic treatments';
 
 $issuedAtUtc = $rec['finalized_at'] ?? $rec['discharge_issued_at'] ?? $rec['header_display_at'];
+$finalizedByRole = !empty($rec['finalized_by_role'])
+    ? (string)$rec['finalized_by_role']
+    : (((string)($rec['finalization_type'] ?? '')) === 'NURSE_PROCEDURE' ? 'Vet Nurse' : 'Veterinarian');
 $vetName = $rec['finalized_by_name'] ?? $rec['discharge_issued_by_name'] ?? $rec['attending_name'] ?? 'Attending Veterinarian';
-$vetTitle = $rec['attending_position'] ?? 'Licensed Veterinarian (DVM)';
+$vetTitle = !empty($rec['finalized_by_name'])
+    ? $finalizedByRole
+    : ($rec['attending_position'] ?? 'Licensed Veterinarian (DVM)');
 $sec06Subtitle = $buildDocSubtitle(
     $rec['discharge_issued_by_name'] ?? ($rec['attending_name'] ?? null),
     $rec['discharge_issued_at'] ?? ($rec['finalized_at'] ?? ($prescriptions[0]['issued_at'] ?? null)),

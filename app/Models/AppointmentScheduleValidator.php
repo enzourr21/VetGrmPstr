@@ -21,6 +21,7 @@ use PDO;
 class AppointmentScheduleValidator
 {
     public const DEFAULT_MAX_OVERLAP_MINUTES = 15;
+    public const DEFAULT_MIN_START_GAP_MINUTES = 15;
 
     /**
      * Canonical ISO-8601 day-of-week names (1 = Monday .. 7 = Sunday).
@@ -369,6 +370,37 @@ class AppointmentScheduleValidator
     }
 
     /**
+     * Retrieve the configured minimum start-time spacing (minutes) between appointments for a business unit.
+     */
+    public static function getMinStartGapMinutes(PDO $db, int $businessUnitId): int
+    {
+        try {
+            $stmt = $db->prepare("SELECT min_appointment_start_gap_minutes FROM business_settings WHERE business_unit_id = ? LIMIT 1");
+            $stmt->execute([$businessUnitId]);
+            $val = $stmt->fetchColumn();
+            if ($val !== false && $val !== null && is_numeric($val) && (int)$val >= 0) {
+                return (int)$val;
+            }
+        } catch (\Throwable $e) {
+            // Fallback gracefully to default
+        }
+        return self::DEFAULT_MIN_START_GAP_MINUTES;
+    }
+
+    /**
+     * Update the minimum start-time spacing (minutes) between appointments for a business unit.
+     */
+    public static function updateMinStartGapMinutes(PDO $db, int $businessUnitId, int $minutes): void
+    {
+        if ($minutes < 0) {
+            throw new \InvalidArgumentException('Minimum Start-Time Gap must be a non-negative whole number.');
+        }
+
+        $stmt = $db->prepare("UPDATE business_settings SET min_appointment_start_gap_minutes = ?, updated_at = NOW() WHERE business_unit_id = ?");
+        $stmt->execute([$minutes, $businessUnitId]);
+    }
+
+    /**
      * Calculate estimated total duration for a list of service IDs.
      * Preserves repeated service IDs across multiple pets (each occurrence contributes its duration).
      */
@@ -642,18 +674,32 @@ class AppointmentScheduleValidator
         // 1. Lazily expire overdue proposals so stale soft-holds never cause false conflicts
         self::reconcileExpiredProposals($db);
 
+        $minStartGapMinutes = null;
+
         // Concurrency Control: Serialize confirmation/booking within the business unit
         if ($forUpdate && $db->inTransaction()) {
-            $lockStmt = $db->prepare("SELECT setting_id, max_appointment_overlap_minutes FROM business_settings WHERE business_unit_id = ? FOR UPDATE");
-            $lockStmt->execute([$businessUnitId]);
-            $lockedRow = $lockStmt->fetch(PDO::FETCH_ASSOC);
+            try {
+                $lockStmt = $db->prepare("SELECT setting_id, max_appointment_overlap_minutes, min_appointment_start_gap_minutes FROM business_settings WHERE business_unit_id = ? FOR UPDATE");
+                $lockStmt->execute([$businessUnitId]);
+                $lockedRow = $lockStmt->fetch(PDO::FETCH_ASSOC);
+            } catch (\Throwable $e) {
+                $lockStmt = $db->prepare("SELECT setting_id, max_appointment_overlap_minutes FROM business_settings WHERE business_unit_id = ? FOR UPDATE");
+                $lockStmt->execute([$businessUnitId]);
+                $lockedRow = $lockStmt->fetch(PDO::FETCH_ASSOC);
+            }
             if ($maxOverlapMinutes === null && $lockedRow && isset($lockedRow['max_appointment_overlap_minutes'])) {
                 $maxOverlapMinutes = (int)$lockedRow['max_appointment_overlap_minutes'];
+            }
+            if ($lockedRow && isset($lockedRow['min_appointment_start_gap_minutes']) && is_numeric($lockedRow['min_appointment_start_gap_minutes'])) {
+                $minStartGapMinutes = max(0, (int)$lockedRow['min_appointment_start_gap_minutes']);
             }
         }
 
         if ($maxOverlapMinutes === null) {
             $maxOverlapMinutes = self::getMaxOverlapMinutes($db, $businessUnitId);
+        }
+        if ($minStartGapMinutes === null) {
+            $minStartGapMinutes = self::getMinStartGapMinutes($db, $businessUnitId);
         }
 
         // Enforce business-unit timezone and full-duration operating hours (fail-closed)
@@ -755,7 +801,28 @@ class AppointmentScheduleValidator
                 ];
             }
 
-            // RULE 2 — 15-Minute Boundary Tolerance: overlap_minutes = min(A_end, X_end) - max(A_start, X_start)
+            // RULE 2 — Configurable Minimum Start-Time Spacing (symmetrical before/after start time)
+            if ($minStartGapMinutes > 0) {
+                $startGapSecs = abs($targetStartTs - $existStartTs);
+                if ($startGapSecs < ($minStartGapMinutes * 60)) {
+                    $beforeGapDisplay = $existStartDt->modify("-{$minStartGapMinutes} minutes")->format('g:i A');
+                    $afterGapDisplay = $existStartDt->modify("+{$minStartGapMinutes} minutes")->format('g:i A');
+                    return [
+                        'valid' => false,
+                        'error' => "Start time conflicts with Appointment #{$row['appointment_id']} ({$existStartDisplay} – {$existEndDisplay}){$holdTag}. Appointments must start at least {$minStartGapMinutes} minutes apart (schedule at/before {$beforeGapDisplay} or at/after {$afterGapDisplay}).",
+                        'rule' => 'min_start_gap',
+                        'conflict_id' => (int)$row['appointment_id'],
+                        'min_start_gap' => $minStartGapMinutes,
+                        'conflict_start' => $existStartDt->format('H:i:s'),
+                        'conflict_end' => $existEndDt->format('H:i:s'),
+                        'end_by' => $beforeGapDisplay,
+                        'start_at' => $afterGapDisplay,
+                        'max_allowed' => $maxOverlapMinutes,
+                    ];
+                }
+            }
+
+            // RULE 3 — Configurable Boundary Overlap Tolerance: overlap_minutes = min(A_end, X_end) - max(A_start, X_start)
             $overlapSecs = max(0, min($targetEndTs, $existEndTs) - max($targetStartTs, $existStartTs));
             $overlapMins = (int)ceil($overlapSecs / 60);
 

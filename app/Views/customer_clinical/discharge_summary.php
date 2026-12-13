@@ -23,10 +23,15 @@ $hasDischarge = trim((string)($rec['home_care_instructions'] ?? '')) !== ''
     || !empty($rec['revisit_required']);
 
 $issuedAtUtc = $rec['finalized_at'] ?? $rec['discharge_issued_at'] ?? $rec['header_display_at'];
-$vetName = $rec['finalized_by_name'] ?? $rec['discharge_issued_by_name'] ?? $rec['attending_name'] ?? 'Attending Veterinarian';
-$vetTitle = $rec['attending_position'] ?? 'Licensed Veterinarian (DVM)';
 $recordStatus = strtoupper((string)($rec['record_status'] ?? 'IN_PROGRESS'));
 $isDraftSummary = !in_array($recordStatus, ['FINALIZED', 'REVISED'], true);
+$finalizedByRole = !empty($rec['finalized_by_role'])
+    ? (string)$rec['finalized_by_role']
+    : (((string)($rec['finalization_type'] ?? '')) === 'NURSE_PROCEDURE' ? 'Vet Nurse' : 'Veterinarian');
+$vetName = $rec['finalized_by_name'] ?? $rec['discharge_issued_by_name'] ?? $rec['attending_name'] ?? 'Attending Veterinarian';
+$vetTitle = (!$isDraftSummary && !empty($rec['finalized_by_name']))
+    ? $finalizedByRole
+    : ($rec['attending_position'] ?? 'Licensed Veterinarian (DVM)');
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -104,7 +109,11 @@ $isDraftSummary = !in_array($recordStatus, ['FINALIZED', 'REVISED'], true);
         <?php if (!empty($rec['owner_phone'])): ?>
           <div><strong>Phone:</strong> <?= e($rec['owner_phone']) ?></div>
         <?php endif; ?>
-        <div><strong>Clinician:</strong> <?= e($vetName) ?> <span class="muted">(<?= e($vetTitle) ?>)</span></div>
+        <?php if (!$isDraftSummary && !empty($rec['finalized_by_name'])): ?>
+          <div><strong>Finalized by:</strong> <?= e($rec['finalized_by_name']) ?> · <?= e($finalizedByRole) ?></div>
+        <?php else: ?>
+          <div><strong>Clinician:</strong> <?= e($vetName) ?> <span class="muted">(<?= e($vetTitle) ?>)</span></div>
+        <?php endif; ?>
       </div>
     </section>
 
@@ -175,8 +184,12 @@ $isDraftSummary = !in_array($recordStatus, ['FINALIZED', 'REVISED'], true);
 
     <footer class="sig-block">
       <div>
-        <strong><?= e($vetName) ?></strong>
-        <div class="muted"><?= e($vetTitle) ?></div>
+        <?php if (!$isDraftSummary && !empty($rec['finalized_by_name'])): ?>
+          <strong>Finalized by <?= e($rec['finalized_by_name']) ?> · <?= e($finalizedByRole) ?></strong>
+        <?php else: ?>
+          <strong><?= e($vetName) ?></strong>
+          <div class="muted"><?= e($vetTitle) ?></div>
+        <?php endif; ?>
       </div>
       <div class="muted" style="text-align:right;">
         <?= e($settings['business_name']) ?><br>

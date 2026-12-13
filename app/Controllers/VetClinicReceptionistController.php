@@ -10,6 +10,7 @@ use App\Core\Session;
 use App\Models\Audit;
 use App\Models\AppointmentScheduleValidator;
 use App\Models\Units;
+use App\Services\VetClinicBillingService;
 use App\Services\VetClinicalSettingsService;
 use App\Services\VetClinicDailySummaryService;
 use App\Services\VetWalkInQueueService;
@@ -837,9 +838,9 @@ final class VetClinicReceptionistController extends Controller
 
     /**
      * 3. BILLING PAGE:
-     * - Upcoming / Ongoing Appointments card.
-     * - Recently Completed Appointments card.
-     * - Add Billing modal.
+     * - Upcoming / Ongoing Appointments card (including Completed awaiting payment).
+     * - Recently Completed & Settled Appointments card (with View Receipt).
+     * - Two-Column Consultation Reference + Hybrid Invoice Builder modal.
      */
     public function billing(): void
     {
@@ -850,7 +851,8 @@ final class VetClinicReceptionistController extends Controller
             "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.appointment_end,
                     a.notes, st.status_name,
                     c.customer_id, c.first_name, c.last_name, c.phone,
-                    si.invoice_id, si.invoice_status, si.total_amount AS invoice_total
+                    si.invoice_id, si.invoice_status, si.total_amount AS invoice_total,
+                    si.services_subtotal, si.medications_subtotal
              FROM appointment a
              JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
              JOIN customer c ON c.customer_id = a.customer_id
@@ -868,25 +870,32 @@ final class VetClinicReceptionistController extends Controller
 
         $ongoingAppointments = [];
         foreach ($rawOngoing as $row) {
-            $ongoingAppointments[] = $this->hydrateAppointmentDetails($row);
+            $hydrated = $this->hydrateAppointmentDetails($row);
+            $hydrated['invoice_total'] = round((float)($row['invoice_total'] ?? 0), 2);
+            $ongoingAppointments[] = $hydrated;
         }
 
-        // 2. Recently Completed & Settled Appointments
+        // 2. Recently Completed & Settled Appointments (includes waived ₱0.00 settled invoices)
         $completedStmt = $this->db->prepare(
             "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.appointment_end,
                     a.notes, st.status_name,
                     c.customer_id, c.first_name, c.last_name, c.phone,
                     si.invoice_id, si.invoice_status, si.total_amount AS invoice_total,
+                    si.services_subtotal, si.medications_subtotal,
+                    si.is_waived, si.waiver_reason, si.invoice_date,
+                    CONCAT(eb.first_name, ' ', eb.last_name) AS billed_by_name,
                     p.payment_method, p.amount AS paid_amount, p.payment_date
              FROM appointment a
              JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
              JOIN customer c ON c.customer_id = a.customer_id
              JOIN service_invoice si ON si.appointment_id = a.appointment_id
+             LEFT JOIN employee eb ON eb.employee_id = si.billed_by_employee_id
              LEFT JOIN payment p ON p.invoice_id = si.invoice_id
+                                AND p.payment_type = 'payment'
+                                AND p.payment_status = 'completed'
              WHERE a.business_unit_id = ?
-               AND st.status_name = 'Completed'
                AND si.invoice_status = 'paid'
-             ORDER BY COALESCE(p.payment_date, si.updated_at, a.updated_at) DESC
+             ORDER BY COALESCE(p.payment_date, si.invoice_date, si.updated_at, a.updated_at) DESC
              LIMIT 15"
         );
         $completedStmt->execute([$unitId]);
@@ -894,23 +903,28 @@ final class VetClinicReceptionistController extends Controller
 
         $recentlyCompleted = [];
         foreach ($rawCompleted as $row) {
-            $recentlyCompleted[] = $this->hydrateAppointmentDetails($row);
+            $hydrated = $this->hydrateAppointmentDetails($row);
+            $hydrated['total_amount'] = round((float)($row['invoice_total'] ?? 0), 2);
+            $hydrated['services_subtotal'] = round((float)($row['services_subtotal'] ?? 0), 2);
+            $hydrated['medications_subtotal'] = round((float)($row['medications_subtotal'] ?? 0), 2);
+            $hydrated['is_waived'] = (int)($row['is_waived'] ?? 0) === 1;
+            $hydrated['waiver_reason'] = (string)($row['waiver_reason'] ?? '');
+            $hydrated['billed_by_name'] = trim((string)($row['billed_by_name'] ?? ''));
+            $recentlyCompleted[] = $hydrated;
         }
+
+        $medicalServices = VetClinicBillingService::listActiveMedicalServices($this->db);
 
         $this->render('vetclinic_receptionist/billing', [
             'title' => 'Billing · Veterinary Clinic Receptionist',
             'ongoingAppointments' => $ongoingAppointments,
             'recentlyCompleted' => $recentlyCompleted,
+            'medicalServices' => $medicalServices,
         ]);
     }
 
     /**
-     * Search Appointments for Billing via AJAX:
-     * - Filters strictly for PENDING_PAYMENT eligibility:
-     *   * Medical services finished / completed
-     *   * Not currently in progress
-     *   * No settled/paid invoice
-     *   * Veterinary Clinic unit only
+     * Search Unpaid Unit-2 Appointments for Billing via AJAX.
      */
     public function searchBillingAppointments(): void
     {
@@ -920,29 +934,31 @@ final class VetClinicReceptionistController extends Controller
         $q = trim((string)$this->get('q'));
 
         $sql = "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.appointment_end,
-                       a.notes, st.status_name, c.customer_id, c.first_name, c.last_name, c.phone,
-                       si.invoice_id, si.invoice_status
+                       a.notes, a.is_walk_in, st.status_name, c.customer_id, c.first_name, c.last_name, c.phone,
+                       si.invoice_id, si.invoice_status, si.total_amount AS invoice_total
                 FROM appointment a
                 JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
                 JOIN customer c ON c.customer_id = a.customer_id
                 LEFT JOIN service_invoice si ON si.appointment_id = a.appointment_id
                 WHERE a.business_unit_id = ?
-                  AND st.status_name NOT IN ('Cancelled', 'Rejected')
+                  AND st.status_name NOT IN ('Cancelled', 'Rejected', 'No-Show', 'Expired')
                   AND (si.invoice_status IS NULL OR si.invoice_status != 'paid')";
 
         $params = [self::UNIT_ID];
 
         if ($type === 'walkin') {
+            $sql .= " AND a.is_walk_in = 1";
             if ($q !== '') {
-                $sql .= " AND (a.notes LIKE ? OR c.first_name LIKE ? OR c.last_name LIKE ?)";
+                $sql .= " AND (a.notes LIKE ? OR c.first_name LIKE ? OR c.last_name LIKE ? OR a.appointment_id = ?)";
                 $like = '%' . $q . '%';
                 $params[] = $like;
                 $params[] = $like;
                 $params[] = $like;
+                $params[] = ctype_digit($q) ? (int)$q : 0;
             }
         } else {
+            $sql .= " AND a.is_walk_in = 0";
             if ($q !== '') {
-                // If contains #ID or digit
                 if (preg_match('/#(\d+)/', $q, $m)) {
                     $sql .= " AND (c.customer_id = ? OR a.appointment_id = ?)";
                     $params[] = (int)$m[1];
@@ -961,7 +977,7 @@ final class VetClinicReceptionistController extends Controller
             }
         }
 
-        $sql .= " ORDER BY a.preferred_date DESC, a.appointment_id DESC LIMIT 15";
+        $sql .= " ORDER BY a.preferred_date DESC, a.appointment_id DESC LIMIT 20";
 
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
@@ -970,23 +986,7 @@ final class VetClinicReceptionistController extends Controller
         $results = [];
         foreach ($rows as $r) {
             $hydrated = $this->hydrateAppointmentDetails($r);
-
-            // Filter for billing eligibility:
-            // Medical services must have finished (i.e. appointment is Completed or all performed services completed, NOT In Progress)
-            if ($r['status_name'] === 'In Progress') {
-                // Check if all performed services are completed
-                $psPendingStmt = $this->db->prepare("SELECT COUNT(*) FROM performed_service ps JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id WHERE ap.appointment_id = ? AND ps.performed_status != 'completed'");
-                $psPendingStmt->execute([(int)$r['appointment_id']]);
-                if ((int)$psPendingStmt->fetchColumn() > 0) {
-                    // Still in progress and medical services not yet finished -> skip
-                    continue;
-                }
-            }
-
-            // Calculate billing breakdown
-            $breakdown = $this->calculateBillingBreakdown((int)$r['appointment_id']);
-            $hydrated['billing_breakdown'] = $breakdown;
-            $hydrated['total_amount'] = $breakdown['total'];
+            $hydrated['total_amount'] = round((float)($r['invoice_total'] ?? 0), 2);
             $results[] = $hydrated;
         }
 
@@ -994,7 +994,7 @@ final class VetClinicReceptionistController extends Controller
     }
 
     /**
-     * Get Appointment Billing Details via AJAX:
+     * Get Appointment Billing Builder Data (Consultation Reference + Draft/Paid Invoice + Medical Services Catalog).
      */
     public function billingAppointmentDetails(int $id): void
     {
@@ -1017,34 +1017,64 @@ final class VetClinicReceptionistController extends Controller
             $this->json(['ok' => false, 'error' => 'Appointment not found in Veterinary Clinic.'], 404);
         }
 
-        if (!empty($row['invoice_status']) && $row['invoice_status'] === 'paid') {
-            $this->json(['ok' => false, 'error' => 'This appointment has already been billed and paid.'], 422);
-        }
-
-        // Must not be currently in progress with unfinished services
-        if ($row['status_name'] === 'In Progress') {
-            $psPendingStmt = $this->db->prepare("SELECT COUNT(*) FROM performed_service ps JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id WHERE ap.appointment_id = ? AND ps.performed_status != 'completed'");
-            $psPendingStmt->execute([$id]);
-            if ((int)$psPendingStmt->fetchColumn() > 0) {
-                $this->json(['ok' => false, 'error' => 'Cannot bill appointment while medical services are still in progress.'], 422);
-            }
-        }
-
         $hydrated = $this->hydrateAppointmentDetails($row);
-        $breakdown = $this->calculateBillingBreakdown($id);
-        $hydrated['billing_breakdown'] = $breakdown;
-        $hydrated['total_amount'] = $breakdown['total'];
+        $consultationRef = VetClinicBillingService::loadConsultationReference($this->db, $id);
+        $invoice = VetClinicBillingService::loadInvoiceState($this->db, $id);
+        $medicalServices = VetClinicBillingService::listActiveMedicalServices($this->db);
 
-        $this->json(['ok' => true, 'appointment' => $hydrated]);
+        $isPaid = !empty($invoice['is_paid']);
+        $receipt = $isPaid ? VetClinicBillingService::loadReceipt($this->db, $id) : null;
+
+        $this->json([
+            'ok' => true,
+            'already_paid' => $isPaid,
+            'appointment' => $hydrated,
+            'consultation_reference' => $consultationRef,
+            'invoice' => $invoice,
+            'medical_services' => $medicalServices,
+            'receipt' => $receipt,
+        ]);
     }
 
     /**
-     * Settle Billing (Submit Payment):
-     * - Validates Payment Method before Total Cost.
-     * - Validates Payment Received >= Total Cost.
-     * - Calculates Change = Payment Received - Total Cost.
-     * - Marks service_invoice as 'paid', marks appointment as 'Completed'.
-     * - Prevents duplicate billing.
+     * Save Draft Line Items for a Unit-2 Hybrid Invoice (AJAX JSON POST).
+     * Rejects PAID invoices with 409 Conflict.
+     */
+    public function saveBillingDraft(int $id): void
+    {
+        [$uid, $empId, $unitId] = $this->checkVetReceptionist();
+        CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
+
+        $payload = $this->parseBillingRequestPayload();
+        $rawItems = is_array($payload['items'] ?? null) ? $payload['items'] : [];
+
+        $res = VetClinicBillingService::saveDraft($this->db, $id, $rawItems, $uid, $empId);
+        $this->json($res, (int)($res['code'] ?? ($res['ok'] ? 200 : 422)));
+    }
+
+    /**
+     * View / Print Separated Receipt for a Unit-2 Settled Invoice.
+     */
+    public function billingReceipt(int $id): void
+    {
+        $this->checkVetReceptionist();
+
+        $receipt = VetClinicBillingService::loadReceipt($this->db, $id);
+        if ($receipt === null) {
+            $this->json(['ok' => false, 'error' => 'Receipt not found for this Veterinary Clinic appointment.'], 404);
+        }
+
+        $this->json(['ok' => true, 'receipt' => $receipt]);
+    }
+
+    /**
+     * Settle Hybrid Unit-2 Invoice & Mark Paid:
+     * - Enforces checked-in Receptionist gate & CSRF.
+     * - Server-locks SERVICE prices from Medical Services Catalog (ignores client prices).
+     * - Validates MEDICATION manual prices and recomputes all subtotals & Grand Total.
+     * - Enforces Zero-Total Waiver guardrail (waiver checkbox + non-empty reason required for ₱0.00).
+     * - Rejects already PAID invoices with 409 Conflict.
      */
     public function settleBilling(): void
     {
@@ -1052,137 +1082,75 @@ final class VetClinicReceptionistController extends Controller
         CSRF::check();
         $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
-        $apptId = (int)$this->post('appointment_id');
-        $paymentMethod = strtolower(trim((string)$this->post('payment_method')));
-        $paymentReceived = (float)$this->post('payment_received');
+        $payload = $this->parseBillingRequestPayload();
+        $apptId = (int)($payload['appointment_id'] ?? 0);
 
-        $allowedMethods = ['cash', 'gcash', 'maya', 'other'];
-        if (!in_array($paymentMethod, $allowedMethods, true)) {
-            $this->flash('error', 'Please choose a valid payment method (Cash, GCash, Maya, Other).');
-            $this->redirect('/vetclinic/receptionist/billing');
-        }
+        $expectsJson = $this->isAsyncJsonRequest()
+            || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json')
+            || str_contains(strtolower((string)($_SERVER['CONTENT_TYPE'] ?? '')), 'application/json');
 
-        // Verify appointment existence and eligibility
-        $stmt = $this->db->prepare(
-            "SELECT a.*, st.status_name,
-                    si.invoice_id, si.invoice_status
-             FROM appointment a
-             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-             LEFT JOIN service_invoice si ON si.appointment_id = a.appointment_id
-             WHERE a.appointment_id = ? AND a.business_unit_id = ?"
-        );
-        $stmt->execute([$apptId, $unitId]);
-        $appt = $stmt->fetch();
-
-        if (!$appt) {
-            $this->flash('error', 'Appointment not found in Veterinary Clinic.');
-            $this->redirect('/vetclinic/receptionist/billing');
-        }
-
-        if (!empty($appt['invoice_status']) && $appt['invoice_status'] === 'paid') {
-            $this->flash('error', 'This appointment has already been settled and paid. Duplicate billing is prohibited.');
-            $this->redirect('/vetclinic/receptionist/billing');
-        }
-
-        // Calculate accurate total cost
-        $breakdown = $this->calculateBillingBreakdown($apptId);
-        $totalCost = (float)$breakdown['total'];
-
-        if ($paymentReceived < $totalCost) {
-            $this->flash('error', "Payment Received (₱" . number_format($paymentReceived, 2) . ") cannot be less than Total Cost (₱" . number_format($totalCost, 2) . ").");
-            $this->redirect('/vetclinic/receptionist/billing');
-        }
-
-        $change = $paymentReceived - $totalCost;
-        $completedStatusId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Completed'")->fetchColumn();
-
-        $this->db->beginTransaction();
-        try {
-            // 1. Mark performed_service rows as completed if still pending
-            $upPs = $this->db->prepare(
-                "UPDATE performed_service ps
-                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                 SET ps.performed_status = 'completed', ps.updated_at = NOW()
-                 WHERE ap.appointment_id = ? AND ps.performed_status != 'completed'"
-            );
-            $upPs->execute([$apptId]);
-
-            // 2. Create or update service_invoice
-            $invoiceId = !empty($appt['invoice_id']) ? (int)$appt['invoice_id'] : 0;
-            if ($invoiceId > 0) {
-                $upInv = $this->db->prepare(
-                    "UPDATE service_invoice
-                     SET total_amount = ?, invoice_status = 'paid', updated_at = NOW()
-                     WHERE invoice_id = ?"
-                );
-                $upInv->execute([$totalCost, $invoiceId]);
-            } else {
-                $insInv = $this->db->prepare(
-                    "INSERT INTO service_invoice (appointment_id, invoice_date, total_amount, invoice_status)
-                     VALUES (?, NOW(), ?, 'paid')"
-                );
-                $insInv->execute([$apptId, $totalCost]);
-                $invoiceId = (int)$this->db->lastInsertId();
+        if ($apptId <= 0) {
+            if ($expectsJson) {
+                $this->json(['ok' => false, 'code' => 422, 'error' => 'A valid appointment_id is required.'], 422);
             }
-
-            // 3. Record invoice_item rows
-            $psRowsStmt = $this->db->prepare(
-                "SELECT ps.performed_service_id, ps.performed_price, ps.quantity
-                 FROM performed_service ps
-                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
-                 WHERE ap.appointment_id = ?"
-            );
-            $psRowsStmt->execute([$apptId]);
-            $performedRows = $psRowsStmt->fetchAll();
-
-            $checkIi = $this->db->prepare("SELECT COUNT(*) FROM invoice_item WHERE invoice_id = ?");
-            $checkIi->execute([$invoiceId]);
-            if ((int)$checkIi->fetchColumn() === 0) {
-                $insItem = $this->db->prepare("INSERT INTO invoice_item (invoice_id, performed_service_id, unit_price, quantity) VALUES (?, ?, ?, ?)");
-                foreach ($performedRows as $prow) {
-                    $insItem->execute([$invoiceId, $prow['performed_service_id'], $prow['performed_price'], $prow['quantity'] ?: 1]);
-                }
-            }
-
-            // 4. Create payment record
-            $insPay = $this->db->prepare(
-                "INSERT INTO payment (invoice_id, payment_type, amount, payment_method, payment_status)
-                 VALUES (?, 'payment', ?, ?, 'completed')"
-            );
-            $insPay->execute([$invoiceId, $totalCost, $paymentMethod]);
-
-            // 5. Update appointment status to Completed
-            $upAppt = $this->db->prepare(
-                "UPDATE appointment
-                 SET appointment_status_id = ?, appointment_end = COALESCE(appointment_end, NOW()), updated_at = NOW()
-                 WHERE appointment_id = ?"
-            );
-            $upAppt->execute([$completedStatusId, $apptId]);
-
-            // 6. Record billing metadata into notes
-            $rawNotes = (string)($appt['notes'] ?? '');
-            $meta = [
-                'billed_by_employee_id' => $empId,
-                'payment_method' => strtoupper($paymentMethod),
-                'total_cost' => $totalCost,
-                'payment_received' => $paymentReceived,
-                'change' => $change,
-                'settled_at' => date('Y-m-d H:i:s'),
-            ];
-            $appendNote = "\n[Billing Settled: " . date('M j, Y g:i A') . " | Method: " . strtoupper($paymentMethod) . " | Paid: ₱" . number_format($paymentReceived, 2) . " | Total: ₱" . number_format($totalCost, 2) . " | Change: ₱" . number_format($change, 2) . " | Meta: " . json_encode($meta) . "]";
-            $newNotes = $rawNotes . $appendNote;
-
-            $this->db->prepare("UPDATE appointment SET notes = ? WHERE appointment_id = ?")->execute([$newNotes, $apptId]);
-
-            Audit::log('vetclinic.billing.settle', "Settled billing for Veterinary Clinic appointment #$apptId. Total: ₱$totalCost, Paid: ₱$paymentReceived, Method: $paymentMethod.", $unitId, 'appointment', $apptId, $uid);
-            $this->db->commit();
-            $this->flash('success', "Payment of ₱" . number_format($totalCost, 2) . " for appointment #$apptId settled successfully. Change: ₱" . number_format($change, 2) . ".");
-        } catch (\Throwable $e) {
-            $this->db->rollBack();
-            $this->flash('error', 'Failed to settle billing: ' . $e->getMessage());
+            $this->flash('error', 'A valid appointment is required to settle billing.');
+            $this->redirect('/vetclinic/receptionist/billing');
         }
 
+        $res = VetClinicBillingService::settleInvoice($this->db, $apptId, $payload, $uid, $empId);
+
+        if ($expectsJson) {
+            $this->json($res, (int)($res['code'] ?? ($res['ok'] ? 200 : 422)));
+        }
+
+        if (!$res['ok']) {
+            $code = (int)($res['code'] ?? 422);
+            if ($code === 409) {
+                http_response_code(409);
+                $this->render('errors/error', [
+                    'title' => '409 Conflict — Invoice Already Paid',
+                    'code' => 409,
+                    'message' => (string)($res['error'] ?? 'Invoice is already paid and locked.'),
+                ]);
+                return;
+            }
+            $this->flash('error', (string)($res['error'] ?? 'Failed to settle billing.'));
+            $this->redirect('/vetclinic/receptionist/billing');
+        }
+
+        $inv = $res['invoice'] ?? [];
+        if (!empty($inv['is_waived'])) {
+            $this->flash('success', "Invoice for appointment #{$apptId} settled as WAIVED (₱0.00).");
+        } else {
+            $this->flash('success', 'Payment of ₱' . number_format((float)($inv['total_amount'] ?? 0), 2) . " for appointment #{$apptId} settled successfully.");
+        }
         $this->redirect('/vetclinic/receptionist/billing');
+    }
+
+    /**
+     * Parse JSON or form-encoded payload for billing endpoints.
+     *
+     * @return array<string, mixed>
+     */
+    private function parseBillingRequestPayload(): array
+    {
+        $contentType = strtolower((string)($_SERVER['CONTENT_TYPE'] ?? ''));
+        if (str_contains($contentType, 'application/json')) {
+            $raw = file_get_contents('php://input');
+            $decoded = is_string($raw) ? json_decode($raw, true) : null;
+            if (is_array($decoded)) {
+                return $decoded;
+            }
+        }
+
+        $data = $_POST;
+        if (isset($data['items']) && is_string($data['items'])) {
+            $decodedItems = json_decode($data['items'], true);
+            if (is_array($decodedItems)) {
+                $data['items'] = $decodedItems;
+            }
+        }
+        return $data;
     }
 
     /**
@@ -1758,11 +1726,34 @@ final class VetClinicReceptionistController extends Controller
 
     /**
      * Calculate Itemized Billing Breakdown for Veterinary Clinic:
-     * - Individual medical services and prices (no service packages).
-     * - Quantities reflect number of pets receiving the medical service.
+     * - Prefers persisted hybrid `invoice_item` rows when an invoice exists.
+     * - Falls back to legacy `performed_service` / `requested_pet_service` rows if no invoice exists yet.
      */
     private function calculateBillingBreakdown(int $appointmentId): array
     {
+        $invState = VetClinicBillingService::loadInvoiceState($this->db, $appointmentId);
+        if ($invState['invoice_id'] !== null && (!empty($invState['items']) || !empty($invState['is_paid']))) {
+            $items = [];
+            foreach ($invState['items'] as $it) {
+                $items[] = [
+                    'item_type' => $it['item_type'],
+                    'service_id' => $it['service_id'],
+                    'service_name' => $it['description'],
+                    'unit_price' => $it['unit_price'],
+                    'quantity' => $it['quantity'],
+                    'subtotal' => $it['line_total'],
+                ];
+            }
+            return [
+                'items' => $items,
+                'services_subtotal' => $invState['services_subtotal'],
+                'medications_subtotal' => $invState['medications_subtotal'],
+                'total' => $invState['total_amount'],
+                'is_waived' => $invState['is_waived'],
+                'waiver_reason' => $invState['waiver_reason'],
+            ];
+        }
+
         $stmt = $this->db->prepare(
             "SELECT s.service_id, s.service_name, s.base_price,
                     COUNT(DISTINCT ap.appointment_pet_id) AS pet_count
@@ -1787,6 +1778,7 @@ final class VetClinicReceptionistController extends Controller
             $total += $subtotal;
 
             $items[] = [
+                'item_type' => VetClinicBillingService::ITEM_TYPE_SERVICE,
                 'service_id' => (int)$r['service_id'],
                 'service_name' => $r['service_name'],
                 'unit_price' => $unitPrice,
@@ -1797,7 +1789,11 @@ final class VetClinicReceptionistController extends Controller
 
         return [
             'items' => $items,
-            'total' => $total,
+            'services_subtotal' => round($total, 2),
+            'medications_subtotal' => 0.0,
+            'total' => round($total, 2),
+            'is_waived' => false,
+            'waiver_reason' => '',
         ];
     }
 

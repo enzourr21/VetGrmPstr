@@ -30,6 +30,9 @@ final class VetClinicalWorkflowService
     public const SIGNED_RECORD_STATUSES = ['FINALIZED', 'REVISED'];
     public const FINALIZATION_TYPE_VETERINARIAN = 'VETERINARIAN';
     public const FINALIZATION_TYPE_NURSE_PROCEDURE = 'NURSE_PROCEDURE';
+    public const CARE_TRACK_STANDARD = 'STANDARD_CONSULTATION';
+    public const CARE_TRACK_NURSE_LED = 'NURSE_LED_PROCEDURE';
+    public const CARE_TRACKS = ['STANDARD_CONSULTATION', 'NURSE_LED_PROCEDURE'];
     public const ASSESSMENT_STAGES = ['PRELIMINARY', 'INTERIM', 'CONFIRMED'];
     public const INTAKE_STATUSES = ['DRAFT', 'COMPLETED', 'SKIPPED'];
     public const TESTING_LOCATIONS = ['IN_HOUSE', 'EXTERNAL_REFERRAL'];
@@ -802,22 +805,260 @@ final class VetClinicalWorkflowService
     }
 
     /**
-     * Centralized server-side finalization readiness evaluator (strictly Veterinarian-only).
+     * Count logged Section 04 in-clinic treatments/procedures for a specific Visit.
+     */
+    public static function countVisitTreatments(PDO $db, int $recordId, int $encounterId): int
+    {
+        if ($recordId <= 0 || $encounterId <= 0) {
+            return 0;
+        }
+        $stmt = $db->prepare(
+            "SELECT COUNT(*)
+             FROM medical_treatment
+             WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ?"
+        );
+        $stmt->execute([$encounterId, $recordId, self::UNIT_ID]);
+        return (int)$stmt->fetchColumn();
+    }
+
+    /**
+     * Inspect whether Sections 02, 03, 05, or 06 already have saved entries on THIS Visit.
+     * Any saved entry blocks switching from STANDARD_CONSULTATION to NURSE_LED_PROCEDURE (409 Conflict).
      *
-     * Universal Finalization Prerequisites:
-     *   1. Acting user is an active Unit-2 Veterinarian (and checked in per Pass 1).
-     *   2. Encounter is open (IN_PROGRESS or AWAITING_TEST_RESULTS) with an assigned attending clinician.
-     *   3. Section 01 (Initial Assessment) is completed.
-     *   4. Section 02 (Veterinary Examination) is completed.
-     *   5. Section 03 (Clinical Assessment & Care Plan) is completed AND Confirmed (not Preliminary/Interim).
-     *   6. Section 05 Pending Guard: zero ordered diagnostic tests remain in Awaiting Results status.
+     * @param array<string, mixed> $visit Row from clinical_encounter
+     * @return string[] List of blocking section labels
+     */
+    public static function getCareTrackSwitchBlockingSections(PDO $db, array $visit): array
+    {
+        $visitId = (int)($visit['encounter_id'] ?? 0);
+        $recordId = (int)($visit['medical_record_id'] ?? 0);
+        if ($visitId <= 0 || $recordId <= 0) {
+            return [];
+        }
+
+        $blocking = [];
+
+        // Section 02: Veterinary Examination
+        if (!empty($visit['examined_at']) || trim((string)($visit['vet_exam_findings'] ?? '')) !== '') {
+            $blocking[] = 'Section 02 (Veterinary Examination)';
+        }
+
+        // Section 03: Clinical Assessment & Care Plan
+        $sec03Stmt = $db->prepare(
+            "SELECT 1
+             FROM medical_record_revision
+             WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? AND event_type = 'ASSESSMENT_TAB'
+             LIMIT 1"
+        );
+        $sec03Stmt->execute([$visitId, $recordId, self::UNIT_ID]);
+        $hasSec03 = $sec03Stmt->fetchColumn() !== false
+            || trim((string)($visit['soap_assessment'] ?? '')) !== ''
+            || trim((string)($visit['soap_plan'] ?? '')) !== '';
+        if ($hasSec03) {
+            $blocking[] = 'Section 03 (Clinical Assessment & Care Plan)';
+        }
+
+        // Section 05: Any ordered diagnostic test (non-cancelled)
+        $sec05Stmt = $db->prepare(
+            "SELECT 1
+             FROM medical_diagnostic_test
+             WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? AND status <> 'CANCELLED'
+             LIMIT 1"
+        );
+        $sec05Stmt->execute([$visitId, $recordId, self::UNIT_ID]);
+        if ($sec05Stmt->fetchColumn() !== false) {
+            $blocking[] = 'Section 05 (Diagnostic Tests)';
+        }
+
+        // Section 06: Discharge instructions or issued prescriptions
+        $sec06RxStmt = $db->prepare(
+            "SELECT 1
+             FROM medical_prescription
+             WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ?
+             LIMIT 1"
+        );
+        $sec06RxStmt->execute([$visitId, $recordId, self::UNIT_ID]);
+        $hasSec06 = $sec06RxStmt->fetchColumn() !== false
+            || !empty($visit['discharge_issued_at'])
+            || trim((string)($visit['home_care_instructions'] ?? '')) !== ''
+            || trim((string)($visit['warning_signs'] ?? '')) !== ''
+            || trim((string)($visit['follow_up_instructions'] ?? '')) !== ''
+            || !empty($visit['recommended_follow_up_date'])
+            || !empty($visit['revisit_required']);
+        if ($hasSec06) {
+            $blocking[] = 'Section 06 (Discharge & Prescriptions)';
+        }
+
+        return $blocking;
+    }
+
+    /**
+     * Runtime In-Chart Care Track Switching (`STANDARD_CONSULTATION` <-> `NURSE_LED_PROCEDURE`).
      *
-     * Optional sections (04, 05 with zero tests, 06) never block finalization.
+     * Enforces:
+     *   1. Role & Check-In Gate: Active, checked-in Unit-2 Vet Nurse or Veterinarian (403 for others).
+     *   2. Open Visit State: Switching to NURSE_LED_PROCEDURE requires visit_status = 'IN_PROGRESS'.
+     *      Escalating to STANDARD_CONSULTATION requires an open visit (never FINALIZED/CLOSED_INCOMPLETE).
+     *   3. Section 01 Prerequisite: Section 01 (Initial Assessment) must be COMPLETED before switching to NURSE_LED_PROCEDURE.
+     *   4. No Existing Doctor Exam / Lab Orders / Section 06: Blocks switching to NURSE_LED_PROCEDURE with 409 Conflict
+     *      if Sections 02, 03, 05, or 06 already have saved entries.
+     *
+     * @return array{ok:bool, code:int, care_track?:string, visit_id?:int, errors?:array<string,string>}
+     */
+    public static function switchCareTrack(
+        PDO $db,
+        int $recordId,
+        string $targetTrack,
+        int $actorUserId,
+        ?int $actorEmployeeId,
+        ?int $encounterId = null
+    ): array {
+        $auth = VetClinicalAuthService::assertAttendingClinician(
+            $db,
+            $actorUserId,
+            $actorEmployeeId,
+            'switch the visit care track'
+        );
+        if (!$auth['ok']) {
+            return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
+        }
+
+        if (empty($auth['is_super_admin']) && !empty($auth['employee_id'])) {
+            $attCheck = (new EmployeeAttendanceService($db))->hasApprovedAttendanceToday(
+                (int)$auth['employee_id'],
+                self::UNIT_ID
+            );
+            if (empty($attCheck['checked_in'])) {
+                return [
+                    'ok' => false,
+                    'code' => 403,
+                    'errors' => ['general' => (string)($attCheck['error'] ?? 'Daily attendance check-in is required before switching care track.')],
+                ];
+            }
+        }
+
+        $normalizedTrack = strtoupper(trim($targetTrack));
+        if (!in_array($normalizedTrack, self::CARE_TRACKS, true)) {
+            return ['ok' => false, 'code' => 422, 'errors' => ['care_track' => 'Invalid care track specified.']];
+        }
+
+        $nowUtc = VetClinicalSettingsService::utcNow();
+        $db->beginTransaction();
+        try {
+            $visit = self::loadVisitForUpdate($db, $recordId, $encounterId);
+            if (!$visit) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
+            }
+
+            $visitId = (int)$visit['encounter_id'];
+            $visitStatus = strtoupper((string)($visit['visit_status'] ?? ''));
+            $currentTrack = strtoupper((string)($visit['care_track'] ?? self::CARE_TRACK_STANDARD));
+
+            if ($normalizedTrack === self::CARE_TRACK_NURSE_LED) {
+                if ($visitStatus !== 'IN_PROGRESS') {
+                    $db->rollBack();
+                    return [
+                        'ok' => false,
+                        'code' => 422,
+                        'errors' => ['general' => 'Nurse-Led Procedure mode can only be enabled while the visit is In Progress.'],
+                    ];
+                }
+                if (strtoupper((string)($visit['intake_status'] ?? '')) !== 'COMPLETED') {
+                    $db->rollBack();
+                    return [
+                        'ok' => false,
+                        'code' => 422,
+                        'errors' => ['general' => 'Complete Section 01 (Initial Assessment) before switching to Nurse-Led Procedure mode.'],
+                    ];
+                }
+                $blockingSections = self::getCareTrackSwitchBlockingSections($db, $visit);
+                if ($blockingSections !== []) {
+                    $db->rollBack();
+                    return [
+                        'ok' => false,
+                        'code' => 409,
+                        'errors' => [
+                            'general' => 'Cannot switch to Nurse-Led Procedure mode because entries already exist in: '
+                                . implode(', ', $blockingSections) . '.',
+                        ],
+                    ];
+                }
+            } else {
+                // Escalating back to STANDARD_CONSULTATION
+                if (!in_array($visitStatus, self::OPEN_RECORD_STATUSES, true)) {
+                    $db->rollBack();
+                    return [
+                        'ok' => false,
+                        'code' => 422,
+                        'errors' => ['general' => 'Care track cannot be changed after a visit is finalized or closed.'],
+                    ];
+                }
+            }
+
+            if ($currentTrack === $normalizedTrack) {
+                $db->commit();
+                return ['ok' => true, 'code' => 200, 'care_track' => $normalizedTrack, 'visit_id' => $visitId];
+            }
+
+            $db->prepare(
+                "UPDATE clinical_encounter
+                 SET care_track = ?,
+                     updated_by_user_id = ?,
+                     updated_at = ?
+                 WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ?"
+            )->execute([$normalizedTrack, $actorUserId, $nowUtc, $visitId, $recordId, self::UNIT_ID]);
+
+            $auditEvent = $normalizedTrack === self::CARE_TRACK_NURSE_LED
+                ? 'vetclinic.consultation.care_track_nurse_led'
+                : 'vetclinic.consultation.escalated_to_vet';
+            $auditDesc = $normalizedTrack === self::CARE_TRACK_NURSE_LED
+                ? "Switched {$visit['record_number']} Visit {$visit['visit_number']} to NURSE_LED_PROCEDURE mode."
+                : "Escalated {$visit['record_number']} Visit {$visit['visit_number']} back to STANDARD_CONSULTATION (Veterinarian required).";
+
+            Audit::record(
+                $db,
+                $auditEvent,
+                $auditDesc,
+                self::UNIT_ID,
+                $actorUserId,
+                $auth['employee_id'],
+                $currentTrack,
+                $normalizedTrack,
+                'clinical_encounter',
+                $visitId
+            );
+
+            $db->commit();
+            return ['ok' => true, 'code' => 200, 'care_track' => $normalizedTrack, 'visit_id' => $visitId];
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to switch care track: ' . $e->getMessage()]];
+        }
+    }
+
+    /**
+     * Centralized server-side dual-track finalization readiness evaluator.
+     *
+     * Track 1 (`STANDARD_CONSULTATION`):
+     *   - Who can finalize: Veterinarian ONLY (checked in; 403 for Vet Nurses and all other roles).
+     *   - Required: Open visit, attending clinician, Section 01 completed, Section 02 completed,
+     *     Section 03 completed AND Confirmed, zero Section 05 tests awaiting results.
+     *   - Optional: Sections 04, 05 (0 tests), and 06.
+     *
+     * Track 2 (`NURSE_LED_PROCEDURE`):
+     *   - Who can finalize: Vet Nurse OR Veterinarian (checked in; 403 for Vet Assistants and all other roles).
+     *   - Required: Open visit, attending clinician, Section 01 completed, Section 04 has >= 1 logged
+     *     treatment/vaccine/procedure, zero Section 05 tests awaiting results.
+     *   - Skipped/Optional: Sections 02 and 03 are skipped; Section 06 is optional.
      *
      * @return array{
      *   can_finalize:bool,
      *   prerequisites_met:bool,
      *   code:int,
+     *   care_track:string,
      *   blockers:string[],
      *   clinical_blockers:string[],
      *   checks:array<string,mixed>
@@ -835,40 +1076,9 @@ final class VetClinicalWorkflowService
         $clinicalBlockers = [];
         $code = 200;
 
-        $isVet = false;
-        $checkedIn = true;
-        $isSuperAdmin = false;
-        $actorHasUnitEmployee = true;
-
-        if ($actorUserId !== null) {
-            $vetAuth = VetClinicalAuthService::assertVeterinarian(
-                $db,
-                $actorUserId,
-                $actorEmployeeId,
-                'finalize a visit'
-            );
-            $isVet = (bool)$vetAuth['ok'];
-            $isSuperAdmin = !empty($vetAuth['is_super_admin']);
-            $actorHasUnitEmployee = !empty($vetAuth['employee_id']);
-            if (!$isVet) {
-                $code = 403;
-                $blockers[] = 'Only Veterinarians can finalize a visit.';
-            } elseif ($checkAttendance && !$isSuperAdmin && !empty($vetAuth['employee_id'])) {
-                $attCheck = (new EmployeeAttendanceService($db))->hasApprovedAttendanceToday(
-                    (int)$vetAuth['employee_id'],
-                    self::UNIT_ID
-                );
-                if (empty($attCheck['checked_in'])) {
-                    $checkedIn = false;
-                    $code = 403;
-                    $blockers[] = (string)($attCheck['error'] ?? 'Daily attendance check-in is required before finalizing.');
-                }
-            }
-        }
-
         if ($encounterId !== null && $encounterId > 0) {
             $vStmt = $db->prepare(
-                "SELECT ce.encounter_id, ce.medical_record_id, ce.visit_status, ce.assessment_stage,
+                "SELECT ce.encounter_id, ce.medical_record_id, ce.visit_status, ce.care_track, ce.assessment_stage,
                         ce.attending_employee_id, ce.intake_status, ce.examined_at, ce.vet_exam_findings,
                         appt.walk_in_claimed_at
                  FROM clinical_encounter ce
@@ -881,7 +1091,7 @@ final class VetClinicalWorkflowService
             $vStmt->execute([$encounterId, $recordId, self::UNIT_ID]);
         } else {
             $vStmt = $db->prepare(
-                "SELECT ce.encounter_id, ce.medical_record_id, ce.visit_status, ce.assessment_stage,
+                "SELECT ce.encounter_id, ce.medical_record_id, ce.visit_status, ce.care_track, ce.assessment_stage,
                         ce.attending_employee_id, ce.intake_status, ce.examined_at, ce.vet_exam_findings,
                         appt.walk_in_claimed_at
                  FROM clinical_encounter ce
@@ -900,17 +1110,23 @@ final class VetClinicalWorkflowService
                 'can_finalize' => false,
                 'prerequisites_met' => false,
                 'code' => 404,
+                'care_track' => self::CARE_TRACK_STANDARD,
                 'blockers' => ['Visit not found.'],
                 'clinical_blockers' => ['Visit not found.'],
                 'checks' => [
-                    'is_vet' => $isVet,
-                    'checked_in' => $checkedIn,
+                    'care_track' => self::CARE_TRACK_STANDARD,
+                    'is_nurse_led' => false,
+                    'is_vet' => false,
+                    'can_actor_finalize_role' => false,
+                    'checked_in' => true,
                     'is_open' => false,
                     'has_attending' => false,
                     'sec01_done' => false,
                     'sec02_done' => false,
                     'sec03_done' => false,
                     'sec03_confirmed' => false,
+                    'sec04_count' => 0,
+                    'sec04_done' => false,
                     'pending_tests_count' => 0,
                     'has_no_pending_tests' => true,
                 ],
@@ -918,6 +1134,76 @@ final class VetClinicalWorkflowService
         }
 
         $visitId = (int)$visit['encounter_id'];
+        $careTrack = strtoupper((string)($visit['care_track'] ?? self::CARE_TRACK_STANDARD));
+        if (!in_array($careTrack, self::CARE_TRACKS, true)) {
+            $careTrack = self::CARE_TRACK_STANDARD;
+        }
+        $isNurseLed = ($careTrack === self::CARE_TRACK_NURSE_LED);
+
+        $isVet = false;
+        $canActorFinalizeRole = false;
+        $checkedIn = true;
+        $isSuperAdmin = false;
+        $actorHasUnitEmployee = true;
+
+        if ($actorUserId !== null) {
+            $vetAuth = VetClinicalAuthService::assertVeterinarian(
+                $db,
+                $actorUserId,
+                $actorEmployeeId,
+                'finalize a visit'
+            );
+            $isVet = (bool)$vetAuth['ok'];
+
+            if ($isNurseLed) {
+                $clinAuth = VetClinicalAuthService::assertAttendingClinician(
+                    $db,
+                    $actorUserId,
+                    $actorEmployeeId,
+                    'finalize a Nurse-Led Procedure visit'
+                );
+                $canActorFinalizeRole = (bool)$clinAuth['ok'];
+                $isSuperAdmin = !empty($clinAuth['is_super_admin']);
+                $actorHasUnitEmployee = !empty($clinAuth['employee_id']);
+                $effectiveEmpId = !empty($clinAuth['employee_id']) ? (int)$clinAuth['employee_id'] : null;
+
+                if (!$canActorFinalizeRole) {
+                    $code = 403;
+                    $blockers[] = 'Only Veterinarians and Vet Nurses can finalize a Nurse-Led Procedure visit.';
+                } elseif ($checkAttendance && !$isSuperAdmin && $effectiveEmpId !== null) {
+                    $attCheck = (new EmployeeAttendanceService($db))->hasApprovedAttendanceToday(
+                        $effectiveEmpId,
+                        self::UNIT_ID
+                    );
+                    if (empty($attCheck['checked_in'])) {
+                        $checkedIn = false;
+                        $code = 403;
+                        $blockers[] = (string)($attCheck['error'] ?? 'Daily attendance check-in is required before finalizing.');
+                    }
+                }
+            } else {
+                $canActorFinalizeRole = $isVet;
+                $isSuperAdmin = !empty($vetAuth['is_super_admin']);
+                $actorHasUnitEmployee = !empty($vetAuth['employee_id']);
+                $effectiveEmpId = !empty($vetAuth['employee_id']) ? (int)$vetAuth['employee_id'] : null;
+
+                if (!$isVet) {
+                    $code = 403;
+                    $blockers[] = 'Only Veterinarians can finalize a visit.';
+                } elseif ($checkAttendance && !$isSuperAdmin && $effectiveEmpId !== null) {
+                    $attCheck = (new EmployeeAttendanceService($db))->hasApprovedAttendanceToday(
+                        $effectiveEmpId,
+                        self::UNIT_ID
+                    );
+                    if (empty($attCheck['checked_in'])) {
+                        $checkedIn = false;
+                        $code = 403;
+                        $blockers[] = (string)($attCheck['error'] ?? 'Daily attendance check-in is required before finalizing.');
+                    }
+                }
+            }
+        }
+
         $visitStatus = (string)($visit['visit_status'] ?? '');
         $isOpen = in_array($visitStatus, self::OPEN_RECORD_STATUSES, true);
         if (!$isOpen) {
@@ -935,9 +1221,6 @@ final class VetClinicalWorkflowService
         $sec02Done = !empty($visit['examined_at']) || trim((string)($visit['vet_exam_findings'] ?? '')) !== '';
         if (!$sec01Done) {
             $clinicalBlockers[] = 'Complete Section 01 (Initial Assessment).';
-        }
-        if (!$sec02Done) {
-            $clinicalBlockers[] = 'Complete Section 02 (Veterinary Examination).';
         }
 
         $revStmt = $db->prepare(
@@ -960,10 +1243,22 @@ final class VetClinicalWorkflowService
         $visitStageConfirmed = strtoupper((string)($visit['assessment_stage'] ?? '')) === 'CONFIRMED';
         $sec03Confirmed = $hasConfirmedTab && $visitStageConfirmed;
 
-        if (!$sec03Done) {
-            $clinicalBlockers[] = 'Complete Section 03 (Clinical Assessment & Care Plan).';
-        } elseif (!$sec03Confirmed) {
-            $clinicalBlockers[] = 'Confirm Final Diagnosis & Care Plan in Section 03 (currently Preliminary/Interim).';
+        $sec04Count = self::countVisitTreatments($db, $recordId, $visitId);
+        $sec04Done = ($sec04Count >= 1);
+
+        if ($isNurseLed) {
+            if (!$sec04Done) {
+                $clinicalBlockers[] = 'Log at least 1 procedure in Section 04.';
+            }
+        } else {
+            if (!$sec02Done) {
+                $clinicalBlockers[] = 'Complete Section 02 (Veterinary Examination).';
+            }
+            if (!$sec03Done) {
+                $clinicalBlockers[] = 'Complete Section 03 (Clinical Assessment & Care Plan).';
+            } elseif (!$sec03Confirmed) {
+                $clinicalBlockers[] = 'Confirm Final Diagnosis & Care Plan in Section 03 (currently Preliminary/Interim).';
+            }
         }
 
         $pendingTestsCount = self::countAwaitingDiagnosticTests($db, $recordId, $visitId);
@@ -978,7 +1273,7 @@ final class VetClinicalWorkflowService
         $prerequisitesMet = ($clinicalBlockers === []);
         $canFinalize = ($actorUserId === null)
             ? $prerequisitesMet
-            : ($isVet && $checkedIn && $prerequisitesMet);
+            : ($canActorFinalizeRole && $checkedIn && $prerequisitesMet);
 
         if (!$canFinalize && $code === 200) {
             $code = 422;
@@ -988,10 +1283,14 @@ final class VetClinicalWorkflowService
             'can_finalize' => $canFinalize,
             'prerequisites_met' => $prerequisitesMet,
             'code' => $code,
+            'care_track' => $careTrack,
             'blockers' => $allBlockers,
             'clinical_blockers' => $clinicalBlockers,
             'checks' => [
+                'care_track' => $careTrack,
+                'is_nurse_led' => $isNurseLed,
                 'is_vet' => $isVet,
+                'can_actor_finalize_role' => $canActorFinalizeRole,
                 'checked_in' => $checkedIn,
                 'is_open' => $isOpen,
                 'has_attending' => $hasAttending,
@@ -999,6 +1298,8 @@ final class VetClinicalWorkflowService
                 'sec02_done' => $sec02Done,
                 'sec03_done' => $sec03Done,
                 'sec03_confirmed' => $sec03Confirmed,
+                'sec04_count' => $sec04Count,
+                'sec04_done' => $sec04Done,
                 'pending_tests_count' => $pendingTestsCount,
                 'has_no_pending_tests' => $hasNoPendingTests,
             ],
@@ -1006,11 +1307,14 @@ final class VetClinicalWorkflowService
     }
 
     /**
-     * Permanently finalize a consultation (FINALIZED), locking all child encounters and treatments
-     * and inserting a FINALIZED snapshot into medical_record_revision.
-     * Strictly Veterinarian-only. Blocks Vet Nurses, Vet Assistants, Receptionists, and Business Managers with 403.
+     * Permanently finalize a consultation Visit (`FINALIZED`), locking all child treatments
+     * and inserting a FINALIZED snapshot into `medical_record_revision`.
      *
-     * @return array{ok:bool, code:int, errors?:array<string,string>, blockers?:string[], revision_number?:int, finalization_type?:string}
+     * Dual-track enforcement:
+     *   - `STANDARD_CONSULTATION`: Strictly Veterinarian-only (403 for Vet Nurses and all other roles).
+     *   - `NURSE_LED_PROCEDURE`: Vet Nurse OR Veterinarian (checked in; 403 for Vet Assistants and all other roles).
+     *
+     * @return array{ok:bool, code:int, errors?:array<string,string>, blockers?:string[], visit_id?:int, revision_number?:int, finalization_type?:string, finalized_by_role?:string, care_track?:string}
      */
     public static function finalizeConsultation(
         PDO $db,
@@ -1019,7 +1323,7 @@ final class VetClinicalWorkflowService
         int $actorUserId,
         ?int $actorEmployeeId
     ): array {
-        $auth = VetClinicalAuthService::assertVeterinarian($db, $actorUserId, $actorEmployeeId, 'finalize a consultation');
+        $auth = VetClinicalAuthService::assertAttendingClinician($db, $actorUserId, $actorEmployeeId, 'finalize a consultation');
         if (!$auth['ok']) {
             return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
         }
@@ -1043,12 +1347,9 @@ final class VetClinicalWorkflowService
             return ['ok' => false, 'code' => 422, 'errors' => ['finalized_at' => 'Invalid UTC timestamp for finalization.']];
         }
 
-        $finalizationType = self::FINALIZATION_TYPE_VETERINARIAN;
-        $defaultReason = 'Consultation finalized by Veterinarian';
-        $reason = trim((string)($input['revision_reason'] ?? $defaultReason));
-        if ($reason === '') {
-            $reason = $defaultReason;
-        }
+        $vetAuth = VetClinicalAuthService::assertVeterinarian($db, $actorUserId, $actorEmployeeId, 'finalize a consultation');
+        $isVetActor = (bool)$vetAuth['ok'];
+
         $encounterId = isset($input['encounter_id']) && (int)$input['encounter_id'] > 0
             ? (int)$input['encounter_id']
             : (isset($input['visit_id']) && (int)$input['visit_id'] > 0 ? (int)$input['visit_id'] : null);
@@ -1061,6 +1362,18 @@ final class VetClinicalWorkflowService
                 return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
             }
             $visitId = (int)$visit['encounter_id'];
+            $careTrack = strtoupper((string)($visit['care_track'] ?? self::CARE_TRACK_STANDARD));
+            $isNurseLed = ($careTrack === self::CARE_TRACK_NURSE_LED);
+
+            if (!$isNurseLed && !$isVetActor) {
+                $db->rollBack();
+                return [
+                    'ok' => false,
+                    'code' => 403,
+                    'errors' => ['general' => 'Only Veterinarians can finalize a Standard Consultation visit.'],
+                ];
+            }
+
             if (!in_array((string)$visit['visit_status'], self::OPEN_RECORD_STATUSES, true)) {
                 $db->rollBack();
                 return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Only open visits can be finalized.']];
@@ -1070,7 +1383,7 @@ final class VetClinicalWorkflowService
                 return ['ok' => false, 'code' => 422, 'errors' => ['finalized_at' => 'Finalization timestamp cannot predate visit start time.']];
             }
 
-            // Re-evaluate all universal finalization prerequisites strictly on THIS Visit under row lock
+            // Re-evaluate all dual-track finalization prerequisites strictly on THIS Visit under row lock
             $readiness = self::getFinalizationReadiness($db, $recordId, $actorUserId, $actorEmployeeId, empty($auth['is_super_admin']), $visitId);
             if (!$readiness['can_finalize']) {
                 $db->rollBack();
@@ -1083,8 +1396,20 @@ final class VetClinicalWorkflowService
                 ];
             }
 
+            $finalizedByRole = $isVetActor ? 'Veterinarian' : 'Vet Nurse';
+            $finalizationType = $isNurseLed
+                ? self::FINALIZATION_TYPE_NURSE_PROCEDURE
+                : self::FINALIZATION_TYPE_VETERINARIAN;
+            $defaultReason = $isNurseLed
+                ? "Nurse-Led Procedure visit finalized by {$finalizedByRole}"
+                : 'Consultation finalized by Veterinarian';
+            $reason = trim((string)($input['revision_reason'] ?? $defaultReason));
+            if ($reason === '') {
+                $reason = $defaultReason;
+            }
+
             $oldStatus = (string)$visit['visit_status'];
-            $assessmentStage = 'CONFIRMED';
+            $assessmentStage = $isNurseLed ? (string)($visit['assessment_stage'] ?? 'PRELIMINARY') : 'CONFIRMED';
 
             $db->prepare(
                 "UPDATE clinical_encounter
@@ -1092,6 +1417,7 @@ final class VetClinicalWorkflowService
                      assessment_stage = ?,
                      finalized_at = ?,
                      finalized_by_employee_id = ?,
+                     finalized_by_role = ?,
                      finalized_by_user_id = ?,
                      finalization_type = ?,
                      is_locked = 1,
@@ -1104,6 +1430,7 @@ final class VetClinicalWorkflowService
                 $assessmentStage,
                 $nowUtc,
                 $auth['employee_id'],
+                $finalizedByRole,
                 $actorUserId,
                 $finalizationType,
                 $nowUtc,
@@ -1158,8 +1485,10 @@ final class VetClinicalWorkflowService
             $snapshot = self::buildSnapshot($db, $recordId, [
                 'visit_id' => $visitId,
                 'visit_number' => (int)$visit['visit_number'],
+                'care_track' => $careTrack,
                 'finalization_notes' => $reason,
                 'finalization_type' => $finalizationType,
+                'finalized_by_role' => $finalizedByRole,
             ]);
             $db->prepare(
                 "INSERT INTO medical_record_revision (
@@ -1182,7 +1511,7 @@ final class VetClinicalWorkflowService
             Audit::record(
                 $db,
                 'vetclinic.consultation.finalized',
-                "Finalized {$visit['record_number']} Visit {$visit['visit_number']} ({$finalizationType}, revision #{$revNum}).",
+                "Finalized {$visit['record_number']} Visit {$visit['visit_number']} ({$careTrack}, {$finalizedByRole}, revision #{$revNum}).",
                 self::UNIT_ID,
                 $actorUserId,
                 $auth['employee_id'],
@@ -1199,6 +1528,8 @@ final class VetClinicalWorkflowService
                 'visit_id' => $visitId,
                 'revision_number' => $revNum,
                 'finalization_type' => $finalizationType,
+                'finalized_by_role' => $finalizedByRole,
+                'care_track' => $careTrack,
             ];
         } catch (Throwable $e) {
             if ($db->inTransaction()) {
@@ -1707,6 +2038,10 @@ final class VetClinicalWorkflowService
                 $db->rollBack();
                 return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'This encounter is locked and cannot be edited.']];
             }
+            if (strtoupper((string)($enc['care_track'] ?? self::CARE_TRACK_STANDARD)) === self::CARE_TRACK_NURSE_LED) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Section 02 is skipped in Nurse-Led Procedure mode. Click Escalate to Veterinarian first.']];
+            }
             if (strtoupper((string)($enc['intake_status'] ?? '')) === 'COMPLETED') {
                 $db->rollBack();
                 return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Section 01 (Initial Assessment) is already completed and cannot be edited.']];
@@ -1856,6 +2191,10 @@ final class VetClinicalWorkflowService
                 $db->rollBack();
                 return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'This encounter is locked and cannot be edited.']];
             }
+            if (strtoupper((string)($enc['care_track'] ?? self::CARE_TRACK_STANDARD)) === self::CARE_TRACK_NURSE_LED) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Section 02 is skipped in Nurse-Led Procedure mode. Click Escalate to Veterinarian first.']];
+            }
             if (!empty($enc['examined_at']) || trim((string)($enc['vet_exam_findings'] ?? '')) !== '') {
                 $db->rollBack();
                 return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Section 02 (Veterinary Examination) is already completed and cannot be edited.']];
@@ -1962,6 +2301,10 @@ final class VetClinicalWorkflowService
             if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
                 $db->rollBack();
                 return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Assessment tabs can only be appended while the visit is open.']];
+            }
+            if (strtoupper((string)($record['care_track'] ?? self::CARE_TRACK_STANDARD)) === self::CARE_TRACK_NURSE_LED) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Section 03 is skipped in Nurse-Led Procedure mode. Click Escalate to Veterinarian first.']];
             }
             if (strtoupper((string)($record['assessment_stage'] ?? '')) === 'CONFIRMED') {
                 $db->rollBack();
@@ -4207,6 +4550,7 @@ final class VetClinicalWorkflowService
             $record['visit_number'] = (int)$activeVisit['visit_number'];
             $record['record_status'] = (string)$activeVisit['visit_status'];
             $record['visit_status'] = (string)$activeVisit['visit_status'];
+            $record['care_track'] = strtoupper((string)($activeVisit['care_track'] ?? self::CARE_TRACK_STANDARD));
             $record['assessment_stage'] = (string)$activeVisit['assessment_stage'];
             $record['attending_employee_id'] = $activeVisit['attending_employee_id'];
             $record['attending_name'] = $activeVisit['attending_name'];
@@ -4236,6 +4580,9 @@ final class VetClinicalWorkflowService
             $record['finalized_at'] = $activeVisit['finalized_at'];
             $record['finalized_by_employee_id'] = $activeVisit['finalized_by_employee_id'];
             $record['finalized_by_name'] = $activeVisit['finalized_by_name'];
+            $record['finalized_by_role'] = !empty($activeVisit['finalized_by_role'])
+                ? (string)$activeVisit['finalized_by_role']
+                : (((string)($activeVisit['finalization_type'] ?? '')) === self::FINALIZATION_TYPE_NURSE_PROCEDURE ? 'Vet Nurse' : (!empty($activeVisit['finalized_at']) ? 'Veterinarian' : null));
             $record['finalization_type'] = $activeVisit['finalization_type'];
             $record['has_post_finalization_addendum'] = $activeVisit['has_post_finalization_addendum'];
             $record['closed_incomplete_at'] = $activeVisit['closed_incomplete_at'];
@@ -4247,6 +4594,7 @@ final class VetClinicalWorkflowService
             $record['visit_number'] = 0;
             $record['record_status'] = 'FINALIZED';
             $record['visit_status'] = 'FINALIZED';
+            $record['care_track'] = self::CARE_TRACK_STANDARD;
             $record['assessment_stage'] = 'CONFIRMED';
             $record['attending_role_type'] = 'none';
             $record['header_display_formatted'] = '';

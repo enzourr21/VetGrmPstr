@@ -197,6 +197,85 @@ $renderChevron = static function (): string {
   </div>
 </section>
 
+<?php if ((int)$unitId !== \App\Models\Units::petStoreId()): ?>
+<!-- APPOINTMENT SCHEDULING & OVERLAP POLICY -->
+<?php $schedOpen = $isExpanded('appointment-scheduling-section'); ?>
+<section class="card settings-section-card" id="appointment-scheduling-section" data-settings-accordion>
+  <div class="settings-card-head">
+    <button type="button"
+            class="settings-accordion-trigger"
+            id="settings-trigger-scheduling"
+            aria-expanded="<?= $schedOpen ? 'true' : 'false' ?>"
+            aria-controls="settings-panel-scheduling"
+            data-settings-accordion-trigger>
+      <span class="settings-accordion-heading">
+        <?= $renderChevron() ?>
+        <h2 class="settings-card-title">Appointment Scheduling &amp; Overlap Policy</h2>
+      </span>
+    </button>
+  </div>
+
+  <div class="settings-accordion-body"
+       id="settings-panel-scheduling"
+       role="region"
+       aria-labelledby="settings-trigger-scheduling"
+       <?= $schedOpen ? '' : 'hidden' ?>>
+    <form method="post" action="/manager/settings/overlap<?= $unitQuery ?>" id="appointment-overlap-form" data-async-mutate data-async-pending="Saving...">
+      <?= \App\Core\CSRF::field() ?>
+      <div class="async-form-errors" data-async-form-errors hidden></div>
+
+      <div class="settings-profile-grid" style="grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));">
+        <div class="field" style="margin: 0;">
+          <label for="min-appointment-start-gap-minutes" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">
+            Minimum Start-Time Gap (Minutes) *
+          </label>
+          <div class="settings-overlap-input-group">
+            <input type="number"
+                   id="min-appointment-start-gap-minutes"
+                   name="min_appointment_start_gap_minutes"
+                   min="0"
+                   max="240"
+                   step="1"
+                   required
+                   value="<?= (int)($settings['min_appointment_start_gap_minutes'] ?? 15) ?>">
+            <span class="caption muted" style="font-weight: 500;">minutes</span>
+          </div>
+          <p class="caption muted" style="margin: 0.4rem 0 0 0; font-size: 0.8rem;">
+            Appointments cannot be booked if their starting time is within this many minutes before or after another appointment's start time (e.g. 30 min).
+          </p>
+        </div>
+
+        <div class="field" style="margin: 0;">
+          <label for="max-appointment-overlap-minutes" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">
+            Maximum Appointment Overlap (Minutes) *
+          </label>
+          <div class="settings-overlap-input-group">
+            <input type="number"
+                   id="max-appointment-overlap-minutes"
+                   name="max_appointment_overlap_minutes"
+                   min="0"
+                   max="240"
+                   step="1"
+                   required
+                   value="<?= (int)($settings['max_appointment_overlap_minutes'] ?? 15) ?>">
+            <span class="caption muted" style="font-weight: 500;">minutes</span>
+          </div>
+          <p class="caption muted" style="margin: 0.4rem 0 0 0; font-size: 0.8rem;">
+            Maximum allowed end-to-start overlap between two appointments. Identical start times remain prohibited.
+          </p>
+        </div>
+      </div>
+
+      <div style="margin-top: 1.25rem; display: flex; justify-content: flex-end;">
+        <button type="submit" class="btn primary" id="save-overlap-btn" style="height: 40px; padding: 0 1.25rem; font-weight: 600;">
+          Save Scheduling Settings
+        </button>
+      </div>
+    </form>
+  </div>
+</section>
+<?php endif; ?>
+
 <!-- TRANSACTION SETTINGS -->
 <?php $txOpen = $isExpanded('transaction-settings-section'); ?>
 <section class="card settings-section-card" id="transaction-settings-section" data-settings-accordion>
@@ -420,9 +499,14 @@ $renderChevron = static function (): string {
        role="region"
        aria-labelledby="settings-trigger-vet-clinical"
        <?= $vetClinOpen ? '' : 'hidden' ?>>
+    <?php
+      $clinicalSettingsRedirect = (!empty($isSuper) && !empty($_SERVER['REQUEST_URI']) && str_contains((string)$_SERVER['REQUEST_URI'], '/manager/units/'))
+          ? '/manager/units/2/settings'
+          : '/manager/settings' . $unitQuery;
+    ?>
     <form method="post" action="/vet/clinical/settings">
       <?= \App\Core\CSRF::field() ?>
-      <input type="hidden" name="redirect_to" value="/manager/units/2/settings">
+      <input type="hidden" name="redirect_to" value="<?= e($clinicalSettingsRedirect) ?>">
       <div class="settings-profile-grid">
         <div class="field" style="margin: 0;">
           <label for="mgr-vet-lab-email" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Official Lab Receiving Email</label>
@@ -562,46 +646,6 @@ $renderChevron = static function (): string {
         </article>
       <?php endif; ?>
     </div>
-
-    <?php if ((int)$unitId !== \App\Models\Units::petStoreId()): ?>
-      <div style="margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--line, #e2e8f0);">
-        <h3 style="margin: 0 0 0.85rem 0; font-size: 1.05rem; font-weight: 700; color: var(--ink);">
-          Appointment Scheduling &amp; Overlap Policy
-        </h3>
-
-        <form method="post" action="/manager/settings/overlap<?= $unitQuery ?>" id="appointment-overlap-form" data-async-mutate data-async-pending="Saving..." class="settings-overlap-panel">
-          <?= \App\Core\CSRF::field() ?>
-          <div class="async-form-errors" data-async-form-errors hidden></div>
-
-          <div class="settings-overlap-row">
-            <div class="field settings-overlap-field">
-              <label for="max-appointment-overlap-minutes" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">
-                Maximum Appointment Overlap *
-              </label>
-              <div class="settings-overlap-input-group">
-                <input type="number"
-                       id="max-appointment-overlap-minutes"
-                       name="max_appointment_overlap_minutes"
-                       min="0"
-                       step="1"
-                       required
-                       value="<?= (int)($settings['max_appointment_overlap_minutes'] ?? 15) ?>">
-                <span class="caption muted" style="font-weight: 500;">minutes</span>
-              </div>
-              <p class="caption muted" style="margin: 0.4rem 0 0 0; font-size: 0.8rem;">
-                Identical start times remain prohibited.
-              </p>
-            </div>
-
-            <div class="settings-overlap-actions">
-              <button type="submit" class="btn primary" id="save-overlap-btn" style="height: 40px; padding: 0 1.25rem; font-weight: 600;">
-                Save Overlap Setting
-              </button>
-            </div>
-          </div>
-        </form>
-      </div>
-    <?php endif; ?>
   </div>
 </section>
 

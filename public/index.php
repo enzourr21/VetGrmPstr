@@ -307,6 +307,8 @@ $r->get('/vetclinic/receptionist/customers/{id}/pets', 'VetClinicReceptionistCon
 $r->get('/vetclinic/receptionist/billing', 'VetClinicReceptionistController', 'billing');
 $r->get('/vetclinic/receptionist/billing/search-appointments', 'VetClinicReceptionistController', 'searchBillingAppointments');
 $r->get('/vetclinic/receptionist/billing/appointments/{id}', 'VetClinicReceptionistController', 'billingAppointmentDetails');
+$r->post('/vetclinic/receptionist/billing/appointments/{id}/draft', 'VetClinicReceptionistController', 'saveBillingDraft');
+$r->get('/vetclinic/receptionist/billing/appointments/{id}/receipt', 'VetClinicReceptionistController', 'billingReceipt');
 $r->post('/vetclinic/receptionist/billing/settle', 'VetClinicReceptionistController', 'settleBilling');
 $r->get('/vetclinic/receptionist/records', 'VetClinicReceptionistController', 'records');
 $r->get('/vetclinic/receptionist/records/{id}', 'VetClinicReceptionistController', 'recordDetails');
@@ -365,6 +367,7 @@ $r->post('/vet/clinical/consultations/{id}/prescriptions', 'VetClinicalWorkflowC
 $r->post('/vet/clinical/consultations/{id}/prescriptions/{rxId}/update', 'VetClinicalWorkflowController', 'updatePrescription');
 $r->post('/vet/clinical/consultations/{id}/prescriptions/{rxId}/delete', 'VetClinicalWorkflowController', 'deletePrescription');
 $r->post('/vet/clinical/prescriptions/{id}/collection', 'VetClinicalWorkflowController', 'updatePrescriptionCollection');
+$r->post('/vet/clinical/consultations/{id}/care-track', 'VetClinicalWorkflowController', 'switchCareTrack');
 $r->post('/vet/clinical/consultations/{id}/hold', 'VetClinicalWorkflowController', 'holdForLabResults');
 $r->post('/vet/clinical/consultations/{id}/finalize', 'VetClinicalWorkflowController', 'finalizeConsultation');
 $r->post('/vet/clinical/consultations/{id}/addendum', 'VetClinicalWorkflowController', 'addPostFinalizationAddendum');

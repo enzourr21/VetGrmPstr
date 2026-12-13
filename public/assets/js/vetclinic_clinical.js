@@ -219,6 +219,92 @@
       });
   }
 
+  // In-place Nurse-Led Procedure toggle switch (no full-page rerender)
+  if (consultRoot) {
+    consultRoot.addEventListener('change', function (ev) {
+      var toggle = ev.target;
+      if (!toggle || !toggle.matches || !toggle.matches('[data-vc-care-track-toggle]')) return;
+      var form = toggle.closest('[data-vc-care-track-form]');
+      if (!form || form.dataset.vcSubmitting === '1') return;
+
+      var nextChecked = !!toggle.checked;
+      var targetTrack = nextChecked ? 'NURSE_LED_PROCEDURE' : 'STANDARD_CONSULTATION';
+      var trackInput = form.querySelector('[data-vc-care-track-input]');
+      var finalizeBtn = consultRoot.querySelector('[data-vc-finalize-btn]');
+      var prevBtnText = finalizeBtn ? finalizeBtn.textContent : '';
+      if (trackInput) {
+        trackInput.value = targetTrack;
+      }
+      toggle.setAttribute('aria-checked', nextChecked ? 'true' : 'false');
+      form.classList.toggle('is-on', nextChecked);
+      if (finalizeBtn) {
+        finalizeBtn.textContent = nextChecked ? 'Finalize Visit' : 'Finalize Record';
+      }
+      form.dataset.vcSubmitting = '1';
+      toggle.disabled = true;
+
+      var openSectionIds = [];
+      consultRoot.querySelectorAll('[data-vc-sec-acc].is-open').forEach(function (card) {
+        if (card.id) openSectionIds.push(card.id);
+      });
+
+      var animDelay = new Promise(function (resolve) {
+        window.setTimeout(resolve, 260);
+      });
+
+      var reqPromise = fetch(form.action, {
+        method: 'POST',
+        body: new FormData(form),
+        credentials: 'same-origin',
+        headers: {
+          'Accept': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest'
+        }
+      }).then(function (resp) {
+        return resp.json().catch(function () {
+          return { ok: false, error: 'Unexpected server response.' };
+        }).then(function (data) {
+          return { httpOk: resp.ok, data: data };
+        });
+      });
+
+      Promise.all([reqPromise, animDelay])
+        .then(function (results) {
+          var result = results[0];
+          if (!result.httpOk || !result.data || !result.data.ok) {
+            toggle.checked = !nextChecked;
+            toggle.setAttribute('aria-checked', !nextChecked ? 'true' : 'false');
+            form.classList.toggle('is-on', !nextChecked);
+            if (trackInput) {
+              trackInput.value = !nextChecked ? 'NURSE_LED_PROCEDURE' : 'STANDARD_CONSULTATION';
+            }
+            if (finalizeBtn && prevBtnText) {
+              finalizeBtn.textContent = prevBtnText;
+            }
+            var errMsg = (result.data && result.data.error) ? result.data.error : 'Could not update care track.';
+            showConsultationToast(errMsg, true);
+            return;
+          }
+          return refreshConsultationInPlace(openSectionIds).then(function () {
+            showConsultationToast(result.data.message || 'Care track updated.', false);
+          });
+        })
+        .catch(function () {
+          toggle.checked = !nextChecked;
+          toggle.setAttribute('aria-checked', !nextChecked ? 'true' : 'false');
+          form.classList.toggle('is-on', !nextChecked);
+          if (finalizeBtn && prevBtnText) {
+            finalizeBtn.textContent = prevBtnText;
+          }
+          showConsultationToast('Network error while updating care track. Please try again.', true);
+        })
+        .finally(function () {
+          form.dataset.vcSubmitting = '0';
+          toggle.disabled = false;
+        });
+    });
+  }
+
   if (consultRoot) {
     consultRoot.addEventListener('submit', function (ev) {
       if (ev.defaultPrevented) return;

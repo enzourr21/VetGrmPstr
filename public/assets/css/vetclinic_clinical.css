@@ -364,6 +364,10 @@ main:has(.vc-modal-backdrop:not([hidden])) { z-index: 900; }
 .vc-progress-step.is-done .vc-progress-dot { background: #0f6f52; color: #fff; border-color: #0f6f52; }
 .vc-progress-step.is-active .vc-progress-dot { background: #d1fae5; color: #065f46; border-color: #6ee7b7; }
 .vc-progress-step.is-warn .vc-progress-dot { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+.vc-progress-step.is-skipped { background: #f0f9ff; }
+.vc-progress-step.is-skipped .vc-progress-dot { background: #e0f2fe; color: #0369a1; border-color: #bae6fd; }
+.vc-progress-step.is-skipped .vc-progress-label { color: #0c4a6e; font-weight: 600; }
+.vc-progress-step.is-skipped .vc-progress-sub { color: #0369a1; font-weight: 600; }
 .vc-progress-text { display: flex; flex-direction: column; min-width: 0; }
 .vc-progress-label { font-size: 0.82rem; font-weight: 600; color: #111827; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vc-progress-step.is-pending .vc-progress-label,
@@ -447,7 +451,126 @@ main:has(.vc-modal-backdrop:not([hidden])) { z-index: 900; }
 }
 .vc-badge-muted { background: #f3f4f6; color: #4b5563; }
 .vc-badge-locked { background: #f3f4f6; color: #6b7280; }
+.vc-badge-skipped { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
+.vc-badge-nurse-track { background: #e0f2fe; color: #0369a1; border: 1px solid #7dd3fc; }
 .vc-badge-pickup { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; margin-top: 4px; }
+
+/* In-Chart Nurse-Led Procedure Toggle Switch (Consultation Actions Rail) */
+.vc-track-toggle-row {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  transition: background-color 0.26s ease, border-color 0.26s ease;
+}
+.vc-track-toggle-row.is-on {
+  background: #f0f9ff;
+  border-color: #bae6fd;
+}
+.vc-track-toggle-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+  margin: 0;
+}
+.vc-track-toggle-text {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #1f2937;
+  transition: color 0.24s ease;
+}
+.vc-track-toggle-row.is-on .vc-track-toggle-text {
+  color: #0c4a6e;
+}
+.vc-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 40px;
+  height: 22px;
+  flex: 0 0 40px;
+}
+.vc-switch-input,
+.vc-switch-input:checked,
+.vc-switch-input:disabled,
+.vc-switch-input:checked:disabled {
+  position: absolute;
+  inset: 0;
+  opacity: 0 !important;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  z-index: 2;
+}
+.vc-switch-slider {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: #cbd5e1;
+  transition: background-color 0.26s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.26s ease;
+}
+.vc-switch-slider::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+  transition: transform 0.28s cubic-bezier(0.34, 1.45, 0.64, 1), width 0.18s ease;
+  will-change: transform;
+}
+.vc-switch-input:active + .vc-switch-slider::after {
+  width: 21px;
+}
+.vc-switch-input:checked + .vc-switch-slider {
+  background: #0284c7;
+}
+.vc-switch-input:checked + .vc-switch-slider::after {
+  transform: translateX(18px);
+}
+.vc-switch-input:checked:active + .vc-switch-slider::after {
+  transform: translateX(15px);
+}
+.vc-switch-input:focus-visible + .vc-switch-slider {
+  outline: 2px solid #0284c7;
+  outline-offset: 2px;
+}
+.vc-switch-input:disabled {
+  cursor: wait;
+}
+.vc-switch-input:disabled + .vc-switch-slider {
+  opacity: 0.7;
+}
+
+/* Colorless Disabled Finalize Button */
+.vc-btn-muted-disabled,
+.vc-btn-muted-disabled:disabled {
+  background: #f3f4f6;
+  color: #6b7280;
+  border: 1px solid #d1d5db;
+  opacity: 1;
+  cursor: not-allowed;
+  box-shadow: none;
+  transition: background-color 0.22s ease, color 0.22s ease, border-color 0.22s ease;
+}
+.vc-card.vc-sec-acc.vc-sec-acc--required {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
+}
 
 /* Expanded Section Grouping & Clinical Primitives */
 .vc-emr-group { margin-bottom: 16px; }

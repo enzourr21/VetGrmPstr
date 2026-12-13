@@ -6584,7 +6584,7 @@ final class ManagerController extends Controller
             : (($this->isSuperAdmin() && isset($_GET['unit_id'])) ? '/manager/settings?unit_id=' . (int)$unitId : '/manager/settings');
 
         if ((int)$unitId === Units::petStoreId()) {
-            $this->respondSettingsError('Appointment overlap settings are only applicable to service-based business units.', $redirectUrl, 422, [], 'business-policies-section');
+            $this->respondSettingsError('Appointment scheduling settings are only applicable to service-based business units.', $redirectUrl, 422, [], 'appointment-scheduling-section');
             return;
         }
 
@@ -6597,7 +6597,7 @@ final class ManagerController extends Controller
                 $redirectUrl,
                 422,
                 ['max_appointment_overlap_minutes' => 'Enter a valid non-negative whole number in minutes.'],
-                'business-policies-section'
+                'appointment-scheduling-section'
             );
             return;
         }
@@ -6608,21 +6608,60 @@ final class ManagerController extends Controller
                 'Maximum Appointment Overlap cannot be negative.',
                 $redirectUrl,
                 422,
-                ['max_appointment_overlap_minutes' => 'Maximum Appointment Overlap cannot be negative.']
+                ['max_appointment_overlap_minutes' => 'Maximum Appointment Overlap cannot be negative.'],
+                'appointment-scheduling-section'
             );
             return;
         }
 
-        \App\Models\AppointmentScheduleValidator::updateMaxOverlapMinutes($this->db, $unitId, $overlapMinutes);
+        $hasStartGapInput = array_key_exists('min_appointment_start_gap_minutes', $_POST);
+        $startGapMinutes = null;
+        if ($hasStartGapInput) {
+            $rawGap = trim((string)($_POST['min_appointment_start_gap_minutes'] ?? ''));
+            if ($rawGap === '' || !ctype_digit($rawGap)) {
+                $this->respondSettingsError(
+                    'Minimum Start-Time Gap must be a valid non-negative whole number (in minutes).',
+                    $redirectUrl,
+                    422,
+                    ['min_appointment_start_gap_minutes' => 'Enter a valid non-negative whole number in minutes.'],
+                    'appointment-scheduling-section'
+                );
+                return;
+            }
+            $startGapMinutes = (int)$rawGap;
+            if ($startGapMinutes < 0 || $startGapMinutes > 240) {
+                $this->respondSettingsError(
+                    'Minimum Start-Time Gap must be between 0 and 240 minutes.',
+                    $redirectUrl,
+                    422,
+                    ['min_appointment_start_gap_minutes' => 'Enter a value between 0 and 240 minutes.'],
+                    'appointment-scheduling-section'
+                );
+                return;
+            }
+        }
 
-        Audit::log('business_settings.overlap', "Updated Maximum Appointment Overlap to {$overlapMinutes} minutes for {$unitName}", $unitId, null, null, $uid);
+        \App\Models\AppointmentScheduleValidator::updateMaxOverlapMinutes($this->db, $unitId, $overlapMinutes);
+        if ($startGapMinutes !== null) {
+            \App\Models\AppointmentScheduleValidator::updateMinStartGapMinutes($this->db, $unitId, $startGapMinutes);
+        }
+
+        $auditMsg = $startGapMinutes !== null
+            ? "Updated Appointment Scheduling Policy (Min Start-Time Gap: {$startGapMinutes} min, Max Overlap: {$overlapMinutes} min) for {$unitName}"
+            : "Updated Maximum Appointment Overlap to {$overlapMinutes} minutes for {$unitName}";
+        Audit::log('business_settings.overlap', $auditMsg, $unitId, null, null, $uid);
+
+        $successMsg = $startGapMinutes !== null
+            ? "Appointment scheduling policy updated (Min start gap: {$startGapMinutes} min, Max overlap: {$overlapMinutes} min)."
+            : "Maximum Appointment Overlap setting updated successfully ({$overlapMinutes} minutes).";
 
         $this->respondSettingsSuccess(
-            "Maximum Appointment Overlap setting updated successfully ({$overlapMinutes} minutes).",
+            $successMsg,
             $redirectUrl,
             [
                 'stats' => [
                     'overlap_label' => "{$overlapMinutes} minutes",
+                    'start_gap_label' => ($startGapMinutes ?? \App\Models\AppointmentScheduleValidator::getMinStartGapMinutes($this->db, $unitId)) . ' minutes',
                 ],
             ]
         );
