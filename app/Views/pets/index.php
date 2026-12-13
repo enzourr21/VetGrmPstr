@@ -70,9 +70,6 @@
           <p class="caption" style="margin-top: 0.35rem;"><?= e($p['notes']) ?></p>
         <?php endif; ?>
       </div>
-      <div class="overview-card-footer pet-card-footer">
-        <span class="action-link">View Medical History <span class="arrow" aria-hidden="true">&rarr;</span></span>
-      </div>
     </a>
   </article>
 <?php endforeach; ?>
