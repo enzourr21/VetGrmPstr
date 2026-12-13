@@ -316,6 +316,8 @@ $r->get('/vetclinic/receptionist/employees', 'VetClinicReceptionistController', 
 $r->get('/vetclinic/vet', 'VeterinarianController', 'overview');
 $r->get('/vetclinic/vet/overview', 'VeterinarianController', 'overview');
 $r->get('/vetclinic/vet/appointments', 'VeterinarianController', 'appointments');
+$r->get('/vetclinic/vet/appointments/{id}/modal-data', 'VeterinarianController', 'appointmentModalData');
+$r->post('/vetclinic/vet/appointments/{id}/start-consultation', 'VeterinarianController', 'startConsultationFromModal');
 $r->get('/vetclinic/vet/appointments/{id}', 'VeterinarianController', 'appointmentDetail');
 $r->post('/vetclinic/vet/appointments/{id}/status', 'VeterinarianController', 'updateAppointmentStatus');
 $r->get('/vetclinic/vet/patients', 'VeterinarianController', 'patients');
@@ -345,11 +347,8 @@ $r->get('/vet/clinical/pending-followup', 'VetClinicalWorkflowController', 'pend
 $r->get('/vet/clinical/walk-ins', 'VetClinicalWorkflowController', 'walkInQueue');
 $r->post('/vet/clinical/walk-ins/{id}/start-intake', 'VetClinicalWorkflowController', 'startWalkInIntake');
 $r->post('/vet/clinical/walk-ins/{id}/claim', 'VetClinicalWorkflowController', 'claimWalkIn');
-$r->get('/vet/clinical/check-in', 'VetClinicalWorkflowController', 'checkIn');
 $r->post('/vet/clinical/consultations/start', 'VetClinicalWorkflowController', 'startConsultation');
 $r->get('/vet/clinical/consultations/{id}', 'VetClinicalWorkflowController', 'showConsultation');
-$r->post('/vet/clinical/consultations/{id}/encounters', 'VetClinicalWorkflowController', 'addEncounter');
-$r->post('/vet/clinical/consultations/{id}/encounters/{encId}/delete', 'VetClinicalWorkflowController', 'deleteEncounter');
 $r->post('/vet/clinical/encounters/{id}/intake', 'VetClinicalWorkflowController', 'saveIntake');
 $r->post('/vet/clinical/encounters/{id}/exam', 'VetClinicalWorkflowController', 'saveVetExam');
 $r->post('/vet/clinical/consultations/{id}/assessment', 'VetClinicalWorkflowController', 'recordAssessment');

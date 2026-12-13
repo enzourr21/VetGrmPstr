@@ -35,6 +35,8 @@ final class VetClinicalWorkflowService
     public const TESTING_LOCATIONS = ['IN_HOUSE', 'EXTERNAL_REFERRAL'];
     public const COLLECTION_STATUSES = ['EXTERNAL_OR_UNFULFILLED', 'PENDING_CLINIC_PICKUP', 'COLLECTED'];
 
+    public const OPEN_VISIT_BOOKING_CONFLICT_MSG = 'This patient currently has an open clinical visit (In Progress or Awaiting Lab Results). Close or finalize the active visit before booking a new veterinary appointment.';
+
     /** @var array<string, string> Core vital column => corresponding omitted reason column */
     public const CORE_VITAL_OMISSION_MAP = [
         'weight_kg' => 'weight_omitted_reason',
@@ -80,6 +82,97 @@ final class VetClinicalWorkflowService
         return (int)$stmt->fetchColumn();
     }
 
+    /**
+     * Centralized Single-Open-Visit Invariant Helper.
+     *
+     * Returns the patient's active open Visit (visit_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS'))
+     * on their permanent lifetime Medical Record, or null if no visit is currently open.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function getActiveOpenVisitForPatient(PDO $db, int $petId, bool $forUpdate = false): ?array
+    {
+        if ($petId <= 0) {
+            return null;
+        }
+        $lockSql = $forUpdate ? ' FOR UPDATE' : '';
+        $stmt = $db->prepare(
+            "SELECT ce.encounter_id,
+                    ce.encounter_id AS visit_id,
+                    ce.medical_record_id,
+                    mr.record_number,
+                    ce.pet_id,
+                    ce.customer_id,
+                    ce.appointment_id,
+                    ce.visit_number,
+                    ce.visit_status,
+                    ce.attending_employee_id,
+                    ce.encounter_started_at,
+                    p.pet_name
+             FROM clinical_encounter ce
+             JOIN medical_record mr
+               ON mr.medical_record_id = ce.medical_record_id
+              AND mr.business_unit_id = ce.business_unit_id
+             JOIN pet p ON p.pet_id = ce.pet_id
+             WHERE ce.pet_id = ?
+               AND ce.business_unit_id = ?
+               AND ce.visit_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')
+             ORDER BY ce.encounter_started_at DESC, ce.encounter_id DESC
+             LIMIT 1{$lockSql}"
+        );
+        $stmt->execute([$petId, self::UNIT_ID]);
+        $row = $stmt->fetch();
+        if (!$row) {
+            return null;
+        }
+        $row['url'] = '/vet/clinical/consultations/' . (int)$row['medical_record_id'] . '?visit_id=' . (int)$row['encounter_id'];
+        return $row;
+    }
+
+    /**
+     * Batch lookup of active open Visits keyed by pet_id (for Veterinary booking/walk-in selectors).
+     *
+     * @param int[] $petIds
+     * @return array<int, array<string, mixed>>
+     */
+    public static function getActiveOpenVisitsByPetIds(PDO $db, array $petIds): array
+    {
+        $cleanIds = array_values(array_unique(array_filter(array_map('intval', $petIds), fn(int $id): bool => $id > 0)));
+        if ($cleanIds === []) {
+            return [];
+        }
+        $ph = implode(', ', array_fill(0, count($cleanIds), '?'));
+        $stmt = $db->prepare(
+            "SELECT ce.encounter_id,
+                    ce.encounter_id AS visit_id,
+                    ce.medical_record_id,
+                    mr.record_number,
+                    ce.pet_id,
+                    ce.visit_number,
+                    ce.visit_status,
+                    ce.appointment_id,
+                    ce.encounter_started_at
+             FROM clinical_encounter ce
+             JOIN medical_record mr
+               ON mr.medical_record_id = ce.medical_record_id
+              AND mr.business_unit_id = ce.business_unit_id
+             WHERE ce.business_unit_id = ?
+               AND ce.pet_id IN ({$ph})
+               AND ce.visit_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')
+             ORDER BY ce.encounter_started_at DESC, ce.encounter_id DESC"
+        );
+        $stmt->execute(array_merge([self::UNIT_ID], $cleanIds));
+        $map = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $pid = (int)$row['pet_id'];
+            if (!isset($map[$pid])) {
+                $row['url'] = '/vet/clinical/consultations/' . (int)$row['medical_record_id'] . '?visit_id=' . (int)$row['encounter_id'];
+                $map[$pid] = $row;
+            }
+        }
+        return $map;
+    }
+
     private static function loadRecordForUpdate(PDO $db, int $recordId): ?array
     {
         $stmt = $db->prepare(
@@ -94,19 +187,54 @@ final class VetClinicalWorkflowService
     }
 
     /**
+     * Load and row-lock the target Visit (clinical_encounter) within a lifetime medical_record.
+     * Exposes `visit_status` as both `visit_status` and `record_status` for clean visit-scoped guards.
+     */
+    private static function loadVisitForUpdate(PDO $db, int $recordId, ?int $encounterId = null): ?array
+    {
+        if ($encounterId !== null && $encounterId > 0) {
+            $stmt = $db->prepare(
+                "SELECT ce.*, mr.record_number, ce.visit_status AS record_status
+                 FROM clinical_encounter ce
+                 JOIN medical_record mr
+                   ON mr.medical_record_id = ce.medical_record_id
+                  AND mr.business_unit_id = ce.business_unit_id
+                 WHERE ce.encounter_id = ? AND ce.medical_record_id = ? AND ce.business_unit_id = ?
+                 LIMIT 1
+                 FOR UPDATE"
+            );
+            $stmt->execute([$encounterId, $recordId, self::UNIT_ID]);
+        } else {
+            $stmt = $db->prepare(
+                "SELECT ce.*, mr.record_number, ce.visit_status AS record_status
+                 FROM clinical_encounter ce
+                 JOIN medical_record mr
+                   ON mr.medical_record_id = ce.medical_record_id
+                  AND mr.business_unit_id = ce.business_unit_id
+                 WHERE ce.medical_record_id = ? AND ce.business_unit_id = ?
+                 ORDER BY ce.visit_number DESC, ce.encounter_id DESC
+                 LIMIT 1
+                 FOR UPDATE"
+            );
+            $stmt->execute([$recordId, self::UNIT_ID]);
+        }
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
+    /**
      * Automatic Attending Promotion (Pass 2, Section 3.2):
-     * When a Veterinarian joins a Vet Nurse's consultation and saves an entry in
-     * Section 02, 03, 05, or 06, promote `medical_record.attending_employee_id` to
-     * that Veterinarian while preserving the Vet Nurse's author attribution on all
-     * earlier entries. When joining another Veterinarian's consultation, the original
-     * Veterinarian remains `attending_employee_id`.
+     * When a Veterinarian joins a Vet Nurse's consultation Visit and saves an entry in
+     * Section 02, 03, 05, or 06, promote `clinical_encounter.attending_employee_id` on
+     * that Visit to the Veterinarian while preserving the Vet Nurse's author attribution.
      */
     private static function maybePromoteAttendingVeterinarian(
         PDO $db,
         int $recordId,
         int $actorUserId,
         ?int $actorEmployeeId,
-        string $sectionLabel
+        string $sectionLabel,
+        ?int $encounterId = null
     ): bool {
         if ($recordId <= 0 || $actorEmployeeId === null || $actorEmployeeId <= 0) {
             return false;
@@ -115,22 +243,37 @@ final class VetClinicalWorkflowService
             return false;
         }
 
-        $stmt = $db->prepare(
-            "SELECT attending_employee_id, record_number
-             FROM medical_record
-             WHERE medical_record_id = ? AND business_unit_id = ?
-             LIMIT 1
-             FOR UPDATE"
-        );
-        $stmt->execute([$recordId, self::UNIT_ID]);
-        $mr = $stmt->fetch();
-        if (!$mr) {
+        $visit = self::loadVisitForUpdate($db, $recordId, $encounterId);
+        if (!$visit) {
+            return false;
+        }
+        $targetEncId = (int)$visit['encounter_id'];
+        $currentAttendingId = !empty($visit['attending_employee_id']) ? (int)$visit['attending_employee_id'] : null;
+        if ($currentAttendingId === $actorEmployeeId) {
             return false;
         }
 
-        $currentAttendingId = !empty($mr['attending_employee_id']) ? (int)$mr['attending_employee_id'] : null;
-        if ($currentAttendingId === null || $currentAttendingId === $actorEmployeeId) {
-            return false;
+        if ($currentAttendingId === null) {
+            $db->prepare(
+                "UPDATE clinical_encounter
+                 SET attending_employee_id = ?, updated_by_user_id = ?, updated_at = NOW()
+                 WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? AND attending_employee_id IS NULL"
+            )->execute([$actorEmployeeId, $actorUserId, $targetEncId, $recordId, self::UNIT_ID]);
+
+            Audit::record(
+                $db,
+                'vetclinic.consultation.attending_assigned',
+                "Assigned Veterinarian (#{$actorEmployeeId}) as attending clinician on {$visit['record_number']} Visit {$visit['visit_number']} upon saving {$sectionLabel}.",
+                self::UNIT_ID,
+                $actorUserId,
+                $actorEmployeeId,
+                null,
+                (string)$actorEmployeeId,
+                'clinical_encounter',
+                $targetEncId
+            );
+
+            return true;
         }
 
         if (VetClinicalAuthService::resolveClinicianRoleType($db, $currentAttendingId) !== 'nurse') {
@@ -138,22 +281,22 @@ final class VetClinicalWorkflowService
         }
 
         $db->prepare(
-            "UPDATE medical_record
+            "UPDATE clinical_encounter
              SET attending_employee_id = ?, updated_by_user_id = ?, updated_at = NOW()
-             WHERE medical_record_id = ? AND business_unit_id = ? AND attending_employee_id = ?"
-        )->execute([$actorEmployeeId, $actorUserId, $recordId, self::UNIT_ID, $currentAttendingId]);
+             WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? AND attending_employee_id = ?"
+        )->execute([$actorEmployeeId, $actorUserId, $targetEncId, $recordId, self::UNIT_ID, $currentAttendingId]);
 
         Audit::record(
             $db,
             'vetclinic.consultation.attending_promoted',
-            "Promoted attending clinician on {$mr['record_number']} from Vet Nurse (#{$currentAttendingId}) to Veterinarian (#{$actorEmployeeId}) upon saving {$sectionLabel}.",
+            "Promoted attending clinician on {$visit['record_number']} Visit {$visit['visit_number']} from Vet Nurse (#{$currentAttendingId}) to Veterinarian (#{$actorEmployeeId}) upon saving {$sectionLabel}.",
             self::UNIT_ID,
             $actorUserId,
             $actorEmployeeId,
             (string)$currentAttendingId,
             (string)$actorEmployeeId,
-            'medical_record',
-            $recordId
+            'clinical_encounter',
+            $targetEncId
         );
 
         return true;
@@ -322,66 +465,122 @@ final class VetClinicalWorkflowService
 
         $db->beginTransaction();
         try {
-            $tmpNum = 'MR-TMP-' . bin2hex(random_bytes(5));
-            $ins = $db->prepare(
-                "INSERT INTO medical_record (
-                    record_number, business_unit_id, appointment_id, appointment_pet_id,
-                    pet_id, customer_id, attending_employee_id, consultation_date,
-                    encounter_started_at, record_status, assessment_stage,
-                    created_by_user_id, updated_by_user_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'IN_PROGRESS', 'PRELIMINARY', ?, ?)"
-            );
-            $ins->execute([
-                $tmpNum,
-                self::UNIT_ID,
-                $apptCheck['appointment_id'],
-                $apptCheck['appointment_pet_id'],
-                $petId,
-                $customerId,
-                $attendingEmpId,
-                $consultationDate,
-                $startedAtUtc,
-                $actorUserId,
-                $actorUserId,
-            ]);
-            $recordId = (int)$db->lastInsertId();
-            $recordNumber = 'MR-' . str_pad((string)$recordId, 5, '0', STR_PAD_LEFT);
-            $db->prepare("UPDATE medical_record SET record_number = ? WHERE medical_record_id = ?")->execute([$recordNumber, $recordId]);
+            // Atomic per-patient lock so two simultaneous requests cannot create two open Visits
+            $petLockStmt = $db->prepare("SELECT pet_id FROM pet WHERE pet_id = ? LIMIT 1 FOR UPDATE");
+            $petLockStmt->execute([$petId]);
+            if ($petLockStmt->fetchColumn() === false) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['pet_id' => 'Selected patient was not found.']];
+            }
 
-            $encounterId = null;
-            if ($createInitialEncounter) {
-                $encIns = $db->prepare(
-                    "INSERT INTO clinical_encounter (
-                        medical_record_id, business_unit_id, pet_id, customer_id,
-                        appointment_id, appointment_pet_id, encounter_type,
-                        encounter_started_at, intake_status, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, 'INITIAL', ?, 'DRAFT', ?, ?)"
+            // Strict Single-Open-Visit Invariant: block if any Visit is IN_PROGRESS or AWAITING_TEST_RESULTS
+            $activeOpenVisit = self::getActiveOpenVisitForPatient($db, $petId, true);
+            if ($activeOpenVisit !== null) {
+                $db->rollBack();
+                $openStatusLabel = (string)$activeOpenVisit['visit_status'] === 'AWAITING_TEST_RESULTS'
+                    ? 'Awaiting Lab Results'
+                    : 'In Progress';
+                $openVisitLabel = (string)$activeOpenVisit['record_number'] . ' · Visit ' . (int)$activeOpenVisit['visit_number'];
+                return [
+                    'ok' => false,
+                    'code' => 409,
+                    'errors' => [
+                        'general' => "Cannot start a new visit: {$pet['pet_name']} already has an open visit ({$openVisitLabel} — {$openStatusLabel}). Finalize it or use Close as Incomplete before starting a new visit.",
+                    ],
+                    'open_visit' => $activeOpenVisit,
+                ];
+            }
+
+            // Resolve or auto-create the patient's single permanent lifetime Medical Record (1:1 per patient)
+            $mrStmt = $db->prepare(
+                "SELECT medical_record_id, record_number
+                 FROM medical_record
+                 WHERE pet_id = ? AND business_unit_id = ?
+                 LIMIT 1
+                 FOR UPDATE"
+            );
+            $mrStmt->execute([$petId, self::UNIT_ID]);
+            $existingMr = $mrStmt->fetch();
+
+            if ($existingMr) {
+                $recordId = (int)$existingMr['medical_record_id'];
+                $recordNumber = (string)$existingMr['record_number'];
+            } else {
+                $tmpNum = 'MR-TMP-' . bin2hex(random_bytes(5));
+                $ins = $db->prepare(
+                    "INSERT INTO medical_record (
+                        record_number, business_unit_id, appointment_id, appointment_pet_id,
+                        pet_id, customer_id, attending_employee_id, consultation_date,
+                        encounter_started_at, record_status, assessment_stage,
+                        created_by_user_id, updated_by_user_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'IN_PROGRESS', 'PRELIMINARY', ?, ?)"
                 );
-                $encIns->execute([
-                    $recordId,
+                $ins->execute([
+                    $tmpNum,
                     self::UNIT_ID,
-                    $petId,
-                    $customerId,
                     $apptCheck['appointment_id'],
                     $apptCheck['appointment_pet_id'],
+                    $petId,
+                    $customerId,
+                    $attendingEmpId,
+                    $consultationDate,
                     $startedAtUtc,
-                    $nowUtc,
-                    $nowUtc,
+                    $actorUserId,
+                    $actorUserId,
                 ]);
-                $encounterId = (int)$db->lastInsertId();
+                $recordId = (int)$db->lastInsertId();
+                $recordNumber = 'MR-' . str_pad((string)$recordId, 5, '0', STR_PAD_LEFT);
+                $db->prepare("UPDATE medical_record SET record_number = ? WHERE medical_record_id = ?")->execute([$recordNumber, $recordId]);
             }
+
+            // Compute sequential visit_number (1..N) inside this patient's lifetime Medical Record
+            $vnStmt = $db->prepare(
+                "SELECT COALESCE(MAX(visit_number), 0) + 1
+                 FROM clinical_encounter
+                 WHERE medical_record_id = ? AND business_unit_id = ?
+                 FOR UPDATE"
+            );
+            $vnStmt->execute([$recordId, self::UNIT_ID]);
+            $visitNumber = (int)$vnStmt->fetchColumn();
+            $encounterType = $visitNumber <= 1 ? 'INITIAL' : 'REVISIT';
+
+            $encIns = $db->prepare(
+                "INSERT INTO clinical_encounter (
+                    medical_record_id, business_unit_id, pet_id, customer_id,
+                    appointment_id, appointment_pet_id, encounter_type, visit_number,
+                    encounter_started_at, visit_status, attending_employee_id, assessment_stage,
+                    intake_status, created_by_user_id, updated_by_user_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'IN_PROGRESS', ?, 'PRELIMINARY', 'DRAFT', ?, ?, ?, ?)"
+            );
+            $encIns->execute([
+                $recordId,
+                self::UNIT_ID,
+                $petId,
+                $customerId,
+                $apptCheck['appointment_id'],
+                $apptCheck['appointment_pet_id'],
+                $encounterType,
+                $visitNumber,
+                $startedAtUtc,
+                $attendingEmpId,
+                $actorUserId,
+                $actorUserId,
+                $nowUtc,
+                $nowUtc,
+            ]);
+            $encounterId = (int)$db->lastInsertId();
 
             Audit::record(
                 $db,
                 'vetclinic.consultation.started',
-                "Started consultation {$recordNumber} for patient {$pet['pet_name']}.",
+                "Started Visit {$visitNumber} (#{$encounterId}) in lifetime chart {$recordNumber} for patient {$pet['pet_name']}.",
                 self::UNIT_ID,
                 $actorUserId,
                 $auth['employee_id'],
                 null,
                 'IN_PROGRESS',
-                'medical_record',
-                $recordId
+                'clinical_encounter',
+                $encounterId
             );
 
             $db->commit();
@@ -391,6 +590,8 @@ final class VetClinicalWorkflowService
                 'medical_record_id' => $recordId,
                 'record_number' => $recordNumber,
                 'encounter_id' => $encounterId,
+                'visit_id' => $encounterId,
+                'visit_number' => $visitNumber,
             ];
         } catch (Throwable $e) {
             if ($db->inTransaction()) {
@@ -401,10 +602,10 @@ final class VetClinicalWorkflowService
     }
 
     /**
-     * Add a new physical encounter (SAME_DAY_RETURN or REVISIT, or INITIAL if none yet)
-     * under an existing open medical_record without modifying any locked prior encounters.
+     * Retired: Manual visit tab spawning is disabled under the Single-Open-Visit invariant.
+     * Visits are created strictly when starting a valid Veterinary appointment or walk-in.
      *
-     * @return array{ok:bool, code:int, errors?:array<string,string>, encounter_id?:int, encounter_type?:string}
+     * @return array{ok:bool, code:int, errors?:array<string,string>}
      */
     public static function addEncounterToConsultation(
         PDO $db,
@@ -413,129 +614,17 @@ final class VetClinicalWorkflowService
         int $actorUserId,
         ?int $actorEmployeeId
     ): array {
-        $auth = VetClinicalAuthService::assertUnit2Role(
-            $db,
-            $actorUserId,
-            $actorEmployeeId,
-            array_merge(VetClinicalAuthService::ROLES_CHECKIN_OR_LINK, VetClinicalAuthService::ROLES_VETERINARIAN),
-            'add a visit encounter to an open consultation'
-        );
-        if (!$auth['ok']) {
-            return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
-        }
-
-        $nowUtc = VetClinicalSettingsService::utcNow();
-        $startedAtUtc = self::normalizeUtcTimestamp(
-            isset($input['encounter_started_at']) ? (string)$input['encounter_started_at'] : null,
-            $nowUtc
-        );
-        if ($startedAtUtc === null) {
-            return ['ok' => false, 'code' => 422, 'errors' => ['encounter_started_at' => 'Invalid UTC timestamp for encounter_started_at.']];
-        }
-
-        $settings = VetClinicalSettingsService::getSettings($db);
-
-        $db->beginTransaction();
-        try {
-            $record = self::loadRecordForUpdate($db, $recordId);
-            if (!$record) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
-            }
-
-            if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'New encounters can only be added while the consultation is open (IN_PROGRESS or AWAITING_TEST_RESULTS).']];
-            }
-
-            $floorUtc = (string)$record['encounter_started_at'];
-            if (!self::isOnOrAfterFloor($startedAtUtc, $floorUtc)) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['encounter_started_at' => 'Encounter timestamp cannot predate the consultation start time.']];
-            }
-
-            $apptId = isset($input['appointment_id']) && (int)$input['appointment_id'] > 0 ? (int)$input['appointment_id'] : null;
-            $apptCheck = self::validateAppointmentPetLink($db, $apptId, (int)$record['pet_id'], (int)$record['customer_id']);
-            if (!$apptCheck['ok']) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['appointment_id' => (string)$apptCheck['error']]];
-            }
-
-            // Determine encounter_type based on clinic-timezone calendar date of prior encounters
-            $priorStmt = $db->prepare(
-                "SELECT encounter_started_at FROM clinical_encounter
-                 WHERE medical_record_id = ? AND business_unit_id = ?
-                 ORDER BY encounter_started_at ASC, encounter_id ASC"
-            );
-            $priorStmt->execute([$recordId, self::UNIT_ID]);
-            $priorDates = $priorStmt->fetchAll(PDO::FETCH_COLUMN);
-
-            if ($priorDates === []) {
-                $encounterType = 'INITIAL';
-            } else {
-                $newClinicDate = VetClinicalSettingsService::clinicDateFromUtc($startedAtUtc, $settings['timezone']);
-                $sameDay = false;
-                foreach ($priorDates as $pTs) {
-                    if (VetClinicalSettingsService::clinicDateFromUtc((string)$pTs, $settings['timezone']) === $newClinicDate) {
-                        $sameDay = true;
-                        break;
-                    }
-                }
-                $encounterType = $sameDay ? 'SAME_DAY_RETURN' : 'REVISIT';
-            }
-
-            $ins = $db->prepare(
-                "INSERT INTO clinical_encounter (
-                    medical_record_id, business_unit_id, pet_id, customer_id,
-                    appointment_id, appointment_pet_id, encounter_type,
-                    encounter_started_at, intake_status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?)"
-            );
-            $ins->execute([
-                $recordId,
-                self::UNIT_ID,
-                (int)$record['pet_id'],
-                (int)$record['customer_id'],
-                $apptCheck['appointment_id'],
-                $apptCheck['appointment_pet_id'],
-                $encounterType,
-                $startedAtUtc,
-                $nowUtc,
-                $nowUtc,
-            ]);
-            $encounterId = (int)$db->lastInsertId();
-
-            Audit::record(
-                $db,
-                'vetclinic.encounter.created',
-                "Added {$encounterType} encounter #{$encounterId} to {$record['record_number']}.",
-                self::UNIT_ID,
-                $actorUserId,
-                $auth['employee_id'],
-                null,
-                $encounterType,
-                'clinical_encounter',
-                $encounterId
-            );
-
-            $db->commit();
-            return [
-                'ok' => true,
-                'code' => 201,
-                'encounter_id' => $encounterId,
-                'encounter_type' => $encounterType,
-            ];
-        } catch (Throwable $e) {
-            if ($db->inTransaction()) {
-                $db->rollBack();
-            }
-            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to add encounter: ' . $e->getMessage()]];
-        }
+        return [
+            'ok' => false,
+            'code' => 410,
+            'errors' => [
+                'general' => 'Manual visit creation is disabled. Visits are created only when starting a Veterinary appointment or walk-in.',
+            ],
+        ];
     }
 
     /**
-     * Remove an unlocked, non-initial follow-up clinical_encounter tab (Veterinarian or Veterinary Nurse only).
-     * Rejects deleting the initial visit, locked visits, finalized/closed consultations, or visits with linked clinical data.
+     * Retired: Visit tabs cannot be manually deleted.
      *
      * @return array{ok:bool, code:int, errors?:array<string,string>}
      */
@@ -546,110 +635,13 @@ final class VetClinicalWorkflowService
         int $actorUserId,
         ?int $actorEmployeeId
     ): array {
-        $auth = VetClinicalAuthService::assertUnit2Role(
-            $db,
-            $actorUserId,
-            $actorEmployeeId,
-            array_merge(VetClinicalAuthService::ROLES_VETERINARIAN, VetClinicalAuthService::ROLES_NURSE),
-            'remove a follow-up visit tab'
-        );
-        if (!$auth['ok']) {
-            return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
-        }
-
-        $db->beginTransaction();
-        try {
-            $record = self::loadRecordForUpdate($db, $recordId);
-            if (!$record) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
-            }
-            if (in_array((string)$record['record_status'], self::SIGNED_RECORD_STATUSES, true)) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Visit tabs cannot be removed after the consultation is finalized.']];
-            }
-            if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Visit tabs can only be removed on open consultations.']];
-            }
-
-            $eStmt = $db->prepare(
-                "SELECT encounter_id, encounter_type, is_locked
-                 FROM clinical_encounter
-                 WHERE medical_record_id = ? AND business_unit_id = ?
-                 ORDER BY encounter_started_at ASC, encounter_id ASC
-                 FOR UPDATE"
-            );
-            $eStmt->execute([$recordId, self::UNIT_ID]);
-            $allEncs = $eStmt->fetchAll();
-
-            if (count($allEncs) <= 1) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Cannot remove the initial consultation visit tab.']];
-            }
-
-            $firstEncId = (int)$allEncs[0]['encounter_id'];
-            $target = null;
-            foreach ($allEncs as $row) {
-                if ((int)$row['encounter_id'] === $encounterId) {
-                    $target = $row;
-                    break;
-                }
-            }
-            if (!$target) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit tab not found for this consultation.']];
-            }
-            if ($encounterId === $firstEncId) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Cannot remove the initial consultation visit tab.']];
-            }
-            if ((int)$target['is_locked'] === 1) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Locked visit tabs cannot be removed.']];
-            }
-
-            // Ensure no child clinical records reference this encounter (FK ON DELETE RESTRICT)
-            $checks = [
-                ['medical_record_revision', 'assessments or revisions'],
-                ['medical_treatment', 'in-clinic treatments'],
-                ['medical_diagnostic_test', 'diagnostic tests'],
-            ];
-            foreach ($checks as [$tbl, $label]) {
-                $cStmt = $db->prepare("SELECT 1 FROM {$tbl} WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? LIMIT 1");
-                $cStmt->execute([$encounterId, $recordId, self::UNIT_ID]);
-                if ($cStmt->fetchColumn() !== false) {
-                    $db->rollBack();
-                    return ['ok' => false, 'code' => 422, 'errors' => ['general' => "Cannot remove this visit tab because {$label} are already linked to it."]];
-                }
-            }
-
-            $db->prepare(
-                "DELETE FROM clinical_encounter
-                 WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ?"
-            )->execute([$encounterId, $recordId, self::UNIT_ID]);
-
-            Audit::record(
-                $db,
-                'vetclinic.encounter.deleted',
-                "Removed follow-up visit tab (#{$encounterId}, {$target['encounter_type']}) from {$record['record_number']}.",
-                self::UNIT_ID,
-                $actorUserId,
-                $auth['employee_id'],
-                (string)$target['encounter_type'],
-                'DELETED',
-                'clinical_encounter',
-                $encounterId
-            );
-
-            $db->commit();
-            return ['ok' => true, 'code' => 200];
-        } catch (Throwable $e) {
-            if ($db->inTransaction()) {
-                $db->rollBack();
-            }
-            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to remove visit tab: ' . $e->getMessage()]];
-        }
+        return [
+            'ok' => false,
+            'code' => 410,
+            'errors' => [
+                'general' => 'Manual visit tab deletion is disabled. Use Finalize Visit or Close as Incomplete instead.',
+            ],
+        ];
     }
 
     /**
@@ -663,9 +655,10 @@ final class VetClinicalWorkflowService
         int $recordId,
         int $actorUserId,
         ?int $actorEmployeeId,
-        ?string $holdTimestampUtc = null
+        ?string $holdTimestampUtc = null,
+        ?int $encounterId = null
     ): array {
-        $auth = VetClinicalAuthService::assertVeterinarian($db, $actorUserId, $actorEmployeeId, 'hold a consultation for lab results');
+        $auth = VetClinicalAuthService::assertVeterinarian($db, $actorUserId, $actorEmployeeId, 'hold a visit for lab results');
         if (!$auth['ok']) {
             return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
         }
@@ -677,64 +670,65 @@ final class VetClinicalWorkflowService
 
         $db->beginTransaction();
         try {
-            $record = self::loadRecordForUpdate($db, $recordId);
-            if (!$record) {
+            $visit = self::loadVisitForUpdate($db, $recordId, $encounterId);
+            if (!$visit) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
             }
-            if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
+            $visitId = (int)$visit['encounter_id'];
+            if (!in_array((string)$visit['visit_status'], self::OPEN_RECORD_STATUSES, true)) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Only open consultations can be placed on Hold for Lab Results.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Only open visits can be placed on Hold for Lab Results.']];
             }
-            if (!self::isOnOrAfterFloor($nowUtc, (string)$record['encounter_started_at'])) {
+            if (!self::isOnOrAfterFloor($nowUtc, (string)$visit['encounter_started_at'])) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['timestamp' => 'Hold timestamp cannot predate consultation start time.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['timestamp' => 'Hold timestamp cannot predate visit start time.']];
             }
-            if (self::countAwaitingDiagnosticTests($db, $recordId) <= 0) {
+            if (self::countAwaitingDiagnosticTests($db, $recordId, $visitId) <= 0) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Order a diagnostic test in Section 05 before placing this consultation on Hold for Lab Results.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Order a diagnostic test in Section 05 on this visit before placing it on Hold for Lab Results.']];
             }
 
-            $oldStatus = (string)$record['record_status'];
-            $db->prepare(
-                "UPDATE medical_record
-                 SET record_status = 'AWAITING_TEST_RESULTS', updated_by_user_id = ?
-                 WHERE medical_record_id = ? AND business_unit_id = ?"
-            )->execute([$actorUserId, $recordId, self::UNIT_ID]);
-
+            $oldStatus = (string)$visit['visit_status'];
             $lockEnc = $db->prepare(
                 "UPDATE clinical_encounter
-                 SET is_locked = 1, locked_at = ?, locked_by_employee_id = ?, updated_at = ?
-                 WHERE medical_record_id = ? AND business_unit_id = ? AND is_locked = 0"
+                 SET visit_status = 'AWAITING_TEST_RESULTS',
+                     is_locked = 1,
+                     locked_at = COALESCE(locked_at, ?),
+                     locked_by_employee_id = COALESCE(locked_by_employee_id, ?),
+                     updated_by_user_id = ?,
+                     updated_at = ?
+                 WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ?"
             );
-            $lockEnc->execute([$nowUtc, $auth['employee_id'], $nowUtc, $recordId, self::UNIT_ID]);
+            $lockEnc->execute([$nowUtc, $auth['employee_id'], $actorUserId, $nowUtc, $visitId, $recordId, self::UNIT_ID]);
             $lockedEncounters = $lockEnc->rowCount();
 
             $lockTrt = $db->prepare(
                 "UPDATE medical_treatment
                  SET is_locked = 1
-                 WHERE medical_record_id = ? AND business_unit_id = ? AND is_locked = 0"
+                 WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? AND is_locked = 0"
             );
-            $lockTrt->execute([$recordId, self::UNIT_ID]);
+            $lockTrt->execute([$visitId, $recordId, self::UNIT_ID]);
             $lockedTreatments = $lockTrt->rowCount();
 
             Audit::record(
                 $db,
                 'vetclinic.consultation.held_for_labs',
-                "Placed {$record['record_number']} on Hold for Lab Results (locked {$lockedEncounters} encounter(s), {$lockedTreatments} treatment(s)).",
+                "Placed {$visit['record_number']} Visit {$visit['visit_number']} on Hold for Lab Results (locked {$lockedEncounters} visit, {$lockedTreatments} treatment(s)).",
                 self::UNIT_ID,
                 $actorUserId,
                 $auth['employee_id'],
                 $oldStatus,
                 'AWAITING_TEST_RESULTS',
-                'medical_record',
-                $recordId
+                'clinical_encounter',
+                $visitId
             );
 
             $db->commit();
             return [
                 'ok' => true,
                 'code' => 200,
+                'visit_id' => $visitId,
                 'locked_encounters' => $lockedEncounters,
                 'locked_treatments' => $lockedTreatments,
             ];
@@ -742,20 +736,22 @@ final class VetClinicalWorkflowService
             if ($db->inTransaction()) {
                 $db->rollBack();
             }
-            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to hold consultation for lab results: ' . $e->getMessage()]];
+            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to hold visit for lab results: ' . $e->getMessage()]];
         }
     }
 
     /**
-     * Count non-cancelled Section 05 diagnostic tests still awaiting a result upload.
+     * Count non-cancelled Section 05 diagnostic tests still awaiting a result upload
+     * (strictly scoped to a Visit when $encounterId is provided).
      */
-    public static function countAwaitingDiagnosticTests(PDO $db, int $recordId): int
+    public static function countAwaitingDiagnosticTests(PDO $db, int $recordId, ?int $encounterId = null): int
     {
+        $encSql = ($encounterId !== null && $encounterId > 0) ? ' AND mdt.encounter_id = ?' : '';
         $stmt = $db->prepare(
             "SELECT COUNT(*)
              FROM medical_diagnostic_test mdt
              WHERE mdt.medical_record_id = ?
-               AND mdt.business_unit_id = ?
+               AND mdt.business_unit_id = ?{$encSql}
                AND mdt.status NOT IN ('CANCELLED', 'RESULTS_SUBMITTED', 'COMPLETED')
                AND NOT EXISTS (
                    SELECT 1
@@ -768,7 +764,11 @@ final class VetClinicalWorkflowService
                      AND dtrf.business_unit_id = mdt.business_unit_id
                )"
         );
-        $stmt->execute([$recordId, self::UNIT_ID]);
+        $params = [$recordId, self::UNIT_ID];
+        if ($encounterId !== null && $encounterId > 0) {
+            $params[] = $encounterId;
+        }
+        $stmt->execute($params);
         return (int)$stmt->fetchColumn();
     }
 
@@ -776,24 +776,29 @@ final class VetClinicalWorkflowService
      * Returns true when a consultation is either a legacy 034 record (zero clinical_encounter rows)
      * or has at least one clinical_encounter with Section 01 intake_status = 'COMPLETED'.
      */
-    private static function isSection01Completed(PDO $db, int $recordId): bool
+    private static function isSection01Completed(PDO $db, int $recordId, ?int $encounterId = null): bool
     {
+        if ($encounterId !== null && $encounterId > 0) {
+            $stmt = $db->prepare(
+                "SELECT intake_status
+                 FROM clinical_encounter
+                 WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ?
+                 LIMIT 1"
+            );
+            $stmt->execute([$encounterId, $recordId, self::UNIT_ID]);
+            $st = $stmt->fetchColumn();
+            return $st !== false && strtoupper((string)$st) === 'COMPLETED';
+        }
         $stmt = $db->prepare(
             "SELECT intake_status
              FROM clinical_encounter
-             WHERE medical_record_id = ? AND business_unit_id = ?"
+             WHERE medical_record_id = ? AND business_unit_id = ?
+             ORDER BY visit_number DESC, encounter_id DESC
+             LIMIT 1"
         );
         $stmt->execute([$recordId, self::UNIT_ID]);
-        $statuses = $stmt->fetchAll(PDO::FETCH_COLUMN);
-        if ($statuses === []) {
-            return true; // legacy 034 record
-        }
-        foreach ($statuses as $st) {
-            if (strtoupper((string)$st) === 'COMPLETED') {
-                return true;
-            }
-        }
-        return false;
+        $st = $stmt->fetchColumn();
+        return $st !== false && strtoupper((string)$st) === 'COMPLETED';
     }
 
     /**
@@ -823,7 +828,8 @@ final class VetClinicalWorkflowService
         int $recordId,
         ?int $actorUserId = null,
         ?int $actorEmployeeId = null,
-        bool $checkAttendance = true
+        bool $checkAttendance = true,
+        ?int $encounterId = null
     ): array {
         $blockers = [];
         $clinicalBlockers = [];
@@ -832,19 +838,21 @@ final class VetClinicalWorkflowService
         $isVet = false;
         $checkedIn = true;
         $isSuperAdmin = false;
+        $actorHasUnitEmployee = true;
 
         if ($actorUserId !== null) {
             $vetAuth = VetClinicalAuthService::assertVeterinarian(
                 $db,
                 $actorUserId,
                 $actorEmployeeId,
-                'finalize a medical record'
+                'finalize a visit'
             );
             $isVet = (bool)$vetAuth['ok'];
             $isSuperAdmin = !empty($vetAuth['is_super_admin']);
+            $actorHasUnitEmployee = !empty($vetAuth['employee_id']);
             if (!$isVet) {
                 $code = 403;
-                $blockers[] = 'Only Veterinarians can finalize a medical record.';
+                $blockers[] = 'Only Veterinarians can finalize a visit.';
             } elseif ($checkAttendance && !$isSuperAdmin && !empty($vetAuth['employee_id'])) {
                 $attCheck = (new EmployeeAttendanceService($db))->hasApprovedAttendanceToday(
                     (int)$vetAuth['employee_id'],
@@ -858,25 +866,42 @@ final class VetClinicalWorkflowService
             }
         }
 
-        $recStmt = $db->prepare(
-            "SELECT mr.medical_record_id, mr.record_status, mr.assessment_stage, mr.attending_employee_id,
-                    appt.walk_in_claimed_at
-             FROM medical_record mr
-             LEFT JOIN appointment appt
-               ON appt.appointment_id = mr.appointment_id
-              AND appt.business_unit_id = mr.business_unit_id
-             WHERE mr.medical_record_id = ? AND mr.business_unit_id = ?
-             LIMIT 1"
-        );
-        $recStmt->execute([$recordId, self::UNIT_ID]);
-        $record = $recStmt->fetch();
-        if (!$record) {
+        if ($encounterId !== null && $encounterId > 0) {
+            $vStmt = $db->prepare(
+                "SELECT ce.encounter_id, ce.medical_record_id, ce.visit_status, ce.assessment_stage,
+                        ce.attending_employee_id, ce.intake_status, ce.examined_at, ce.vet_exam_findings,
+                        appt.walk_in_claimed_at
+                 FROM clinical_encounter ce
+                 LEFT JOIN appointment appt
+                   ON appt.appointment_id = ce.appointment_id
+                  AND appt.business_unit_id = ce.business_unit_id
+                 WHERE ce.encounter_id = ? AND ce.medical_record_id = ? AND ce.business_unit_id = ?
+                 LIMIT 1"
+            );
+            $vStmt->execute([$encounterId, $recordId, self::UNIT_ID]);
+        } else {
+            $vStmt = $db->prepare(
+                "SELECT ce.encounter_id, ce.medical_record_id, ce.visit_status, ce.assessment_stage,
+                        ce.attending_employee_id, ce.intake_status, ce.examined_at, ce.vet_exam_findings,
+                        appt.walk_in_claimed_at
+                 FROM clinical_encounter ce
+                 LEFT JOIN appointment appt
+                   ON appt.appointment_id = ce.appointment_id
+                  AND appt.business_unit_id = ce.business_unit_id
+                 WHERE ce.medical_record_id = ? AND ce.business_unit_id = ?
+                 ORDER BY ce.visit_number DESC, ce.encounter_id DESC
+                 LIMIT 1"
+            );
+            $vStmt->execute([$recordId, self::UNIT_ID]);
+        }
+        $visit = $vStmt->fetch();
+        if (!$visit) {
             return [
                 'can_finalize' => false,
                 'prerequisites_met' => false,
                 'code' => 404,
-                'blockers' => ['Medical record not found.'],
-                'clinical_blockers' => ['Medical record not found.'],
+                'blockers' => ['Visit not found.'],
+                'clinical_blockers' => ['Visit not found.'],
                 'checks' => [
                     'is_vet' => $isVet,
                     'checked_in' => $checkedIn,
@@ -892,38 +917,22 @@ final class VetClinicalWorkflowService
             ];
         }
 
-        $recStatus = (string)($record['record_status'] ?? '');
-        $isOpen = in_array($recStatus, self::OPEN_RECORD_STATUSES, true);
+        $visitId = (int)$visit['encounter_id'];
+        $visitStatus = (string)($visit['visit_status'] ?? '');
+        $isOpen = in_array($visitStatus, self::OPEN_RECORD_STATUSES, true);
         if (!$isOpen) {
-            $clinicalBlockers[] = 'Only open encounters can be finalized.';
+            $clinicalBlockers[] = 'Only open visits can be finalized.';
         }
 
-        $hasAttending = !empty($record['attending_employee_id']) || !empty($record['walk_in_claimed_at']);
+        $hasAttending = !empty($visit['attending_employee_id'])
+            || !empty($visit['walk_in_claimed_at'])
+            || ($isSuperAdmin && !$actorHasUnitEmployee);
         if (!$hasAttending) {
-            $clinicalBlockers[] = 'Claim this encounter as Attending Clinician before finalizing.';
+            $clinicalBlockers[] = 'Claim this visit as Attending Clinician before finalizing.';
         }
 
-        $encStmt = $db->prepare(
-            "SELECT intake_status, examined_at, vet_exam_findings
-             FROM clinical_encounter
-             WHERE medical_record_id = ? AND business_unit_id = ?"
-        );
-        $encStmt->execute([$recordId, self::UNIT_ID]);
-        $encounters = $encStmt->fetchAll();
-
-        $isLegacy034 = ($encounters === []);
-        $sec01Done = $isLegacy034;
-        $sec02Done = $isLegacy034;
-        if (!$isLegacy034) {
-            foreach ($encounters as $enc) {
-                if (strtoupper((string)($enc['intake_status'] ?? '')) === 'COMPLETED') {
-                    $sec01Done = true;
-                }
-                if (!empty($enc['examined_at']) || trim((string)($enc['vet_exam_findings'] ?? '')) !== '') {
-                    $sec02Done = true;
-                }
-            }
-        }
+        $sec01Done = strtoupper((string)($visit['intake_status'] ?? '')) === 'COMPLETED';
+        $sec02Done = !empty($visit['examined_at']) || trim((string)($visit['vet_exam_findings'] ?? '')) !== '';
         if (!$sec01Done) {
             $clinicalBlockers[] = 'Complete Section 01 (Initial Assessment).';
         }
@@ -934,13 +943,13 @@ final class VetClinicalWorkflowService
         $revStmt = $db->prepare(
             "SELECT assessment_stage
              FROM medical_record_revision
-             WHERE medical_record_id = ? AND business_unit_id = ? AND event_type = 'ASSESSMENT_TAB'
+             WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? AND event_type = 'ASSESSMENT_TAB'
              ORDER BY revision_number ASC"
         );
-        $revStmt->execute([$recordId, self::UNIT_ID]);
+        $revStmt->execute([$visitId, $recordId, self::UNIT_ID]);
         $assessmentStages = $revStmt->fetchAll(PDO::FETCH_COLUMN);
 
-        $sec03Done = $isLegacy034 || ($assessmentStages !== []);
+        $sec03Done = ($assessmentStages !== []);
         $hasConfirmedTab = false;
         foreach ($assessmentStages as $st) {
             if (strtoupper((string)$st) === 'CONFIRMED') {
@@ -948,16 +957,16 @@ final class VetClinicalWorkflowService
                 break;
             }
         }
-        $recordStageConfirmed = strtoupper((string)($record['assessment_stage'] ?? '')) === 'CONFIRMED';
-        $sec03Confirmed = $isLegacy034 ? $recordStageConfirmed : ($hasConfirmedTab && $recordStageConfirmed);
+        $visitStageConfirmed = strtoupper((string)($visit['assessment_stage'] ?? '')) === 'CONFIRMED';
+        $sec03Confirmed = $hasConfirmedTab && $visitStageConfirmed;
 
         if (!$sec03Done) {
             $clinicalBlockers[] = 'Complete Section 03 (Clinical Assessment & Care Plan).';
         } elseif (!$sec03Confirmed) {
-            $clinicalBlockers[] = 'Confirm Final Diagnosis & Care Plan in Section 03.';
+            $clinicalBlockers[] = 'Confirm Final Diagnosis & Care Plan in Section 03 (currently Preliminary/Interim).';
         }
 
-        $pendingTestsCount = self::countAwaitingDiagnosticTests($db, $recordId);
+        $pendingTestsCount = self::countAwaitingDiagnosticTests($db, $recordId, $visitId);
         $hasNoPendingTests = ($pendingTestsCount === 0);
         if (!$hasNoPendingTests) {
             $clinicalBlockers[] = $pendingTestsCount === 1
@@ -1040,26 +1049,29 @@ final class VetClinicalWorkflowService
         if ($reason === '') {
             $reason = $defaultReason;
         }
-        $encounterId = isset($input['encounter_id']) && (int)$input['encounter_id'] > 0 ? (int)$input['encounter_id'] : null;
+        $encounterId = isset($input['encounter_id']) && (int)$input['encounter_id'] > 0
+            ? (int)$input['encounter_id']
+            : (isset($input['visit_id']) && (int)$input['visit_id'] > 0 ? (int)$input['visit_id'] : null);
 
         $db->beginTransaction();
         try {
-            $record = self::loadRecordForUpdate($db, $recordId);
-            if (!$record) {
+            $visit = self::loadVisitForUpdate($db, $recordId, $encounterId);
+            if (!$visit) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
             }
-            if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
+            $visitId = (int)$visit['encounter_id'];
+            if (!in_array((string)$visit['visit_status'], self::OPEN_RECORD_STATUSES, true)) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Only open consultations can be finalized.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Only open visits can be finalized.']];
             }
-            if (!self::isOnOrAfterFloor($nowUtc, (string)$record['encounter_started_at'])) {
+            if (!self::isOnOrAfterFloor($nowUtc, (string)$visit['encounter_started_at'])) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['finalized_at' => 'Finalization timestamp cannot predate consultation start time.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['finalized_at' => 'Finalization timestamp cannot predate visit start time.']];
             }
 
-            // Re-evaluate all universal finalization prerequisites under row lock
-            $readiness = self::getFinalizationReadiness($db, $recordId, $actorUserId, $actorEmployeeId, empty($auth['is_super_admin']));
+            // Re-evaluate all universal finalization prerequisites strictly on THIS Visit under row lock
+            $readiness = self::getFinalizationReadiness($db, $recordId, $actorUserId, $actorEmployeeId, empty($auth['is_super_admin']), $visitId);
             if (!$readiness['can_finalize']) {
                 $db->rollBack();
                 $firstBlocker = $readiness['blockers'][0] ?? 'Finalization prerequisites are not yet met.';
@@ -1071,35 +1083,81 @@ final class VetClinicalWorkflowService
                 ];
             }
 
-            $oldStatus = (string)$record['record_status'];
+            $oldStatus = (string)$visit['visit_status'];
             $assessmentStage = 'CONFIRMED';
 
             $db->prepare(
-                "UPDATE medical_record
-                 SET record_status = 'FINALIZED',
+                "UPDATE clinical_encounter
+                 SET visit_status = 'FINALIZED',
                      assessment_stage = ?,
                      finalized_at = ?,
                      finalized_by_employee_id = ?,
                      finalized_by_user_id = ?,
                      finalization_type = ?,
-                     updated_by_user_id = ?
-                 WHERE medical_record_id = ? AND business_unit_id = ?"
-            )->execute([$assessmentStage, $nowUtc, $auth['employee_id'], $actorUserId, $finalizationType, $actorUserId, $recordId, self::UNIT_ID]);
-
-            $db->prepare(
-                "UPDATE clinical_encounter
-                 SET is_locked = 1, locked_at = COALESCE(locked_at, ?), locked_by_employee_id = COALESCE(locked_by_employee_id, ?), updated_at = ?
-                 WHERE medical_record_id = ? AND business_unit_id = ? AND is_locked = 0"
-            )->execute([$nowUtc, $auth['employee_id'], $nowUtc, $recordId, self::UNIT_ID]);
+                     is_locked = 1,
+                     locked_at = COALESCE(locked_at, ?),
+                     locked_by_employee_id = COALESCE(locked_by_employee_id, ?),
+                     updated_by_user_id = ?,
+                     updated_at = ?
+                 WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ?"
+            )->execute([
+                $assessmentStage,
+                $nowUtc,
+                $auth['employee_id'],
+                $actorUserId,
+                $finalizationType,
+                $nowUtc,
+                $auth['employee_id'],
+                $actorUserId,
+                $nowUtc,
+                $visitId,
+                $recordId,
+                self::UNIT_ID,
+            ]);
 
             $db->prepare(
                 "UPDATE medical_treatment
                  SET is_locked = 1
-                 WHERE medical_record_id = ? AND business_unit_id = ? AND is_locked = 0"
-            )->execute([$recordId, self::UNIT_ID]);
+                 WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? AND is_locked = 0"
+            )->execute([$visitId, $recordId, self::UNIT_ID]);
+
+            // Sync linked appointment to Completed once all pets on the appointment have finalized visits
+            $apptId = !empty($visit['appointment_id']) ? (int)$visit['appointment_id'] : 0;
+            if ($apptId > 0) {
+                $unfinalizedPetsStmt = $db->prepare(
+                    "SELECT COUNT(*)
+                     FROM appointment_pet ap
+                     WHERE ap.appointment_id = ?
+                       AND NOT EXISTS (
+                           SELECT 1
+                           FROM clinical_encounter ce
+                           WHERE ce.appointment_id = ap.appointment_id
+                             AND ce.pet_id = ap.pet_id
+                             AND ce.business_unit_id = ?
+                             AND ce.visit_status = 'FINALIZED'
+                       )"
+                );
+                $unfinalizedPetsStmt->execute([$apptId, self::UNIT_ID]);
+                if ((int)$unfinalizedPetsStmt->fetchColumn() === 0) {
+                    $completedStatusId = (int)$db->query(
+                        "SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Completed' LIMIT 1"
+                    )->fetchColumn();
+                    if ($completedStatusId > 0) {
+                        $db->prepare(
+                            "UPDATE appointment
+                             SET appointment_status_id = ?,
+                                 appointment_end = COALESCE(appointment_end, NOW()),
+                                 updated_at = NOW()
+                             WHERE appointment_id = ? AND business_unit_id = ?"
+                        )->execute([$completedStatusId, $apptId, self::UNIT_ID]);
+                    }
+                }
+            }
 
             $revNum = self::nextRevisionNumber($db, $recordId);
             $snapshot = self::buildSnapshot($db, $recordId, [
+                'visit_id' => $visitId,
+                'visit_number' => (int)$visit['visit_number'],
                 'finalization_notes' => $reason,
                 'finalization_type' => $finalizationType,
             ]);
@@ -1112,7 +1170,7 @@ final class VetClinicalWorkflowService
             )->execute([
                 $recordId,
                 self::UNIT_ID,
-                $encounterId,
+                $visitId,
                 $revNum,
                 $assessmentStage,
                 mb_substr($reason, 0, 500),
@@ -1124,20 +1182,21 @@ final class VetClinicalWorkflowService
             Audit::record(
                 $db,
                 'vetclinic.consultation.finalized',
-                "Finalized consultation {$record['record_number']} ({$finalizationType}, revision #{$revNum}).",
+                "Finalized {$visit['record_number']} Visit {$visit['visit_number']} ({$finalizationType}, revision #{$revNum}).",
                 self::UNIT_ID,
                 $actorUserId,
                 $auth['employee_id'],
                 $oldStatus,
                 'FINALIZED',
-                'medical_record',
-                $recordId
+                'clinical_encounter',
+                $visitId
             );
 
             $db->commit();
             return [
                 'ok' => true,
                 'code' => 200,
+                'visit_id' => $visitId,
                 'revision_number' => $revNum,
                 'finalization_type' => $finalizationType,
             ];
@@ -1145,7 +1204,7 @@ final class VetClinicalWorkflowService
             if ($db->inTransaction()) {
                 $db->rollBack();
             }
-            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to finalize consultation: ' . $e->getMessage()]];
+            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to finalize visit: ' . $e->getMessage()]];
         }
     }
 
@@ -1205,29 +1264,35 @@ final class VetClinicalWorkflowService
             }
         }
 
+        $encounterId = isset($input['encounter_id']) && (int)$input['encounter_id'] > 0
+            ? (int)$input['encounter_id']
+            : (isset($input['visit_id']) && (int)$input['visit_id'] > 0 ? (int)$input['visit_id'] : null);
+
         $db->beginTransaction();
         try {
-            $record = self::loadRecordForUpdate($db, $recordId);
-            if (!$record) {
+            $visit = self::loadVisitForUpdate($db, $recordId, $encounterId);
+            if (!$visit) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
             }
-            if (!in_array((string)$record['record_status'], self::SIGNED_RECORD_STATUSES, true)) {
+            $visitId = (int)$visit['encounter_id'];
+            if (!in_array((string)$visit['visit_status'], self::SIGNED_RECORD_STATUSES, true)) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Post-finalization addenda can only be attached to FINALIZED medical records.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Post-finalization addenda can only be attached to FINALIZED visits.']];
             }
-            if (!self::isOnOrAfterFloor($nowUtc, (string)$record['encounter_started_at'])) {
+            if (!self::isOnOrAfterFloor($nowUtc, (string)$visit['encounter_started_at'])) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['recorded_at' => 'Addendum timestamp cannot predate consultation start time.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['recorded_at' => 'Addendum timestamp cannot predate visit start time.']];
             }
 
             $db->prepare(
                 "INSERT INTO medical_record_addenda (
-                    medical_record_id, business_unit_id, employee_id, user_account_id,
+                    medical_record_id, encounter_id, business_unit_id, employee_id, user_account_id,
                     author_role, note_body, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
             )->execute([
                 $recordId,
+                $visitId,
                 self::UNIT_ID,
                 $auth['employee_id'],
                 $actorUserId,
@@ -1238,16 +1303,17 @@ final class VetClinicalWorkflowService
             $addendumId = (int)$db->lastInsertId();
 
             $db->prepare(
-                "UPDATE medical_record
+                "UPDATE clinical_encounter
                  SET has_post_finalization_addendum = 1,
-                     updated_by_user_id = ?
-                 WHERE medical_record_id = ? AND business_unit_id = ?"
-            )->execute([$actorUserId, $recordId, self::UNIT_ID]);
+                     updated_by_user_id = ?,
+                     updated_at = NOW()
+                 WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ?"
+            )->execute([$actorUserId, $visitId, $recordId, self::UNIT_ID]);
 
             Audit::record(
                 $db,
                 'vetclinic.consultation.post_finalization_addendum',
-                "Appended immutable addendum #{$addendumId} ({$authorRole}) to {$record['record_number']}.",
+                "Appended immutable addendum #{$addendumId} ({$authorRole}) to {$visit['record_number']} Visit {$visit['visit_number']}.",
                 self::UNIT_ID,
                 $actorUserId,
                 $auth['employee_id'],
@@ -1261,6 +1327,7 @@ final class VetClinicalWorkflowService
             return [
                 'ok' => true,
                 'code' => 201,
+                'visit_id' => $visitId,
                 'addendum_id' => $addendumId,
                 'author_role' => $authorRole,
             ];
@@ -1287,25 +1354,30 @@ final class VetClinicalWorkflowService
             ->format('Y-m-d H:i:s');
 
         $stmt = $db->prepare(
-            "SELECT mr.medical_record_id, mr.record_number, mr.pet_id, mr.customer_id,
-                    mr.record_status, mr.assessment_stage, mr.encounter_started_at,
-                    mr.initial_assessment_completed_at,
-                    COALESCE(mr.initial_assessment_completed_at, mr.encounter_started_at) AS header_display_at,
+            "SELECT mr.medical_record_id, mr.record_number, ce.encounter_id, ce.encounter_id AS visit_id,
+                    ce.visit_number, ce.pet_id, ce.customer_id,
+                    ce.visit_status AS record_status, ce.assessment_stage, ce.encounter_started_at,
+                    ce.initial_assessment_completed_at,
+                    COALESCE(ce.initial_assessment_completed_at, ce.encounter_started_at) AS header_display_at,
                     p.pet_name, p.species,
                     CONCAT(c.first_name, ' ', c.last_name) AS owner_name, c.phone AS owner_phone,
                     CONCAT(att.first_name, ' ', att.last_name) AS attending_name,
                     (SELECT COUNT(*) FROM medical_diagnostic_test mdt
-                      WHERE mdt.medical_record_id = mr.medical_record_id
-                        AND mdt.business_unit_id = mr.business_unit_id
+                      WHERE mdt.encounter_id = ce.encounter_id
+                        AND mdt.medical_record_id = ce.medical_record_id
+                        AND mdt.business_unit_id = ce.business_unit_id
                         AND mdt.status IN ('PENDING','IN_PROGRESS','RESULTS_SUBMITTED')) AS pending_test_count
-             FROM medical_record mr
-             JOIN pet p ON p.pet_id = mr.pet_id
-             JOIN customer c ON c.customer_id = mr.customer_id
-             LEFT JOIN employee att ON att.employee_id = mr.attending_employee_id
-             WHERE mr.business_unit_id = ?
-               AND mr.record_status = 'AWAITING_TEST_RESULTS'
-               AND mr.encounter_started_at <= ?
-             ORDER BY mr.encounter_started_at ASC, mr.medical_record_id ASC"
+             FROM clinical_encounter ce
+             JOIN medical_record mr
+               ON mr.medical_record_id = ce.medical_record_id
+              AND mr.business_unit_id = ce.business_unit_id
+             JOIN pet p ON p.pet_id = ce.pet_id
+             JOIN customer c ON c.customer_id = ce.customer_id
+             LEFT JOIN employee att ON att.employee_id = ce.attending_employee_id
+             WHERE ce.business_unit_id = ?
+               AND ce.visit_status = 'AWAITING_TEST_RESULTS'
+               AND ce.encounter_started_at <= ?
+             ORDER BY ce.encounter_started_at ASC, ce.encounter_id ASC"
         );
         $stmt->execute([self::UNIT_ID, $cutoffUtc]);
         $rows = $stmt->fetchAll();
@@ -1329,16 +1401,17 @@ final class VetClinicalWorkflowService
         string $reason,
         int $actorUserId,
         ?int $actorEmployeeId,
-        ?string $closedAtUtc = null
+        ?string $closedAtUtc = null,
+        ?int $encounterId = null
     ): array {
-        $auth = VetClinicalAuthService::assertVeterinarian($db, $actorUserId, $actorEmployeeId, 'close a consultation as incomplete');
+        $auth = VetClinicalAuthService::assertVeterinarian($db, $actorUserId, $actorEmployeeId, 'close a visit as incomplete');
         if (!$auth['ok']) {
             return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
         }
 
         $reason = trim($reason);
         if ($reason === '') {
-            return ['ok' => false, 'code' => 422, 'errors' => ['closed_incomplete_reason' => 'A reason is required to close a consultation as incomplete.']];
+            return ['ok' => false, 'code' => 422, 'errors' => ['closed_incomplete_reason' => 'A reason is required to close a visit as incomplete.']];
         }
 
         $nowUtc = self::normalizeUtcTimestamp($closedAtUtc, VetClinicalSettingsService::utcNow());
@@ -1348,57 +1421,69 @@ final class VetClinicalWorkflowService
 
         $db->beginTransaction();
         try {
-            $record = self::loadRecordForUpdate($db, $recordId);
-            if (!$record) {
+            $visit = self::loadVisitForUpdate($db, $recordId, $encounterId);
+            if (!$visit) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
             }
-            if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
+            $visitId = (int)$visit['encounter_id'];
+            if (!in_array((string)$visit['visit_status'], self::OPEN_RECORD_STATUSES, true)) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Only open consultations can be closed as incomplete.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Only open visits can be closed as incomplete.']];
             }
-            if (!self::isOnOrAfterFloor($nowUtc, (string)$record['encounter_started_at'])) {
+            if (!self::isOnOrAfterFloor($nowUtc, (string)$visit['encounter_started_at'])) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['closed_incomplete_at' => 'Closure timestamp cannot predate consultation start time.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['closed_incomplete_at' => 'Closure timestamp cannot predate visit start time.']];
             }
 
-            $oldStatus = (string)$record['record_status'];
+            $oldStatus = (string)$visit['visit_status'];
             $db->prepare(
-                "UPDATE medical_record
-                 SET record_status = 'CLOSED_INCOMPLETE',
+                "UPDATE clinical_encounter
+                 SET visit_status = 'CLOSED_INCOMPLETE',
                      closed_incomplete_at = ?,
                      closed_incomplete_by_employee_id = ?,
                      closed_incomplete_by_user_id = ?,
                      closed_incomplete_reason = ?,
-                     updated_by_user_id = ?
-                 WHERE medical_record_id = ? AND business_unit_id = ?"
-            )->execute([$nowUtc, $auth['employee_id'], $actorUserId, mb_substr($reason, 0, 500), $actorUserId, $recordId, self::UNIT_ID]);
-
-            $db->prepare(
-                "UPDATE clinical_encounter
-                 SET is_locked = 1, locked_at = COALESCE(locked_at, ?), locked_by_employee_id = COALESCE(locked_by_employee_id, ?), updated_at = ?
-                 WHERE medical_record_id = ? AND business_unit_id = ? AND is_locked = 0"
-            )->execute([$nowUtc, $auth['employee_id'], $nowUtc, $recordId, self::UNIT_ID]);
+                     is_locked = 1,
+                     locked_at = COALESCE(locked_at, ?),
+                     locked_by_employee_id = COALESCE(locked_by_employee_id, ?),
+                     updated_by_user_id = ?,
+                     updated_at = ?
+                 WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ?"
+            )->execute([
+                $nowUtc,
+                $auth['employee_id'],
+                $actorUserId,
+                mb_substr($reason, 0, 500),
+                $nowUtc,
+                $auth['employee_id'],
+                $actorUserId,
+                $nowUtc,
+                $visitId,
+                $recordId,
+                self::UNIT_ID,
+            ]);
 
             $db->prepare(
                 "UPDATE medical_treatment
                  SET is_locked = 1
-                 WHERE medical_record_id = ? AND business_unit_id = ? AND is_locked = 0"
-            )->execute([$recordId, self::UNIT_ID]);
+                 WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? AND is_locked = 0"
+            )->execute([$visitId, $recordId, self::UNIT_ID]);
 
             $revNum = self::nextRevisionNumber($db, $recordId);
-            $snapshot = self::buildSnapshot($db, $recordId, ['closed_incomplete_reason' => $reason]);
+            $snapshot = self::buildSnapshot($db, $recordId, ['visit_id' => $visitId, 'closed_incomplete_reason' => $reason]);
             $db->prepare(
                 "INSERT INTO medical_record_revision (
-                    medical_record_id, business_unit_id, revision_number,
+                    medical_record_id, business_unit_id, encounter_id, revision_number,
                     event_type, assessment_stage, revision_reason, snapshot_json,
                     actor_employee_id, actor_user_id
-                ) VALUES (?, ?, ?, 'CLOSED_INCOMPLETE', ?, ?, ?, ?, ?)"
+                ) VALUES (?, ?, ?, ?, 'CLOSED_INCOMPLETE', ?, ?, ?, ?, ?)"
             )->execute([
                 $recordId,
                 self::UNIT_ID,
+                $visitId,
                 $revNum,
-                (string)$record['assessment_stage'],
+                (string)$visit['assessment_stage'],
                 mb_substr($reason, 0, 500),
                 $snapshot,
                 $auth['employee_id'],
@@ -1408,29 +1493,29 @@ final class VetClinicalWorkflowService
             Audit::record(
                 $db,
                 'vetclinic.consultation.closed_incomplete',
-                "Closed {$record['record_number']} as CLOSED_INCOMPLETE: {$reason}",
+                "Closed {$visit['record_number']} Visit {$visit['visit_number']} as CLOSED_INCOMPLETE: {$reason}",
                 self::UNIT_ID,
                 $actorUserId,
                 $auth['employee_id'],
                 $oldStatus,
                 'CLOSED_INCOMPLETE',
-                'medical_record',
-                $recordId
+                'clinical_encounter',
+                $visitId
             );
 
             $db->commit();
-            return ['ok' => true, 'code' => 200, 'revision_number' => $revNum];
+            return ['ok' => true, 'code' => 200, 'visit_id' => $visitId, 'revision_number' => $revNum];
         } catch (Throwable $e) {
             if ($db->inTransaction()) {
                 $db->rollBack();
             }
-            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to close consultation as incomplete: ' . $e->getMessage()]];
+            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to close visit as incomplete: ' . $e->getMessage()]];
         }
     }
 
     /**
-     * Reopen a CLOSED_INCOMPLETE consultation (Veterinarian-only, mandatory reason).
-     * Prior locked encounters remain locked; new work adds new encounter tabs.
+     * Reopen a CLOSED_INCOMPLETE visit (Veterinarian-only, mandatory reason).
+     * Enforces the Single-Open-Visit invariant: blocks reopening if another visit is currently open.
      *
      * @return array{ok:bool, code:int, errors?:array<string,string>, revision_number?:int}
      */
@@ -1440,16 +1525,17 @@ final class VetClinicalWorkflowService
         string $reason,
         int $actorUserId,
         ?int $actorEmployeeId,
-        string $targetStatus = 'AWAITING_TEST_RESULTS'
+        string $targetStatus = 'AWAITING_TEST_RESULTS',
+        ?int $encounterId = null
     ): array {
-        $auth = VetClinicalAuthService::assertVeterinarian($db, $actorUserId, $actorEmployeeId, 'reopen a closed-incomplete consultation');
+        $auth = VetClinicalAuthService::assertVeterinarian($db, $actorUserId, $actorEmployeeId, 'reopen a closed-incomplete visit');
         if (!$auth['ok']) {
             return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
         }
 
         $reason = trim($reason);
         if ($reason === '') {
-            return ['ok' => false, 'code' => 422, 'errors' => ['reason' => 'A mandatory reason is required to reopen a CLOSED_INCOMPLETE consultation.']];
+            return ['ok' => false, 'code' => 422, 'errors' => ['reason' => 'A mandatory reason is required to reopen a CLOSED_INCOMPLETE visit.']];
         }
         if (!in_array($targetStatus, self::OPEN_RECORD_STATUSES, true)) {
             $targetStatus = 'AWAITING_TEST_RESULTS';
@@ -1457,35 +1543,43 @@ final class VetClinicalWorkflowService
 
         $db->beginTransaction();
         try {
-            $record = self::loadRecordForUpdate($db, $recordId);
-            if (!$record) {
+            $visit = self::loadVisitForUpdate($db, $recordId, $encounterId);
+            if (!$visit) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
             }
-            if ((string)$record['record_status'] !== 'CLOSED_INCOMPLETE') {
+            $visitId = (int)$visit['encounter_id'];
+            if ((string)$visit['visit_status'] !== 'CLOSED_INCOMPLETE') {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Only CLOSED_INCOMPLETE consultations can be reopened.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Only CLOSED_INCOMPLETE visits can be reopened.']];
+            }
+
+            $existingOpen = self::getActiveOpenVisitForPatient($db, (int)$visit['pet_id'], true);
+            if ($existingOpen !== null) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Cannot reopen this visit because the patient already has another active open visit.']];
             }
 
             $db->prepare(
-                "UPDATE medical_record
-                 SET record_status = ?, updated_by_user_id = ?
-                 WHERE medical_record_id = ? AND business_unit_id = ?"
-            )->execute([$targetStatus, $actorUserId, $recordId, self::UNIT_ID]);
+                "UPDATE clinical_encounter
+                 SET visit_status = ?, is_locked = ?, updated_by_user_id = ?, updated_at = NOW()
+                 WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ?"
+            )->execute([$targetStatus, $targetStatus === 'IN_PROGRESS' ? 0 : 1, $actorUserId, $visitId, $recordId, self::UNIT_ID]);
 
             $revNum = self::nextRevisionNumber($db, $recordId);
-            $snapshot = self::buildSnapshot($db, $recordId, ['reopen_reason' => $reason, 'target_status' => $targetStatus]);
+            $snapshot = self::buildSnapshot($db, $recordId, ['visit_id' => $visitId, 'reopen_reason' => $reason, 'target_status' => $targetStatus]);
             $db->prepare(
                 "INSERT INTO medical_record_revision (
-                    medical_record_id, business_unit_id, revision_number,
+                    medical_record_id, business_unit_id, encounter_id, revision_number,
                     event_type, assessment_stage, revision_reason, snapshot_json,
                     actor_employee_id, actor_user_id
-                ) VALUES (?, ?, ?, 'REOPENED', ?, ?, ?, ?, ?)"
+                ) VALUES (?, ?, ?, ?, 'REOPENED', ?, ?, ?, ?, ?)"
             )->execute([
                 $recordId,
                 self::UNIT_ID,
+                $visitId,
                 $revNum,
-                (string)$record['assessment_stage'],
+                (string)$visit['assessment_stage'],
                 mb_substr($reason, 0, 500),
                 $snapshot,
                 $auth['employee_id'],
@@ -1495,23 +1589,23 @@ final class VetClinicalWorkflowService
             Audit::record(
                 $db,
                 'vetclinic.consultation.reopened',
-                "Reopened {$record['record_number']} from CLOSED_INCOMPLETE to {$targetStatus}: {$reason}",
+                "Reopened {$visit['record_number']} Visit {$visit['visit_number']} from CLOSED_INCOMPLETE to {$targetStatus}: {$reason}",
                 self::UNIT_ID,
                 $actorUserId,
                 $auth['employee_id'],
                 'CLOSED_INCOMPLETE',
                 $targetStatus,
-                'medical_record',
-                $recordId
+                'clinical_encounter',
+                $visitId
             );
 
             $db->commit();
-            return ['ok' => true, 'code' => 200, 'revision_number' => $revNum];
+            return ['ok' => true, 'code' => 200, 'visit_id' => $visitId, 'revision_number' => $revNum];
         } catch (Throwable $e) {
             if ($db->inTransaction()) {
                 $db->rollBack();
             }
-            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to reopen consultation: ' . $e->getMessage()]];
+            return ['ok' => false, 'code' => 500, 'errors' => ['general' => 'Failed to reopen visit: ' . $e->getMessage()]];
         }
     }
 
@@ -1593,8 +1687,8 @@ final class VetClinicalWorkflowService
         $db->beginTransaction();
         try {
             $encStmt = $db->prepare(
-                "SELECT ce.*, mr.record_status, mr.encounter_started_at AS record_floor_utc,
-                        mr.initial_assessment_completed_at, mr.record_number
+                "SELECT ce.*, ce.visit_status AS record_status, ce.encounter_started_at AS record_floor_utc,
+                        mr.record_number
                  FROM clinical_encounter ce
                  JOIN medical_record mr
                    ON mr.medical_record_id = ce.medical_record_id
@@ -1677,13 +1771,13 @@ final class VetClinicalWorkflowService
                 self::UNIT_ID,
             ]);
 
-            // Set medical_record.initial_assessment_completed_at on the first COMPLETED intake
+            // Set clinical_encounter.initial_assessment_completed_at on COMPLETED intake
             if ($intakeStatus === 'COMPLETED' && empty($enc['initial_assessment_completed_at'])) {
                 $db->prepare(
-                    "UPDATE medical_record
+                    "UPDATE clinical_encounter
                      SET initial_assessment_completed_at = ?, updated_by_user_id = ?
-                     WHERE medical_record_id = ? AND business_unit_id = ? AND initial_assessment_completed_at IS NULL"
-                )->execute([$completedAtUtc, $actorUserId, (int)$enc['medical_record_id'], self::UNIT_ID]);
+                     WHERE encounter_id = ? AND business_unit_id = ? AND initial_assessment_completed_at IS NULL"
+                )->execute([$completedAtUtc, $actorUserId, $encounterId, self::UNIT_ID]);
             }
 
             Audit::record(
@@ -1743,7 +1837,7 @@ final class VetClinicalWorkflowService
         $db->beginTransaction();
         try {
             $encStmt = $db->prepare(
-                "SELECT ce.*, mr.record_status, mr.encounter_started_at AS record_floor_utc, mr.record_number
+                "SELECT ce.*, ce.visit_status AS record_status, ce.encounter_started_at AS record_floor_utc, mr.record_number
                  FROM clinical_encounter ce
                  JOIN medical_record mr
                    ON mr.medical_record_id = ce.medical_record_id
@@ -1785,7 +1879,8 @@ final class VetClinicalWorkflowService
                 (int)$enc['medical_record_id'],
                 $actorUserId,
                 $auth['employee_id'],
-                'Section 02 (Veterinary Examination)'
+                'Section 02 (Veterinary Examination)',
+                $encounterId
             );
 
             Audit::record(
@@ -1845,7 +1940,9 @@ final class VetClinicalWorkflowService
             return ['ok' => false, 'code' => 422, 'errors' => ['diagnosis_or_assessment' => 'Please enter clinical assessment or care plan details.']];
         }
 
-        $encounterId = isset($input['encounter_id']) && (int)$input['encounter_id'] > 0 ? (int)$input['encounter_id'] : null;
+        $encounterId = isset($input['encounter_id']) && (int)$input['encounter_id'] > 0
+            ? (int)$input['encounter_id']
+            : (isset($input['visit_id']) && (int)$input['visit_id'] > 0 ? (int)$input['visit_id'] : null);
         $nowUtc = self::normalizeUtcTimestamp(
             isset($input['recorded_at']) ? (string)$input['recorded_at'] : null,
             VetClinicalSettingsService::utcNow()
@@ -1856,14 +1953,15 @@ final class VetClinicalWorkflowService
 
         $db->beginTransaction();
         try {
-            $record = self::loadRecordForUpdate($db, $recordId);
+            $record = self::loadVisitForUpdate($db, $recordId, $encounterId);
             if (!$record) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
             }
+            $encounterId = (int)$record['encounter_id'];
             if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Assessment tabs can only be appended while the consultation is open.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Assessment tabs can only be appended while the visit is open.']];
             }
             if (strtoupper((string)($record['assessment_stage'] ?? '')) === 'CONFIRMED') {
                 $db->rollBack();
@@ -1871,31 +1969,22 @@ final class VetClinicalWorkflowService
             }
             if (!self::isOnOrAfterFloor($nowUtc, (string)$record['encounter_started_at'])) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['recorded_at' => 'Assessment timestamp cannot predate consultation start time.']];
-            }
-
-            if ($encounterId !== null) {
-                $eStmt = $db->prepare("SELECT 1 FROM clinical_encounter WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? LIMIT 1");
-                $eStmt->execute([$encounterId, $recordId, self::UNIT_ID]);
-                if ($eStmt->fetchColumn() === false) {
-                    $db->rollBack();
-                    return ['ok' => false, 'code' => 422, 'errors' => ['encounter_id' => 'Linked encounter does not belong to this consultation.']];
-                }
+                return ['ok' => false, 'code' => 422, 'errors' => ['recorded_at' => 'Assessment timestamp cannot predate visit start time.']];
             }
 
             $oldStage = (string)$record['assessment_stage'];
             if ($hasDeclinedKey) {
                 $db->prepare(
-                    "UPDATE medical_record
-                     SET assessment_stage = ?, declined_diagnostics_notes = ?, updated_by_user_id = ?
-                     WHERE medical_record_id = ? AND business_unit_id = ?"
-                )->execute([$stage, $declinedNotes, $actorUserId, $recordId, self::UNIT_ID]);
+                    "UPDATE clinical_encounter
+                     SET assessment_stage = ?, soap_assessment = COALESCE(?, soap_assessment), soap_plan = COALESCE(?, soap_plan), declined_diagnostics_notes = ?, updated_by_user_id = ?, updated_at = NOW()
+                     WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ?"
+                )->execute([$stage, $diagnosisText, $carePlanText, $declinedNotes, $actorUserId, $encounterId, $recordId, self::UNIT_ID]);
             } else {
                 $db->prepare(
-                    "UPDATE medical_record
-                     SET assessment_stage = ?, updated_by_user_id = ?
-                     WHERE medical_record_id = ? AND business_unit_id = ?"
-                )->execute([$stage, $actorUserId, $recordId, self::UNIT_ID]);
+                    "UPDATE clinical_encounter
+                     SET assessment_stage = ?, soap_assessment = COALESCE(?, soap_assessment), soap_plan = COALESCE(?, soap_plan), updated_by_user_id = ?, updated_at = NOW()
+                     WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ?"
+                )->execute([$stage, $diagnosisText, $carePlanText, $actorUserId, $encounterId, $recordId, self::UNIT_ID]);
             }
 
             $revNum = self::nextRevisionNumber($db, $recordId);
@@ -1930,7 +2019,8 @@ final class VetClinicalWorkflowService
                 $recordId,
                 $actorUserId,
                 $auth['employee_id'],
-                'Section 03 (Clinical Assessment)'
+                'Section 03 (Clinical Assessment)',
+                $encounterId
             );
 
             Audit::record(
@@ -2001,41 +2091,34 @@ final class VetClinicalWorkflowService
             return ['ok' => false, 'code' => 422, 'errors' => ['administered_at' => 'Invalid UTC timestamp for administered_at.']];
         }
 
-        $encounterId = isset($input['encounter_id']) && (int)$input['encounter_id'] > 0 ? (int)$input['encounter_id'] : null;
+        $encounterId = isset($input['encounter_id']) && (int)$input['encounter_id'] > 0
+            ? (int)$input['encounter_id']
+            : (isset($input['visit_id']) && (int)$input['visit_id'] > 0 ? (int)$input['visit_id'] : null);
         $ownerConsent = 1;
 
         $db->beginTransaction();
         try {
-            $record = self::loadRecordForUpdate($db, $recordId);
+            $record = self::loadVisitForUpdate($db, $recordId, $encounterId);
             if (!$record) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
             }
+            $encounterId = (int)$record['encounter_id'];
             if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Treatments cannot be added to a finalized or closed consultation.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Treatments cannot be added to a finalized or closed visit.']];
             }
-            if (!self::isSection01Completed($db, $recordId)) {
+            if ((int)$record['is_locked'] === 1) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['encounter_id' => 'Cannot attach a new treatment to a locked visit.']];
+            }
+            if (!self::isSection01Completed($db, $recordId, $encounterId)) {
                 $db->rollBack();
                 return ['ok' => false, 'code' => 422, 'errors' => ['section_gate' => 'Complete Section 01 (Initial Assessment) before logging Section 04 in-clinic treatments.']];
             }
             if ($adminAtUtc !== null && !self::isOnOrAfterFloor($adminAtUtc, (string)$record['encounter_started_at'])) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['administered_at' => 'Treatment timestamp cannot predate consultation start time.']];
-            }
-
-            if ($encounterId !== null) {
-                $eStmt = $db->prepare("SELECT is_locked FROM clinical_encounter WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? LIMIT 1");
-                $eStmt->execute([$encounterId, $recordId, self::UNIT_ID]);
-                $encRow = $eStmt->fetch();
-                if (!$encRow) {
-                    $db->rollBack();
-                    return ['ok' => false, 'code' => 422, 'errors' => ['encounter_id' => 'Linked encounter does not belong to this consultation.']];
-                }
-                if ((int)$encRow['is_locked'] === 1) {
-                    $db->rollBack();
-                    return ['ok' => false, 'code' => 422, 'errors' => ['encounter_id' => 'Cannot attach a new treatment to a locked encounter.']];
-                }
+                return ['ok' => false, 'code' => 422, 'errors' => ['administered_at' => 'Treatment timestamp cannot predate visit start time.']];
             }
 
             $ins = $db->prepare(
@@ -2170,16 +2253,17 @@ final class VetClinicalWorkflowService
 
         $db->beginTransaction();
         try {
-            $record = self::loadRecordForUpdate($db, $recordId);
+            $record = self::loadVisitForUpdate($db, $recordId, $defaultEncounterId);
             if (!$record) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
             }
+            $resolvedEncId = (int)$record['encounter_id'];
             if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Treatments cannot be added to a finalized or closed consultation.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Treatments cannot be added to a finalized or closed visit.']];
             }
-            if (!self::isSection01Completed($db, $recordId)) {
+            if (!self::isSection01Completed($db, $recordId, $resolvedEncId)) {
                 $db->rollBack();
                 return ['ok' => false, 'code' => 422, 'errors' => ['section_gate' => 'Complete Section 01 (Initial Assessment) before logging Section 04 in-clinic treatments.']];
             }
@@ -2203,7 +2287,7 @@ final class VetClinicalWorkflowService
                     return ['ok' => false, 'code' => 422, 'errors' => ['administered_at' => 'Treatment timestamp cannot predate consultation start time.']];
                 }
 
-                $encId = $item['encounter_id'];
+                $encId = $item['encounter_id'] ?? $resolvedEncId;
                 if ($encId !== null && !isset($checkedEncounters[$encId])) {
                     $eStmt->execute([$encId, $recordId, self::UNIT_ID]);
                     $encRow = $eStmt->fetch();
@@ -2286,11 +2370,12 @@ final class VetClinicalWorkflowService
         $db->beginTransaction();
         try {
             $stmt = $db->prepare(
-                "SELECT mt.*, mr.record_status
+                "SELECT mt.*, ce.visit_status AS record_status
                  FROM medical_treatment mt
-                 JOIN medical_record mr
-                   ON mr.medical_record_id = mt.medical_record_id
-                  AND mr.business_unit_id = mt.business_unit_id
+                 JOIN clinical_encounter ce
+                   ON ce.encounter_id = mt.encounter_id
+                  AND ce.medical_record_id = mt.medical_record_id
+                  AND ce.business_unit_id = mt.business_unit_id
                  WHERE mt.treatment_id = ? AND mt.business_unit_id = ?
                  LIMIT 1
                  FOR UPDATE"
@@ -2385,7 +2470,9 @@ final class VetClinicalWorkflowService
             return ['ok' => false, 'code' => 422, 'errors' => ['facility_and_address' => 'Facility & Address is required for external referral tests.']];
         }
         $prep = self::cleanNullableString($input['prep_instructions'] ?? null, 5000);
-        $encounterId = isset($input['encounter_id']) && (int)$input['encounter_id'] > 0 ? (int)$input['encounter_id'] : null;
+        $encounterId = isset($input['encounter_id']) && (int)$input['encounter_id'] > 0
+            ? (int)$input['encounter_id']
+            : (isset($input['visit_id']) && (int)$input['visit_id'] > 0 ? (int)$input['visit_id'] : null);
 
         $orderedAtUtc = self::normalizeUtcTimestamp(
             isset($input['ordered_at']) ? (string)$input['ordered_at'] : null,
@@ -2397,27 +2484,19 @@ final class VetClinicalWorkflowService
 
         $db->beginTransaction();
         try {
-            $record = self::loadRecordForUpdate($db, $recordId);
+            $record = self::loadVisitForUpdate($db, $recordId, $encounterId);
             if (!$record) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
             }
+            $encounterId = (int)$record['encounter_id'];
             if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Diagnostic tests can only be ordered on open consultations.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Diagnostic tests can only be ordered on open visits.']];
             }
             if (!self::isOnOrAfterFloor($orderedAtUtc, (string)$record['encounter_started_at'])) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['ordered_at' => 'Diagnostic order timestamp cannot predate consultation start time.']];
-            }
-
-            if ($encounterId !== null) {
-                $eStmt = $db->prepare("SELECT 1 FROM clinical_encounter WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? LIMIT 1");
-                $eStmt->execute([$encounterId, $recordId, self::UNIT_ID]);
-                if ($eStmt->fetchColumn() === false) {
-                    $db->rollBack();
-                    return ['ok' => false, 'code' => 422, 'errors' => ['encounter_id' => 'Linked encounter does not belong to this consultation.']];
-                }
+                return ['ok' => false, 'code' => 422, 'errors' => ['ordered_at' => 'Diagnostic order timestamp cannot predate visit start time.']];
             }
 
             // Referral grouping consistency check within the same medical_record_id
@@ -2593,14 +2672,15 @@ final class VetClinicalWorkflowService
 
         $db->beginTransaction();
         try {
-            $record = self::loadRecordForUpdate($db, $recordId);
+            $record = self::loadVisitForUpdate($db, $recordId, $defaultEncounterId);
             if (!$record) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
             }
+            $resolvedEncId = (int)$record['encounter_id'];
             if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Diagnostic tests can only be ordered on open consultations.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Diagnostic tests can only be ordered on open visits.']];
             }
 
             $eStmt = $db->prepare("SELECT 1 FROM clinical_encounter WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? LIMIT 1");
@@ -2675,7 +2755,7 @@ final class VetClinicalWorkflowService
 
                 $ins->execute([
                     $recordId,
-                    $item['encounter_id'],
+                    $item['encounter_id'] ?? $resolvedEncId,
                     self::UNIT_ID,
                     (int)$record['pet_id'],
                     $item['test_name'],
@@ -2776,28 +2856,10 @@ final class VetClinicalWorkflowService
 
         $db->beginTransaction();
         try {
-            $record = self::loadRecordForUpdate($db, $recordId);
-            if (!$record) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
-            }
-            if (in_array((string)$record['record_status'], self::SIGNED_RECORD_STATUSES, true)) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Diagnostic reports cannot be uploaded after the consultation is finalized.']];
-            }
-            if ((string)$record['record_status'] === 'CLOSED_INCOMPLETE') {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Reopen the CLOSED_INCOMPLETE consultation before uploading diagnostic reports.']];
-            }
-            if (!self::isOnOrAfterFloor($nowUtc, (string)$record['encounter_started_at'])) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['uploaded_at' => 'Upload timestamp cannot predate consultation start time.']];
-            }
-
-            // Verify all target tests belong to this exact medical_record_id and Unit 2
+            // Verify all target tests belong to this exact medical_record_id and Unit 2, and resolve their Visit
             $ph = implode(', ', array_fill(0, count($cleanTestIds), '?'));
             $tStmt = $db->prepare(
-                "SELECT diagnostic_test_id, status, testing_location
+                "SELECT diagnostic_test_id, encounter_id, status, testing_location
                  FROM medical_diagnostic_test
                  WHERE medical_record_id = ? AND business_unit_id = ? AND diagnostic_test_id IN ({$ph})
                  FOR UPDATE"
@@ -2807,6 +2869,25 @@ final class VetClinicalWorkflowService
             if (count($foundTests) !== count($cleanTestIds)) {
                 $db->rollBack();
                 return ['ok' => false, 'code' => 422, 'errors' => ['test_ids' => 'All linked diagnostic tests must belong to this consultation.']];
+            }
+            $targetEncId = !empty($foundTests[0]['encounter_id']) ? (int)$foundTests[0]['encounter_id'] : null;
+
+            $record = self::loadVisitForUpdate($db, $recordId, $targetEncId);
+            if (!$record) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
+            }
+            if (in_array((string)$record['record_status'], self::SIGNED_RECORD_STATUSES, true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Diagnostic reports cannot be uploaded after the visit is finalized.']];
+            }
+            if ((string)$record['record_status'] === 'CLOSED_INCOMPLETE') {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Reopen the CLOSED_INCOMPLETE visit before uploading diagnostic reports.']];
+            }
+            if (!self::isOnOrAfterFloor($nowUtc, (string)$record['encounter_started_at'])) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['uploaded_at' => 'Upload timestamp cannot predate visit start time.']];
             }
 
             // Smart default: if Lab / Facility Name left blank and all linked tests are IN_HOUSE, default to 'In-House'
@@ -2958,11 +3039,22 @@ final class VetClinicalWorkflowService
         $db->beginTransaction();
         try {
             $oldStmt = $db->prepare(
-                "SELECT drf.*, mr.record_status, mr.encounter_started_at AS record_floor_utc, mr.record_number
+                "SELECT drf.*,
+                        COALESCE(ce.visit_status, mr.record_status) AS record_status,
+                        COALESCE(ce.encounter_started_at, mr.encounter_started_at) AS record_floor_utc,
+                        mr.record_number
                  FROM diagnostic_report_file drf
                  JOIN medical_record mr
                    ON mr.medical_record_id = drf.medical_record_id
                   AND mr.business_unit_id = drf.business_unit_id
+                 LEFT JOIN diagnostic_test_report_file dtrf_v
+                   ON dtrf_v.report_file_id = drf.report_file_id
+                  AND dtrf_v.medical_record_id = drf.medical_record_id
+                  AND dtrf_v.business_unit_id = drf.business_unit_id
+                 LEFT JOIN medical_diagnostic_test mdt_v
+                   ON mdt_v.diagnostic_test_id = dtrf_v.diagnostic_test_id
+                 LEFT JOIN clinical_encounter ce
+                   ON ce.encounter_id = mdt_v.encounter_id
                  WHERE drf.report_file_id = ? AND drf.business_unit_id = ?
                  LIMIT 1
                  FOR UPDATE"
@@ -3157,8 +3249,12 @@ final class VetClinicalWorkflowService
         $db->beginTransaction();
         try {
             $stmt = $db->prepare(
-                "SELECT mdt.*, mr.record_status, mr.encounter_started_at AS record_floor_utc, mr.record_number
+                "SELECT mdt.*, ce.visit_status AS record_status, ce.encounter_started_at AS record_floor_utc, mr.record_number
                  FROM medical_diagnostic_test mdt
+                 JOIN clinical_encounter ce
+                   ON ce.encounter_id = mdt.encounter_id
+                  AND ce.medical_record_id = mdt.medical_record_id
+                  AND ce.business_unit_id = mdt.business_unit_id
                  JOIN medical_record mr
                    ON mr.medical_record_id = mdt.medical_record_id
                   AND mr.business_unit_id = mdt.business_unit_id
@@ -3275,8 +3371,12 @@ final class VetClinicalWorkflowService
         $db->beginTransaction();
         try {
             $stmt = $db->prepare(
-                "SELECT mdt.*, mr.record_status, mr.record_number
+                "SELECT mdt.*, ce.visit_status AS record_status, mr.record_number
                  FROM medical_diagnostic_test mdt
+                 JOIN clinical_encounter ce
+                   ON ce.encounter_id = mdt.encounter_id
+                  AND ce.medical_record_id = mdt.medical_record_id
+                  AND ce.business_unit_id = mdt.business_unit_id
                  JOIN medical_record mr
                    ON mr.medical_record_id = mdt.medical_record_id
                   AND mr.business_unit_id = mdt.business_unit_id
@@ -3360,8 +3460,12 @@ final class VetClinicalWorkflowService
         $db->beginTransaction();
         try {
             $stmt = $db->prepare(
-                "SELECT mdt.*, mr.record_status, mr.record_number
+                "SELECT mdt.*, ce.visit_status AS record_status, mr.record_number
                  FROM medical_diagnostic_test mdt
+                 JOIN clinical_encounter ce
+                   ON ce.encounter_id = mdt.encounter_id
+                  AND ce.medical_record_id = mdt.medical_record_id
+                  AND ce.business_unit_id = mdt.business_unit_id
                  JOIN medical_record mr
                    ON mr.medical_record_id = mdt.medical_record_id
                   AND mr.business_unit_id = mdt.business_unit_id
@@ -3462,16 +3566,21 @@ final class VetClinicalWorkflowService
             return ['ok' => false, 'code' => 422, 'errors' => ['discharge_issued_at' => 'Invalid UTC timestamp.']];
         }
 
+        $encounterId = isset($input['encounter_id']) && (int)$input['encounter_id'] > 0
+            ? (int)$input['encounter_id']
+            : (isset($input['visit_id']) && (int)$input['visit_id'] > 0 ? (int)$input['visit_id'] : null);
+
         $db->beginTransaction();
         try {
-            $record = self::loadRecordForUpdate($db, $recordId);
+            $record = self::loadVisitForUpdate($db, $recordId, $encounterId);
             if (!$record) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
             }
+            $visitId = (int)$record['encounter_id'];
             if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Discharge instructions cannot be modified after the consultation is finalized or closed.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Discharge instructions cannot be modified after the visit is finalized or closed.']];
             }
             if (!empty($record['discharge_issued_at'])) {
                 $db->rollBack();
@@ -3479,11 +3588,11 @@ final class VetClinicalWorkflowService
             }
             if (!self::isOnOrAfterFloor($issuedAtUtc, (string)$record['encounter_started_at'])) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['discharge_issued_at' => 'Discharge timestamp cannot predate consultation start time.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['discharge_issued_at' => 'Discharge timestamp cannot predate visit start time.']];
             }
 
             $db->prepare(
-                "UPDATE medical_record
+                "UPDATE clinical_encounter
                  SET home_care_instructions = ?,
                      warning_signs = ?,
                      follow_up_instructions = ?,
@@ -3491,8 +3600,9 @@ final class VetClinicalWorkflowService
                      revisit_required = ?,
                      discharge_issued_by_employee_id = ?,
                      discharge_issued_at = ?,
-                     updated_by_user_id = ?
-                 WHERE medical_record_id = ? AND business_unit_id = ?"
+                     updated_by_user_id = ?,
+                     updated_at = NOW()
+                 WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ?"
             )->execute([
                 self::cleanNullableString($input['home_care_instructions'] ?? null, 10000),
                 self::cleanNullableString($input['warning_signs'] ?? null, 10000),
@@ -3502,6 +3612,7 @@ final class VetClinicalWorkflowService
                 $auth['employee_id'],
                 $issuedAtUtc,
                 $actorUserId,
+                $visitId,
                 $recordId,
                 self::UNIT_ID,
             ]);
@@ -3511,7 +3622,8 @@ final class VetClinicalWorkflowService
                 $recordId,
                 $actorUserId,
                 $auth['employee_id'],
-                'Section 06 (Discharge Instructions)'
+                'Section 06 (Discharge Instructions)',
+                $visitId
             );
 
             Audit::record(
@@ -3583,24 +3695,29 @@ final class VetClinicalWorkflowService
             return ['ok' => false, 'code' => 422, 'errors' => ['issued_at' => 'Invalid UTC timestamp.']];
         }
 
+        $encounterId = isset($input['encounter_id']) && (int)$input['encounter_id'] > 0
+            ? (int)$input['encounter_id']
+            : (isset($input['visit_id']) && (int)$input['visit_id'] > 0 ? (int)$input['visit_id'] : null);
+
         $db->beginTransaction();
         try {
-            $record = self::loadRecordForUpdate($db, $recordId);
+            $record = self::loadVisitForUpdate($db, $recordId, $encounterId);
             if (!$record) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
             }
+            $visitId = (int)$record['encounter_id'];
             if ((string)$record['record_status'] === 'CLOSED_INCOMPLETE') {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Cannot issue prescriptions on a CLOSED_INCOMPLETE consultation.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Cannot issue prescriptions on a CLOSED_INCOMPLETE visit.']];
             }
             if (in_array((string)$record['record_status'], self::SIGNED_RECORD_STATUSES, true)) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Prescriptions cannot be added after the consultation is finalized.']];
+                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Prescriptions cannot be added after the visit is finalized.']];
             }
             if (!self::isOnOrAfterFloor($issuedAtUtc, (string)$record['encounter_started_at'])) {
                 $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['issued_at' => 'Prescription timestamp cannot predate consultation start time.']];
+                return ['ok' => false, 'code' => 422, 'errors' => ['issued_at' => 'Prescription timestamp cannot predate visit start time.']];
             }
 
             $tmpRx = 'RX-TMP-' . bin2hex(random_bytes(5));
@@ -3609,15 +3726,16 @@ final class VetClinicalWorkflowService
 
             $ins = $db->prepare(
                 "INSERT INTO medical_prescription (
-                    prescription_number, medical_record_id, business_unit_id, pet_id, customer_id,
+                    prescription_number, medical_record_id, encounter_id, business_unit_id, pet_id, customer_id,
                     prescribed_by_employee_id, prescribed_by_user_id, medication_name, strength,
                     dosage, route, frequency, duration, quantity, refills_allowed,
                     is_clinic_pickup_only, instructions, rx_status, collection_status, issued_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)"
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)"
             );
             $ins->execute([
                 $tmpRx,
                 $recordId,
+                $visitId,
                 self::UNIT_ID,
                 (int)$record['pet_id'],
                 (int)$record['customer_id'],
@@ -3645,7 +3763,8 @@ final class VetClinicalWorkflowService
                 $recordId,
                 $actorUserId,
                 $auth['employee_id'],
-                'Section 06 (Prescription Issued)'
+                'Section 06 (Prescription Issued)',
+                $visitId
             );
 
             Audit::record(
@@ -3711,22 +3830,8 @@ final class VetClinicalWorkflowService
 
         $db->beginTransaction();
         try {
-            $record = self::loadRecordForUpdate($db, $recordId);
-            if (!$record) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
-            }
-            if (in_array((string)$record['record_status'], self::SIGNED_RECORD_STATUSES, true)) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Prescriptions cannot be modified after the consultation is finalized.']];
-            }
-            if ((string)$record['record_status'] === 'CLOSED_INCOMPLETE') {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Cannot modify prescriptions on a CLOSED_INCOMPLETE consultation.']];
-            }
-
             $rxStmt = $db->prepare(
-                "SELECT prescription_id, prescription_number, collection_status
+                "SELECT prescription_id, encounter_id, prescription_number, collection_status
                  FROM medical_prescription
                  WHERE prescription_id = ? AND medical_record_id = ? AND business_unit_id = ?
                  LIMIT 1
@@ -3737,6 +3842,21 @@ final class VetClinicalWorkflowService
             if (!$existing) {
                 $db->rollBack();
                 return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Prescription not found for this consultation.']];
+            }
+            $visitId = !empty($existing['encounter_id']) ? (int)$existing['encounter_id'] : null;
+
+            $record = self::loadVisitForUpdate($db, $recordId, $visitId);
+            if (!$record) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
+            }
+            if (in_array((string)$record['record_status'], self::SIGNED_RECORD_STATUSES, true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Prescriptions cannot be modified after the visit is finalized.']];
+            }
+            if ((string)$record['record_status'] === 'CLOSED_INCOMPLETE') {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Cannot modify prescriptions on a CLOSED_INCOMPLETE visit.']];
             }
 
             $nextCollection = (string)$existing['collection_status'];
@@ -3821,22 +3941,8 @@ final class VetClinicalWorkflowService
 
         $db->beginTransaction();
         try {
-            $record = self::loadRecordForUpdate($db, $recordId);
-            if (!$record) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Medical record not found.']];
-            }
-            if (in_array((string)$record['record_status'], self::SIGNED_RECORD_STATUSES, true)) {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Prescriptions cannot be deleted after the consultation is finalized.']];
-            }
-            if ((string)$record['record_status'] === 'CLOSED_INCOMPLETE') {
-                $db->rollBack();
-                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Cannot delete prescriptions on a CLOSED_INCOMPLETE consultation.']];
-            }
-
             $rxStmt = $db->prepare(
-                "SELECT prescription_id, prescription_number, medication_name
+                "SELECT prescription_id, encounter_id, prescription_number, medication_name
                  FROM medical_prescription
                  WHERE prescription_id = ? AND medical_record_id = ? AND business_unit_id = ?
                  LIMIT 1
@@ -3847,6 +3953,21 @@ final class VetClinicalWorkflowService
             if (!$existing) {
                 $db->rollBack();
                 return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Prescription not found for this consultation.']];
+            }
+            $visitId = !empty($existing['encounter_id']) ? (int)$existing['encounter_id'] : null;
+
+            $record = self::loadVisitForUpdate($db, $recordId, $visitId);
+            if (!$record) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'errors' => ['general' => 'Visit not found.']];
+            }
+            if (in_array((string)$record['record_status'], self::SIGNED_RECORD_STATUSES, true)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 409, 'errors' => ['general' => 'Prescriptions cannot be deleted after the visit is finalized.']];
+            }
+            if ((string)$record['record_status'] === 'CLOSED_INCOMPLETE') {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Cannot delete prescriptions on a CLOSED_INCOMPLETE visit.']];
             }
 
             $db->prepare(
@@ -3970,43 +4091,25 @@ final class VetClinicalWorkflowService
     // =========================================================================
 
     /**
-     * Load the complete 6-section consultation view with Chrome-style date tabs,
-     * dynamic latest-visit summary, legacy 034 read compatibility, and optional customer gating.
+     * Load the complete 6-section Visit-scoped view inside a patient's permanent lifetime Medical Record.
+     *
+     * @param int|null $selectedEncounterId Specific Visit (encounter_id / visit_id) to display; defaults to latest Visit.
      */
-    public static function getConsultationDetail(PDO $db, int $recordId, bool $forCustomer = false): ?array
+    public static function getConsultationDetail(PDO $db, int $recordId, bool $forCustomer = false, ?int $selectedEncounterId = null): ?array
     {
         $settings = VetClinicalSettingsService::getSettings($db);
         $tz = $settings['timezone'];
 
         $stmt = $db->prepare(
-            "SELECT mr.*,
-                    COALESCE(mr.initial_assessment_completed_at, mr.encounter_started_at) AS header_display_at,
-                    COALESCE(appt.is_walk_in, 0) AS is_walk_in,
-                    appt.walk_in_claimed_at,
-                    appt.walk_in_claimed_by_employee_id,
+            "SELECT mr.medical_record_id, mr.record_number, mr.business_unit_id, mr.pet_id, mr.customer_id,
+                    mr.created_at AS mr_created_at,
                     p.pet_name, p.species, p.breed, p.sex, p.date_of_birth,
                     c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS owner_name,
-                    c.phone AS owner_phone, ua_c.email AS owner_email,
-                    CONCAT(att.first_name, ' ', att.last_name) AS attending_name, att.position AS attending_position,
-                    CONCAT(fin.first_name, ' ', fin.last_name) AS finalized_by_name,
-                    CONCAT(dis.first_name, ' ', dis.last_name) AS discharge_issued_by_name,
-                    CONCAT(clo.first_name, ' ', clo.last_name) AS closed_incomplete_by_name,
-                    (SELECT COALESCE(NULLIF(TRIM(CONCAT(e_sa.first_name, ' ', e_sa.last_name)), ''), ua_sa.email)
-                     FROM user_account ua_sa
-                     LEFT JOIN employee e_sa ON e_sa.user_account_id = ua_sa.user_account_id
-                     WHERE ua_sa.user_account_id = COALESCE(mr.updated_by_user_id, mr.created_by_user_id)
-                       AND ua_sa.is_super_admin = 1
-                     ORDER BY e_sa.employee_id ASC
-                     LIMIT 1) AS super_admin_claimer_name
+                    c.phone AS owner_phone, ua_c.email AS owner_email
              FROM medical_record mr
              JOIN pet p ON p.pet_id = mr.pet_id
              JOIN customer c ON c.customer_id = mr.customer_id
-             LEFT JOIN appointment appt ON appt.appointment_id = mr.appointment_id AND appt.business_unit_id = mr.business_unit_id
              LEFT JOIN user_account ua_c ON ua_c.user_account_id = c.user_account_id
-             LEFT JOIN employee att ON att.employee_id = mr.attending_employee_id
-             LEFT JOIN employee fin ON fin.employee_id = mr.finalized_by_employee_id
-             LEFT JOIN employee dis ON dis.employee_id = mr.discharge_issued_by_employee_id
-             LEFT JOIN employee clo ON clo.employee_id = mr.closed_incomplete_by_employee_id
              WHERE mr.medical_record_id = ? AND mr.business_unit_id = ?
              LIMIT 1"
         );
@@ -4016,76 +4119,167 @@ final class VetClinicalWorkflowService
             return null;
         }
 
-        $record['header_display_formatted'] = VetClinicalSettingsService::formatForClinic((string)$record['header_display_at'], $tz);
-        $record['attending_role_type'] = !empty($record['attending_employee_id'])
-            ? VetClinicalAuthService::resolveClinicianRoleType($db, (int)$record['attending_employee_id'])
-            : 'none';
-        if (empty($record['attending_name']) && !empty($record['walk_in_claimed_at']) && !empty($record['super_admin_claimer_name'])) {
-            $record['attending_name'] = (string)$record['super_admin_claimer_name'];
-            $record['attending_role_type'] = 'vet';
-        }
-
-        // Encounters (chronological ASC for date tabs)
+        // All Visits (chronological ASC for visit numbering & tabs)
         $encStmt = $db->prepare(
             "SELECT ce.*,
+                    COALESCE(ce.initial_assessment_completed_at, ce.encounter_started_at) AS header_display_at,
+                    COALESCE(appt.is_walk_in, 0) AS is_walk_in,
+                    appt.walk_in_claimed_at,
+                    appt.walk_in_claimed_by_employee_id,
+                    CONCAT(att.first_name, ' ', att.last_name) AS attending_name, att.position AS attending_position,
+                    CONCAT(fin.first_name, ' ', fin.last_name) AS finalized_by_name,
+                    CONCAT(dis.first_name, ' ', dis.last_name) AS discharge_issued_by_name,
+                    CONCAT(clo.first_name, ' ', clo.last_name) AS closed_incomplete_by_name,
                     CONCAT(ie.first_name, ' ', ie.last_name) AS intake_recorded_by_name,
                     CONCAT(ee.first_name, ' ', ee.last_name) AS examined_by_name,
-                    CONCAT(le.first_name, ' ', le.last_name) AS locked_by_name
+                    CONCAT(le.first_name, ' ', le.last_name) AS locked_by_name,
+                    (SELECT COALESCE(NULLIF(TRIM(CONCAT(e_sa.first_name, ' ', e_sa.last_name)), ''), ua_sa.email)
+                     FROM user_account ua_sa
+                     LEFT JOIN employee e_sa ON e_sa.user_account_id = ua_sa.user_account_id
+                     WHERE ua_sa.user_account_id = COALESCE(ce.updated_by_user_id, ce.created_by_user_id)
+                       AND ua_sa.is_super_admin = 1
+                     ORDER BY e_sa.employee_id ASC
+                     LIMIT 1) AS super_admin_claimer_name
              FROM clinical_encounter ce
+             LEFT JOIN appointment appt ON appt.appointment_id = ce.appointment_id AND appt.business_unit_id = ce.business_unit_id
+             LEFT JOIN employee att ON att.employee_id = ce.attending_employee_id
+             LEFT JOIN employee fin ON fin.employee_id = ce.finalized_by_employee_id
+             LEFT JOIN employee dis ON dis.employee_id = ce.discharge_issued_by_employee_id
+             LEFT JOIN employee clo ON clo.employee_id = ce.closed_incomplete_by_employee_id
              LEFT JOIN employee ie ON ie.employee_id = ce.intake_recorded_by_employee_id
              LEFT JOIN employee ee ON ee.employee_id = ce.examined_by_employee_id
              LEFT JOIN employee le ON le.employee_id = ce.locked_by_employee_id
              WHERE ce.medical_record_id = ? AND ce.business_unit_id = ?
-             ORDER BY ce.encounter_started_at ASC, ce.encounter_id ASC"
+             ORDER BY ce.visit_number ASC, ce.encounter_started_at ASC, ce.encounter_id ASC"
         );
         $encStmt->execute([$recordId, self::UNIT_ID]);
         $encounters = $encStmt->fetchAll();
 
         $isLegacy034 = count($encounters) === 0;
 
-        // Build Chrome-style date tab labels in clinic timezone
-        $dateCounts = [];
-        foreach ($encounters as $e) {
-            $d = VetClinicalSettingsService::clinicDateFromUtc((string)$e['encounter_started_at'], $tz);
-            $dateCounts[$d] = ($dateCounts[$d] ?? 0) + 1;
-        }
+        // Build Asia/Manila Visit tab labels & status metadata
+        $manilaTz = 'Asia/Manila';
+        $idxCounter = 0;
         foreach ($encounters as &$e) {
-            $clinicDate = VetClinicalSettingsService::clinicDateFromUtc((string)$e['encounter_started_at'], $tz);
+            $idxCounter++;
+            if (empty($e['visit_number'])) {
+                $e['visit_number'] = $idxCounter;
+            }
+            $clinicDate = VetClinicalSettingsService::clinicDateFromUtc((string)$e['encounter_started_at'], $manilaTz);
             $e['clinic_date'] = $clinicDate;
-            $e['tab_label'] = ($dateCounts[$clinicDate] ?? 1) > 1
-                ? VetClinicalSettingsService::formatForClinic((string)$e['encounter_started_at'], $tz, 'M j · g:i A')
-                : VetClinicalSettingsService::formatForClinic((string)$e['encounter_started_at'], $tz, 'M j');
+            $shortDate = VetClinicalSettingsService::formatForClinic((string)$e['encounter_started_at'], $manilaTz, 'M j');
+            $fullDate = VetClinicalSettingsService::formatForClinic((string)$e['encounter_started_at'], $manilaTz, 'M j, Y · g:i A');
+            $e['short_date_manila'] = $shortDate;
+            $e['full_date_manila'] = $fullDate;
+            $e['tab_label'] = 'Visit ' . (int)$e['visit_number'] . ' · ' . $shortDate;
+            $e['header_display_formatted'] = VetClinicalSettingsService::formatForClinic((string)$e['header_display_at'], $manilaTz);
+            $e['attending_role_type'] = !empty($e['attending_employee_id'])
+                ? VetClinicalAuthService::resolveClinicianRoleType($db, (int)$e['attending_employee_id'])
+                : 'none';
+            if (empty($e['attending_name']) && !empty($e['walk_in_claimed_at']) && !empty($e['super_admin_claimer_name'])) {
+                $e['attending_name'] = (string)$e['super_admin_claimer_name'];
+                $e['attending_role_type'] = 'vet';
+            }
         }
         unset($e);
 
-        // Dynamic latest visit summary (never mirrors into legacy columns)
-        if ($isLegacy034) {
-            $latestVisitSummary = [
-                'source' => 'legacy_034',
-                'visited_at_utc' => $record['header_display_at'],
-                'weight_kg' => $record['weight_kg'],
-                'temperature_c' => $record['temperature_c'],
-                'heart_rate_bpm' => $record['heart_rate_bpm'],
-                'respiratory_rate_rpm' => $record['respiratory_rate_rpm'],
-                'presenting_complaint' => $record['chief_complaint'],
-                'soap_assessment' => $record['soap_assessment'],
-            ];
+        // Resolve active Visit (requested visit_id / encounter_id, or default to latest Visit)
+        $activeVisit = null;
+        if ($encounters !== []) {
+            if ($selectedEncounterId !== null && $selectedEncounterId > 0) {
+                foreach ($encounters as $e) {
+                    if ((int)$e['encounter_id'] === $selectedEncounterId) {
+                        $activeVisit = $e;
+                        break;
+                    }
+                }
+            }
+            if ($activeVisit === null) {
+                $activeVisit = $encounters[count($encounters) - 1];
+            }
+        }
+
+        $activeEncId = $activeVisit !== null ? (int)$activeVisit['encounter_id'] : 0;
+
+        // Merge active Visit's lifecycle fields onto $record so chart header, sections & rail reflect strictly THIS Visit
+        if ($activeVisit !== null) {
+            $record['active_visit_id'] = $activeEncId;
+            $record['visit_number'] = (int)$activeVisit['visit_number'];
+            $record['record_status'] = (string)$activeVisit['visit_status'];
+            $record['visit_status'] = (string)$activeVisit['visit_status'];
+            $record['assessment_stage'] = (string)$activeVisit['assessment_stage'];
+            $record['attending_employee_id'] = $activeVisit['attending_employee_id'];
+            $record['attending_name'] = $activeVisit['attending_name'];
+            $record['attending_position'] = $activeVisit['attending_position'];
+            $record['attending_role_type'] = $activeVisit['attending_role_type'];
+            $record['appointment_id'] = $activeVisit['appointment_id'];
+            $record['appointment_pet_id'] = $activeVisit['appointment_pet_id'];
+            $record['is_walk_in'] = $activeVisit['is_walk_in'];
+            $record['walk_in_claimed_at'] = $activeVisit['walk_in_claimed_at'];
+            $record['walk_in_claimed_by_employee_id'] = $activeVisit['walk_in_claimed_by_employee_id'];
+            $record['encounter_started_at'] = $activeVisit['encounter_started_at'];
+            $record['initial_assessment_completed_at'] = $activeVisit['initial_assessment_completed_at'];
+            $record['header_display_at'] = $activeVisit['header_display_at'];
+            $record['header_display_formatted'] = $activeVisit['header_display_formatted'];
+            $record['chief_complaint'] = $activeVisit['chief_complaint'];
+            $record['soap_assessment'] = $activeVisit['soap_assessment'];
+            $record['soap_plan'] = $activeVisit['soap_plan'];
+            $record['declined_diagnostics_notes'] = $activeVisit['declined_diagnostics_notes'];
+            $record['home_care_instructions'] = $activeVisit['home_care_instructions'];
+            $record['warning_signs'] = $activeVisit['warning_signs'];
+            $record['follow_up_instructions'] = $activeVisit['follow_up_instructions'];
+            $record['recommended_follow_up_date'] = $activeVisit['recommended_follow_up_date'];
+            $record['revisit_required'] = $activeVisit['revisit_required'];
+            $record['discharge_issued_by_employee_id'] = $activeVisit['discharge_issued_by_employee_id'];
+            $record['discharge_issued_by_name'] = $activeVisit['discharge_issued_by_name'];
+            $record['discharge_issued_at'] = $activeVisit['discharge_issued_at'];
+            $record['finalized_at'] = $activeVisit['finalized_at'];
+            $record['finalized_by_employee_id'] = $activeVisit['finalized_by_employee_id'];
+            $record['finalized_by_name'] = $activeVisit['finalized_by_name'];
+            $record['finalization_type'] = $activeVisit['finalization_type'];
+            $record['has_post_finalization_addendum'] = $activeVisit['has_post_finalization_addendum'];
+            $record['closed_incomplete_at'] = $activeVisit['closed_incomplete_at'];
+            $record['closed_incomplete_by_employee_id'] = $activeVisit['closed_incomplete_by_employee_id'];
+            $record['closed_incomplete_by_name'] = $activeVisit['closed_incomplete_by_name'];
+            $record['closed_incomplete_reason'] = $activeVisit['closed_incomplete_reason'];
         } else {
-            $latest = $encounters[count($encounters) - 1];
+            $record['active_visit_id'] = 0;
+            $record['visit_number'] = 0;
+            $record['record_status'] = 'FINALIZED';
+            $record['visit_status'] = 'FINALIZED';
+            $record['assessment_stage'] = 'CONFIRMED';
+            $record['attending_role_type'] = 'none';
+            $record['header_display_formatted'] = '';
+        }
+
+        // Dynamic selected-visit summary
+        if ($activeVisit !== null) {
             $latestVisitSummary = [
                 'source' => 'clinical_encounter',
-                'encounter_id' => (int)$latest['encounter_id'],
-                'encounter_type' => $latest['encounter_type'],
-                'visited_at_utc' => $latest['encounter_started_at'],
-                'weight_kg' => $latest['weight_kg'],
-                'temperature_c' => $latest['temperature_c'],
-                'heart_rate_bpm' => $latest['heart_rate_bpm'],
-                'respiratory_rate_rpm' => $latest['respiratory_rate_rpm'],
-                'presenting_complaint' => $latest['presenting_complaint'],
+                'encounter_id' => $activeEncId,
+                'visit_number' => (int)$activeVisit['visit_number'],
+                'encounter_type' => $activeVisit['encounter_type'],
+                'visited_at_utc' => $activeVisit['encounter_started_at'],
+                'weight_kg' => $activeVisit['weight_kg'],
+                'temperature_c' => $activeVisit['temperature_c'],
+                'heart_rate_bpm' => $activeVisit['heart_rate_bpm'],
+                'respiratory_rate_rpm' => $activeVisit['respiratory_rate_rpm'],
+                'presenting_complaint' => $activeVisit['presenting_complaint'],
+            ];
+        } else {
+            $latestVisitSummary = [
+                'source' => 'legacy_034',
+                'visited_at_utc' => null,
+                'weight_kg' => null,
+                'temperature_c' => null,
+                'heart_rate_bpm' => null,
+                'respiratory_rate_rpm' => null,
+                'presenting_complaint' => null,
+                'soap_assessment' => null,
             ];
         }
 
-        // Revisions (Section 03 assessment tabs + lifecycle/addendum history)
+        // Visit-scoped Revisions (Section 03 assessment tabs + lifecycle history for THIS Visit)
         $revStmt = $db->prepare(
             "SELECT r.*,
                     COALESCE(
@@ -4100,9 +4294,10 @@ final class VetClinicalWorkflowService
              FROM medical_record_revision r
              LEFT JOIN employee e ON e.employee_id = r.actor_employee_id
              WHERE r.medical_record_id = ? AND r.business_unit_id = ?
+               AND (? = 0 OR r.encounter_id = ?)
              ORDER BY r.revision_number ASC"
         );
-        $revStmt->execute([$recordId, self::UNIT_ID]);
+        $revStmt->execute([$recordId, self::UNIT_ID, $activeEncId, $activeEncId]);
         $revisions = [];
         $assessmentTabs = [];
         $revRoleCache = [];
@@ -4124,9 +4319,9 @@ final class VetClinicalWorkflowService
             }
         }
 
-        // Append-only Post-Finalization Addenda ledger (chronological oldest -> newest)
+        // Visit-scoped Append-only Post-Finalization Addenda ledger (chronological oldest -> newest)
         $addStmt = $db->prepare(
-            "SELECT mra.id, mra.medical_record_id, mra.employee_id, mra.user_account_id,
+            "SELECT mra.id, mra.medical_record_id, mra.encounter_id, mra.employee_id, mra.user_account_id,
                     mra.author_role, mra.note_body, mra.created_at,
                     COALESCE(
                         NULLIF(TRIM(CONCAT(e.first_name, ' ', e.last_name)), ''),
@@ -4140,9 +4335,10 @@ final class VetClinicalWorkflowService
              FROM medical_record_addenda mra
              LEFT JOIN employee e ON e.employee_id = mra.employee_id
              WHERE mra.medical_record_id = ? AND mra.business_unit_id = ?
+               AND (? = 0 OR mra.encounter_id = ?)
              ORDER BY mra.created_at ASC, mra.id ASC"
         );
-        $addStmt->execute([$recordId, self::UNIT_ID]);
+        $addStmt->execute([$recordId, self::UNIT_ID, $activeEncId, $activeEncId]);
         $addenda = [];
         $seq = 0;
         foreach ($addStmt->fetchAll() as $aRow) {
@@ -4156,18 +4352,19 @@ final class VetClinicalWorkflowService
             $addenda[] = $aRow;
         }
 
-        // Treatments
+        // Visit-scoped Treatments
         $tStmt = $db->prepare(
             "SELECT mt.*, CONCAT(e.first_name, ' ', e.last_name) AS administered_by_name
              FROM medical_treatment mt
              LEFT JOIN employee e ON e.employee_id = mt.administered_by_employee_id
              WHERE mt.medical_record_id = ? AND mt.business_unit_id = ?
+               AND (? = 0 OR mt.encounter_id = ?)
              ORDER BY mt.created_at ASC, mt.treatment_id ASC"
         );
-        $tStmt->execute([$recordId, self::UNIT_ID]);
+        $tStmt->execute([$recordId, self::UNIT_ID, $activeEncId, $activeEncId]);
         $treatments = $tStmt->fetchAll();
 
-        // Diagnostics + linked report files
+        // Visit-scoped Diagnostics + linked report files
         $dStmt = $db->prepare(
             "SELECT mdt.*,
                     CONCAT(ord.first_name, ' ', ord.last_name) AS ordered_by_name,
@@ -4176,9 +4373,10 @@ final class VetClinicalWorkflowService
              LEFT JOIN employee ord ON ord.employee_id = mdt.ordered_by_employee_id
              LEFT JOIN employee rvw ON rvw.employee_id = mdt.reviewed_by_employee_id
              WHERE mdt.medical_record_id = ? AND mdt.business_unit_id = ?
+               AND (? = 0 OR mdt.encounter_id = ?)
              ORDER BY mdt.ordered_at ASC, mdt.diagnostic_test_id ASC"
         );
-        $dStmt->execute([$recordId, self::UNIT_ID]);
+        $dStmt->execute([$recordId, self::UNIT_ID, $activeEncId, $activeEncId]);
         $diagnostics = $dStmt->fetchAll();
 
         $fStmt = $db->prepare(
@@ -4221,7 +4419,6 @@ final class VetClinicalWorkflowService
             $tid = (int)$diag['diagnostic_test_id'];
             $linked = $filesByTest[$tid] ?? [];
             if ($forCustomer) {
-                // Customer visibility rule: always show referral slip; gate files & interpretation on COMPLETED
                 if ((string)$diag['status'] !== 'COMPLETED') {
                     $diag['clinical_interpretation'] = null;
                     $diag['result_summary'] = null;
@@ -4236,7 +4433,7 @@ final class VetClinicalWorkflowService
         }
         unset($diag);
 
-        // Prescriptions
+        // Visit-scoped Prescriptions
         $rxStmt = $db->prepare(
             "SELECT mp.*,
                     CONCAT(pe.first_name, ' ', pe.last_name) AS prescriber_name,
@@ -4245,13 +4442,27 @@ final class VetClinicalWorkflowService
              LEFT JOIN employee pe ON pe.employee_id = mp.prescribed_by_employee_id
              LEFT JOIN employee ce ON ce.employee_id = mp.collected_by_employee_id
              WHERE mp.medical_record_id = ? AND mp.business_unit_id = ?
+               AND (? = 0 OR mp.encounter_id = ?)
              ORDER BY mp.issued_at ASC, mp.prescription_id ASC"
         );
-        $rxStmt->execute([$recordId, self::UNIT_ID]);
+        $rxStmt->execute([$recordId, self::UNIT_ID, $activeEncId, $activeEncId]);
         $prescriptions = $rxStmt->fetchAll();
+
+        // Visit-scoped Involved Employees (consultation_participants)
+        $partStmt = $db->prepare(
+            "SELECT cp.employee_id, CONCAT(e.first_name, ' ', e.last_name) AS full_name, e.position
+             FROM consultation_participants cp
+             JOIN employee e ON e.employee_id = cp.employee_id
+             WHERE cp.medical_record_id = ? AND cp.business_unit_id = ?
+               AND (? = 0 OR cp.encounter_id = ?)
+             ORDER BY e.first_name ASC, e.last_name ASC"
+        );
+        $partStmt->execute([$recordId, self::UNIT_ID, $activeEncId, $activeEncId]);
+        $participants = $partStmt->fetchAll();
 
         return [
             'record' => $record,
+            'active_visit' => $activeVisit,
             'settings' => $settings,
             'is_legacy_034' => $isLegacy034,
             'latest_visit_summary' => $latestVisitSummary,
@@ -4262,6 +4473,7 @@ final class VetClinicalWorkflowService
             'treatments' => $treatments,
             'diagnostics' => $diagnostics,
             'prescriptions' => $prescriptions,
+            'participants' => $participants,
         ];
     }
 

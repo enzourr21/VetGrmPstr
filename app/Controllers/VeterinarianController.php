@@ -5,6 +5,7 @@ namespace App\Controllers;
 
 use App\Core\Controller;
 use App\Core\CSRF;
+use App\Core\Pagination;
 use App\Core\Session;
 use App\Services\VeterinarianClinicalService;
 use App\Services\VetWalkInQueueService;
@@ -314,6 +315,318 @@ final class VeterinarianController extends Controller
         ]);
     }
 
+    public function appointmentModalData(int $id): void
+    {
+        $ctx = $this->requireUnit2ClinicalWorkspace(['vet', 'nurse', 'assistant']);
+        $isAssistant = !empty($ctx['is_assistant']) && empty($ctx['is_vet']) && empty($ctx['is_nurse']);
+        $isVet = !empty($ctx['is_vet']);
+        $isNurse = !empty($ctx['is_nurse']);
+        $myEmpId = (int)($ctx['employee_id'] ?? 0);
+
+        $res = VeterinarianClinicalService::getAppointmentDetail(
+            $this->db,
+            $id,
+            $ctx['employee_id'],
+            !empty($ctx['is_super']) || $isAssistant
+        );
+        if (!$res['ok']) {
+            $code = (int)($res['code'] ?? 404);
+            $this->respondJsonPayload(['ok' => false, 'error' => (string)($res['error'] ?? 'Appointment not found.')], $code);
+        }
+
+        $a = $res['appointment'];
+        $st = (string)$a['status_name'];
+        $stSlug = strtolower(str_replace(' ', '-', $st));
+        $canStartStatus = in_array($st, ['Confirmed', 'In Progress'], true);
+        $isWalkIn = !empty($a['is_walk_in']);
+        $isUnassignedWalkIn = ($isWalkIn && empty($a['walk_in_claimed_at']));
+        $recordsByPet = $a['records_by_pet'] ?? [];
+
+        $patientsOut = [];
+        foreach (($a['pets'] ?? []) as $p) {
+            $pid = (int)$p['pet_id'];
+            $existingMr = $isAssistant ? null : ($recordsByPet[$pid] ?? null);
+            $existingOut = null;
+            if ($existingMr) {
+                $mrAttId = (int)($existingMr['attending_employee_id'] ?? 0);
+                $isColleague = ($mrAttId > 0 && $myEmpId > 0 && $mrAttId !== $myEmpId);
+                $existingVisitId = (int)($existingMr['visit_id'] ?? $existingMr['encounter_id'] ?? 0);
+                $existingOut = [
+                    'medical_record_id' => (int)$existingMr['medical_record_id'],
+                    'visit_id' => $existingVisitId,
+                    'visit_number' => (int)($existingMr['visit_number'] ?? 1),
+                    'record_number' => (string)$existingMr['record_number'],
+                    'status_label' => VeterinarianClinicalService::statusLabel((string)$existingMr['record_status'], $existingMr['finalization_type'] ?? null),
+                    'is_colleague' => $isColleague,
+                    'url' => '/vet/clinical/consultations/' . (int)$existingMr['medical_record_id'] . ($existingVisitId > 0 ? '?visit_id=' . $existingVisitId : ''),
+                ];
+            }
+
+            $activeOpenVisit = \App\Services\VetClinicalWorkflowService::getActiveOpenVisitForPatient($this->db, $pid);
+            $hasBlockingOpenVisit = ($activeOpenVisit !== null && (int)($activeOpenVisit['appointment_id'] ?? 0) !== $id);
+
+            // Role-appropriate primary action (strict Pass 2 + Single-Open-Visit invariant)
+            $action = null;
+            if ($isAssistant) {
+                if (!empty($recordsByPet[$pid]['medical_record_id']) && in_array((string)($recordsByPet[$pid]['record_status'] ?? ''), ['IN_PROGRESS', 'AWAITING_TEST_RESULTS'], true)) {
+                    $vId = (int)($recordsByPet[$pid]['visit_id'] ?? $recordsByPet[$pid]['encounter_id'] ?? 0);
+                    $action = [
+                        'type' => 'link',
+                        'label' => 'Open Active Chart',
+                        'url' => '/vet/clinical/consultations/' . (int)$recordsByPet[$pid]['medical_record_id'] . ($vId > 0 ? '?visit_id=' . $vId : ''),
+                    ];
+                } elseif ($isUnassignedWalkIn && $st === 'In Progress') {
+                    if ($hasBlockingOpenVisit) {
+                        $action = [
+                            'type' => 'blocked_open_visit',
+                            'label' => 'Active Visit Open',
+                            'message' => 'This patient already has an open clinical visit. Close or finalize the active visit before starting a new intake.',
+                            'open_visit' => null,
+                        ];
+                    } else {
+                        $action = [
+                            'type' => 'post',
+                            'label' => 'Start Intake',
+                            'url' => '/vet/clinical/walk-ins/' . $id . '/start-intake',
+                        ];
+                    }
+                }
+            } else {
+                if ($isUnassignedWalkIn) {
+                    if ($hasBlockingOpenVisit) {
+                        $ovStatus = (string)$activeOpenVisit['visit_status'] === 'AWAITING_TEST_RESULTS' ? 'Awaiting Lab Results' : 'In Progress';
+                        $action = [
+                            'type' => 'blocked_open_visit',
+                            'label' => 'Open Active Visit',
+                            'message' => "Cannot start a new visit while {$activeOpenVisit['record_number']} · Visit {$activeOpenVisit['visit_number']} ({$ovStatus}) is still open. Open the active visit to finalize it — or use Close as Incomplete for an unrelated emergency.",
+                            'open_visit' => $activeOpenVisit,
+                        ];
+                    } else {
+                        $action = [
+                            'type' => 'post',
+                            'label' => 'Claim Attending Clinician',
+                            'url' => '/vet/clinical/walk-ins/' . $id . '/claim',
+                        ];
+                    }
+                } elseif ($existingOut !== null) {
+                    $action = [
+                        'type' => 'link',
+                        'label' => ($canStartStatus && $existingOut['is_colleague']) ? 'Join Consultation' : ('Open ' . $existingOut['record_number'] . ' · Visit ' . $existingOut['visit_number']),
+                        'url' => $existingOut['url'],
+                    ];
+                } elseif ($canStartStatus && empty($ctx['is_oversight'])) {
+                    if ($hasBlockingOpenVisit) {
+                        $ovStatus = (string)$activeOpenVisit['visit_status'] === 'AWAITING_TEST_RESULTS' ? 'Awaiting Lab Results' : 'In Progress';
+                        $action = [
+                            'type' => 'blocked_open_visit',
+                            'label' => 'Open Active Visit',
+                            'message' => "Cannot start a new visit while {$activeOpenVisit['record_number']} · Visit {$activeOpenVisit['visit_number']} ({$ovStatus}) is still open. Open the active visit to finalize it — or use Close as Incomplete for an unrelated emergency.",
+                            'open_visit' => $activeOpenVisit,
+                        ];
+                    } else {
+                        $action = [
+                            'type' => 'start_modal_step2',
+                            'label' => 'Start Consultation',
+                            'pet_id' => $pid,
+                        ];
+                    }
+                }
+            }
+
+            $patientsOut[] = [
+                'pet_id' => $pid,
+                'pet_name' => (string)$p['pet_name'],
+                'species' => (string)($p['species'] ?? ''),
+                'breed' => (string)($p['breed'] ?? ''),
+                'sex' => ucfirst((string)($p['sex'] ?? 'unknown')),
+                'age' => VeterinarianClinicalService::formatAge($p['date_of_birth'] ?? null),
+                'weight_kg' => $p['weight_kg'] !== null ? number_format((float)$p['weight_kg'], 2) . ' kg' : null,
+                'profile_url' => '/vetclinic/vet/patients/' . $pid,
+                'existing_record' => $existingOut,
+                'active_open_visit' => $isAssistant ? null : $activeOpenVisit,
+                'action' => $action,
+            ];
+        }
+
+        $servicesOut = [];
+        foreach (($a['services'] ?? []) as $sv) {
+            $servicesOut[] = [
+                'service_name' => (string)$sv['service_name'],
+                'performer_name' => (string)($sv['performer_name'] ?: 'Clinic Team'),
+                'duration_minutes' => (int)($sv['estimated_duration_minutes'] ?: 30),
+                'status_label' => ucfirst((string)($sv['performed_status'] ?? 'Pending')),
+            ];
+        }
+
+        $checkedInStaff = $isAssistant
+            ? []
+            : VeterinarianClinicalService::listCheckedInClinicalStaff($this->db, $myEmpId > 0 ? $myEmpId : null);
+
+        $this->respondJsonPayload([
+            'ok' => true,
+            'appointment' => [
+                'appointment_id' => $id,
+                'status_name' => $st,
+                'status_slug' => $stSlug,
+                'formatted_date' => (string)$a['formatted_date'],
+                'formatted_time' => (string)$a['formatted_time'],
+                'duration_minutes' => (int)($a['duration_minutes'] ?? 30),
+                'is_walk_in' => $isWalkIn,
+                'is_unassigned_walk_in' => $isUnassignedWalkIn,
+                'owner' => [
+                    'name' => (string)$a['customer_name'],
+                    'phone' => (string)($a['customer_phone'] ?: 'Not on file'),
+                    'email' => (string)($a['customer_email'] ?: 'Not on file'),
+                    'billing_status' => !empty($a['invoice_status']) ? ucfirst((string)$a['invoice_status']) : 'Managed by Reception',
+                ],
+                'services' => $servicesOut,
+                'clinical_notes_clean' => (string)($a['clinical_notes_clean'] ?? ''),
+                'fallback_url' => '/vetclinic/vet/appointments/' . $id,
+            ],
+            'patients' => $patientsOut,
+            'checked_in_staff' => $checkedInStaff,
+            'permissions' => [
+                'is_vet' => $isVet,
+                'is_nurse' => $isNurse,
+                'is_assistant' => $isAssistant,
+                'can_start_scheduled' => ($isVet || $isNurse) && $canStartStatus && empty($ctx['is_oversight']),
+            ],
+        ]);
+    }
+
+    public function startConsultationFromModal(int $id): void
+    {
+        $ctx = $this->requireUnit2ClinicalWorkspace(['vet', 'nurse']);
+        CSRF::check();
+
+        $wantsJson = $this->isAsyncJsonRequest() || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json');
+        $respondErr = function (string $msg, int $code = 422) use ($wantsJson, $id): never {
+            if ($wantsJson) {
+                $this->respondJsonPayload(['ok' => false, 'code' => $code, 'error' => $msg], $code);
+            }
+            if ($code === 403) {
+                $this->forbidden($msg);
+            }
+            Session::flash('error', $msg);
+            $this->redirect("/vetclinic/vet/appointments/{$id}");
+        };
+
+        // Pass 1 Checked-In Operational Gate
+        if (empty($ctx['is_super']) && !empty($ctx['employee_id'])) {
+            $attCheck = (new \App\Services\EmployeeAttendanceService($this->db))->hasApprovedAttendanceToday(
+                (int)$ctx['employee_id'],
+                VeterinarianClinicalService::UNIT_ID
+            );
+            if (empty($attCheck['checked_in'])) {
+                $respondErr((string)($attCheck['error'] ?? 'Daily attendance check-in is required before starting a consultation.'), 403);
+            }
+        }
+
+        $apptStmt = $this->db->prepare(
+            "SELECT a.appointment_id, st.status_name
+             FROM appointment a
+             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+             WHERE a.appointment_id = ? AND a.business_unit_id = 2 AND a.appointment_type = 'medical'
+             LIMIT 1"
+        );
+        $apptStmt->execute([$id]);
+        $apptRow = $apptStmt->fetch();
+        if (!$apptRow) {
+            $respondErr('Appointment not found.', 404);
+        }
+        if (!in_array((string)$apptRow['status_name'], ['Confirmed', 'In Progress'], true)) {
+            $respondErr('Only Confirmed or In Progress appointments can start a consultation.', 422);
+        }
+
+        $petId = (int)$this->post('pet_id', '0');
+        $rawParticipants = $_POST['participant_employee_ids'] ?? [];
+        $participantIds = is_array($rawParticipants) ? array_map('intval', $rawParticipants) : [];
+
+        if ($petId <= 0) {
+            $respondErr('Please select a patient.', 422);
+        }
+
+        // Strict Single-Open-Visit Invariant safety net BEFORE transitioning appointment status
+        $activeOpenVisit = \App\Services\VetClinicalWorkflowService::getActiveOpenVisitForPatient($this->db, $petId);
+        if ($activeOpenVisit !== null) {
+            $ovStatus = (string)$activeOpenVisit['visit_status'] === 'AWAITING_TEST_RESULTS' ? 'Awaiting Lab Results' : 'In Progress';
+            $ovLabel = (string)$activeOpenVisit['record_number'] . ' · Visit ' . (int)$activeOpenVisit['visit_number'];
+            $conflictMsg = "Cannot start a new visit: this patient already has an open visit ({$ovLabel} — {$ovStatus}). Open the active visit to finalize it, or use Close as Incomplete for an unrelated emergency.";
+            if ($wantsJson) {
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => 409,
+                    'error' => $conflictMsg,
+                    'open_visit' => $activeOpenVisit,
+                ], 409);
+            }
+            http_response_code(409);
+            Session::flash('error', $conflictMsg);
+            $this->redirect("/vetclinic/vet/appointments/{$id}");
+        }
+
+        // Transition Confirmed -> In Progress if needed
+        if ((string)$apptRow['status_name'] === 'Confirmed') {
+            $trRes = VeterinarianClinicalService::transitionAppointmentStatus(
+                $this->db,
+                $id,
+                'In Progress',
+                $ctx['uid'],
+                $ctx['employee_id'],
+                !empty($ctx['is_super'])
+            );
+            if (!$trRes['ok']) {
+                $respondErr((string)($trRes['error'] ?? 'Could not transition appointment to In Progress.'), (int)($trRes['code'] ?? 422));
+            }
+        }
+
+        $payload = [
+            'appointment_id' => $id,
+            'pet_id' => $petId,
+        ];
+        if (!empty($ctx['employee_id'])) {
+            $payload['attending_employee_id'] = (int)$ctx['employee_id'];
+        }
+        $startRes = \App\Services\VetClinicalWorkflowService::startConsultation(
+            $this->db,
+            $payload,
+            $ctx['uid'],
+            $ctx['employee_id']
+        );
+        if (!$startRes['ok']) {
+            $err = is_array($startRes['errors'] ?? null) ? (string)reset($startRes['errors']) : 'Could not start consultation.';
+            $code = (int)($startRes['code'] ?? 422);
+            if ($wantsJson && $code === 409) {
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => 409,
+                    'error' => $err,
+                    'open_visit' => $startRes['open_visit'] ?? null,
+                ], 409);
+            }
+            $respondErr($err, $code);
+        }
+        $mrId = (int)$startRes['medical_record_id'];
+        $visitId = (int)($startRes['encounter_id'] ?? $startRes['visit_id'] ?? 0);
+        $redirectUrl = "/vet/clinical/consultations/{$mrId}" . ($visitId > 0 ? "?visit_id={$visitId}" : '');
+
+        if ($participantIds !== []) {
+            VeterinarianClinicalService::saveConsultationParticipants($this->db, $mrId, $participantIds, $ctx['uid'], $visitId > 0 ? $visitId : null);
+        }
+
+        if ($wantsJson) {
+            $this->respondJsonPayload([
+                'ok' => true,
+                'medical_record_id' => $mrId,
+                'visit_id' => $visitId,
+                'redirect_url' => $redirectUrl,
+            ]);
+        }
+
+        Session::flash('success', 'Consultation ready.');
+        $this->redirect($redirectUrl);
+    }
+
     public function appointmentDetail(int $id): void
     {
         $ctx = $this->requireUnit2ClinicalWorkspace(['vet', 'nurse', 'assistant']);
@@ -413,16 +726,20 @@ final class VeterinarianController extends Controller
         $isWalkIn = (int)($appt['is_walk_in'] ?? 0) === 1;
 
         $mrStmt = $this->db->prepare(
-            "SELECT medical_record_id, record_number, record_status, attending_employee_id
-             FROM medical_record
-             WHERE appointment_id = ? AND business_unit_id = ?
-             ORDER BY (record_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')) DESC, medical_record_id DESC"
+            "SELECT ce.encounter_id AS visit_id, ce.medical_record_id, mr.record_number,
+                    ce.visit_status AS record_status, ce.attending_employee_id
+             FROM clinical_encounter ce
+             JOIN medical_record mr
+               ON mr.medical_record_id = ce.medical_record_id
+              AND mr.business_unit_id = ce.business_unit_id
+             WHERE ce.appointment_id = ? AND ce.business_unit_id = ?
+             ORDER BY (ce.visit_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')) DESC, ce.encounter_id DESC"
         );
         $mrStmt->execute([$apptId, self::UNIT_ID]);
         $records = $mrStmt->fetchAll();
 
         if ($records === []) {
-            Session::flash('error', "Appointment #{$apptId} does not have an active consultation yet. An attending Veterinarian or Vet Nurse must start it first.");
+            Session::flash('error', "Appointment #{$apptId} does not have an active visit yet. An attending Veterinarian or Vet Nurse must start it first.");
             $this->redirect($returnTo);
         }
 
@@ -449,7 +766,7 @@ final class VeterinarianController extends Controller
             $this->redirect($returnTo);
         }
 
-        $this->redirect('/vet/clinical/consultations/' . (int)$openRecord['medical_record_id']);
+        $this->redirect('/vet/clinical/consultations/' . (int)$openRecord['medical_record_id'] . '?visit_id=' . (int)$openRecord['visit_id']);
     }
 
     // =========================================================================
@@ -514,23 +831,27 @@ final class VeterinarianController extends Controller
     public function medicalRecords(): void
     {
         $ctx = $this->requireUnit2ClinicalWorkspace(['vet', 'nurse']);
+        $partialTarget = $this->requestedAsyncRegion(['vet-medical-records-results']);
         $filters = [
             'status' => $this->get('status'),
             'q' => $this->get('q'),
             'pet_id' => $this->get('pet_id'),
-            'date_from' => $this->get('date_from'),
-            'date_to' => $this->get('date_to'),
-            'mine' => $this->get('mine') === '1',
         ];
         $data = VeterinarianClinicalService::listMedicalRecords($this->db, $filters, $ctx['employee_id']);
 
-        $this->render('vetclinic_vet/medical_records', [
+        $viewData = [
             'title' => 'Medical Records · ' . $ctx['workspace_label'],
             'vet' => $ctx,
             'filters' => $filters,
             'records' => $data['records'],
             'counts' => $data['counts'],
-        ]);
+        ];
+
+        if ($partialTarget === 'vet-medical-records-results') {
+            $this->renderPartialView('vet-medical-records-results', 'vetclinic_vet/_medical_records_results', $viewData);
+        }
+
+        $this->render('vetclinic_vet/medical_records', $viewData);
     }
 
     public function newMedicalRecord(): void
@@ -613,24 +934,30 @@ final class VeterinarianController extends Controller
     public function diagnostics(): void
     {
         $ctx = $this->requireUnit2ClinicalWorkspace(['vet', 'nurse']);
+        $partialTarget = $this->requestedAsyncRegion(['vet-diagnostics-results']);
         $filters = [
             'status' => $this->get('status', 'PENDING_ALL'),
             'category' => $this->get('category'),
-            'abnormal' => $this->get('abnormal') === '1',
+            'abnormal' => false,
             'q' => $this->get('q'),
         ];
 
         $data = VeterinarianClinicalService::listDiagnostics($this->db, $filters);
-        $activeRecords = VeterinarianClinicalService::listActiveRecordsForSelection($this->db, 60);
 
-        $this->render('vetclinic_vet/diagnostics', [
+        $viewData = [
             'title' => 'Diagnostic Results · ' . $ctx['workspace_label'],
             'vet' => $ctx,
             'filters' => $filters,
             'diagnostics' => $data['diagnostics'],
             'counts' => $data['counts'],
-            'activeRecords' => $activeRecords,
-        ]);
+        ];
+
+        if ($partialTarget === 'vet-diagnostics-results') {
+            $this->renderPartialView('vet-diagnostics-results', 'vetclinic_vet/_diagnostics_results', $viewData);
+        }
+
+        $viewData['activeRecords'] = VeterinarianClinicalService::listActiveRecordsForSelection($this->db, 60);
+        $this->render('vetclinic_vet/diagnostics', $viewData);
     }
 
     public function orderDiagnostic(int $id): void
@@ -783,9 +1110,36 @@ final class VeterinarianController extends Controller
     public function employees(): void
     {
         $ctx = $this->requireUnit2ClinicalWorkspace(['vet']);
+        $partialTarget = $this->requestedAsyncRegion(['vet-employees-results']);
 
         $q = $this->get('q');
         $wsFilter = $this->get('work_status');
+        $requestedPage = Pagination::parsePage($_GET['page'] ?? 1);
+        $perPage = 7;
+
+        $fromWhereSql = "FROM employee e
+                JOIN user_account ua ON ua.user_account_id = e.user_account_id
+                LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
+                WHERE e.business_unit_id = ?
+                  AND ua.is_super_admin = 0";
+
+        $params = [self::UNIT_ID];
+
+        if ($q !== '') {
+            $fromWhereSql .= " AND (e.first_name LIKE ? OR e.last_name LIKE ? OR CONCAT(e.first_name, ' ', e.last_name) LIKE ? OR ua.email LIKE ?)";
+            $like = '%' . $q . '%';
+            array_push($params, $like, $like, $like, $like);
+        }
+
+        if ($wsFilter !== '') {
+            $fromWhereSql .= " AND COALESCE(ews.work_status, 'Free') = ?";
+            $params[] = $wsFilter;
+        }
+
+        $cntStmt = $this->db->prepare("SELECT COUNT(*) {$fromWhereSql}");
+        $cntStmt->execute($params);
+        $totalEmployees = (int)$cntStmt->fetchColumn();
+        $pagination = Pagination::resolve($totalEmployees, $requestedPage, $perPage);
 
         $sql = "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.phone, e.employee_status,
                        ua.email, ua.account_status,
@@ -797,38 +1151,35 @@ final class VeterinarianController extends Controller
                         WHERE ps.performer_employee_id = e.employee_id
                           AND a.preferred_date = CURDATE()
                           AND a.appointment_status_id NOT IN (4, 5)) AS today_assignments
-                FROM employee e
-                JOIN user_account ua ON ua.user_account_id = e.user_account_id
-                LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
-                WHERE e.business_unit_id = ?
-                  AND ua.is_super_admin = 0";
-
-        $params = [self::UNIT_ID];
-
-        if ($q !== '') {
-            $sql .= " AND (e.first_name LIKE ? OR e.last_name LIKE ? OR CONCAT(e.first_name, ' ', e.last_name) LIKE ? OR ua.email LIKE ?)";
-            $like = '%' . $q . '%';
-            array_push($params, $like, $like, $like, $like);
-        }
-
-        if ($wsFilter !== '') {
-            $sql .= " AND COALESCE(ews.work_status, 'Free') = ?";
-            $params[] = $wsFilter;
-        }
-
-        $sql .= " ORDER BY CASE WHEN COALESCE(ews.work_status, 'Free') = 'On Duty' THEN 1 ELSE 2 END, e.employee_id ASC";
+                {$fromWhereSql}
+                ORDER BY CASE WHEN COALESCE(ews.work_status, 'Free') = 'On Duty' THEN 1 ELSE 2 END, e.employee_id ASC
+                LIMIT " . (int)$pagination['per_page'] . ' OFFSET ' . (int)$pagination['offset'];
 
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
         $employees = $stmt->fetchAll();
 
-        $this->render('vetclinic_vet/employees', [
+        $viewData = [
             'title' => 'Employees · ' . $ctx['workspace_label'],
             'vet' => $ctx,
             'unitName' => 'Veterinary Clinic',
             'employees' => $employees,
+            'totalEmployees' => $totalEmployees,
+            'pagination' => $pagination,
+            'paginationBasePath' => '/vetclinic/vet/employees',
+            'paginationQuery' => [
+                'q' => $q,
+                'work_status' => $wsFilter,
+            ],
+            'paginationAriaLabel' => 'Veterinary Clinic employees pagination',
             'searchQuery' => $q,
             'workStatusFilter' => $wsFilter,
-        ]);
+        ];
+
+        if ($partialTarget === 'vet-employees-results') {
+            $this->renderPartialView('vet-employees-results', 'vetclinic_vet/_employees_results', $viewData);
+        }
+
+        $this->render('vetclinic_vet/employees', $viewData);
     }
 }

@@ -75,11 +75,21 @@ final class AppointmentController extends Controller
             $operatingHours = [];
         }
 
+        $pets = $p->fetchAll();
+        $openVisitsByPet = [];
+        if ($type === 'medical' && $pets !== []) {
+            $openVisitsByPet = \App\Services\VetClinicalWorkflowService::getActiveOpenVisitsByPetIds(
+                $this->db,
+                array_map(static fn(array $row): int => (int)$row['pet_id'], $pets)
+            );
+        }
+
         $title = $type === 'medical' ? 'Request a veterinary appointment' : 'Request a grooming appointment';
         return [
             'title' => $title,
             'appointmentType' => $type,
-            'pets' => $p->fetchAll(),
+            'pets' => $pets,
+            'openVisitsByPet' => $openVisitsByPet,
             'services' => $s->fetchAll(),
             'selected' => $selected,
             'errors' => $errors,
@@ -114,64 +124,169 @@ final class AppointmentController extends Controller
         if ($time !== '' && !preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $time)) $errors['preferred_time'] = 'Enter a valid time.';
         if (mb_strlen($notes) > 1000) $errors['notes'] = 'Maximum 1000 characters.';
 
-        // pets[petId][] = serviceId  — normalise to unique int ids
-        $raw = $_POST['pets'] ?? [];
         $selected = [];
-        if (is_array($raw)) {
-            foreach ($raw as $petId => $svcs) {
-                if (!is_array($svcs)) continue;
-                $ids = array_values(array_unique(array_filter(array_map('intval', $svcs), fn($x) => $x > 0)));
-                if ($ids) $selected[(int)$petId] = $ids;
+        $petReasons = [];
+        $prices = [];
+        $petNamesById = [];
+        $hasOpenVisitConflict = false;
+
+        if ($type === 'medical') {
+            // Veterinary appointments collect a per-pet Reason for visit instead of service selection
+            $rawSelectedPets = $_POST['selected_pets'] ?? [];
+            $rawReasons = $_POST['pet_reasons'] ?? [];
+            $selectedPetIds = [];
+            if (is_array($rawSelectedPets)) {
+                $selectedPetIds = array_values(array_unique(array_filter(array_map('intval', $rawSelectedPets), fn($x) => $x > 0)));
             }
+            if ($selectedPetIds === [] && is_array($rawReasons)) {
+                foreach ($rawReasons as $pidKey => $reasonVal) {
+                    if ((int)$pidKey > 0 && trim((string)$reasonVal) !== '') {
+                        $selectedPetIds[] = (int)$pidKey;
+                    }
+                }
+            }
+            if ($selectedPetIds === []) {
+                $errors['pets'] = 'Choose at least one pet and provide a reason for visit.';
+            } else {
+                foreach ($selectedPetIds as $pid) {
+                    $reason = trim((string)(is_array($rawReasons) ? ($rawReasons[$pid] ?? '') : ''));
+                    $petReasons[$pid] = $reason;
+                    $selected[$pid] = [];
+                    if ($reason === '') {
+                        $errors['pets'] = 'Please provide a reason for visit for every selected pet.';
+                    } elseif (mb_strlen($reason) > 500) {
+                        $errors['pets'] = 'Reason for visit must be 500 characters or fewer.';
+                    }
+                }
+            }
+        } else {
+            // Grooming: pets[petId][] = serviceId — normalise to unique int ids
+            $raw = $_POST['pets'] ?? [];
+            if (is_array($raw)) {
+                foreach ($raw as $petId => $svcs) {
+                    if (!is_array($svcs)) continue;
+                    $ids = array_values(array_unique(array_filter(array_map('intval', $svcs), fn($x) => $x > 0)));
+                    if ($ids) $selected[(int)$petId] = $ids;
+                }
+            }
+            if (!$selected) $errors['pets'] = 'Choose at least one pet and at least one service for it.';
         }
-        if (!$selected) $errors['pets'] = 'Choose at least one pet and at least one service for it.';
 
         if (!$errors) {
             // every pet must belong to this customer and be active
             $ph = implode(',', array_fill(0, count($selected), '?'));
-            $c = $this->db->prepare("SELECT pet_id FROM pet WHERE customer_id=? AND pet_status='active' AND pet_id IN ($ph)");
+            $c = $this->db->prepare("SELECT pet_id, pet_name FROM pet WHERE customer_id=? AND pet_status='active' AND pet_id IN ($ph)");
             $c->execute([$cid, ...array_keys($selected)]);
-            if (count($c->fetchAll()) !== count($selected)) $errors['pets'] = 'One of the selected pets is not available.';
+            $ownedPets = $c->fetchAll();
+            foreach ($ownedPets as $op) {
+                $petNamesById[(int)$op['pet_id']] = (string)$op['pet_name'];
+            }
+            if (count($ownedPets) !== count($selected)) {
+                $errors['pets'] = 'One of the selected pets is not available.';
+            } elseif ($type === 'medical') {
+                // Single-Open-Visit Invariant (Unit-2 Veterinary ONLY; Unit-3 Grooming remains independent)
+                foreach (array_keys($selected) as $selectedPetId) {
+                    $openVisit = \App\Services\VetClinicalWorkflowService::getActiveOpenVisitForPatient($this->db, (int)$selectedPetId);
+                    if ($openVisit !== null) {
+                        $errors['pets'] = \App\Services\VetClinicalWorkflowService::OPEN_VISIT_BOOKING_CONFLICT_MSG;
+                        $hasOpenVisitConflict = true;
+                        break;
+                    }
+                }
+            }
 
-            // every service must be active and match this appointment's service category (price from DB)
-            $allOccurrenceSvc = array_merge(...array_values($selected));
-            $allSvc = array_values(array_unique($allOccurrenceSvc));
-            $ph2 = implode(',', array_fill(0, count($allSvc), '?'));
-            $q = $this->db->prepare("SELECT service_id, base_price FROM service WHERE service_category=? AND service_status='active' AND service_id IN ($ph2)");
-            $q->execute([$type, ...$allSvc]);
-            $prices = array_column($q->fetchAll(), 'base_price', 'service_id');
-            if (count($prices) !== count($allSvc)) {
-                $errors['pets'] = 'One of the selected services is not available.';
-            } else {
-                // Enforce centralized operating-hours validation using full multi-pet duration
-                $durationMinutes = \App\Models\AppointmentScheduleValidator::calculateServiceDuration($this->db, $allOccurrenceSvc);
-                $ohCheck = \App\Models\AppointmentScheduleValidator::validateOperatingHours(
-                    $this->db,
-                    $unit,
-                    $date,
-                    $time !== '' ? $time : null,
-                    $durationMinutes
-                );
-                if (!$ohCheck['valid']) {
-                    $errKey = in_array($ohCheck['rule'], ['closed_day', 'timezone', 'operating_hours_config'], true)
-                        ? 'preferred_date'
-                        : 'preferred_time';
-                    $errors[$errKey] = (string)$ohCheck['error'];
+            if (!$errors) {
+                if ($type === 'medical') {
+                    $durationMinutes = max(30, count($selected) * 30);
+                    $ohCheck = \App\Models\AppointmentScheduleValidator::validateOperatingHours(
+                        $this->db,
+                        $unit,
+                        $date,
+                        $time !== '' ? $time : null,
+                        $durationMinutes
+                    );
+                    if (!$ohCheck['valid']) {
+                        $errKey = in_array($ohCheck['rule'], ['closed_day', 'timezone', 'operating_hours_config'], true)
+                            ? 'preferred_date'
+                            : 'preferred_time';
+                        $errors[$errKey] = (string)$ohCheck['error'];
+                    }
+                } else {
+                    // Grooming: every service must be active and match this appointment's service category (price from DB)
+                    $allOccurrenceSvc = array_merge(...array_values($selected));
+                    $allSvc = array_values(array_unique($allOccurrenceSvc));
+                    $ph2 = implode(',', array_fill(0, count($allSvc), '?'));
+                    $q = $this->db->prepare("SELECT service_id, base_price FROM service WHERE service_category=? AND service_status='active' AND service_id IN ($ph2)");
+                    $q->execute([$type, ...$allSvc]);
+                    $prices = array_column($q->fetchAll(), 'base_price', 'service_id');
+                    if (count($prices) !== count($allSvc)) {
+                        $errors['pets'] = 'One of the selected services is not available.';
+                    } else {
+                        // Enforce centralized operating-hours validation using full multi-pet duration
+                        $durationMinutes = \App\Models\AppointmentScheduleValidator::calculateServiceDuration($this->db, $allOccurrenceSvc);
+                        $ohCheck = \App\Models\AppointmentScheduleValidator::validateOperatingHours(
+                            $this->db,
+                            $unit,
+                            $date,
+                            $time !== '' ? $time : null,
+                            $durationMinutes
+                        );
+                        if (!$ohCheck['valid']) {
+                            $errKey = in_array($ohCheck['rule'], ['closed_day', 'timezone', 'operating_hours_config'], true)
+                                ? 'preferred_date'
+                                : 'preferred_time';
+                            $errors[$errKey] = (string)$ohCheck['error'];
+                        }
+                    }
                 }
             }
         }
 
         if ($errors) {
-            http_response_code(422);
-            $this->render('appointments/form', $this->formData($cid, $selected, $errors, ['preferred_date' => $date, 'preferred_time' => $time, 'notes' => $notes], $type));
+            $statusCode = $hasOpenVisitConflict ? 409 : 422;
+            if ($this->isAsyncJsonRequest() || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json')) {
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => $statusCode,
+                    'error' => (string)reset($errors),
+                    'errors' => $errors,
+                ], $statusCode);
+            }
+            http_response_code($statusCode);
+            $this->render('appointments/form', $this->formData($cid, $selected, $errors, ['preferred_date' => $date, 'preferred_time' => $time, 'notes' => $notes, 'pet_reasons' => $petReasons], $type));
             return;
+        }
+
+        $storedNotes = $notes !== '' ? $notes : null;
+        if ($type === 'medical') {
+            $petComplaints = [];
+            $summaryParts = [];
+            foreach ($petReasons as $pid => $reasonText) {
+                $pName = $petNamesById[(int)$pid] ?? ('Pet #' . (int)$pid);
+                $petComplaints[] = [
+                    'pet_id' => (int)$pid,
+                    'pet_name' => $pName,
+                    'chief_complaint' => $reasonText,
+                ];
+                $summaryParts[] = count($petReasons) > 1 ? ($pName . ': ' . $reasonText) : $reasonText;
+            }
+            $combinedReason = implode(' | ', $summaryParts);
+            $notesPayload = [
+                'chief_complaint' => $combinedReason,
+                'reason_for_visit' => $combinedReason,
+                'pet_complaints' => $petComplaints,
+            ];
+            if ($notes !== '') {
+                $notesPayload['customer_notes'] = $notes;
+            }
+            $storedNotes = json_encode($notesPayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: $combinedReason;
         }
 
         try {
             $this->db->beginTransaction();
             $pending = (int)$this->db->query('SELECT appointment_status_id FROM appointment_status WHERE status_name="Pending"')->fetchColumn();
             $this->db->prepare('INSERT INTO appointment (business_unit_id, branch_id, customer_id, appointment_status_id, appointment_type, preferred_date, preferred_time, notes) VALUES (?,?,?,?,?,?,?,?)')
-                ->execute([$unit, Units::mainBranchId($unit), $cid, $pending, $type, $date, $time !== '' ? $time : null, $notes !== '' ? $notes : null]);
+                ->execute([$unit, Units::mainBranchId($unit), $cid, $pending, $type, $date, $time !== '' ? $time : null, $storedNotes]);
             $aid = (int)$this->db->lastInsertId();
             $insPet = $this->db->prepare('INSERT INTO appointment_pet (appointment_id, pet_id) VALUES (?, ?)');
             $insSvc = $this->db->prepare('INSERT INTO requested_pet_service (appointment_pet_id, service_id, requested_price) VALUES (?, ?, ?)');

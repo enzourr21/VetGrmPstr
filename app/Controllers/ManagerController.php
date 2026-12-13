@@ -5293,6 +5293,10 @@ final class ManagerController extends Controller
         $isInventoryManagerOnly = false;
         $partialTarget = $this->requestedAsyncRegion(['manager-employees-results']);
 
+        // Run Pass 1 zero-cron lazy shift reconciliation before computing work status
+        \App\Services\EmployeeAttendanceService::reconcileExpiredShifts($this->db);
+        $todayManila = (new \DateTimeImmutable('now', new \DateTimeZone('Asia/Manila')))->format('Y-m-d');
+
         $q = trim((string)($_GET['q'] ?? ''));
         $posFilter = trim((string)($_GET['position'] ?? ''));
         $wsFilter = trim((string)($_GET['work_status'] ?? ''));
@@ -5303,11 +5307,43 @@ final class ManagerController extends Controller
         $requestedPage = Pagination::parsePage($_GET['page'] ?? 1);
         $perPage = 6;
 
+        $workStatusExpr = "CASE
+            WHEN e.employee_status <> 'active' OR ua.account_status <> 'active' THEN 'Inactive'
+            WHEN ea_today.attendance_id IS NULL THEN 'Off Duty'
+            WHEN ea_today.attendance_status = 'occupied_on_duty'
+                 OR (e.business_unit_id = 2 AND EXISTS (
+                     SELECT 1 FROM medical_record mr_b
+                     WHERE mr_b.business_unit_id = 2
+                       AND mr_b.attending_employee_id = e.employee_id
+                       AND mr_b.record_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')
+                 ))
+                 OR (e.business_unit_id = 3 AND EXISTS (
+                     SELECT 1 FROM appointment_grooming_participant agp_b
+                     JOIN appointment a_b ON a_b.appointment_id = agp_b.appointment_id
+                     JOIN appointment_status st_b ON st_b.appointment_status_id = a_b.appointment_status_id
+                     WHERE agp_b.employee_id = e.employee_id
+                       AND a_b.business_unit_id = 3
+                       AND st_b.status_name = 'In Progress'
+                 ))
+                 OR (e.business_unit_id = 1 AND EXISTS (
+                     SELECT 1 FROM delivery_attempt da_b
+                     WHERE da_b.business_unit_id = 1
+                       AND da_b.courier_employee_id = e.employee_id
+                       AND da_b.outcome = 'in_progress'
+                 ))
+            THEN 'Busy'
+            ELSE 'Free'
+        END";
+
         $fromJoins = "FROM employee e
                 JOIN user_account ua ON ua.user_account_id = e.user_account_id
-                LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id";
+                LEFT JOIN employee_attendance ea_today
+                  ON ea_today.employee_id = e.employee_id
+                 AND ea_today.business_unit_id = e.business_unit_id
+                 AND ea_today.attendance_date = ?
+                 AND ea_today.check_out_time IS NULL";
         $whereSql = "WHERE e.business_unit_id = ?";
-        $params = [$unitId];
+        $params = [$todayManila, $unitId];
 
         if ($acctStatusFilter === 'active') {
             $whereSql .= " AND e.employee_status = 'active' AND ua.account_status = 'active'";
@@ -5342,7 +5378,7 @@ final class ManagerController extends Controller
             $params[] = $posFilter;
         }
         if ($wsFilter !== '') {
-            $whereSql .= " AND COALESCE(ews.work_status, 'Free') = ?";
+            $whereSql .= " AND ({$workStatusExpr}) = ?";
             $params[] = $wsFilter;
         }
 
@@ -5360,7 +5396,7 @@ final class ManagerController extends Controller
                            WHERE ar_sa.user_account_id = ua.user_account_id
                              AND r_sa.role_name IN ('SYSTEM_ADMINISTRATOR', 'SUPER_ADMINISTRATOR')
                        ) AS has_sysadmin_role,
-                       COALESCE(ews.work_status, 'Free') AS work_status
+                       ({$workStatusExpr}) AS work_status
                 {$fromJoins}
                 {$whereSql}
                 ORDER BY e.last_name ASC, e.first_name ASC, e.employee_id ASC

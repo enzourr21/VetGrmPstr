@@ -114,11 +114,14 @@ final class VetWalkInQueueService
              ORDER BY ap.appointment_pet_id ASC"
         );
         $intakeMrStmt = $db->prepare(
-            "SELECT medical_record_id, record_number, record_status, attending_employee_id
-             FROM medical_record
-             WHERE appointment_id = ? AND business_unit_id = ?
-               AND record_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')
-             ORDER BY medical_record_id ASC
+            "SELECT ce.encounter_id, ce.medical_record_id, mr.record_number, ce.visit_status AS record_status, ce.attending_employee_id
+             FROM clinical_encounter ce
+             JOIN medical_record mr
+               ON mr.medical_record_id = ce.medical_record_id
+              AND mr.business_unit_id = ce.business_unit_id
+             WHERE ce.appointment_id = ? AND ce.business_unit_id = ?
+               AND ce.visit_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')
+             ORDER BY ce.encounter_id ASC
              LIMIT 1"
         );
 
@@ -208,12 +211,14 @@ final class VetWalkInQueueService
             $intakeMr = $intakeMrStmt->fetch() ?: null;
             $intakeStarted = ((string)$r['status_name'] === 'In Progress') || ($intakeMr !== null && empty($intakeMr['attending_employee_id']));
             $intakeRecordId = $intakeMr ? (int)$intakeMr['medical_record_id'] : null;
+            $intakeVisitId = $intakeMr ? (int)$intakeMr['encounter_id'] : null;
 
             $queue[] = [
                 'appointment_id' => $apptId,
                 'status_name' => (string)$r['status_name'],
                 'intake_started' => $intakeStarted,
                 'medical_record_id' => $intakeRecordId,
+                'visit_id' => $intakeVisitId,
                 'record_number' => $intakeMr ? (string)$intakeMr['record_number'] : null,
                 'queue_status_label' => $intakeStarted ? 'Intake Started · Needs Clinician' : 'Waiting for Clinician',
                 'is_guest' => $isGuest,
@@ -327,12 +332,12 @@ final class VetWalkInQueueService
                 ];
             }
 
-            // Check for existing medical_record rows on this walk-in appointment
+            // Check for existing Visit rows on this walk-in appointment
             $mrLockStmt = $db->prepare(
-                "SELECT medical_record_id, attending_employee_id, record_status
-                 FROM medical_record
+                "SELECT encounter_id, medical_record_id, attending_employee_id, visit_status AS record_status
+                 FROM clinical_encounter
                  WHERE appointment_id = ? AND business_unit_id = ?
-                 ORDER BY medical_record_id ASC
+                 ORDER BY encounter_id ASC
                  FOR UPDATE"
             );
             $mrLockStmt->execute([$appointmentId, self::UNIT_ID]);
@@ -340,6 +345,7 @@ final class VetWalkInQueueService
 
             if ($existingMrs !== []) {
                 $existingOpenUnassigned = [];
+                $existingOpenVisitIds = [];
                 foreach ($existingMrs as $emr) {
                     if (!empty($emr['attending_employee_id'])) {
                         $db->rollBack();
@@ -351,6 +357,7 @@ final class VetWalkInQueueService
                     }
                     if ((string)$emr['record_status'] === 'IN_PROGRESS') {
                         $existingOpenUnassigned[] = (int)$emr['medical_record_id'];
+                        $existingOpenVisitIds[] = (int)$emr['encounter_id'];
                     }
                 }
                 if ($existingOpenUnassigned !== []) {
@@ -360,6 +367,7 @@ final class VetWalkInQueueService
                         'code' => 200,
                         'appointment_id' => $appointmentId,
                         'medical_record_id' => $existingOpenUnassigned[0],
+                        'visit_id' => $existingOpenVisitIds[0],
                         'medical_record_ids' => $existingOpenUnassigned,
                         'already_started' => true,
                     ];
@@ -385,6 +393,21 @@ final class VetWalkInQueueService
             if ($petsToStart === []) {
                 $db->rollBack();
                 return ['ok' => false, 'code' => 422, 'error' => 'Walk-in appointment has no patient linked.'];
+            }
+
+            // Single-Open-Visit safety net: block starting intake if any patient already has an open Visit
+            foreach ($petsToStart as $ptCheck) {
+                $openVisit = VetClinicalWorkflowService::getActiveOpenVisitForPatient($db, (int)$ptCheck['pet_id'], true);
+                if ($openVisit !== null) {
+                    $db->rollBack();
+                    $statusLabel = (string)$openVisit['visit_status'] === 'AWAITING_TEST_RESULTS' ? 'Awaiting Lab Results' : 'In Progress';
+                    return [
+                        'ok' => false,
+                        'code' => 409,
+                        'error' => "Cannot start intake: {$openVisit['pet_name']} already has an open visit ({$openVisit['record_number']} · Visit {$openVisit['visit_number']} — {$statusLabel}). Close or finalize that visit first.",
+                        'open_visit' => $openVisit,
+                    ];
+                }
             }
 
             $notesData = json_decode((string)($appt['notes'] ?? ''), true);
@@ -450,6 +473,7 @@ final class VetWalkInQueueService
         }
 
         $createdRecordIds = [];
+        $createdVisitIds = [];
         $consultationDate = VetClinicalSettingsService::clinicDateFromUtc($startedAtUtc, $tzName);
 
         foreach ($petsToStart as $ptRow) {
@@ -469,18 +493,30 @@ final class VetWalkInQueueService
             );
             if ($startRes['ok'] && !empty($startRes['medical_record_id'])) {
                 $recId = (int)$startRes['medical_record_id'];
+                $visitId = !empty($startRes['encounter_id']) ? (int)$startRes['encounter_id'] : null;
                 $createdRecordIds[] = $recId;
+                if ($visitId !== null) {
+                    $createdVisitIds[] = $visitId;
+                }
 
                 $complaint = $petComplaintsById[$pid] ?? $fallbackComplaint;
-                if ($complaint !== '') {
-                    $db->prepare("UPDATE medical_record SET chief_complaint = ? WHERE medical_record_id = ? AND chief_complaint IS NULL")
-                        ->execute([$complaint, $recId]);
+                if ($complaint !== '' && $visitId !== null) {
+                    $db->prepare("UPDATE clinical_encounter SET chief_complaint = ? WHERE encounter_id = ? AND chief_complaint IS NULL")
+                        ->execute([$complaint, $visitId]);
                 }
+            } elseif (!empty($startRes['code']) && (int)$startRes['code'] === 409) {
+                $errMsg = is_array($startRes['errors'] ?? null) ? (string)reset($startRes['errors']) : VetClinicalWorkflowService::OPEN_VISIT_BOOKING_CONFLICT_MSG;
+                return [
+                    'ok' => false,
+                    'code' => 409,
+                    'error' => $errMsg,
+                    'open_visit' => $startRes['open_visit'] ?? null,
+                ];
             }
         }
 
         if ($createdRecordIds === []) {
-            return ['ok' => false, 'code' => 500, 'error' => 'Walk-in intake was started, but medical record initialization failed.'];
+            return ['ok' => false, 'code' => 500, 'error' => 'Walk-in intake was started, but visit initialization failed.'];
         }
 
         return [
@@ -488,6 +524,7 @@ final class VetWalkInQueueService
             'code' => 200,
             'appointment_id' => $appointmentId,
             'medical_record_id' => $createdRecordIds[0],
+            'visit_id' => $createdVisitIds[0] ?? null,
             'medical_record_ids' => $createdRecordIds,
             'already_started' => false,
         ];
@@ -567,6 +604,7 @@ final class VetWalkInQueueService
         $fallbackComplaint = '';
         $arrivedAtUtc = '';
         $existingClaimedRecordIds = [];
+        $existingClaimedEncounterIds = [];
 
         $db->beginTransaction();
         try {
@@ -602,12 +640,12 @@ final class VetWalkInQueueService
                 ];
             }
 
-            // Lock any existing medical_record rows (e.g., created by Vet Assistant Start Intake)
+            // Lock any existing Visit rows (e.g., created by Vet Assistant Start Intake)
             $mrLockStmt = $db->prepare(
-                "SELECT medical_record_id, attending_employee_id, record_status
-                 FROM medical_record
+                "SELECT encounter_id, medical_record_id, attending_employee_id, visit_status AS record_status
+                 FROM clinical_encounter
                  WHERE appointment_id = ? AND business_unit_id = ?
-                 ORDER BY medical_record_id ASC
+                 ORDER BY encounter_id ASC
                  FOR UPDATE"
             );
             $mrLockStmt->execute([$appointmentId, self::UNIT_ID]);
@@ -646,6 +684,23 @@ final class VetWalkInQueueService
             if ($petsToStart === []) {
                 $db->rollBack();
                 return ['ok' => false, 'code' => 422, 'error' => 'Walk-in appointment has no patient linked.'];
+            }
+
+            // Single-Open-Visit safety net: if no Visit exists yet for THIS walk-in, ensure no OTHER Visit is open
+            if ($existingMrs === []) {
+                foreach ($petsToStart as $ptCheck) {
+                    $openVisit = VetClinicalWorkflowService::getActiveOpenVisitForPatient($db, (int)$ptCheck['pet_id'], true);
+                    if ($openVisit !== null) {
+                        $db->rollBack();
+                        $statusLabel = (string)$openVisit['visit_status'] === 'AWAITING_TEST_RESULTS' ? 'Awaiting Lab Results' : 'In Progress';
+                        return [
+                            'ok' => false,
+                            'code' => 409,
+                            'error' => "Cannot claim walk-in: {$openVisit['pet_name']} already has an open visit ({$openVisit['record_number']} · Visit {$openVisit['visit_number']} — {$statusLabel}). Open that visit to finalize or Close as Incomplete before starting a new visit.",
+                            'open_visit' => $openVisit,
+                        ];
+                    }
+                }
             }
 
             $notesData = json_decode((string)($appt['notes'] ?? ''), true);
@@ -701,11 +756,11 @@ final class VetWalkInQueueService
                 ];
             }
 
-            // If Vet Assistant already started intake, atomically assign attending_employee_id
+            // If Vet Assistant already started intake, atomically assign attending_employee_id on the Visit
             // while preserving all existing Section 01/04 entries intact.
             if ($existingMrs !== []) {
                 $mrClaimUpd = $db->prepare(
-                    "UPDATE medical_record
+                    "UPDATE clinical_encounter
                      SET attending_employee_id = ?,
                          updated_by_user_id = ?,
                          updated_at = NOW()
@@ -729,6 +784,7 @@ final class VetWalkInQueueService
                 }
                 foreach ($existingMrs as $emr) {
                     $existingClaimedRecordIds[] = (int)$emr['medical_record_id'];
+                    $existingClaimedEncounterIds[] = (int)$emr['encounter_id'];
                 }
             }
 
@@ -804,7 +860,7 @@ final class VetWalkInQueueService
             return ['ok' => false, 'code' => 500, 'error' => 'Failed to claim walk-in: ' . $e->getMessage()];
         }
 
-        // If medical_record(s) already existed from Assistant Start Intake, return them intact!
+        // If Visit(s) already existed from Assistant Start Intake, return them intact!
         if ($existingClaimedRecordIds !== []) {
             return [
                 'ok' => true,
@@ -813,8 +869,9 @@ final class VetWalkInQueueService
                 'walk_in_arrived_at' => $arrivedAtUtc,
                 'claimed_at_utc' => $claimedAtUtc,
                 'medical_record_id' => $existingClaimedRecordIds[0],
+                'visit_id' => $existingClaimedEncounterIds[0] ?? null,
                 'medical_record_ids' => $existingClaimedRecordIds,
-                'encounter_ids' => [],
+                'encounter_ids' => $existingClaimedEncounterIds,
             ];
         }
 
@@ -845,11 +902,11 @@ final class VetWalkInQueueService
                     $createdEncounterIds[] = $encId;
                 }
 
-                // Record chief complaint on medical_record while keeping Section 01 presenting_complaint blank by default
+                // Record chief complaint on the Visit while keeping Section 01 presenting_complaint blank by default
                 $complaint = $petComplaintsById[$pid] ?? $fallbackComplaint;
-                if ($complaint !== '') {
-                    $db->prepare("UPDATE medical_record SET chief_complaint = ? WHERE medical_record_id = ? AND chief_complaint IS NULL")
-                        ->execute([$complaint, $recId]);
+                if ($complaint !== '' && $encId !== null) {
+                    $db->prepare("UPDATE clinical_encounter SET chief_complaint = ? WHERE encounter_id = ? AND chief_complaint IS NULL")
+                        ->execute([$complaint, $encId]);
                 }
             }
         }
@@ -865,6 +922,7 @@ final class VetWalkInQueueService
             'walk_in_arrived_at' => $arrivedAtUtc,
             'claimed_at_utc' => $claimedAtUtc,
             'medical_record_id' => $createdRecordIds[0],
+            'visit_id' => $createdEncounterIds[0] ?? null,
             'medical_record_ids' => $createdRecordIds,
             'encounter_ids' => $createdEncounterIds,
         ];

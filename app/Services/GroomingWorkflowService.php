@@ -1475,28 +1475,49 @@ final class GroomingWorkflowService
             return ['customer_notes' => '', 'proposal' => null, 'customer_counter_proposal' => null, 'decline' => null];
         }
 
-        // If notes holds structured JSON (e.g., billing or walk-in metadata), extract only its human 'raw' field
-        if (str_starts_with($text, '{')) {
-            $decoded = json_decode($text, true);
-            if (is_array($decoded)) {
-                $text = trim((string)($decoded['raw'] ?? ''));
-            }
-        }
-
-        if ($text === '') {
-            return ['customer_notes' => '', 'proposal' => null, 'customer_counter_proposal' => null, 'decline' => null];
-        }
-
         $proposal = null;
         $counterProposal = null;
         $decline = null;
         $cleanLines = [];
+        $petComplaints = [];
+        $reasonForVisit = '';
 
+        // If the entire string is pure JSON, decode it directly
+        if (str_starts_with($text, '{')) {
+            $decodedWhole = json_decode($text, true);
+            if (is_array($decodedWhole)) {
+                $reasonForVisit = trim((string)($decodedWhole['reason_for_visit'] ?? ($decodedWhole['chief_complaint'] ?? '')));
+                if (!empty($decodedWhole['pet_complaints']) && is_array($decodedWhole['pet_complaints'])) {
+                    $petComplaints = $decodedWhole['pet_complaints'];
+                }
+                $text = trim((string)($decodedWhole['customer_notes'] ?? ($decodedWhole['raw'] ?? '')));
+            }
+        }
+
+        if ($text !== '') {
         $lines = preg_split('/\R/', $text) ?: [];
         foreach ($lines as $line) {
             $trimmed = trim($line);
             if ($trimmed === '') {
                 continue;
+            }
+
+            // If a line is structured JSON (e.g., medical booking payload before appended proposal markers), parse & never leak raw JSON
+            if (str_starts_with($trimmed, '{')) {
+                $decodedLine = json_decode($trimmed, true);
+                if (is_array($decodedLine)) {
+                    if ($reasonForVisit === '') {
+                        $reasonForVisit = trim((string)($decodedLine['reason_for_visit'] ?? ($decodedLine['chief_complaint'] ?? '')));
+                    }
+                    if ($petComplaints === [] && !empty($decodedLine['pet_complaints']) && is_array($decodedLine['pet_complaints'])) {
+                        $petComplaints = $decodedLine['pet_complaints'];
+                    }
+                    $cn = trim((string)($decodedLine['customer_notes'] ?? ($decodedLine['raw'] ?? '')));
+                    if ($cn !== '') {
+                        $cleanLines[] = $cn;
+                    }
+                    continue;
+                }
             }
 
             // Grooming Receptionist proposal marker:
@@ -1546,12 +1567,15 @@ final class GroomingWorkflowService
 
             $cleanLines[] = $trimmed;
         }
+        }
 
         return [
             'customer_notes' => implode("\n", $cleanLines),
             'proposal' => $proposal,
             'customer_counter_proposal' => $counterProposal,
             'decline' => $decline,
+            'pet_complaints' => $petComplaints,
+            'reason_for_visit' => $reasonForVisit,
         ];
     }
 

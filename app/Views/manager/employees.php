@@ -160,9 +160,10 @@ $assignOld = is_array($assignOld ?? null) ? $assignOld : [];
       <label for="emp-ws" class="caption" style="display: block; margin-bottom: 0.25rem;">Work Status</label>
       <select id="emp-ws" name="work_status" data-default-value="" style="width: 100%;">
         <option value="">All Statuses</option>
-        <option value="On Duty" <?= $statusFilter === 'On Duty' ? 'selected' : '' ?>>On Duty</option>
         <option value="Free" <?= $statusFilter === 'Free' ? 'selected' : '' ?>>Free</option>
-        <option value="Not Present" <?= $statusFilter === 'Not Present' ? 'selected' : '' ?>>Not Present</option>
+        <option value="Busy" <?= $statusFilter === 'Busy' ? 'selected' : '' ?>>Busy</option>
+        <option value="Off Duty" <?= $statusFilter === 'Off Duty' ? 'selected' : '' ?>>Off Duty</option>
+        <option value="Inactive" <?= $statusFilter === 'Inactive' ? 'selected' : '' ?>>Inactive</option>
       </select>
     </div>
 

@@ -568,7 +568,8 @@ main:has(.vc-modal-backdrop:not([hidden])) { z-index: 900; }
 .vc-sec06-confirm-stack .vc-field { margin-bottom: 0; }
 .vc-sec03-confirm-stack .vc-field label,
 .vc-sec06-confirm-stack .vc-field label { color: #78350f; }
-.vc-sec03-confirm-textarea,
+.vc-sec03-textarea { width: 100%; min-height: 280px; resize: vertical; line-height: 1.5; }
+.vc-sec03-confirm-textarea { width: 100%; min-height: 280px; resize: vertical; background: #fff; border-color: #f59e0b; line-height: 1.5; }
 .vc-sec06-confirm-textarea { width: 100%; min-height: 88px; resize: vertical; background: #fff; border-color: #f59e0b; line-height: 1.45; }
 .vc-sec03-author-meta { display: inline-flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
 .vc-btn-confirm-amber { background: #b45309; color: #fff; border-color: #b45309; }

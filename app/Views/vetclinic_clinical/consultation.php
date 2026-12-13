@@ -132,17 +132,15 @@ foreach ($diagnostics as $d) {
     }
 }
 
-// Sequential section completion & write-gating state
+// Sequential section completion & write-gating state (strictly scoped to the active Visit)
 $sec01Done = $isLegacy034;
 $sec02Done = $isLegacy034;
-if (!$isLegacy034) {
-    foreach ($encounters as $encRow) {
-        if (strtoupper((string)($encRow['intake_status'] ?? '')) === 'COMPLETED') {
-            $sec01Done = true;
-        }
-        if (!empty($encRow['examined_at']) || trim((string)($encRow['vet_exam_findings'] ?? '')) !== '') {
-            $sec02Done = true;
-        }
+if (!$isLegacy034 && $activeEncounter !== null) {
+    if (strtoupper((string)($activeEncounter['intake_status'] ?? '')) === 'COMPLETED') {
+        $sec01Done = true;
+    }
+    if (!empty($activeEncounter['examined_at']) || trim((string)($activeEncounter['vet_exam_findings'] ?? '')) !== '') {
+        $sec02Done = true;
     }
 }
 $sec03Done = $isLegacy034 || ($assessmentTabs !== []);
@@ -523,70 +521,85 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
   <!-- Desktop 2-Column EMR Workspace (~70% Main / ~30% Sticky Rail) -->
   <div class="vc-emr-layout">
     <div class="vc-emr-main">
-      <!-- Clinical Encounter Navigation (Flush Chrome-Style Date Tabs) -->
-      <?php if (!$isLegacy034): ?>
-        <div class="vc-tabs-bar vc-tabs-bar--flush" role="tablist" aria-label="Consultation visit date tabs">
-          <?php foreach ($encounters as $encIdx => $enc):
-            $eId = (int)$enc['encounter_id'];
-            $isCurrent = ($eId === $activeEncId);
-            $visitNum = $encIdx + 1;
-            $encLocked = ((int)$enc['is_locked'] === 1 || !$isOpen);
-            $canRemoveEnc = ($encIdx > 0 && !$encLocked && $isOpen && ($isVet || $isNurse));
-            $encTimeFormatted = VetClinicalSettingsService::formatForClinic((string)$enc['encounter_started_at'], $tz, 'M j · g:i A');
-          ?>
-            <?php if (count($encounters) === 1): ?>
-              <span class="vc-tab is-active" role="tab" aria-selected="true">
-                <span class="vc-tab-visit">Visit <?= $visitNum ?></span>
-                <span class="vc-tab-time"><?= e($encTimeFormatted) ?></span>
-                <?php if ($encLocked): ?>
-                  <span class="vc-lock-icon" title="Read-only / Locked"><?= $lockSvg ?></span>
-                <?php endif; ?>
-              </span>
-            <?php else: ?>
+      <!-- Scalable Lifetime Visit Navigation (Hidden completely for Vet Assistants) -->
+      <?php if (!$isLegacy034 && !$isAssistantOnly):
+        $totalVisits = count($encounters);
+        // Show the most recent 4 Visits as horizontal tabs; ensure the currently selected Visit is always visible
+        $visibleTabs = $totalVisits > 4 ? array_slice($encounters, -4) : $encounters;
+        $activeInVisible = false;
+        foreach ($visibleTabs as $vt) {
+            if ((int)$vt['encounter_id'] === $activeEncId) {
+                $activeInVisible = true;
+                break;
+            }
+        }
+        if (!$activeInVisible && $activeEncounter !== null) {
+            $visibleTabs = array_merge([$activeEncounter], array_slice($visibleTabs, -3));
+        }
+        $allVisitsDesc = array_reverse($encounters);
+        $visitDotMeta = static function (string $st): array {
+            return match ($st) {
+                'FINALIZED' => ['class' => 'is-finalized', 'color' => '#16a34a', 'label' => 'Finalized'],
+                'AWAITING_TEST_RESULTS' => ['class' => 'is-awaiting', 'color' => '#d97706', 'label' => 'Awaiting Lab Results'],
+                'CLOSED_INCOMPLETE' => ['class' => 'is-closed', 'color' => '#6b7280', 'label' => 'Closed Incomplete'],
+                default => ['class' => 'is-open', 'color' => '#2563eb', 'label' => 'In Progress'],
+            };
+        };
+      ?>
+        <div class="vc-tabs-bar vc-tabs-bar--flush" role="tablist" aria-label="Patient visit history" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.4rem;">
+          <div style="display:flex;align-items:center;flex-wrap:wrap;gap:0.35rem;">
+            <?php foreach ($visibleTabs as $enc):
+              $eId = (int)$enc['encounter_id'];
+              $isCurrent = ($eId === $activeEncId);
+              $visitNum = (int)($enc['visit_number'] ?? 1);
+              $vStatus = (string)($enc['visit_status'] ?? 'IN_PROGRESS');
+              $dot = $visitDotMeta($vStatus);
+              $encLocked = in_array($vStatus, ['FINALIZED', 'CLOSED_INCOMPLETE'], true);
+              $shortDateManila = VetClinicalSettingsService::formatForClinic((string)$enc['encounter_started_at'], 'Asia/Manila', 'M j');
+            ?>
               <div class="vc-tab vc-tab-item <?= $isCurrent ? 'is-active' : '' ?> <?= $encLocked ? 'is-readonly' : '' ?>">
                 <a
-                  href="/vet/clinical/consultations/<?= $recordId ?>?encounter_id=<?= $eId ?>"
+                  href="/vet/clinical/consultations/<?= $recordId ?>?visit_id=<?= $eId ?>"
                   class="vc-tab-link"
                   role="tab"
                   aria-selected="<?= $isCurrent ? 'true' : 'false' ?>"
+                  title="Visit <?= $visitNum ?> · <?= e($dot['label']) ?>"
                 >
+                  <span style="display:inline-block;width:7px;height:7px;border-radius:999px;background:<?= $dot['color'] ?>;margin-right:0.3rem;flex-shrink:0;" aria-hidden="true"></span>
                   <span class="vc-tab-visit">Visit <?= $visitNum ?></span>
-                  <span class="vc-tab-time"><?= e($encTimeFormatted) ?></span>
+                  <span class="vc-tab-time"><?= e($shortDateManila) ?></span>
                   <?php if ($encLocked): ?>
-                    <span class="vc-lock-icon" title="Read-only / Locked"><?= $lockSvg ?></span>
+                    <span class="vc-lock-icon" title="<?= e($dot['label']) ?>"><?= $lockSvg ?></span>
                   <?php endif; ?>
                 </a>
-                <?php if ($canRemoveEnc): ?>
-                  <button
-                    type="button"
-                    class="vc-tab-remove"
-                    data-vc-del-visit-btn
-                    data-del-url="/vet/clinical/consultations/<?= $recordId ?>/encounters/<?= $eId ?>/delete"
-                    data-visit-label="Visit <?= $visitNum ?>"
-                    title="Remove Visit <?= $visitNum ?>"
-                    aria-label="Remove Visit <?= $visitNum ?>"
-                  >&times;</button>
-                <?php endif; ?>
               </div>
-            <?php endif; ?>
-          <?php endforeach; ?>
+            <?php endforeach; ?>
+          </div>
 
-          <?php if ($isOpen && ($isRecep || $isNurse || $isVet)): ?>
-            <button
-              type="button"
-              class="vc-tab vc-tab-add is-locked"
-              disabled
-              aria-disabled="true"
-              title="Finish or finalize the current open visit before adding a new visit tab"
-            >
-              <span class="vc-lock-icon" aria-hidden="true"><?= $lockSvg ?></span>
-              <span>+ New Visit Tab</span>
-            </button>
+          <?php if ($totalVisits > 1): ?>
+            <div style="display:inline-flex;align-items:center;gap:0.4rem;margin-left:auto;padding-bottom:0.25rem;">
+              <label for="vc-all-visits-select" class="sr-only">All Visits</label>
+              <select
+                id="vc-all-visits-select"
+                aria-label="All Visits (<?= $totalVisits ?>)"
+                onchange="if(this.value){window.location.href=this.value;}"
+                style="font-size:0.8rem;padding:0.32rem 0.6rem;border-radius:6px;border:1px solid var(--vc-border, #d1d5db);background:#fff;color:#111827;font-weight:600;cursor:pointer;"
+              >
+                <option value="" disabled>All Visits (<?= $totalVisits ?>)</option>
+                <?php foreach ($allVisitsDesc as $vOpt):
+                  $vOptId = (int)$vOpt['encounter_id'];
+                  $vOptNum = (int)($vOpt['visit_number'] ?? 1);
+                  $vOptDate = VetClinicalSettingsService::formatForClinic((string)$vOpt['encounter_started_at'], 'Asia/Manila', 'M j, Y');
+                  $vOptDot = $visitDotMeta((string)($vOpt['visit_status'] ?? 'IN_PROGRESS'));
+                ?>
+                  <option value="/vet/clinical/consultations/<?= $recordId ?>?visit_id=<?= $vOptId ?>" <?= $vOptId === $activeEncId ? 'selected' : '' ?>>
+                    All Visits (<?= $totalVisits ?>) · Visit <?= $vOptNum ?> — <?= e($vOptDate) ?> (<?= e($vOptDot['label']) ?>)
+                  </option>
+                <?php endforeach; ?>
+              </select>
+            </div>
           <?php endif; ?>
         </div>
-        <form method="post" action="" data-vc-del-visit-form hidden>
-          <?= CSRF::field() ?>
-        </form>
       <?php endif; ?>
 
       <!-- 6 COLLAPSIBLE CLINICAL SECTION CARDS -->
@@ -596,7 +609,13 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
         <article class="vc-card vc-sec-acc" id="section-01" data-vc-sec-acc data-locked="0">
           <button type="button" class="vc-sec-acc-trigger" data-vc-sec-trigger aria-expanded="false" aria-controls="section-01-body">
             <span class="vc-sec-acc-left">
-              <span class="vc-sec-num">01</span>
+              <span class="vc-sec-num" aria-hidden="true" title="Initial Assessment">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/>
+                  <rect x="9" y="3" width="6" height="4" rx="1"/>
+                  <path d="M8 14h2l1.5-3 2 6 1.5-3H16"/>
+                </svg>
+              </span>
               <span class="vc-sec-acc-title-wrap">
                 <span class="vc-sec-title-line">
                   <span class="vc-section-title">Initial Assessment</span>
@@ -834,7 +853,14 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
             <?= !$sec02Unlocked ? 'disabled aria-disabled="true"' : '' ?>
           >
             <span class="vc-sec-acc-left">
-              <span class="vc-sec-num">02</span>
+              <span class="vc-sec-num" aria-hidden="true" title="Veterinary Examination">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4 3v5a5 5 0 0 0 10 0V3"/>
+                  <path d="M9 13v2a5 5 0 0 0 10 0v-2"/>
+                  <circle cx="19" cy="11" r="2"/>
+                  <path d="M4 3h2M12 3h2"/>
+                </svg>
+              </span>
               <span class="vc-sec-acc-title-wrap">
                 <span class="vc-sec-title-line">
                   <span class="vc-section-title">Veterinary Examination</span>
@@ -900,7 +926,13 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
             <?= !$sec03Unlocked ? 'disabled aria-disabled="true"' : '' ?>
           >
             <span class="vc-sec-acc-left">
-              <span class="vc-sec-num">03</span>
+              <span class="vc-sec-num" aria-hidden="true" title="Clinical Assessment &amp; Care Plan">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                  <polyline points="14 2 14 8 20 8"/>
+                  <path d="m9 15 2 2 4-4"/>
+                </svg>
+              </span>
               <span class="vc-sec-acc-title-wrap">
                 <span class="vc-sec-title-line">
                   <span class="vc-section-title">Clinical Assessment &amp; Care Plan</span>
@@ -1010,11 +1042,11 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
                         <div class="vc-sec03-confirm-stack">
                           <div class="vc-field">
                             <label for="inline_confirmed_dx">Confirmed Diagnosis *</label>
-                            <textarea id="inline_confirmed_dx" name="diagnosis_or_assessment" rows="3" class="vc-sec03-confirm-textarea" placeholder="Enter final confirmed diagnosis..." required></textarea>
+                            <textarea id="inline_confirmed_dx" name="diagnosis_or_assessment" rows="11" class="vc-sec03-confirm-textarea" placeholder="Enter final confirmed diagnosis..." required></textarea>
                           </div>
                           <div class="vc-field" style="margin-bottom:0;">
                             <label for="inline_confirmed_plan">Confirmed Care Plan *</label>
-                            <textarea id="inline_confirmed_plan" name="care_plan" rows="3" class="vc-sec03-confirm-textarea" placeholder="Enter final confirmed care plan..." required></textarea>
+                            <textarea id="inline_confirmed_plan" name="care_plan" rows="11" class="vc-sec03-confirm-textarea" placeholder="Enter final confirmed care plan..." required></textarea>
                           </div>
                         </div>
                         <div class="vc-actions-end">
@@ -1045,11 +1077,11 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
                       <div class="vc-grid-2">
                         <div class="vc-field">
                           <label for="diagnosis_or_assessment">Clinical Assessment / Diagnosis</label>
-                          <textarea id="diagnosis_or_assessment" name="diagnosis_or_assessment" rows="3"></textarea>
+                          <textarea id="diagnosis_or_assessment" name="diagnosis_or_assessment" rows="11" class="vc-sec03-textarea"></textarea>
                         </div>
                         <div class="vc-field">
                           <label for="care_plan">Care Plan</label>
-                          <textarea id="care_plan" name="care_plan" rows="3"></textarea>
+                          <textarea id="care_plan" name="care_plan" rows="11" class="vc-sec03-textarea"></textarea>
                         </div>
                       </div>
                       <div class="vc-actions-end">
@@ -1075,7 +1107,16 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
             <?= !$sec04Unlocked ? 'disabled aria-disabled="true"' : '' ?>
           >
             <span class="vc-sec-acc-left">
-              <span class="vc-sec-num">04</span>
+              <span class="vc-sec-num" aria-hidden="true" title="Treatment &amp; Medication Record">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m18 2 4 4"/>
+                  <path d="m17 7 3-3"/>
+                  <path d="M19 9 8.7 19.3c-1 1-2.5 1-3.4 0l-.6-.6c-1-1-1-2.5 0-3.4L15 5"/>
+                  <path d="m9 11 4 4"/>
+                  <path d="m5 19-3 3"/>
+                  <path d="m14 4 6 6"/>
+                </svg>
+              </span>
               <span class="vc-sec-acc-title-wrap">
                 <span class="vc-sec-title-line">
                   <span class="vc-section-title">Treatment &amp; Medication Record (In-Clinic)</span>
@@ -1158,7 +1199,13 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
         <article class="vc-card vc-sec-acc" id="section-05" data-vc-sec-acc data-locked="0">
           <button type="button" class="vc-sec-acc-trigger" data-vc-sec-trigger aria-expanded="false" aria-controls="section-05-body">
             <span class="vc-sec-acc-left">
-              <span class="vc-sec-num">05</span>
+              <span class="vc-sec-num" aria-hidden="true" title="Diagnostic Tests &amp; Results">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9 3h6"/>
+                  <path d="M10 3v6.2l-5.2 8.3A2 2 0 0 0 6.5 21h11a2 2 0 0 0 1.7-3.5L14 9.2V3"/>
+                  <path d="M7.5 15h9"/>
+                </svg>
+              </span>
               <span class="vc-sec-acc-title-wrap">
                 <span class="vc-sec-title-line">
                   <span class="vc-section-title">Diagnostic Tests &amp; Results</span>
@@ -1382,7 +1429,12 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
             <?= !$sec06Unlocked ? 'disabled aria-disabled="true"' : '' ?>
           >
             <span class="vc-sec-acc-left">
-              <span class="vc-sec-num">06</span>
+              <span class="vc-sec-num" aria-hidden="true" title="Prescriptions &amp; Discharge Instructions">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/>
+                  <path d="m8.5 8.5 7 7"/>
+                </svg>
+              </span>
               <span class="vc-sec-acc-title-wrap">
                 <span class="vc-sec-title-line">
                   <span class="vc-section-title">Prescriptions &amp; Discharge Instructions</span>
@@ -1480,6 +1532,9 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
                       ?>
                       <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/discharge">
                         <?= CSRF::field() ?>
+                        <?php if ($activeEncId > 0): ?>
+                          <input type="hidden" name="visit_id" value="<?= $activeEncId ?>">
+                        <?php endif; ?>
                         <div class="vc-grid-2 vc-discharge-grid">
                           <div class="vc-field">
                             <label for="home_care_instructions">Home Care Instructions <span class="vc-opt-tag">(Optional)</span></label>
@@ -1588,17 +1643,41 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
           <h2>Consultation Actions</h2>
         </div>
 
-        <?php if ($isVet): ?>
+        <?php if ($isVet):
+          $awaitingLabCount = isset($awaitingLabTestsCount) ? (int)$awaitingLabTestsCount : (int)$diagAwaiting;
+          $finalizeBlockers = is_array($finalizationReadiness['blockers'] ?? null) ? $finalizationReadiness['blockers'] : [];
+        ?>
           <div class="vc-rail-actions">
             <?php if ($isOpen): ?>
-              <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/finalize">
-                <?= CSRF::field() ?>
-                <button type="submit" class="vc-btn vc-btn-primary vc-btn-block">Finalize Record</button>
-              </form>
+              <?php if ($canFinalize): ?>
+                <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/finalize">
+                  <?= CSRF::field() ?>
+                  <?php if ($activeEncId > 0): ?>
+                    <input type="hidden" name="visit_id" value="<?= $activeEncId ?>">
+                  <?php endif; ?>
+                  <button type="submit" class="vc-btn vc-btn-primary vc-btn-block">Finalize Visit</button>
+                </form>
+              <?php else: ?>
+                <button
+                  type="button"
+                  class="vc-btn vc-btn-primary vc-btn-block"
+                  disabled
+                  aria-disabled="true"
+                  title="<?= e(implode(' ', $finalizeBlockers)) ?>"
+                >Finalize Visit</button>
+                <?php if ($finalizeBlockers !== []): ?>
+                  <p class="vc-rail-hint" style="margin:0.35rem 0 0.25rem;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:0.45rem 0.6rem;font-size:0.78rem;line-height:1.4;">
+                    <?= e($finalizeBlockers[0]) ?>
+                  </p>
+                <?php endif; ?>
+              <?php endif; ?>
 
-              <?php if ($diagAwaiting > 0): ?>
+              <?php if ($awaitingLabCount > 0): ?>
                 <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/hold">
                   <?= CSRF::field() ?>
+                  <?php if ($activeEncId > 0): ?>
+                    <input type="hidden" name="visit_id" value="<?= $activeEncId ?>">
+                  <?php endif; ?>
                   <button type="submit" class="vc-btn vc-btn-secondary vc-btn-block">Hold for Lab Results</button>
                 </form>
               <?php else: ?>
@@ -1607,16 +1686,19 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
                   class="vc-btn vc-btn-secondary vc-btn-block"
                   disabled
                   aria-disabled="true"
-                  title="Order a diagnostic test in Section 05 first"
+                  title="Order a diagnostic test in Section 05 on this visit first"
                 >Hold for Lab Results</button>
               <?php endif; ?>
             <?php elseif ($isSigned): ?>
               <button type="button" class="vc-btn vc-btn-primary vc-btn-block" data-vc-addendum-open>+ Add Addendum</button>
             <?php elseif ($isClosedIncomplete): ?>
               <details class="vc-inline-details vc-details-block">
-                <summary class="vc-btn vc-btn-primary vc-btn-block">Reopen Consultation</summary>
+                <summary class="vc-btn vc-btn-primary vc-btn-block">Reopen Visit</summary>
                 <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/reopen" class="vc-inline-popover vc-rail-popover">
                   <?= CSRF::field() ?>
+                  <?php if ($activeEncId > 0): ?>
+                    <input type="hidden" name="visit_id" value="<?= $activeEncId ?>">
+                  <?php endif; ?>
                   <label for="reopen-reason">Mandatory Reopen Reason *</label>
                   <textarea id="reopen-reason" name="reason" rows="2" required></textarea>
                   <label for="reopen-target">Target Status</label>
@@ -1634,9 +1716,9 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
             <?php if ($isSigned): ?>
               <button type="button" class="vc-btn vc-btn-primary vc-btn-block" data-vc-addendum-open>+ Add Addendum</button>
             <?php elseif ($isOpen): ?>
-              <p class="vc-rail-hint" style="margin-top:0;">Finalizing or closing this medical record requires a Veterinarian.</p>
+              <p class="vc-rail-hint" style="margin-top:0;">Finalizing or closing this visit requires a Veterinarian.</p>
             <?php else: ?>
-              <p class="vc-rail-hint" style="margin-top:0;">Reopening a closed-incomplete consultation requires a Veterinarian.</p>
+              <p class="vc-rail-hint" style="margin-top:0;">Reopening a closed-incomplete visit requires a Veterinarian.</p>
             <?php endif; ?>
           </div>
         <?php else: ?>
@@ -1645,8 +1727,8 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
 
         <?php if (!$isClosedIncomplete && !$isAssistantOnly): ?>
           <div class="vc-rail-divider"></div>
-          <a href="/vet/clinical/consultations/<?= $recordId ?>/discharge-summary" target="_blank" rel="noopener" class="vc-btn vc-btn-secondary vc-btn-block">
-            <?= $isSigned ? 'Print Discharge Summary' : 'Preview Draft Summary' ?>
+          <a href="/vet/clinical/consultations/<?= $recordId ?>/discharge-summary<?= $activeEncId > 0 ? '?visit_id=' . $activeEncId : '' ?>" target="_blank" rel="noopener" class="vc-btn vc-btn-secondary vc-btn-block">
+            <?= $isSigned ? 'Print Visit Summary' : 'Preview Draft Summary' ?>
           </a>
         <?php endif; ?>
 
@@ -1747,6 +1829,9 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
       </div>
       <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/prescriptions" data-vc-rx-form>
         <?= CSRF::field() ?>
+        <?php if ($activeEncId > 0): ?>
+          <input type="hidden" name="visit_id" value="<?= $activeEncId ?>">
+        <?php endif; ?>
         <div class="vc-modal-body">
           <div class="vc-grid-2">
             <div class="vc-field">
@@ -1834,36 +1919,6 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
       </form>
     </div>
   </div>
-  <?php if (!$isLegacy034 && $canAddEncounter): ?>
-    <!-- Confirmation Modal: Record a Follow-Up Consultation Visit -->
-    <div
-      id="vc-new-visit-modal"
-      class="vc-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="vc-new-visit-modal-title"
-      data-vc-new-visit-modal
-      hidden
-    >
-      <div class="vc-modal-dialog" style="max-width: 460px;">
-        <div class="vc-modal-header">
-          <div>
-            <h2 id="vc-new-visit-modal-title">Record Follow-Up Consultation?</h2>
-          </div>
-          <button type="button" class="vc-modal-close" data-vc-new-visit-close aria-label="Close modal">&times;</button>
-        </div>
-        <div class="vc-modal-body">
-          <p style="margin:0;color:#374151;line-height:1.5;">
-            Do you want to record a follow-up consultation visit under <strong><?= e($rec['record_number']) ?></strong> for <strong><?= e($rec['pet_name']) ?></strong>? This will add a new visit tab for documenting follow-up vitals and examination notes.
-          </p>
-        </div>
-        <div class="vc-modal-footer">
-          <button type="button" class="vc-btn vc-btn-secondary" data-vc-new-visit-close>Cancel</button>
-          <button type="button" class="vc-btn vc-btn-primary" data-vc-new-visit-confirm>Confirm &amp; Add Visit</button>
-        </div>
-      </div>
-    </div>
-  <?php endif; ?>
   <?php if ($canWriteTreatment && !$activeEncLocked): ?>
     <!-- Modal: Section 04 Log In-Clinic Treatment(s) -->
     <div
@@ -2137,6 +2192,9 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
         </div>
         <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/close-incomplete">
           <?= CSRF::field() ?>
+          <?php if ($activeEncId > 0): ?>
+            <input type="hidden" name="visit_id" value="<?= $activeEncId ?>">
+          <?php endif; ?>
           <div class="vc-modal-body">
             <div class="vc-field" style="margin-bottom:0;">
               <label for="vc-close-incomplete-reason">Mandatory Closure Reason *</label>
@@ -2172,6 +2230,9 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
         </div>
         <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/addendum" data-vc-addendum-form>
           <?= CSRF::field() ?>
+          <?php if ($activeEncId > 0): ?>
+            <input type="hidden" name="visit_id" value="<?= $activeEncId ?>">
+          <?php endif; ?>
           <div class="vc-modal-body">
             <div class="vc-field">
               <label for="vc-addendum-note-body">Clinical Addendum Note *</label>

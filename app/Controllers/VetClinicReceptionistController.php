@@ -5,11 +5,13 @@ namespace App\Controllers;
 
 use App\Core\Controller;
 use App\Core\CSRF;
+use App\Core\Pagination;
 use App\Core\Session;
 use App\Models\Audit;
 use App\Models\AppointmentScheduleValidator;
 use App\Models\Units;
 use App\Services\VetClinicalSettingsService;
+use App\Services\VetClinicDailySummaryService;
 use App\Services\VetWalkInQueueService;
 use PDO;
 
@@ -102,7 +104,7 @@ final class VetClinicReceptionistController extends Controller
      * 1. OVERVIEW PAGE:
      * - A. Current / Upcoming Appointment card (top, full width, 1 appointment only for TODAY)
      * - B. Services card (50% width, paginated medical services)
-     * - C. Today's Appointment Summary (50% width, matching height, counts for Pending, Confirmed, In Progress, Pending Payment, Completed)
+     * - C. Daily Summary card (50% width, matching height: Walk-Ins / Reservations / Completed + Total Customers / Total Pets / Clinic Item Sales)
      * - D. Employees Present (duty priority: Lead/Assoc Vet > Vet Nurse > Vet Assistant > Receptionist)
      */
     public function overview(): void
@@ -133,42 +135,8 @@ final class VetClinicReceptionistController extends Controller
         $svcStmt->execute();
         $services = $svcStmt->fetchAll();
 
-        // C. Today's Appointment Summary: Pending, Confirmed, In Progress, Pending Payment, Completed
-        $summaryStmt = $this->db->prepare(
-            "SELECT a.appointment_id, st.status_name, si.invoice_status
-             FROM appointment a
-             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-             LEFT JOIN service_invoice si ON si.appointment_id = a.appointment_id
-             WHERE a.business_unit_id = ? AND a.preferred_date = CURDATE()
-               AND st.status_name NOT IN ('Cancelled', 'Rejected')"
-        );
-        $summaryStmt->execute([$unitId]);
-        $todayRows = $summaryStmt->fetchAll();
-
-        $pendingCount = 0;
-        $confirmedCount = 0;
-        $inProgressCount = 0;
-        $pendingPaymentCount = 0;
-        $completedCount = 0;
-
-        foreach ($todayRows as $tr) {
-            $stName = (string)$tr['status_name'];
-            $invStatus = (string)($tr['invoice_status'] ?? '');
-
-            if ($stName === 'Pending' || $stName === 'Awaiting Customer Response') {
-                $pendingCount++;
-            } elseif ($stName === 'Confirmed') {
-                $confirmedCount++;
-            } elseif ($stName === 'In Progress') {
-                $inProgressCount++;
-            } elseif ($stName === 'Completed') {
-                if ($invStatus === 'paid') {
-                    $completedCount++;
-                } else {
-                    $pendingPaymentCount++;
-                }
-            }
-        }
+        // C. Daily Summary metrics (Asia/Manila day bounds + all-time customer/pet counts + paid Unit-2 clinic item sales)
+        $dailySummary = VetClinicDailySummaryService::getMetrics($this->db, $unitId);
 
         // D. Employees Present (Veterinary Clinic employees)
         $employeesPresent = $this->fetchEmployeesPresent($unitId);
@@ -180,11 +148,7 @@ final class VetClinicReceptionistController extends Controller
             'servicePage' => $svcPage,
             'totalServicePages' => $totalSvcPages,
             'totalServices' => $totalServices,
-            'pendingCount' => $pendingCount,
-            'confirmedCount' => $confirmedCount,
-            'inProgressCount' => $inProgressCount,
-            'pendingPaymentCount' => $pendingPaymentCount,
-            'completedCount' => $completedCount,
+            'dailySummary' => $dailySummary,
             'employeesPresent' => $employeesPresent,
         ]);
     }
@@ -565,6 +529,22 @@ final class VetClinicReceptionistController extends Controller
         $stmt->execute([$id]);
         $pets = $stmt->fetchAll();
 
+        $openByPet = \App\Services\VetClinicalWorkflowService::getActiveOpenVisitsByPetIds(
+            $this->db,
+            array_map(static fn(array $p): int => (int)$p['pet_id'], $pets)
+        );
+        foreach ($pets as &$p) {
+            $pid = (int)$p['pet_id'];
+            $open = $openByPet[$pid] ?? null;
+            $p['has_open_visit'] = $open !== null;
+            $p['open_visit_status'] = $open !== null
+                ? ((string)$open['visit_status'] === 'AWAITING_TEST_RESULTS' ? 'Awaiting Lab Results' : 'In Progress')
+                : null;
+            $p['open_visit_record'] = $open !== null ? ((string)$open['record_number'] . ' · Visit ' . (int)$open['visit_number']) : null;
+            $p['open_visit_note'] = $open !== null ? \App\Services\VetClinicalWorkflowService::OPEN_VISIT_BOOKING_CONFLICT_MSG : null;
+        }
+        unset($p);
+
         $this->json(['ok' => true, 'pets' => $pets]);
     }
 
@@ -737,6 +717,30 @@ final class VetClinicReceptionistController extends Controller
                 }
             }
             unset($p);
+
+            // Strict Single-Open-Visit Invariant: block walk-in creation if any pet has an open Unit-2 Visit
+            foreach ($processedPets as $pCheck) {
+                $openVisit = \App\Services\VetClinicalWorkflowService::getActiveOpenVisitForPatient($this->db, (int)$pCheck['pet_id'], true);
+                if ($openVisit !== null) {
+                    $this->db->rollBack();
+                    $conflictMsg = \App\Services\VetClinicalWorkflowService::OPEN_VISIT_BOOKING_CONFLICT_MSG;
+                    if ($this->isAsyncJsonRequest() || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json')) {
+                        $this->respondJsonPayload([
+                            'ok' => false,
+                            'code' => 409,
+                            'error' => $conflictMsg,
+                            'open_visit' => $openVisit,
+                        ], 409);
+                    }
+                    http_response_code(409);
+                    $this->render('errors/error', [
+                        'title' => '409 Conflict — Active Visit Open',
+                        'code' => 409,
+                        'message' => $conflictMsg,
+                    ]);
+                    return;
+                }
+            }
 
             // Store walk-in details & chief complaint in structured notes payload
             $notesPayload = [
@@ -1342,9 +1346,39 @@ final class VetClinicReceptionistController extends Controller
     public function employees(): void
     {
         [$uid, , $unitId] = $this->checkVetReceptionist();
+        $partialTarget = $this->requestedAsyncRegion(['vetclinic-receptionist-employees-results']);
 
         $q = trim((string)$this->get('q'));
         $wsFilter = trim((string)$this->get('work_status'));
+        $requestedPage = Pagination::parsePage($_GET['page'] ?? 1);
+        $perPage = 7;
+
+        $fromWhereSql = "FROM employee e
+                JOIN user_account ua ON ua.user_account_id = e.user_account_id
+                LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
+                WHERE e.business_unit_id = ?
+                  AND ua.is_super_admin = 0";
+
+        $params = [$unitId];
+
+        if ($q !== '') {
+            $fromWhereSql .= " AND (e.first_name LIKE ? OR e.last_name LIKE ? OR CONCAT(e.first_name, ' ', e.last_name) LIKE ? OR ua.email LIKE ?)";
+            $like = '%' . $q . '%';
+            $params[] = $like;
+            $params[] = $like;
+            $params[] = $like;
+            $params[] = $like;
+        }
+
+        if ($wsFilter !== '') {
+            $fromWhereSql .= " AND COALESCE(ews.work_status, 'Free') = ?";
+            $params[] = $wsFilter;
+        }
+
+        $cntStmt = $this->db->prepare("SELECT COUNT(*) {$fromWhereSql}");
+        $cntStmt->execute($params);
+        $totalEmployees = (int)$cntStmt->fetchColumn();
+        $pagination = Pagination::resolve($totalEmployees, $requestedPage, $perPage);
 
         $sql = "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.phone, e.employee_status,
                        ua.email, ua.account_status,
@@ -1356,41 +1390,35 @@ final class VetClinicReceptionistController extends Controller
                         WHERE ps.performer_employee_id = e.employee_id
                           AND a.preferred_date = CURDATE()
                           AND a.appointment_status_id NOT IN (4, 5)) AS today_assignments
-                FROM employee e
-                JOIN user_account ua ON ua.user_account_id = e.user_account_id
-                LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
-                WHERE e.business_unit_id = ?
-                  AND ua.is_super_admin = 0";
-
-        $params = [$unitId];
-
-        if ($q !== '') {
-            $sql .= " AND (e.first_name LIKE ? OR e.last_name LIKE ? OR CONCAT(e.first_name, ' ', e.last_name) LIKE ? OR ua.email LIKE ?)";
-            $like = '%' . $q . '%';
-            $params[] = $like;
-            $params[] = $like;
-            $params[] = $like;
-            $params[] = $like;
-        }
-
-        if ($wsFilter !== '') {
-            $sql .= " AND COALESCE(ews.work_status, 'Free') = ?";
-            $params[] = $wsFilter;
-        }
-
-        $sql .= " ORDER BY CASE WHEN COALESCE(ews.work_status, 'Free') = 'On Duty' THEN 1 ELSE 2 END, e.employee_id ASC";
+                {$fromWhereSql}
+                ORDER BY CASE WHEN COALESCE(ews.work_status, 'Free') = 'On Duty' THEN 1 ELSE 2 END, e.employee_id ASC
+                LIMIT " . (int)$pagination['per_page'] . ' OFFSET ' . (int)$pagination['offset'];
 
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
         $employees = $stmt->fetchAll();
 
-        $this->render('vetclinic_receptionist/employees', [
+        $viewData = [
             'title' => 'Employees · Veterinary Clinic Receptionist',
             'unitName' => 'Veterinary Clinic',
             'employees' => $employees,
+            'totalEmployees' => $totalEmployees,
+            'pagination' => $pagination,
+            'paginationBasePath' => '/vetclinic/receptionist/employees',
+            'paginationQuery' => [
+                'q' => $q,
+                'work_status' => $wsFilter,
+            ],
+            'paginationAriaLabel' => 'Veterinary Clinic employees pagination',
             'searchQuery' => $q,
             'workStatusFilter' => $wsFilter,
-        ]);
+        ];
+
+        if ($partialTarget === 'vetclinic-receptionist-employees-results') {
+            $this->renderPartialView('vetclinic-receptionist-employees-results', 'vetclinic_receptionist/_employees_results', $viewData);
+        }
+
+        $this->render('vetclinic_receptionist/employees', $viewData);
     }
 
     // =========================================================================
@@ -1660,10 +1688,34 @@ final class VetClinicReceptionistController extends Controller
         }
 
         $chiefComplaint = '';
+        $petComplaints = [];
         $displayNotes = $notesRaw;
-        if (is_array($notesData)) {
-            $chiefComplaint = trim((string)($notesData['chief_complaint'] ?? ($notesData['reason_for_visit'] ?? '')));
-            $displayNotes = trim((string)($notesData['receptionist_notes'] ?? ''));
+        $parsedJsonObj = is_array($notesData) ? $notesData : null;
+        if ($parsedJsonObj === null && str_starts_with($notesRaw, '{')) {
+            $firstLine = trim((string)(preg_split('/\R/', $notesRaw)[0] ?? ''));
+            $tryFirst = json_decode($firstLine, true);
+            if (is_array($tryFirst)) {
+                $parsedJsonObj = $tryFirst;
+            }
+        }
+        if (is_array($parsedJsonObj)) {
+            $chiefComplaint = trim((string)($parsedJsonObj['reason_for_visit'] ?? ($parsedJsonObj['chief_complaint'] ?? '')));
+            if (!empty($parsedJsonObj['pet_complaints']) && is_array($parsedJsonObj['pet_complaints'])) {
+                foreach ($parsedJsonObj['pet_complaints'] as $pc) {
+                    if (!is_array($pc)) continue;
+                    $cText = trim((string)($pc['chief_complaint'] ?? ''));
+                    if ($cText !== '') {
+                        $petComplaints[] = [
+                            'pet_id' => (int)($pc['pet_id'] ?? 0),
+                            'pet_name' => trim((string)($pc['pet_name'] ?? '')),
+                            'chief_complaint' => $cText,
+                        ];
+                    }
+                }
+            }
+            $custNote = trim((string)($parsedJsonObj['customer_notes'] ?? ''));
+            $recepNote = trim((string)($parsedJsonObj['receptionist_notes'] ?? ''));
+            $displayNotes = $custNote !== '' ? $custNote : $recepNote;
         }
 
         $appt['is_guest'] = $isGuest;
@@ -1672,6 +1724,7 @@ final class VetClinicReceptionistController extends Controller
         $appt['customer_id_display'] = $customerIdDisplay;
         $appt['customer_phone'] = $customerPhone;
         $appt['chief_complaint'] = $chiefComplaint;
+        $appt['pet_complaints'] = $petComplaints;
         $appt['display_notes'] = $displayNotes;
         $appt['pets'] = $petDetails;
         $appt['pets_summary'] = $petNames ? implode(', ', $petNames) : 'No pet recorded';

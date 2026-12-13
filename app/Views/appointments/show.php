@@ -219,12 +219,13 @@ document.addEventListener('DOMContentLoaded', function() {
 </script>
 <?php endif; ?>
 
-<?php if (!$canAccept || $customerNotes !== ''): ?>
+<?php $showCustomerNotes = !$isMedical && $customerNotes !== ''; ?>
+<?php if (!$canAccept || $showCustomerNotes): ?>
 <div class="card" style="margin-bottom: 1.5rem;">
   <?php if (!$canAccept): ?>
     <p style="margin-top: 0; margin-bottom: 0.5rem;">Status: <span class="status <?= e($statusClass) ?>"><?= e($displayStatusLabel) ?></span></p>
     <?php if ($isConfirmedSchedule): ?>
-      <p class="tabular" style="margin: 0 0 <?= $customerNotes !== '' ? '0.5rem' : '0' ?> 0;">
+      <p class="tabular" style="margin: 0 0 <?= $showCustomerNotes ? '0.5rem' : '0' ?> 0;">
         <strong>Confirmed Schedule:</strong>
         <?= e(date('F j, Y', strtotime((string)$a['appointment_begin']))) ?> ·
         <?= e(date('g:i A', strtotime((string)$a['appointment_begin']))) ?>
@@ -239,7 +240,7 @@ document.addEventListener('DOMContentLoaded', function() {
       </p>
     <?php endif; ?>
   <?php endif; ?>
-  <?php if ($customerNotes !== ''): ?>
+  <?php if ($showCustomerNotes): ?>
     <p class="muted" style="white-space: pre-line; margin: <?= $canAccept ? '0' : '0.5rem 0 0 0' ?>;"><strong>Notes:</strong> <?= e($customerNotes) ?></p>
   <?php endif; ?>
   <?php if ($statusName === 'Expired'): ?>
@@ -271,6 +272,43 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 <?php endif; ?>
 
+<?php
+$petComplaints = (!empty($parsed['pet_complaints']) && is_array($parsed['pet_complaints']))
+    ? $parsed['pet_complaints']
+    : [];
+$fallbackReason = trim((string)($parsed['reason_for_visit'] ?? ''));
+if ($petComplaints === [] && $fallbackReason === '') {
+    $firstNotesLine = trim((string)(preg_split('/\R/', trim((string)($a['notes'] ?? '')))[0] ?? ''));
+    $rawNotesJson = json_decode($firstNotesLine, true);
+    if (is_array($rawNotesJson)) {
+        if (!empty($rawNotesJson['pet_complaints']) && is_array($rawNotesJson['pet_complaints'])) {
+            $petComplaints = $rawNotesJson['pet_complaints'];
+        }
+        $fallbackReason = trim((string)($rawNotesJson['reason_for_visit'] ?? ($rawNotesJson['chief_complaint'] ?? '')));
+    }
+}
+?>
+<?php if ($isMedical && empty($lines)): ?>
+<h2>Patients &amp; Reason for Visit</h2>
+<table>
+  <thead><tr><th>Pet</th><th>Reason for Visit</th></tr></thead>
+  <tbody>
+  <?php if ($petComplaints !== []): ?>
+    <?php foreach ($petComplaints as $pc): ?>
+      <tr>
+        <td><strong><?= e((string)($pc['pet_name'] ?? 'Patient')) ?></strong></td>
+        <td style="white-space: pre-line;"><?= e((string)($pc['chief_complaint'] ?? '—')) ?></td>
+      </tr>
+    <?php endforeach; ?>
+  <?php else: ?>
+    <tr>
+      <td><strong>Veterinary Consultation</strong></td>
+      <td style="white-space: pre-line;"><?= e($fallbackReason !== '' ? $fallbackReason : '—') ?></td>
+    </tr>
+  <?php endif; ?>
+  </tbody>
+</table>
+<?php else: ?>
 <h2>Pets and services</h2>
 <table>
   <thead><tr><th>Pet</th><th>Service</th><th>Duration</th><th class="right">Price</th></tr></thead>
@@ -290,3 +328,4 @@ document.addEventListener('DOMContentLoaded', function() {
   <?php endforeach; ?>
   </tbody>
 </table>
+<?php endif; ?>

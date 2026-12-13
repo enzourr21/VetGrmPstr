@@ -14,25 +14,11 @@ $canWrite = empty($vet['is_oversight']) && !$isAssistant;
 <section class="vet-shell" data-vet-workspace>
   <header class="vet-page-head" data-vet-stagger>
     <div class="vet-page-head-main">
-      <p class="vet-eyebrow">Veterinary Clinic · Patient Registry</p>
       <h1>Patients</h1>
-      <p class="vet-subtitle">
-        <?= $isAssistant
-            ? 'Search Veterinary Clinic patients and view basic pet and owner demographics.'
-            : 'Search Veterinary Clinic patients, review consultation history, and open medical records.' ?>
-      </p>
     </div>
-    <?php if ($canWrite): ?>
-      <div class="vet-page-actions">
-        <a href="/vet/clinical/check-in" class="vet-btn vet-btn-primary">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-          <span>Start Consultation</span>
-        </a>
-      </div>
-    <?php endif; ?>
   </header>
 
-  <section class="vet-panel" data-vet-stagger>
+  <section class="vet-panel" id="vet-patients-panel" data-vet-stagger>
     <div class="vet-tabs-bar">
       <div class="vet-segmented" role="tablist" aria-label="Veterinary Clinic patient filter">
         <a href="/vetclinic/vet/patients?scope=clinic&amp;q=<?= urlencode($q) ?>&amp;species=<?= urlencode($speciesFilter) ?>"
@@ -46,11 +32,11 @@ $canWrite = empty($vet['is_oversight']) && !$isAssistant;
       </div>
     </div>
 
-    <form method="get" action="/vetclinic/vet/patients" class="vet-filter-bar">
+    <form method="get" action="/vetclinic/vet/patients" class="vet-filter-bar" id="vet-patients-filter-form">
       <input type="hidden" name="scope" value="<?= e($scope) ?>">
       <div class="vet-search-field">
         <svg class="vet-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-        <input type="search" name="q" value="<?= e($q) ?>" placeholder="Search by pet name, breed, owner name, or phone..." aria-label="Search patients">
+        <input type="search" name="q" value="<?= e($q) ?>" placeholder="Search by pet name, breed, owner name, or phone..." aria-label="Search patients" autocomplete="off">
       </div>
       <select name="species" aria-label="Filter by species" class="vet-select">
         <option value="">All species</option>
@@ -58,12 +44,10 @@ $canWrite = empty($vet['is_oversight']) && !$isAssistant;
           <option value="<?= e($sp) ?>" <?= $speciesFilter === $sp ? 'selected' : '' ?>><?= e($sp) ?></option>
         <?php endforeach; ?>
       </select>
-      <button type="submit" class="vet-btn vet-btn-secondary" data-vet-submit>Search</button>
-      <?php if ($q !== '' || $speciesFilter !== ''): ?>
-        <a href="/vetclinic/vet/patients?scope=<?= e($scope) ?>" class="vet-btn vet-btn-ghost">Reset</a>
-      <?php endif; ?>
+      <noscript><button type="submit" class="vet-btn vet-btn-secondary">Search</button></noscript>
     </form>
 
+    <div id="vet-patients-results">
     <?php if ($patients === []): ?>
       <div class="vet-empty">
         <p class="vet-empty-title">
@@ -165,5 +149,143 @@ $canWrite = empty($vet['is_oversight']) && !$isAssistant;
         </table>
       </div>
     <?php endif; ?>
+    </div>
   </section>
 </section>
+
+<script>
+(function () {
+  var panel = document.getElementById('vet-patients-panel');
+  if (!panel) return;
+
+  var timer = null;
+  var activeController = null;
+
+  function getForm() {
+    return panel.querySelector('#vet-patients-filter-form');
+  }
+
+  function getResultsHost() {
+    return panel.querySelector('#vet-patients-results');
+  }
+
+  function buildUrl() {
+    var form = getForm();
+    if (!form) return window.location.href;
+    var params = new URLSearchParams(new FormData(form));
+    return form.action + '?' + params.toString();
+  }
+
+  function syncTabLinks() {
+    var form = getForm();
+    if (!form) return;
+    var searchInput = form.querySelector('input[name="q"]');
+    var speciesSelect = form.querySelector('select[name="species"]');
+    var qVal = searchInput ? searchInput.value : '';
+    var spVal = speciesSelect ? speciesSelect.value : '';
+    panel.querySelectorAll('.vet-tabs-bar a.vet-seg-item').forEach(function (link) {
+      try {
+        var u = new URL(link.href, window.location.origin);
+        u.searchParams.set('q', qVal);
+        u.searchParams.set('species', spVal);
+        link.href = u.pathname + '?' + u.searchParams.toString();
+      } catch (e) {}
+    });
+  }
+
+  function loadUrl(url, mode, historyMode) {
+    if (activeController && typeof activeController.abort === 'function') {
+      activeController.abort();
+    }
+    activeController = typeof AbortController === 'function' ? new AbortController() : null;
+    var targetEl = (mode === 'results' && getResultsHost()) ? getResultsHost() : panel;
+    targetEl.style.opacity = '0.6';
+
+    fetch(url, {
+      method: 'GET',
+      credentials: 'same-origin',
+      signal: activeController ? activeController.signal : undefined,
+      headers: { 'X-Requested-With': 'XMLHttpRequest' }
+    })
+      .then(function (resp) { return resp.text(); })
+      .then(function (html) {
+        var doc = new DOMParser().parseFromString(html, 'text/html');
+        if (mode === 'panel') {
+          var freshPanel = doc.getElementById('vet-patients-panel');
+          if (freshPanel) {
+            panel.innerHTML = freshPanel.innerHTML;
+          }
+        } else {
+          var resultsHost = getResultsHost();
+          var freshResults = doc.getElementById('vet-patients-results');
+          if (resultsHost && freshResults) {
+            resultsHost.innerHTML = freshResults.innerHTML;
+          }
+          syncTabLinks();
+        }
+        if (window.history) {
+          if (historyMode === 'push' && typeof window.history.pushState === 'function') {
+            window.history.pushState(null, '', url);
+          } else if (historyMode === 'replace' && typeof window.history.replaceState === 'function') {
+            window.history.replaceState(null, '', url);
+          }
+        }
+      })
+      .catch(function (err) {
+        if (err && err.name === 'AbortError') return;
+      })
+      .finally(function () {
+        targetEl.style.opacity = '';
+        panel.style.opacity = '';
+      });
+  }
+
+  function applyDynamicFilter() {
+    syncTabLinks();
+    loadUrl(buildUrl(), 'results', 'replace');
+  }
+
+  panel.addEventListener('click', function (e) {
+    var tabLink = e.target.closest('.vet-tabs-bar a.vet-seg-item, .vet-empty-actions a[href^="/vetclinic/vet/patients"]');
+    if (!tabLink || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    if (timer) clearTimeout(timer);
+    loadUrl(tabLink.href, 'panel', 'push');
+  });
+
+  panel.addEventListener('submit', function (e) {
+    var form = e.target;
+    if (!form || form.id !== 'vet-patients-filter-form') return;
+    e.preventDefault();
+    if (timer) clearTimeout(timer);
+    applyDynamicFilter();
+  });
+
+  panel.addEventListener('input', function (e) {
+    var target = e.target;
+    if (!target || target.name !== 'q' || !target.closest('#vet-patients-filter-form')) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(applyDynamicFilter, 220);
+  });
+
+  panel.addEventListener('search', function (e) {
+    var target = e.target;
+    if (!target || target.name !== 'q' || !target.closest('#vet-patients-filter-form')) return;
+    if (timer) clearTimeout(timer);
+    applyDynamicFilter();
+  });
+
+  panel.addEventListener('change', function (e) {
+    var target = e.target;
+    if (!target || target.name !== 'species' || !target.closest('#vet-patients-filter-form')) return;
+    if (timer) clearTimeout(timer);
+    applyDynamicFilter();
+  });
+
+  window.addEventListener('popstate', function () {
+    if (window.location.pathname === '/vetclinic/vet/patients') {
+      loadUrl(window.location.href, 'panel', 'none');
+    }
+  });
+})();
+</script>

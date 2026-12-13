@@ -106,7 +106,8 @@ final class CustomerClinicalController extends Controller
     {
         [, $cid] = $this->requireCustomer();
 
-        $detail = VetClinicalWorkflowService::getConsultationDetail($this->db, $id, true);
+        $requestedVisitId = isset($_GET['visit_id']) ? (int)$_GET['visit_id'] : (isset($_GET['encounter_id']) ? (int)$_GET['encounter_id'] : 0);
+        $detail = VetClinicalWorkflowService::getConsultationDetail($this->db, $id, true, $requestedVisitId > 0 ? $requestedVisitId : null);
         if (!$detail || (int)$detail['record']['customer_id'] !== $cid) {
             $this->notFound();
         }
@@ -159,7 +160,8 @@ final class CustomerClinicalController extends Controller
     {
         [, $cid] = $this->requireCustomer();
 
-        $detail = VetClinicalWorkflowService::getConsultationDetail($this->db, $id, true);
+        $requestedVisitId = isset($_GET['visit_id']) ? (int)$_GET['visit_id'] : (isset($_GET['encounter_id']) ? (int)$_GET['encounter_id'] : 0);
+        $detail = VetClinicalWorkflowService::getConsultationDetail($this->db, $id, true, $requestedVisitId > 0 ? $requestedVisitId : null);
         if (!$detail || (int)$detail['record']['customer_id'] !== $cid) {
             $this->notFound();
         }
@@ -205,7 +207,8 @@ final class CustomerClinicalController extends Controller
     {
         [, $cid] = $this->requireCustomer();
 
-        $detail = VetClinicalWorkflowService::getConsultationDetail($this->db, $id, true);
+        $requestedVisitId = isset($_GET['visit_id']) ? (int)$_GET['visit_id'] : (isset($_GET['encounter_id']) ? (int)$_GET['encounter_id'] : 0);
+        $detail = VetClinicalWorkflowService::getConsultationDetail($this->db, $id, true, $requestedVisitId > 0 ? $requestedVisitId : null);
         if (!$detail || (int)$detail['record']['customer_id'] !== $cid) {
             $this->notFound();
         }
@@ -267,7 +270,8 @@ final class CustomerClinicalController extends Controller
             $this->forbidden((string)$auth['error']);
         }
 
-        $detail = VetClinicalWorkflowService::getConsultationDetail($this->db, $id, true);
+        $requestedVisitId = isset($_GET['visit_id']) ? (int)$_GET['visit_id'] : (isset($_GET['encounter_id']) ? (int)$_GET['encounter_id'] : 0);
+        $detail = VetClinicalWorkflowService::getConsultationDetail($this->db, $id, true, $requestedVisitId > 0 ? $requestedVisitId : null);
         if (!$detail) {
             $this->notFound();
         }

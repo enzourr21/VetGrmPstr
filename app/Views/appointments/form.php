@@ -4,17 +4,23 @@ $isMedical = ($appointmentType === 'medical');
 $oldDate = trim((string)($old['preferred_date'] ?? ''));
 $oldTime = trim((string)($old['preferred_time'] ?? ''));
 $oldNotes = (string)($old['notes'] ?? '');
+$oldPetReasons = is_array($old['pet_reasons'] ?? null) ? $old['pet_reasons'] : [];
 $todayDate = (string)($todayDate ?? date('Y-m-d'));
 $operatingHours = is_array($operatingHours ?? null) ? $operatingHours : [];
+
+$openVisitsByPet = ($isMedical && is_array($openVisitsByPet ?? null)) ? $openVisitsByPet : [];
 
 $initialActivePetIds = [];
 foreach ($pets as $pItem) {
     $pItemId = (int)$pItem['pet_id'];
-    if (!empty($selected[$pItemId])) {
+    if (isset($openVisitsByPet[$pItemId])) {
+        continue;
+    }
+    if (array_key_exists($pItemId, $selected) || !empty($oldPetReasons[$pItemId])) {
         $initialActivePetIds[] = $pItemId;
     }
 }
-if (!$initialActivePetIds && count($pets) === 1) {
+if (!$initialActivePetIds && count($pets) === 1 && !isset($openVisitsByPet[(int)$pets[0]['pet_id']])) {
     $initialActivePetIds[] = (int)$pets[0]['pet_id'];
 }
 $hasInitialActivePets = count($initialActivePetIds) > 0;
@@ -147,6 +153,24 @@ $scheduleConfig = [
     background: var(--surface-tint);
     border-color: var(--brand);
     box-shadow: 0 2px 8px rgba(13, 110, 87, 0.12);
+  }
+  .appt-pet-toggle.is-unavailable,
+  .appt-pet-toggle:disabled {
+    opacity: 0.68;
+    cursor: not-allowed;
+    background: var(--surface-subtle, #f8fafc);
+    border-style: dashed;
+    border-color: #d97706;
+  }
+  .appt-pet-unavail-note {
+    margin-top: 0.75rem;
+    padding: 0.65rem 0.85rem;
+    border-radius: var(--radius-sm, 6px);
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    color: #92400e;
+    font-size: 0.82rem;
+    line-height: 1.45;
   }
   .appt-pet-check {
     width: 20px;
@@ -682,18 +706,20 @@ $scheduleConfig = [
     text-decoration: line-through;
   }
 
-  /* Right: Apple Clock-inspired Time Slot Picker */
+  /* Right: Full-Height Casino-Arcade Rolling Drum Time Picker */
   .appt-time-pane {
     padding: 1.1rem 1.25rem 1.25rem;
     display: flex;
     flex-direction: column;
-    gap: 0.85rem;
+    gap: 0.9rem;
+    min-height: 100%;
   }
   .appt-time-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 0.65rem;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.65rem;
   }
   .appt-time-heading {
     display: flex;
@@ -703,6 +729,240 @@ $scheduleConfig = [
   .appt-time-heading strong {
     font-size: 0.92rem;
     color: var(--ink-strong);
+  }
+  .appt-time-head-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+  .appt-hours-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.28rem 0.62rem;
+    border-radius: 999px;
+    background: var(--surface-subtle, #f3f6f5);
+    border: 1px solid var(--line);
+    color: var(--ink-secondary, #475569);
+    font-size: 0.74rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .appt-arcade-stage {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 0.85rem;
+    padding: 1.35rem 1rem;
+    border-radius: var(--radius-md, 14px);
+    background: linear-gradient(180deg, var(--surface-raised, #f8faf9) 0%, var(--surface, #ffffff) 50%, var(--surface-raised, #f8faf9) 100%);
+    border: 1.5px solid var(--line);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 4px 16px rgba(12, 18, 16, 0.04);
+    transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+  }
+  .appt-arcade-stage.is-active {
+    border-color: var(--brand);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 8px 24px rgba(13, 110, 87, 0.11);
+  }
+  .appt-arcade-stage.is-standby .appt-drum-val {
+    opacity: 0.42;
+  }
+  .appt-arcade-stage.is-standby .appt-arcade-colon {
+    opacity: 0.35;
+  }
+  .appt-arcade-reels {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.65rem;
+    width: 100%;
+  }
+  .appt-drum-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.4rem;
+    flex: 1 1 0;
+    max-width: 112px;
+  }
+  .appt-drum-col.is-period {
+    max-width: 96px;
+  }
+  .appt-drum-step {
+    appearance: none;
+    width: 100%;
+    height: 30px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted, #64748b);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+  }
+  .appt-drum-step:hover {
+    background: var(--surface-tint, #ecfdf5);
+    color: var(--brand, #0d6e57);
+  }
+  .appt-drum-step:active {
+    transform: scale(0.93);
+  }
+  .appt-drum-window {
+    position: relative;
+    width: 100%;
+    height: 112px;
+    border-radius: 14px;
+    background: var(--surface, #ffffff);
+    border: 1.5px solid var(--line);
+    box-shadow: inset 0 10px 16px -10px rgba(15, 23, 42, 0.16), inset 0 -10px 16px -10px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.04);
+    overflow: hidden;
+    cursor: text;
+    outline: none;
+    user-select: none;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+  }
+  .appt-drum-window:hover {
+    border-color: var(--brand-border, #6ee7b7);
+  }
+  .appt-drum-window:focus,
+  .appt-drum-window.is-focused {
+    border-color: var(--brand, #0d6e57);
+    box-shadow: 0 0 0 3px rgba(13, 110, 87, 0.18), inset 0 10px 16px -10px rgba(15, 23, 42, 0.12), inset 0 -10px 16px -10px rgba(15, 23, 42, 0.12);
+    background: #fcfffd;
+  }
+  .appt-drum-window::before,
+  .appt-drum-window::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 26px;
+    pointer-events: none;
+    z-index: 3;
+  }
+  .appt-drum-window::before {
+    top: 0;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0) 100%);
+  }
+  .appt-drum-window::after {
+    bottom: 0;
+    background: linear-gradient(0deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0) 100%);
+  }
+  .appt-drum-highlight {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    top: 50%;
+    height: 54px;
+    transform: translateY(-50%);
+    border-radius: 9px;
+    background: rgba(13, 110, 87, 0.05);
+    border-top: 1px solid rgba(13, 110, 87, 0.14);
+    border-bottom: 1px solid rgba(13, 110, 87, 0.14);
+    pointer-events: none;
+    z-index: 1;
+  }
+  .appt-drum-track {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 2;
+    will-change: transform, filter;
+  }
+  .appt-drum-neighbor {
+    font-size: 1.05rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted, #94a3b8);
+    opacity: 0.34;
+    line-height: 1;
+    height: 26px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .appt-drum-val {
+    font-size: 2.65rem;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-strong, #0f172a);
+    line-height: 1;
+    height: 56px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: opacity 0.16s ease;
+  }
+  .appt-drum-col.is-period .appt-drum-val {
+    font-size: 1.85rem;
+    letter-spacing: 0.02em;
+    color: var(--brand-text, #0d6e57);
+  }
+  .appt-drum-reel-anim {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    will-change: transform, filter;
+  }
+  .appt-drum-reel-item {
+    height: 112px;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 2.65rem;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-strong, #0f172a);
+  }
+  .appt-drum-col.is-period .appt-drum-reel-item {
+    font-size: 1.85rem;
+    letter-spacing: 0.02em;
+    color: var(--brand-text, #0d6e57);
+  }
+  .appt-drum-label {
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted, #64748b);
+  }
+  .appt-arcade-colon {
+    font-size: 2.35rem;
+    font-weight: 800;
+    color: var(--ink-strong, #0f172a);
+    line-height: 1;
+    padding-bottom: 1.35rem;
+    user-select: none;
+    transition: opacity 0.16s ease;
+  }
+  .appt-arcade-hint {
+    font-size: 0.76rem;
+    color: var(--muted, #64748b);
+    text-align: center;
+    margin: 0;
+  }
+  .appt-drum-window.is-typing-pending {
+    border-color: var(--brand, #0d6e57);
+  }
+  .appt-drum-window.is-typing-pending .appt-drum-val {
+    color: var(--brand, #0d6e57);
   }
   .appt-any-btn {
     appearance: none;
@@ -944,7 +1204,7 @@ $scheduleConfig = [
       <a class="btn" href="/pets/new">Add a pet</a>
     </div>
   <?php else: ?>
-    <form method="post" action="/appointments" data-appointment-form novalidate>
+    <form method="post" action="/appointments" data-appointment-form data-appointment-type="<?= e($appointmentType) ?>" novalidate>
       <?= \App\Core\CSRF::field() ?>
       <input type="hidden" name="appointment_type" value="<?= e($appointmentType) ?>">
 
@@ -961,17 +1221,24 @@ $scheduleConfig = [
         </div>
         <div class="appt-pet-selector-body">
           <div class="appt-pet-toggle-grid" role="group" aria-label="Registered pets">
+            <?php $unavailablePetNames = []; ?>
             <?php foreach ($pets as $p):
               $pid = (int)$p['pet_id'];
-              $isActivePet = in_array($pid, $initialActivePetIds, true);
+              $openVisit = $openVisitsByPet[$pid] ?? null;
+              $isUnavailable = ($openVisit !== null);
+              if ($isUnavailable) {
+                $unavailablePetNames[] = (string)$p['pet_name'] . ' (' . ((string)$openVisit['visit_status'] === 'AWAITING_TEST_RESULTS' ? 'Awaiting Lab Results' : 'In Progress') . ')';
+              }
+              $isActivePet = !$isUnavailable && in_array($pid, $initialActivePetIds, true);
             ?>
               <button
                 type="button"
-                class="appt-pet-toggle<?= $isActivePet ? ' is-active' : '' ?>"
+                class="appt-pet-toggle<?= $isActivePet ? ' is-active' : '' ?><?= $isUnavailable ? ' is-unavailable' : '' ?>"
                 data-pet-toggle="<?= $pid ?>"
                 data-pet-name="<?= e($p['pet_name']) ?>"
                 data-pet-species="<?= e($p['species']) ?>"
                 aria-pressed="<?= $isActivePet ? 'true' : 'false' ?>"
+                <?= $isUnavailable ? 'disabled title="This pet currently has an open veterinary visit"' : '' ?>
               >
                 <span class="appt-pet-check" aria-hidden="true">
                   <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2.2">
@@ -980,43 +1247,81 @@ $scheduleConfig = [
                 </span>
                 <span class="appt-pet-toggle-info">
                   <span class="appt-pet-toggle-name"><?= e($p['pet_name']) ?></span>
-                  <span class="appt-pet-toggle-sub" data-pet-pill-meta="<?= $pid ?>"><?= e($p['species']) ?></span>
+                  <?php if ($isUnavailable): ?>
+                    <span class="appt-pet-toggle-sub" style="color:#b45309;font-weight:600;">Unavailable · Active Visit Open</span>
+                  <?php else: ?>
+                    <span class="appt-pet-toggle-sub" data-pet-pill-meta="<?= $pid ?>"><?= e($p['species']) ?></span>
+                  <?php endif; ?>
                 </span>
               </button>
             <?php endforeach; ?>
           </div>
+          <?php if ($unavailablePetNames !== []): ?>
+            <div class="appt-pet-unavail-note" role="status">
+              <strong>Unavailable for new veterinary booking:</strong> <?= e(implode(', ', $unavailablePetNames)) ?>.
+              This patient currently has an open clinical visit (In Progress or Awaiting Lab Results). Close or finalize the active visit before booking a new veterinary appointment.
+            </div>
+          <?php endif; ?>
           <div class="appt-pet-selector-errors" data-pet-errors hidden>
             <div class="field-error" role="alert" data-pet-client-error hidden></div>
           </div>
         </div>
       </section>
 
-      <div class="selection-summary-bar" aria-live="polite" data-summary-bar<?= $hasInitialActivePets ? '' : ' hidden' ?>>
-        <strong data-appointment-summary>Select at least one <?= $isMedical ? 'veterinary' : 'grooming' ?> service for your selected pet(s) below.</strong>
-      </div>
+      <?php if (!$isMedical): ?>
+        <div class="selection-summary-bar" aria-live="polite" data-summary-bar<?= $hasInitialActivePets ? '' : ' hidden' ?>>
+          <strong data-appointment-summary>Select at least one grooming service for your selected pet(s) below.</strong>
+        </div>
+      <?php endif; ?>
 
       <div class="appt-services-empty" data-services-empty<?= $hasInitialActivePets ? ' hidden' : '' ?>>
-        Select one or more pets above to choose <?= $isMedical ? 'veterinary' : 'grooming' ?> services.
+        <?= $isMedical ? 'Select one or more pets above to provide the reason for visit.' : 'Select one or more pets above to choose grooming services.' ?>
       </div>
 
       <?php foreach ($pets as $p):
         $pid = (int)$p['pet_id'];
         $isActivePet = in_array($pid, $initialActivePetIds, true);
+        $oldReasonVal = (string)($oldPetReasons[$pid] ?? '');
       ?>
         <fieldset class="appt-pet-card" data-pet-card="<?= $pid ?>" data-pet-name="<?= e($p['pet_name']) ?>"<?= $isActivePet ? '' : ' hidden' ?>>
-          <legend class="sr-only"><?= e($p['pet_name']) ?> (<?= e($p['species']) ?>) services</legend>
+          <legend class="sr-only"><?= e($p['pet_name']) ?> (<?= e($p['species']) ?>) <?= $isMedical ? 'reason for visit' : 'services' ?></legend>
           <div class="appt-pet-head">
             <div class="appt-pet-ident">
               <span class="appt-pet-name"><?= e($p['pet_name']) ?></span>
               <span class="appt-pet-species"><?= e($p['species']) ?></span>
             </div>
             <div class="appt-pet-head-actions">
-              <span class="appt-pet-count" data-pet-badge="<?= $pid ?>">0 selected</span>
+              <?php if ($isMedical): ?>
+                <span class="appt-pet-count<?= trim($oldReasonVal) !== '' ? ' has-selection' : '' ?>" data-pet-badge="<?= $pid ?>"><?= trim($oldReasonVal) !== '' ? 'Reason added' : 'Reason required' ?></span>
+              <?php else: ?>
+                <span class="appt-pet-count" data-pet-badge="<?= $pid ?>">0 selected</span>
+              <?php endif; ?>
               <?php if (count($pets) > 1): ?>
                 <button type="button" class="appt-pet-remove" data-pet-remove="<?= $pid ?>" aria-label="Remove <?= e($p['pet_name']) ?> from this appointment">Remove</button>
               <?php endif; ?>
             </div>
           </div>
+          <?php if ($isMedical): ?>
+            <div style="padding: 1rem 1.2rem;">
+              <input type="hidden" name="selected_pets[]" value="<?= $pid ?>" data-pet-selected-input <?= $isActivePet ? '' : 'disabled' ?>>
+              <div class="field" style="margin:0;">
+                <label for="pet-reason-<?= $pid ?>" style="display:block;margin-bottom:0.35rem;font-weight:600;">
+                  Reason for Visit <span style="color:#dc2626;">*</span>
+                </label>
+                <textarea
+                  id="pet-reason-<?= $pid ?>"
+                  name="pet_reasons[<?= $pid ?>]"
+                  rows="3"
+                  maxlength="500"
+                  placeholder="Describe symptoms, reason for checkup, or concerns for <?= e($p['pet_name']) ?>..."
+                  data-pet-reason-input="<?= $pid ?>"
+                  <?= $isActivePet ? 'required' : 'disabled' ?>
+                  style="width:100%;"
+                ><?= e($oldReasonVal) ?></textarea>
+                <p class="caption muted" style="margin:0.35rem 0 0;">Our veterinary team will assess <?= e($p['pet_name']) ?> and determine any necessary exams, tests, or treatments during the visit.</p>
+              </div>
+            </div>
+          <?php else: ?>
           <div class="appt-svc-list">
             <?php foreach ($services as $s):
               $sid = (int)$s['service_id'];
@@ -1053,6 +1358,7 @@ $scheduleConfig = [
               </label>
             <?php endforeach; ?>
           </div>
+          <?php endif; ?>
         </fieldset>
       <?php endforeach; ?>
 
@@ -1117,12 +1423,78 @@ $scheduleConfig = [
           <div class="appt-time-pane">
             <div class="appt-time-head">
               <div class="appt-time-heading">
-                <strong>Available Times</strong>
+                <strong>Preferred Time</strong>
                 <span class="label-optional">Optional</span>
               </div>
-              <button type="button" class="appt-any-btn is-selected" data-slot-any aria-pressed="true">Any time</button>
+              <div class="appt-time-head-right">
+                <span class="appt-hours-badge" data-operating-hours-badge title="Business operating hours">10:00 AM – 6:00 PM</span>
+                <button type="button" class="appt-any-btn is-selected" data-slot-any aria-pressed="true">Any time</button>
+              </div>
             </div>
-            <div class="appt-slot-groups" data-slot-groups role="group" aria-label="Selectable appointment time slots"></div>
+
+            <div class="appt-arcade-stage is-standby" data-arcade-stage>
+              <div class="appt-arcade-reels" role="group" aria-label="Specific appointment time selector">
+                <!-- Hour Column (01 - 12) -->
+                <div class="appt-drum-col" data-drum-col="hour">
+                  <button type="button" class="appt-drum-step" data-drum-step="hour:1" aria-label="Increase hour">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 10l4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <div class="appt-drum-window" tabindex="0" role="spinbutton" aria-label="Hour" aria-valuemin="1" aria-valuemax="12" aria-valuenow="10" data-drum-window="hour">
+                    <div class="appt-drum-highlight" aria-hidden="true"></div>
+                    <div class="appt-drum-track" data-drum-track="hour">
+                      <span class="appt-drum-neighbor" data-drum-prev="hour">09</span>
+                      <span class="appt-drum-val" data-drum-val="hour">10</span>
+                      <span class="appt-drum-neighbor" data-drum-next="hour">11</span>
+                    </div>
+                  </div>
+                  <button type="button" class="appt-drum-step" data-drum-step="hour:-1" aria-label="Decrease hour">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <span class="appt-drum-label">Hour</span>
+                </div>
+
+                <span class="appt-arcade-colon" aria-hidden="true">:</span>
+
+                <!-- Minute Column (00 - 59) -->
+                <div class="appt-drum-col" data-drum-col="minute">
+                  <button type="button" class="appt-drum-step" data-drum-step="minute:1" aria-label="Increase minute">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 10l4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <div class="appt-drum-window" tabindex="0" role="spinbutton" aria-label="Minute" aria-valuemin="0" aria-valuemax="59" aria-valuenow="0" data-drum-window="minute">
+                    <div class="appt-drum-highlight" aria-hidden="true"></div>
+                    <div class="appt-drum-track" data-drum-track="minute">
+                      <span class="appt-drum-neighbor" data-drum-prev="minute">59</span>
+                      <span class="appt-drum-val" data-drum-val="minute">00</span>
+                      <span class="appt-drum-neighbor" data-drum-next="minute">01</span>
+                    </div>
+                  </div>
+                  <button type="button" class="appt-drum-step" data-drum-step="minute:-1" aria-label="Decrease minute">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <span class="appt-drum-label">Min</span>
+                </div>
+
+                <!-- AM / PM Column -->
+                <div class="appt-drum-col is-period" data-drum-col="period">
+                  <button type="button" class="appt-drum-step" data-drum-step="period:1" aria-label="Toggle AM or PM">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 10l4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <div class="appt-drum-window" tabindex="0" role="spinbutton" aria-label="AM or PM" aria-valuetext="AM" data-drum-window="period">
+                    <div class="appt-drum-highlight" aria-hidden="true"></div>
+                    <div class="appt-drum-track" data-drum-track="period">
+                      <span class="appt-drum-neighbor" data-drum-prev="period">PM</span>
+                      <span class="appt-drum-val" data-drum-val="period">AM</span>
+                      <span class="appt-drum-neighbor" data-drum-next="period">PM</span>
+                    </div>
+                  </div>
+                  <button type="button" class="appt-drum-step" data-drum-step="period:-1" aria-label="Toggle AM or PM">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <span class="appt-drum-label">AM / PM</span>
+                </div>
+              </div>
+              <p class="appt-arcade-hint" data-arcade-hint>Click any column and type, scroll, or use arrows</p>
+            </div>
           </div>
         </div>
       </section>
@@ -1155,7 +1527,8 @@ $scheduleConfig = [
   var form = document.querySelector('[data-appointment-form]');
   if (!form) return;
 
-  // ---- Pet-first selection & per-pet service count sync ---------------
+  // ---- Pet-first selection & per-pet service/reason sync ---------------
+  var isMedical = form.getAttribute('data-appointment-type') === 'medical';
   var petSelector = form.querySelector('[data-pet-selector]');
   var petErrorsWrap = form.querySelector('[data-pet-errors]');
   var petClientErrEl = form.querySelector('[data-pet-client-error]');
@@ -1199,32 +1572,54 @@ $scheduleConfig = [
       var pillBtn = form.querySelector('[data-pet-toggle="' + petId + '"]');
       var pillMeta = form.querySelector('[data-pet-pill-meta="' + petId + '"]');
       var species = pillBtn ? (pillBtn.getAttribute('data-pet-species') || '') : '';
-      var boxes = card.querySelectorAll('input[type="checkbox"][data-pet-id]');
-      var count = 0;
-      var mins = 0;
-      boxes.forEach(function (cb) {
-        var row = cb.closest('.appt-svc-row');
-        if (row) row.classList.toggle('is-selected', cb.checked);
-        if (cb.checked) {
-          count += 1;
-          mins += parseInt(cb.getAttribute('data-mins') || '0', 10);
+      if (isMedical) {
+        var reasonEl = card.querySelector('[data-pet-reason-input]');
+        var selInput = card.querySelector('[data-pet-selected-input]');
+        if (selInput) selInput.disabled = !isActive;
+        if (reasonEl) {
+          reasonEl.disabled = !isActive;
+          reasonEl.required = isActive;
         }
-      });
-      if (badge) {
-        badge.textContent = count === 0 ? '0 selected' : count + ' selected · ' + mins + ' min';
-        badge.classList.toggle('has-selection', count > 0);
-      }
-      if (pillBtn) {
-        pillBtn.classList.toggle('is-active', isActive);
-        pillBtn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-      }
-      if (pillMeta) {
-        if (!isActive) {
-          pillMeta.textContent = species;
-        } else if (count > 0) {
-          pillMeta.textContent = species + ' · ' + count + ' service' + (count === 1 ? '' : 's');
-        } else {
-          pillMeta.textContent = species + ' · Selected';
+        var hasReason = reasonEl ? reasonEl.value.trim().length > 0 : false;
+        if (badge) {
+          badge.textContent = hasReason ? 'Reason added' : 'Reason required';
+          badge.classList.toggle('has-selection', hasReason);
+        }
+        if (pillBtn) {
+          pillBtn.classList.toggle('is-active', isActive);
+          pillBtn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+        }
+        if (pillMeta) {
+          pillMeta.textContent = !isActive ? species : (hasReason ? (species + ' · Reason added') : (species + ' · Selected'));
+        }
+      } else {
+        var boxes = card.querySelectorAll('input[type="checkbox"][data-pet-id]');
+        var count = 0;
+        var mins = 0;
+        boxes.forEach(function (cb) {
+          var row = cb.closest('.appt-svc-row');
+          if (row) row.classList.toggle('is-selected', cb.checked);
+          if (cb.checked) {
+            count += 1;
+            mins += parseInt(cb.getAttribute('data-mins') || '0', 10);
+          }
+        });
+        if (badge) {
+          badge.textContent = count === 0 ? '0 selected' : count + ' selected · ' + mins + ' min';
+          badge.classList.toggle('has-selection', count > 0);
+        }
+        if (pillBtn) {
+          pillBtn.classList.toggle('is-active', isActive);
+          pillBtn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+        }
+        if (pillMeta) {
+          if (!isActive) {
+            pillMeta.textContent = species;
+          } else if (count > 0) {
+            pillMeta.textContent = species + ' · ' + count + ' service' + (count === 1 ? '' : 's');
+          } else {
+            pillMeta.textContent = species + ' · Selected';
+          }
         }
       }
     });
@@ -1292,6 +1687,12 @@ $scheduleConfig = [
       syncPetSelectionUI();
     });
   });
+  form.querySelectorAll('[data-pet-reason-input]').forEach(function (ta) {
+    ta.addEventListener('input', function () {
+      clearPetClientError();
+      syncPetSelectionUI();
+    });
+  });
   syncPetSelectionUI();
 
   // ---- Apple Calendar & Clock Inspired Preferred Schedule Picker ------
@@ -1312,8 +1713,11 @@ $scheduleConfig = [
   var prevBtn = picker.querySelector('[data-cal-prev]');
   var nextBtn = picker.querySelector('[data-cal-next]');
   var daysEl = picker.querySelector('[data-cal-days]');
-  var slotGroupsEl = picker.querySelector('[data-slot-groups]');
+  var operatingHoursBadgeEl = picker.querySelector('[data-operating-hours-badge]');
+  var arcadeStageEl = picker.querySelector('[data-arcade-stage]');
+  var arcadeHintEl = picker.querySelector('[data-arcade-hint]');
   var anyTimeBtn = picker.querySelector('[data-slot-any]');
+  var reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var pillEl = picker.querySelector('[data-schedule-pill]');
   var pillTextEl = picker.querySelector('[data-schedule-pill-text]');
   var errorsWrap = picker.querySelector('[data-schedule-errors]');
@@ -1508,6 +1912,16 @@ $scheduleConfig = [
       anyTimeBtn.classList.toggle('is-selected', isAny);
       anyTimeBtn.setAttribute('aria-pressed', isAny ? 'true' : 'false');
     }
+    if (arcadeStageEl) {
+      var isActiveTime = selectedTime !== '';
+      arcadeStageEl.classList.toggle('is-active', isActiveTime);
+      arcadeStageEl.classList.toggle('is-standby', !isActiveTime);
+    }
+    if (arcadeHintEl) {
+      arcadeHintEl.textContent = selectedTime
+        ? 'Type directly, scroll, or use arrows to adjust'
+        : 'Click any column and type, scroll, or use arrows';
+    }
   }
 
   function renderQuickDates() {
@@ -1597,95 +2011,385 @@ $scheduleConfig = [
     }
   }
 
-  function renderSlots() {
-    if (!slotGroupsEl) return;
-    slotGroupsEl.innerHTML = '';
+  // ---- Casino-Arcade Rolling Drum State & Blur-Spin Animation ---------
+  var drumHour = 10;
+  var drumMinute = 0;
+  var drumPeriod = 'AM';
+  var drumActiveAnim = { hour: null, minute: null, period: null };
+  var typeBuffer = { hour: '', minute: '' };
+  var typeTimers = { hour: null, minute: null };
 
-    var refDateObj = selectedDate ? (parseYmd(selectedDate) || todayObj) : findNextOpenDate(todayObj);
-    var activeDateStr = selectedDate || '';
-    var slots = getSlotsForDate(refDateObj);
+  function hhmmToDrumParts(hhmm) {
+    var m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(hhmm || ''));
+    if (!m) return { hour: 10, minute: 0, period: 'AM' };
+    var h24 = parseInt(m[1], 10);
+    var min = parseInt(m[2], 10);
+    var period = h24 >= 12 ? 'PM' : 'AM';
+    var h12 = h24 % 12;
+    if (h12 === 0) h12 = 12;
+    return { hour: h12, minute: min, period: period };
+  }
 
-    if (selectedTime && slots.indexOf(selectedTime) === -1) {
-      slots.push(selectedTime);
-      slots.sort();
+  function drumPartsToHhmm(h12, min, period) {
+    var h24 = h12 % 12;
+    if (period === 'PM') h24 += 12;
+    return pad2(h24) + ':' + pad2(min);
+  }
+
+  function initDrumFromTime(hhmm) {
+    var p = hhmmToDrumParts(hhmm);
+    drumHour = p.hour;
+    drumMinute = p.minute;
+    drumPeriod = p.period;
+  }
+
+  if (selectedTime) {
+    initDrumFromTime(selectedTime);
+  } else {
+    var initSched = getDaySchedule(selectedDate ? (parseYmd(selectedDate) || todayObj) : findNextOpenDate(todayObj));
+    initDrumFromTime(initSched.open || defaultOpen);
+  }
+
+  function setDrumStaticDisplay(col) {
+    var win = picker.querySelector('[data-drum-window="' + col + '"]');
+    var track = picker.querySelector('[data-drum-track="' + col + '"]');
+    var prevEl = picker.querySelector('[data-drum-prev="' + col + '"]');
+    var valEl = picker.querySelector('[data-drum-val="' + col + '"]');
+    var nextEl = picker.querySelector('[data-drum-next="' + col + '"]');
+    if (!track || !valEl) return;
+
+    if (col === 'hour') {
+      var prevH = drumHour === 1 ? 12 : drumHour - 1;
+      var nextH = drumHour === 12 ? 1 : drumHour + 1;
+      if (prevEl) prevEl.textContent = pad2(prevH);
+      valEl.textContent = pad2(drumHour);
+      if (nextEl) nextEl.textContent = pad2(nextH);
+      if (win) win.setAttribute('aria-valuenow', String(drumHour));
+    } else if (col === 'minute') {
+      var prevM = (drumMinute + 59) % 60;
+      var nextM = (drumMinute + 1) % 60;
+      if (prevEl) prevEl.textContent = pad2(prevM);
+      valEl.textContent = pad2(drumMinute);
+      if (nextEl) nextEl.textContent = pad2(nextM);
+      if (win) win.setAttribute('aria-valuenow', String(drumMinute));
+    } else if (col === 'period') {
+      var other = drumPeriod === 'AM' ? 'PM' : 'AM';
+      if (prevEl) prevEl.textContent = other;
+      valEl.textContent = drumPeriod;
+      if (nextEl) nextEl.textContent = other;
+      if (win) win.setAttribute('aria-valuetext', drumPeriod);
+    }
+  }
+
+  function buildRollSequence(col, fromVal, toVal) {
+    if (col === 'period') {
+      return [fromVal, toVal];
+    }
+    var seq = [fromVal];
+    if (fromVal === toVal) return seq;
+    var maxSteps = 11;
+    var diff = toVal - fromVal;
+    var dir = diff > 0 ? 1 : -1;
+    var dist = Math.abs(diff);
+
+    if (dist <= maxSteps) {
+      for (var s = 1; s <= dist; s++) {
+        seq.push(fromVal + dir * s);
+      }
+    } else {
+      // Sample smooth arcade intermediate stops so rolling e.g. 00 -> 45 feels fast & fluid
+      for (var k = 1; k < maxSteps; k++) {
+        var frac = k / maxSteps;
+        var v = Math.round(fromVal + diff * frac);
+        if (seq[seq.length - 1] !== v) seq.push(v);
+      }
+      if (seq[seq.length - 1] !== toVal) seq.push(toVal);
+    }
+    return seq;
+  }
+
+  function animateDrumRoll(col, fromVal, toVal) {
+    var win = picker.querySelector('[data-drum-window="' + col + '"]');
+    var track = picker.querySelector('[data-drum-track="' + col + '"]');
+    setDrumStaticDisplay(col);
+    if (!win || !track || reducedMotion || fromVal === toVal) return;
+
+    // Cancel any in-flight reel animation on this column
+    if (drumActiveAnim[col]) {
+      if (drumActiveAnim[col].el && drumActiveAnim[col].el.parentNode) {
+        drumActiveAnim[col].el.parentNode.removeChild(drumActiveAnim[col].el);
+      }
+      if (drumActiveAnim[col].timer) clearTimeout(drumActiveAnim[col].timer);
+      track.style.visibility = '';
+      drumActiveAnim[col] = null;
     }
 
-    var availableCount = 0;
-    var groups = [
-      { key: 'morning', label: 'Morning', items: [] },
-      { key: 'afternoon', label: 'Afternoon', items: [] },
-      { key: 'evening', label: 'Evening', items: [] }
-    ];
+    var seq = buildRollSequence(col, fromVal, toVal);
+    if (seq.length < 2) return;
 
-    slots.forEach(function (hhmm) {
-      var mins = timeToMinutes(hhmm);
-      if (mins === null) return;
-      var disabled = activeDateStr !== '' && isSlotPastForDate(hhmm, activeDateStr);
-      if (!disabled) availableCount++;
-      var entry = { hhmm: hhmm, disabled: disabled };
-      if (mins < 12 * 60) {
-        groups[0].items.push(entry);
-      } else if (mins < 18 * 60) {
-        groups[1].items.push(entry);
+    var itemH = 112;
+    var reel = document.createElement('div');
+    reel.className = 'appt-drum-reel-anim';
+    seq.forEach(function (v) {
+      var item = document.createElement('div');
+      item.className = 'appt-drum-reel-item';
+      item.textContent = col === 'period' ? String(v) : pad2(v);
+      reel.appendChild(item);
+    });
+
+    track.style.visibility = 'hidden';
+    win.appendChild(reel);
+
+    var distance = (seq.length - 1) * itemH;
+    var durationMs = Math.min(540, Math.max(210, 160 + seq.length * 36));
+    var blurPx = seq.length >= 5 ? 3.2 : (seq.length >= 3 ? 2.2 : 1.4);
+
+    if (typeof reel.animate === 'function') {
+      var anim = reel.animate([
+        { transform: 'translateY(0px)', filter: 'blur(0px)', offset: 0 },
+        { transform: 'translateY(-' + Math.round(distance * 0.28) + 'px)', filter: 'blur(' + blurPx + 'px)', offset: 0.22 },
+        { transform: 'translateY(-' + Math.round(distance * 0.86) + 'px)', filter: 'blur(' + (blurPx * 0.75).toFixed(2) + 'px)', offset: 0.76 },
+        { transform: 'translateY(-' + (distance + 4) + 'px)', filter: 'blur(0.4px)', offset: 0.91 },
+        { transform: 'translateY(-' + distance + 'px)', filter: 'blur(0px)', offset: 1 }
+      ], {
+        duration: durationMs,
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        fill: 'forwards'
+      });
+
+      var finish = function () {
+        if (reel.parentNode) reel.parentNode.removeChild(reel);
+        track.style.visibility = '';
+        if (drumActiveAnim[col] && drumActiveAnim[col].el === reel) {
+          drumActiveAnim[col] = null;
+        }
+      };
+      anim.onfinish = finish;
+      anim.oncancel = finish;
+      drumActiveAnim[col] = { el: reel, anim: anim, timer: setTimeout(finish, durationMs + 60) };
+    } else {
+      reel.parentNode.removeChild(reel);
+      track.style.visibility = '';
+    }
+  }
+
+  function commitDrumTime(animCol, fromVal, toVal) {
+    var nextHhmm = drumPartsToHhmm(drumHour, drumMinute, drumPeriod);
+    selectedTime = nextHhmm;
+    if (!selectedDate) {
+      var autoDate = findNextOpenDate(todayObj);
+      selectedDate = formatYmd(autoDate);
+      viewYear = autoDate.getFullYear();
+      viewMonth = autoDate.getMonth();
+    }
+    clearClientError();
+    syncHiddenInputsAndPill();
+    renderQuickDates();
+    renderCalendar();
+    if (animCol) {
+      animateDrumRoll(animCol, fromVal, toVal);
+    } else {
+      setDrumStaticDisplay('hour');
+      setDrumStaticDisplay('minute');
+      setDrumStaticDisplay('period');
+    }
+  }
+
+  function stepDrum(col, delta) {
+    if (col === 'hour') {
+      var prevH = drumHour;
+      drumHour = ((drumHour - 1 + delta + 12) % 12) + 1;
+      commitDrumTime('hour', prevH, drumHour);
+    } else if (col === 'minute') {
+      var prevM = drumMinute;
+      drumMinute = (drumMinute + delta + 60) % 60;
+      commitDrumTime('minute', prevM, drumMinute);
+    } else if (col === 'period') {
+      var prevP = drumPeriod;
+      drumPeriod = drumPeriod === 'AM' ? 'PM' : 'AM';
+      commitDrumTime('period', prevP, drumPeriod);
+    }
+  }
+
+  function clearTypeBuffer(col) {
+    typeBuffer[col] = '';
+    if (typeTimers[col]) {
+      clearTimeout(typeTimers[col]);
+      typeTimers[col] = null;
+    }
+    var win = picker.querySelector('[data-drum-window="' + col + '"]');
+    if (win) win.classList.remove('is-typing-pending');
+  }
+
+  function handleDrumDigit(col, digitChar) {
+    var win = picker.querySelector('[data-drum-window="' + col + '"]');
+    if (typeTimers[col]) clearTimeout(typeTimers[col]);
+
+    if (col === 'hour') {
+      var nextBuf = typeBuffer.hour + digitChar;
+      if (nextBuf.length === 1) {
+        var d1 = parseInt(nextBuf, 10);
+        if (d1 === 0) {
+          typeBuffer.hour = '0';
+          if (win) win.classList.add('is-typing-pending');
+        } else if (d1 === 1) {
+          // Could be 1 or 10/11/12 — roll immediately to 1 and wait briefly for optional 2nd digit
+          typeBuffer.hour = '1';
+          if (win) win.classList.add('is-typing-pending');
+          var from1 = drumHour;
+          drumHour = 1;
+          commitDrumTime('hour', from1, drumHour);
+        } else {
+          // 2..9 -> complete single-digit hour immediately & advance to minute
+          clearTypeBuffer('hour');
+          var fromSingle = drumHour;
+          drumHour = d1;
+          commitDrumTime('hour', fromSingle, drumHour);
+          var minWin = picker.querySelector('[data-drum-window="minute"]');
+          if (minWin) minWin.focus();
+          return;
+        }
+        typeTimers.hour = setTimeout(function () { clearTypeBuffer('hour'); }, 1100);
       } else {
-        groups[2].items.push(entry);
+        var two = parseInt(nextBuf.slice(-2), 10);
+        clearTypeBuffer('hour');
+        var targetH = (two >= 1 && two <= 12) ? two : parseInt(digitChar, 10);
+        if (targetH < 1 || targetH > 12) targetH = 12;
+        var fromTwo = drumHour;
+        drumHour = targetH;
+        commitDrumTime('hour', fromTwo, drumHour);
+        var minWin2 = picker.querySelector('[data-drum-window="minute"]');
+        if (minWin2) minWin2.focus();
+      }
+    } else if (col === 'minute') {
+      var mBuf = typeBuffer.minute + digitChar;
+      if (mBuf.length === 1) {
+        var md1 = parseInt(mBuf, 10);
+        if (md1 <= 5) {
+          typeBuffer.minute = mBuf;
+          if (win) win.classList.add('is-typing-pending');
+          var fromM1 = drumMinute;
+          drumMinute = md1;
+          commitDrumTime('minute', fromM1, drumMinute);
+          typeTimers.minute = setTimeout(function () { clearTypeBuffer('minute'); }, 1100);
+        } else {
+          clearTypeBuffer('minute');
+          var fromMS = drumMinute;
+          drumMinute = md1;
+          commitDrumTime('minute', fromMS, drumMinute);
+          var perWin = picker.querySelector('[data-drum-window="period"]');
+          if (perWin) perWin.focus();
+        }
+      } else {
+        var twoM = parseInt(mBuf.slice(-2), 10);
+        clearTypeBuffer('minute');
+        if (twoM > 59) twoM = parseInt(digitChar, 10);
+        var fromM2 = drumMinute;
+        drumMinute = twoM;
+        commitDrumTime('minute', fromM2, drumMinute);
+        var perWin2 = picker.querySelector('[data-drum-window="period"]');
+        if (perWin2) perWin2.focus();
+      }
+    }
+  }
+
+  picker.querySelectorAll('[data-drum-step]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var parts = String(btn.getAttribute('data-drum-step') || '').split(':');
+      var col = parts[0];
+      var delta = parseInt(parts[1] || '1', 10);
+      clearTypeBuffer('hour');
+      clearTypeBuffer('minute');
+      stepDrum(col, delta);
+    });
+  });
+
+  ['hour', 'minute', 'period'].forEach(function (col) {
+    var win = picker.querySelector('[data-drum-window="' + col + '"]');
+    if (!win) return;
+
+    win.addEventListener('focus', function () {
+      win.classList.add('is-focused');
+    });
+    win.addEventListener('blur', function () {
+      win.classList.remove('is-focused');
+      if (col === 'hour' || col === 'minute') clearTypeBuffer(col);
+    });
+    win.addEventListener('click', function () {
+      win.focus();
+      if (col === 'period') {
+        stepDrum('period', 1);
+      } else if (!selectedTime) {
+        commitDrumTime(null, null, null);
       }
     });
-
-    if (selectedTime && activeDateStr !== '' && isSlotPastForDate(selectedTime, activeDateStr)) {
-      selectedTime = '';
-      syncHiddenInputsAndPill();
-    }
-
-    if (activeDateStr === todayStr && availableCount === 0) {
-      var notice = document.createElement('div');
-      notice.className = 'appt-time-notice';
-      var nextDay = findNextOpenDate(addDays(todayObj, 1));
-      var nextYmd = formatYmd(nextDay);
-      notice.innerHTML = '<span>No remaining time slots today. Leave as <strong>Any time</strong> or pick another day.</span>';
-      var jumpBtn = document.createElement('button');
-      jumpBtn.type = 'button';
-      jumpBtn.textContent = 'Pick ' + (nextYmd === tomorrowStr ? 'Tomorrow' : formatFriendlyDate(nextYmd));
-      jumpBtn.addEventListener('click', function () {
-        selectDate(nextYmd, nextDay);
-      });
-      notice.appendChild(jumpBtn);
-      slotGroupsEl.appendChild(notice);
-    }
-
-    groups.forEach(function (grp) {
-      if (grp.items.length === 0) return;
-      var section = document.createElement('div');
-      var label = document.createElement('div');
-      label.className = 'appt-slot-group-label';
-      label.textContent = grp.label;
-      section.appendChild(label);
-
-      var grid = document.createElement('div');
-      grid.className = 'appt-slot-grid';
-
-      grp.items.forEach(function (slot) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'appt-slot-btn' + (selectedTime === slot.hhmm ? ' is-selected' : '');
-        btn.textContent = formatTime12(slot.hhmm);
-        btn.setAttribute('data-slot-time', slot.hhmm);
-        btn.setAttribute('aria-pressed', selectedTime === slot.hhmm ? 'true' : 'false');
-        if (slot.disabled) {
-          btn.disabled = true;
-        } else {
-          btn.addEventListener('click', (function (targetTime) {
-            return function () {
-              selectTime(targetTime);
-            };
-          })(slot.hhmm));
+    win.addEventListener('wheel', function (ev) {
+      ev.preventDefault();
+      clearTypeBuffer('hour');
+      clearTypeBuffer('minute');
+      stepDrum(col, ev.deltaY < 0 ? 1 : -1);
+    }, { passive: false });
+    win.addEventListener('keydown', function (ev) {
+      if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        clearTypeBuffer('hour');
+        clearTypeBuffer('minute');
+        stepDrum(col, 1);
+      } else if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        clearTypeBuffer('hour');
+        clearTypeBuffer('minute');
+        stepDrum(col, -1);
+      } else if (ev.key === 'ArrowRight') {
+        ev.preventDefault();
+        var nextMap = { hour: 'minute', minute: 'period' };
+        if (nextMap[col]) {
+          var nw = picker.querySelector('[data-drum-window="' + nextMap[col] + '"]');
+          if (nw) nw.focus();
         }
-        grid.appendChild(btn);
-      });
-
-      section.appendChild(grid);
-      slotGroupsEl.appendChild(section);
+      } else if (ev.key === 'ArrowLeft') {
+        ev.preventDefault();
+        var prevMap = { minute: 'hour', period: 'minute' };
+        if (prevMap[col]) {
+          var pw = picker.querySelector('[data-drum-window="' + prevMap[col] + '"]');
+          if (pw) pw.focus();
+        }
+      } else if (col === 'period' && (ev.key === 'a' || ev.key === 'A' || ev.key === 'p' || ev.key === 'P' || ev.key === ' ')) {
+        ev.preventDefault();
+        var prevP = drumPeriod;
+        var nextP = (ev.key === 'a' || ev.key === 'A') ? 'AM' : ((ev.key === 'p' || ev.key === 'P') ? 'PM' : (drumPeriod === 'AM' ? 'PM' : 'AM'));
+        drumPeriod = nextP;
+        commitDrumTime('period', prevP, drumPeriod);
+      } else if ((col === 'hour' || col === 'minute') && /^[0-9]$/.test(ev.key)) {
+        ev.preventDefault();
+        handleDrumDigit(col, ev.key);
+      } else if (ev.key === 'Backspace' || ev.key === 'Delete') {
+        ev.preventDefault();
+        clearTypeBuffer('hour');
+        clearTypeBuffer('minute');
+        selectedTime = '';
+        syncHiddenInputsAndPill();
+      }
     });
+  });
+
+  function renderSlots() {
+    var refDateObj = selectedDate ? (parseYmd(selectedDate) || todayObj) : findNextOpenDate(todayObj);
+    var sched = getDaySchedule(refDateObj);
+    var openStr = sched.open || defaultOpen;
+    var closeStr = sched.close || defaultClose;
+
+    if (operatingHoursBadgeEl) {
+      operatingHoursBadgeEl.textContent = formatTime12(openStr) + ' – ' + formatTime12(closeStr);
+    }
+    if (!selectedTime) {
+      initDrumFromTime(openStr);
+    } else {
+      initDrumFromTime(selectedTime);
+    }
+    setDrumStaticDisplay('hour');
+    setDrumStaticDisplay('minute');
+    setDrumStaticDisplay('period');
   }
 
   function selectDate(ymd, dateObj) {
@@ -1730,7 +2434,10 @@ $scheduleConfig = [
 
   if (anyTimeBtn) {
     anyTimeBtn.addEventListener('click', function () {
+      clearTypeBuffer('hour');
+      clearTypeBuffer('minute');
       selectedTime = '';
+      clearClientError();
       syncHiddenInputsAndPill();
       renderSlots();
     });
@@ -1771,31 +2478,52 @@ $scheduleConfig = [
       return;
     }
 
-    var missingServicePets = [];
-    var totalChecked = 0;
-    activeCards.forEach(function (card) {
-      var checkedInCard = card.querySelectorAll('input[type="checkbox"][data-pet-id]:checked').length;
-      totalChecked += checkedInCard;
-      if (checkedInCard === 0) {
-        missingServicePets.push(card.getAttribute('data-pet-name') || 'your pet');
+    if (isMedical) {
+      var missingReasonPets = [];
+      var firstMissingReasonInput = null;
+      activeCards.forEach(function (card) {
+        var ta = card.querySelector('[data-pet-reason-input]');
+        if (!ta || ta.value.trim() === '') {
+          missingReasonPets.push(card.getAttribute('data-pet-name') || 'your pet');
+          if (!firstMissingReasonInput && ta) firstMissingReasonInput = ta;
+        }
+      });
+      if (missingReasonPets.length > 0) {
+        ev.preventDefault();
+        showPetClientError('Please provide a reason for visit for ' + missingReasonPets.join(', ') + '.');
+        if (firstMissingReasonInput) {
+          firstMissingReasonInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          firstMissingReasonInput.focus();
+        }
+        return;
       }
-    });
+    } else {
+      var missingServicePets = [];
+      var totalChecked = 0;
+      activeCards.forEach(function (card) {
+        var checkedInCard = card.querySelectorAll('input[type="checkbox"][data-pet-id]:checked').length;
+        totalChecked += checkedInCard;
+        if (checkedInCard === 0) {
+          missingServicePets.push(card.getAttribute('data-pet-name') || 'your pet');
+        }
+      });
 
-    if (totalChecked === 0 || missingServicePets.length > 0) {
-      ev.preventDefault();
-      var msg = totalChecked === 0
-        ? 'Please choose at least one service for your selected pet(s).'
-        : 'Please choose at least one service for ' + missingServicePets.join(', ') + ', or remove them from this appointment.';
-      showPetClientError(msg);
-      var firstMissingCard = activeCards.find(function (card) {
-        return card.querySelectorAll('input[type="checkbox"][data-pet-id]:checked').length === 0;
-      }) || activeCards[0];
-      if (firstMissingCard) {
-        firstMissingCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        var firstBox = firstMissingCard.querySelector('input[type="checkbox"][data-pet-id]');
-        if (firstBox) firstBox.focus();
+      if (totalChecked === 0 || missingServicePets.length > 0) {
+        ev.preventDefault();
+        var msg = totalChecked === 0
+          ? 'Please choose at least one service for your selected pet(s).'
+          : 'Please choose at least one service for ' + missingServicePets.join(', ') + ', or remove them from this appointment.';
+        showPetClientError(msg);
+        var firstMissingCard = activeCards.find(function (card) {
+          return card.querySelectorAll('input[type="checkbox"][data-pet-id]:checked').length === 0;
+        }) || activeCards[0];
+        if (firstMissingCard) {
+          firstMissingCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          var firstBox = firstMissingCard.querySelector('input[type="checkbox"][data-pet-id]');
+          if (firstBox) firstBox.focus();
+        }
+        return;
       }
-      return;
     }
 
     if (!dateInput || !dateInput.value) {

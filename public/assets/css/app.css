@@ -11044,6 +11044,101 @@ html[data-theme="dark"] .vet-shell {
   background: var(--vet-surface-subtle);
 }
 
+.vet-table tbody tr.vet-clickable-row {
+  cursor: pointer;
+}
+
+.vet-table tbody tr.vet-clickable-row:focus-visible {
+  outline: 2px solid var(--vet-brand, #0f6f52);
+  outline-offset: -2px;
+}
+
+/* Vet Appointment Details & Start Consultation 2-Step Modal */
+.vet-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(15, 23, 42, 0.52);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+.vet-modal-backdrop[hidden] { display: none !important; }
+.vet-appt-modal-dialog {
+  width: 100%;
+  max-width: 640px;
+  max-height: 90vh;
+  overflow-y: auto;
+  background: #fff;
+  border-radius: 14px;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.24);
+  border: 1px solid var(--vet-border-strong, #e5e7eb);
+}
+.vet-modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+  padding: 1.15rem 1.35rem 0.9rem;
+  border-bottom: 1px solid var(--vet-border, #e5e7eb);
+}
+.vet-modal-eyebrow { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--vet-muted, #6b7280); margin-bottom: 0.2rem; }
+.vet-modal-title-row { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; }
+.vet-modal-title-row h2 { margin: 0; font-size: 1.2rem; color: var(--vet-ink, #111827); }
+.vet-modal-subtitle { margin: 0.25rem 0 0; font-size: 0.84rem; color: var(--vet-muted, #6b7280); }
+.vet-modal-close { background: none; border: 0; font-size: 1.5rem; line-height: 1; color: var(--vet-muted, #6b7280); cursor: pointer; padding: 0.1rem 0.35rem; border-radius: 6px; }
+.vet-modal-close:hover { background: #f3f4f6; color: #111827; }
+.vet-modal-body { padding: 1.15rem 1.35rem 1.35rem; }
+.vet-modal-loading { padding: 1.5rem 0; text-align: center; color: var(--vet-muted, #6b7280); font-size: 0.9rem; }
+.vet-modal-alert { margin-bottom: 1rem; padding: 0.7rem 0.9rem; border-radius: 8px; background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; font-size: 0.86rem; }
+.vet-modal-section { margin-bottom: 1.15rem; }
+.vet-modal-section-title { margin: 0 0 0.55rem; font-size: 0.8rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vet-muted, #6b7280); }
+.vet-modal-opt { font-weight: 500; text-transform: none; letter-spacing: 0; }
+.vet-modal-helper { margin: 0 0 0.65rem; font-size: 0.84rem; color: var(--vet-muted, #6b7280); }
+.vet-modal-kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem 1rem; margin: 0; padding: 0.8rem 0.95rem; background: #f9fafb; border: 1px solid var(--vet-border, #e5e7eb); border-radius: 10px; }
+.vet-modal-kv-grid dt { font-size: 0.72rem; font-weight: 600; color: var(--vet-muted, #6b7280); text-transform: uppercase; }
+.vet-modal-kv-grid dd { margin: 0.1rem 0 0; font-size: 0.88rem; font-weight: 600; color: var(--vet-ink, #111827); }
+.vet-modal-svc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.45rem; }
+.vet-modal-svc-list li { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.6rem 0.8rem; border: 1px solid var(--vet-border, #e5e7eb); border-radius: 8px; }
+.vet-modal-svc-meta { display: block; font-size: 0.78rem; color: var(--vet-muted, #6b7280); }
+.vet-modal-note-box { padding: 0.7rem 0.9rem; background: #f9fafb; border: 1px solid var(--vet-border, #e5e7eb); border-radius: 8px; font-size: 0.86rem; white-space: pre-line; }
+.vet-modal-patient-list { display: flex; flex-direction: column; gap: 0.6rem; }
+.vet-modal-patient-card { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; padding: 0.8rem 0.95rem; border: 1px solid var(--vet-border-strong, #d1d5db); border-radius: 10px; background: #fff; }
+.vet-modal-patient-name { font-weight: 700; font-size: 0.96rem; color: var(--vet-ink, #111827); }
+.vet-modal-patient-meta { font-size: 0.8rem; color: var(--vet-muted, #6b7280); margin-top: 0.15rem; }
+.vet-modal-patient-actions { display: flex; align-items: center; gap: 0.45rem; }
+.vet-modal-back-btn { display: inline-flex; align-items: center; gap: 0.25rem; background: none; border: 0; padding: 0; margin-bottom: 0.35rem; color: var(--vet-brand, #0f6f52); font-size: 0.8rem; font-weight: 600; cursor: pointer; }
+.vet-modal-back-btn[hidden] { display: none !important; }
+.vet-modal-back-btn:hover { text-decoration: underline; }
+.vet-modal-radio-stack { display: flex; flex-direction: column; gap: 0.55rem; }
+.vet-modal-radio-card { display: flex; align-items: flex-start; gap: 12px; padding: 0.75rem 0.9rem; border: 1px solid var(--vet-border-strong, #d1d5db); border-radius: 10px; cursor: pointer; background: #fff; }
+.vet-modal-radio-card:has(input:checked) { border-color: var(--vet-brand, #0f6f52); background: #f0fdf4; }
+.vet-modal-radio-card input[type="radio"] { width: auto !important; min-width: 0; flex: 0 0 auto; margin: 3px 0 0 0; accent-color: var(--vet-brand, #0f6f52); }
+.vet-modal-radio-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.2rem; }
+.vet-modal-radio-head { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; font-size: 0.9rem; }
+.vet-modal-radio-sub { font-size: 0.8rem; color: var(--vet-muted, #6b7280); }
+.vet-staff-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.55rem; }
+.vet-staff-chip { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.28rem 0.55rem 0.28rem 0.7rem; border-radius: 999px; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; font-size: 0.8rem; font-weight: 600; }
+.vet-staff-chip-remove { background: none; border: 0; color: #047857; font-size: 1rem; line-height: 1; padding: 0 0.15rem; cursor: pointer; border-radius: 999px; }
+.vet-staff-chip-remove:hover { background: #d1fae5; color: #064e3b; }
+.vet-staff-combo { position: relative; }
+.vet-staff-combo-input { width: 100%; padding: 0.55rem 0.75rem; border: 1px solid var(--vet-border-strong, #d1d5db); border-radius: 8px; font-size: 0.88rem; background: #fff; }
+.vet-staff-combo-input:focus { outline: none; border-color: var(--vet-brand, #0f6f52); box-shadow: 0 0 0 3px rgba(15, 111, 82, 0.12); }
+.vet-staff-combo-menu { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 30; max-height: 220px; overflow-y: auto; background: #fff; border: 1px solid var(--vet-border-strong, #d1d5db); border-radius: 10px; box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14); padding: 0.3rem; opacity: 0; transform: translateY(-6px); pointer-events: none; transition: opacity 150ms ease-out, transform 150ms ease-out; }
+.vet-staff-combo-menu.is-open { opacity: 1; transform: translateY(0); pointer-events: auto; }
+.vet-staff-combo-opt { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 0.65rem; padding: 0.5rem 0.65rem; border: 0; background: transparent; border-radius: 7px; cursor: pointer; text-align: left; }
+.vet-staff-combo-opt:hover, .vet-staff-combo-opt.is-active { background: #f0fdf4; }
+.vet-staff-combo-opt-main { display: flex; align-items: baseline; gap: 0.45rem; min-width: 0; }
+.vet-staff-combo-opt-name { font-size: 0.88rem; font-weight: 600; color: var(--vet-ink, #111827); }
+.vet-staff-combo-opt-id { font-size: 0.76rem; color: var(--vet-muted, #6b7280); font-variant-numeric: tabular-nums; }
+.vet-staff-combo-empty { padding: 0.65rem 0.75rem; font-size: 0.84rem; color: var(--vet-muted, #6b7280); text-align: center; }
+.vet-role-pill { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; font-size: 0.72rem; font-weight: 700; }
+.vet-role-pill--vet { background: #dbeafe; color: #1e40af; border: 1px solid #bfdbfe; }
+.vet-role-pill--nurse { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
+.vet-role-pill--asst { background: #f3f4f6; color: #374151; border: 1px solid #d1d5db; }
+.vet-modal-footer { display: flex; justify-content: flex-end; gap: 0.55rem; margin-top: 1.25rem; padding-top: 0.9rem; border-top: 1px solid var(--vet-border, #e5e7eb); }
+
 .vet-table tbody tr.vet-row-abnormal {
   background: var(--vet-danger-soft);
 }
@@ -14742,4 +14837,31 @@ body.is-wide-workspace main {
   .home-search-combobox.is-open {
     transform: none;
   }
+}
+
+/* =========================================================================
+   Theme Toggle View Transition (Account Avatar Suction / Expansion)
+   ========================================================================= */
+html.theme-transition-to-dark::view-transition-old(root),
+html.theme-transition-to-dark::view-transition-new(root),
+html.theme-transition-to-light::view-transition-old(root),
+html.theme-transition-to-light::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+html.theme-transition-to-dark::view-transition-old(root) {
+  z-index: 2;
+}
+
+html.theme-transition-to-dark::view-transition-new(root) {
+  z-index: 1;
+}
+
+html.theme-transition-to-light::view-transition-old(root) {
+  z-index: 1;
+}
+
+html.theme-transition-to-light::view-transition-new(root) {
+  z-index: 2;
 }

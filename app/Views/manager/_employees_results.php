@@ -33,8 +33,13 @@ $employeeStatusActionBase = (string)($employeeStatusActionBase ?? '/manager/empl
       </thead>
       <tbody>
         <?php foreach ($employees as $emp):
-          $ws = $emp['work_status'] ?? 'Free';
-          $wsBadgeClass = $ws === 'On Duty' ? 'ok' : ($ws === 'Free' ? 'secondary' : 'err');
+          $ws = $emp['work_status'] ?? 'Off Duty';
+          $wsBadgeClass = match ($ws) {
+              'Free' => 'ok',
+              'Busy' => 'warn',
+              'Inactive' => 'err',
+              default => 'secondary',
+          };
           $empStatus = (string)($emp['employee_status'] ?? 'active');
           $isEmpActive = ($empStatus === 'active');
           $fullName = trim((string)$emp['first_name'] . ' ' . (string)$emp['last_name']);
@@ -75,8 +80,13 @@ $employeeStatusActionBase = (string)($employeeStatusActionBase ?? '/manager/empl
 <!-- Employee Detail Modals (Current Page Rows Only) -->
 <?php foreach ($employees as $emp):
   $initials = strtoupper(substr((string)$emp['first_name'], 0, 1) . substr((string)$emp['last_name'], 0, 1));
-  $ws = $emp['work_status'] ?? 'Free';
-  $wsBadgeClass = $ws === 'On Duty' ? 'ok' : ($ws === 'Free' ? 'secondary' : 'err');
+  $ws = $emp['work_status'] ?? 'Off Duty';
+  $wsBadgeClass = match ($ws) {
+      'Free' => 'ok',
+      'Busy' => 'warn',
+      'Inactive' => 'err',
+      default => 'secondary',
+  };
 ?>
   <dialog class="modal" id="emp-detail-<?= (int)$emp['employee_id'] ?>" aria-labelledby="emp-title-<?= (int)$emp['employee_id'] ?>">
     <div class="modal-head">

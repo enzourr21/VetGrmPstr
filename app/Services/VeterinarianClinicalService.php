@@ -653,6 +653,7 @@ final class VeterinarianClinicalService
 
         $sql = "SELECT a.appointment_id, a.business_unit_id, a.preferred_date, a.preferred_time,
                        a.appointment_begin, a.appointment_end, a.notes, a.created_at,
+                       a.is_walk_in, a.walk_in_arrived_at, a.walk_in_claimed_at,
                        st.status_name,
                        c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
                        c.phone AS customer_phone, ua.email AS customer_email,
@@ -689,7 +690,7 @@ final class VeterinarianClinicalService
             if ($dateRange === 'today') {
                 $sql .= " AND a.preferred_date = CURDATE()";
             } elseif ($dateRange === 'upcoming') {
-                $sql .= " AND a.preferred_date >= CURDATE() AND st.status_name NOT IN ('Cancelled', 'Rejected')";
+                $sql .= " AND a.preferred_date >= CURDATE() AND st.status_name NOT IN ('Cancelled', 'Rejected', 'Expired')";
             } elseif ($dateRange === 'past') {
                 $sql .= " AND a.preferred_date < CURDATE()";
             }
@@ -746,14 +747,22 @@ final class VeterinarianClinicalService
             $colorClass = match ($stName) {
                 'Confirmed' => 'cal-status-green',
                 'In Progress', 'Awaiting Customer Response' => 'cal-status-yellow',
-                'Rejected', 'Cancelled' => 'cal-status-red',
+                'Rejected', 'Cancelled', 'Expired' => 'cal-status-red',
                 default => 'cal-status-transparent',
+            };
+            $badgeClass = match ($stName) {
+                'Confirmed', 'Completed' => 'ok',
+                'In Progress', 'Awaiting Customer Response', 'Pending' => 'warn',
+                'Rejected', 'Cancelled', 'Expired', 'No-Show' => 'err',
+                default => '',
             };
 
             $hydrated['start_minutes'] = $startMinutes;
             $hydrated['end_minutes'] = $endMinutes;
             $hydrated['time_coverage'] = "{$startFmt} - {$endFmt}";
             $hydrated['color_class'] = $colorClass;
+            $hydrated['badge_class'] = $badgeClass;
+            $hydrated['day_index'] = $dateIndexMap[(string)$hydrated['preferred_date']] ?? 0;
 
             $rows[] = $hydrated;
             $dKey = (string)$hydrated['preferred_date'];
@@ -864,6 +873,7 @@ final class VeterinarianClinicalService
         $stmt = $db->prepare(
             "SELECT a.appointment_id, a.business_unit_id, a.preferred_date, a.preferred_time,
                     a.appointment_begin, a.appointment_end, a.notes, a.created_at,
+                    a.is_walk_in, a.walk_in_arrived_at, a.walk_in_claimed_at,
                     st.status_name,
                     c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
                     c.phone AS customer_phone, ua.email AS customer_email,
@@ -902,17 +912,22 @@ final class VeterinarianClinicalService
 
         $hydrated = self::hydrateAppointment($db, $row);
 
-        // Fetch medical records associated with this appointment
+        // Fetch Visits associated with this appointment
         $mrStmt = $db->prepare(
-            "SELECT mr.medical_record_id, mr.record_number, mr.pet_id, mr.record_status,
-                    mr.attending_employee_id, mr.consultation_date, mr.chief_complaint, mr.updated_at,
+            "SELECT ce.encounter_id, ce.encounter_id AS visit_id, ce.visit_number,
+                    mr.medical_record_id, mr.record_number, ce.pet_id,
+                    ce.visit_status AS record_status, ce.attending_employee_id,
+                    DATE(ce.encounter_started_at) AS consultation_date, ce.chief_complaint, ce.updated_at,
                     p.pet_name,
                     CONCAT(att.first_name, ' ', att.last_name) AS attending_name
-             FROM medical_record mr
-             JOIN pet p ON p.pet_id = mr.pet_id
-             LEFT JOIN employee att ON att.employee_id = mr.attending_employee_id
-             WHERE mr.appointment_id = ? AND mr.business_unit_id = ?
-             ORDER BY mr.medical_record_id DESC"
+             FROM clinical_encounter ce
+             JOIN medical_record mr
+               ON mr.medical_record_id = ce.medical_record_id
+              AND mr.business_unit_id = ce.business_unit_id
+             JOIN pet p ON p.pet_id = ce.pet_id
+             LEFT JOIN employee att ON att.employee_id = ce.attending_employee_id
+             WHERE ce.appointment_id = ? AND ce.business_unit_id = ?
+             ORDER BY ce.encounter_id DESC"
         );
         $mrStmt->execute([$appointmentId, self::UNIT_ID]);
         $hydrated['medical_records'] = $mrStmt->fetchAll();
@@ -1117,32 +1132,250 @@ final class VeterinarianClinicalService
         $row['assigned_clinicians'] = $clinicians;
         $row['duration_minutes'] = \App\Models\AppointmentScheduleValidator::sumOccurrenceDurationMinutes($services, 30);
 
-        // Linked medical record summary (latest for this appointment)
+        // Linked Visit summary (latest Visit for this appointment)
         $mrStmt = $db->prepare(
-            "SELECT mr.medical_record_id, mr.record_number, mr.record_status, mr.finalization_type, mr.attending_employee_id,
+            "SELECT ce.encounter_id AS visit_id, ce.visit_number,
+                    mr.medical_record_id, mr.record_number, ce.visit_status AS record_status,
+                    ce.finalization_type, ce.attending_employee_id,
                     CONCAT(att.first_name, ' ', att.last_name) AS attending_name
-             FROM medical_record mr
-             LEFT JOIN employee att ON att.employee_id = mr.attending_employee_id
-             WHERE mr.appointment_id = ? AND mr.business_unit_id = ?
-             ORDER BY mr.medical_record_id DESC LIMIT 1"
+             FROM clinical_encounter ce
+             JOIN medical_record mr
+               ON mr.medical_record_id = ce.medical_record_id
+              AND mr.business_unit_id = ce.business_unit_id
+             LEFT JOIN employee att ON att.employee_id = ce.attending_employee_id
+             WHERE ce.appointment_id = ? AND ce.business_unit_id = ?
+             ORDER BY ce.encounter_id DESC LIMIT 1"
         );
         $mrStmt->execute([$apptId, self::UNIT_ID]);
         $mr = $mrStmt->fetch();
         $row['medical_record_id'] = $mr ? (int)$mr['medical_record_id'] : null;
+        $row['visit_id'] = $mr ? (int)$mr['visit_id'] : null;
+        $row['visit_number'] = $mr ? (int)$mr['visit_number'] : null;
         $row['record_number'] = $mr ? (string)$mr['record_number'] : null;
         $row['record_status'] = $mr ? (string)$mr['record_status'] : null;
         $row['finalization_type'] = $mr ? ($mr['finalization_type'] ?? null) : null;
         $row['attending_employee_id'] = ($mr && !empty($mr['attending_employee_id'])) ? (int)$mr['attending_employee_id'] : null;
         $row['attending_name'] = ($mr && !empty($mr['attending_name'])) ? trim((string)$mr['attending_name']) : null;
 
-        // Time formatting
-        $startTimeRaw = !empty($row['appointment_begin'])
-            ? date('H:i:s', strtotime((string)$row['appointment_begin']))
-            : ((string)($row['preferred_time'] ?? '09:00:00'));
-        $row['formatted_date'] = date('M j, Y', strtotime((string)$row['preferred_date']));
-        $row['formatted_time'] = date('g:i A', strtotime($startTimeRaw));
+        // Time formatting (strictly Asia/Manila; never display raw UTC appointment_begin as local time)
+        $clinicTz = 'Asia/Manila';
+        $isWalkIn = !empty($row['is_walk_in']);
+        if ($isWalkIn && (!empty($row['walk_in_claimed_at']) || !empty($row['walk_in_arrived_at']))) {
+            $utcRef = (string)(!empty($row['walk_in_claimed_at']) ? $row['walk_in_claimed_at'] : $row['walk_in_arrived_at']);
+            $row['formatted_date'] = VetClinicalSettingsService::formatForClinic($utcRef, $clinicTz, 'M j, Y');
+            $row['formatted_time'] = VetClinicalSettingsService::formatForClinic($utcRef, $clinicTz, 'g:i A');
+        } else {
+            $prefDateStr = (string)($row['preferred_date'] ?? '');
+            $prefTimeStr = trim((string)($row['preferred_time'] ?? ''));
+            if ($prefTimeStr === '' && !empty($row['appointment_begin'])) {
+                $prefTimeStr = date('H:i:s', strtotime((string)$row['appointment_begin']));
+            }
+            if ($prefTimeStr === '') {
+                $prefTimeStr = '09:00:00';
+            }
+            $row['formatted_date'] = $prefDateStr !== '' ? date('M j, Y', strtotime($prefDateStr)) : '—';
+            $row['formatted_time'] = date('g:i A', strtotime($prefTimeStr));
+        }
 
         return $row;
+    }
+
+    /**
+     * List currently checked-in active Unit-2 clinical staff (Veterinarians, Vet Nurses, Vet Assistants)
+     * excluding $excludeEmployeeId, for the optional "Add Employees Involved" modal step.
+     *
+     * @return array<int, array{employee_id:int, full_name:string, position:string, role_label:string, role_tier:string}>
+     */
+    public static function listCheckedInClinicalStaff(PDO $db, ?int $excludeEmployeeId = null): array
+    {
+        EmployeeAttendanceService::reconcileExpiredShifts($db);
+        $todayManila = (new \DateTimeImmutable('now', new \DateTimeZone('Asia/Manila')))->format('Y-m-d');
+
+        $clinicalRoles = array_values(array_unique(array_merge(
+            VetClinicalAuthService::ROLES_VETERINARIAN,
+            VetClinicalAuthService::ROLES_NURSE,
+            VetClinicalAuthService::ROLES_ASSISTANT
+        )));
+        $ph = implode(',', array_fill(0, count($clinicalRoles), '?'));
+
+        $sql = "SELECT DISTINCT e.employee_id, e.first_name, e.last_name, e.position,
+                       GROUP_CONCAT(DISTINCT r.role_name) AS role_names
+                FROM employee_attendance ea
+                JOIN employee e
+                  ON e.employee_id = ea.employee_id
+                 AND e.business_unit_id = ?
+                 AND e.employee_status = 'active'
+                JOIN user_account ua
+                  ON ua.user_account_id = e.user_account_id
+                 AND ua.account_status = 'active'
+                JOIN account_role ar
+                  ON ar.user_account_id = ua.user_account_id
+                 AND ar.business_unit_id = ?
+                JOIN role r
+                  ON r.role_id = ar.role_id
+                 AND r.role_name IN ({$ph})
+                WHERE ea.business_unit_id = ?
+                  AND ea.attendance_date = ?
+                  AND ea.check_out_time IS NULL
+                  AND (? IS NULL OR e.employee_id <> ?)
+                GROUP BY e.employee_id, e.first_name, e.last_name, e.position
+                ORDER BY e.first_name ASC, e.last_name ASC";
+
+        $params = array_merge(
+            [self::UNIT_ID, self::UNIT_ID],
+            $clinicalRoles,
+            [self::UNIT_ID, $todayManila, $excludeEmployeeId, $excludeEmployeeId]
+        );
+        $stmt = $db->prepare($sql);
+        $stmt->execute($params);
+
+        $result = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $roles = array_filter(explode(',', (string)($row['role_names'] ?? '')));
+            if (count(array_intersect($roles, VetClinicalAuthService::ROLES_VETERINARIAN)) > 0) {
+                $tier = 'vet';
+                $roleLabel = 'Veterinarian';
+            } elseif (count(array_intersect($roles, VetClinicalAuthService::ROLES_NURSE)) > 0) {
+                $tier = 'nurse';
+                $roleLabel = 'Vet Nurse';
+            } else {
+                $tier = 'assistant';
+                $roleLabel = 'Vet Assistant';
+            }
+            $empIdInt = (int)$row['employee_id'];
+            $result[] = [
+                'employee_id' => $empIdInt,
+                'employee_code' => 'EMP-' . str_pad((string)$empIdInt, 4, '0', STR_PAD_LEFT),
+                'full_name' => trim((string)$row['first_name'] . ' ' . (string)$row['last_name']),
+                'position' => (string)$row['position'],
+                'role_label' => $roleLabel,
+                'role_tier' => $tier,
+            ];
+        }
+        return $result;
+    }
+
+    /**
+     * Save optional supporting clinical staff to consultation_participants without altering attending_employee_id.
+     *
+     * @param int[] $employeeIds
+     */
+    public static function saveConsultationParticipants(
+        PDO $db,
+        int $medicalRecordId,
+        array $employeeIds,
+        int $addedByUserId,
+        ?int $encounterId = null
+    ): int {
+        $cleanIds = array_values(array_unique(array_filter(array_map('intval', $employeeIds), static fn(int $id): bool => $id > 0)));
+        if ($cleanIds === [] || $medicalRecordId <= 0) {
+            return 0;
+        }
+
+        // Verify all IDs are active, currently checked-in Unit-2 clinical employees
+        EmployeeAttendanceService::reconcileExpiredShifts($db);
+        $todayManila = (new \DateTimeImmutable('now', new \DateTimeZone('Asia/Manila')))->format('Y-m-d');
+        $clinicalRoles = array_values(array_unique(array_merge(
+            VetClinicalAuthService::ROLES_VETERINARIAN,
+            VetClinicalAuthService::ROLES_NURSE,
+            VetClinicalAuthService::ROLES_ASSISTANT
+        )));
+        $phIds = implode(',', array_fill(0, count($cleanIds), '?'));
+        $phRoles = implode(',', array_fill(0, count($clinicalRoles), '?'));
+        $validStmt = $db->prepare(
+            "SELECT DISTINCT e.employee_id
+             FROM employee_attendance ea
+             JOIN employee e
+               ON e.employee_id = ea.employee_id
+              AND e.business_unit_id = ?
+              AND e.employee_status = 'active'
+             JOIN user_account ua
+               ON ua.user_account_id = e.user_account_id
+              AND ua.account_status = 'active'
+             JOIN account_role ar
+               ON ar.user_account_id = ua.user_account_id
+              AND ar.business_unit_id = ?
+             JOIN role r
+               ON r.role_id = ar.role_id
+              AND r.role_name IN ({$phRoles})
+             WHERE ea.business_unit_id = ?
+               AND ea.attendance_date = ?
+               AND ea.check_out_time IS NULL
+               AND e.employee_id IN ({$phIds})"
+        );
+        $validStmt->execute(array_merge(
+            [self::UNIT_ID, self::UNIT_ID],
+            $clinicalRoles,
+            [self::UNIT_ID, $todayManila],
+            $cleanIds
+        ));
+        $validIds = array_map('intval', $validStmt->fetchAll(PDO::FETCH_COLUMN));
+        if ($validIds === []) {
+            return 0;
+        }
+
+        if ($encounterId === null || $encounterId <= 0) {
+            $eStmt = $db->prepare(
+                "SELECT encounter_id FROM clinical_encounter WHERE medical_record_id = ? AND business_unit_id = ? ORDER BY visit_number DESC, encounter_id DESC LIMIT 1"
+            );
+            $eStmt->execute([$medicalRecordId, self::UNIT_ID]);
+            $encounterId = (int)$eStmt->fetchColumn() ?: null;
+        }
+
+        $ins = $db->prepare(
+            "INSERT IGNORE INTO consultation_participants (medical_record_id, encounter_id, business_unit_id, employee_id, added_by_user_id, created_at)
+             VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP())"
+        );
+        $saved = 0;
+        foreach ($validIds as $empId) {
+            $ins->execute([$medicalRecordId, $encounterId, self::UNIT_ID, $empId, $addedByUserId > 0 ? $addedByUserId : null]);
+            $saved += $ins->rowCount();
+        }
+        return $saved;
+    }
+
+    /**
+     * List open consultations for a pet with human-readable status labels and Asia/Manila timestamps.
+     */
+    public static function listOpenConsultationsForPet(PDO $db, int $petId): array
+    {
+        if ($petId <= 0) {
+            return [];
+        }
+        $stmt = $db->prepare(
+            "SELECT mr.medical_record_id, mr.record_number, ce.encounter_id AS visit_id, ce.visit_number,
+                    ce.visit_status AS record_status,
+                    COALESCE(ce.initial_assessment_completed_at, ce.encounter_started_at) AS started_at_utc,
+                    CONCAT(att.first_name, ' ', att.last_name) AS attending_name
+             FROM clinical_encounter ce
+             JOIN medical_record mr
+               ON mr.medical_record_id = ce.medical_record_id
+              AND mr.business_unit_id = ce.business_unit_id
+             LEFT JOIN employee att ON att.employee_id = ce.attending_employee_id
+             WHERE ce.pet_id = ?
+               AND ce.business_unit_id = ?
+               AND ce.visit_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')
+             ORDER BY ce.encounter_started_at DESC, ce.encounter_id DESC"
+        );
+        $stmt->execute([$petId, self::UNIT_ID]);
+        $out = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $rawSt = (string)$r['record_status'];
+            $mrId = (int)$r['medical_record_id'];
+            $vId = (int)$r['visit_id'];
+            $out[] = [
+                'medical_record_id' => $mrId,
+                'visit_id' => $vId,
+                'visit_number' => (int)$r['visit_number'],
+                'record_number' => (string)$r['record_number'],
+                'status_label' => self::statusLabel($rawSt),
+                'status_slug' => $rawSt === 'AWAITING_TEST_RESULTS' ? 'awaiting' : 'in-progress',
+                'started_at_manila' => VetClinicalSettingsService::formatForClinic((string)$r['started_at_utc'], 'Asia/Manila', 'M j, Y · g:i A'),
+                'attending_name' => !empty($r['attending_name']) ? trim((string)$r['attending_name']) : null,
+                'url' => "/vet/clinical/consultations/{$mrId}?visit_id={$vId}",
+            ];
+        }
+        return $out;
     }
 
     // =========================================================================

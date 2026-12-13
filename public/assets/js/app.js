@@ -3885,18 +3885,76 @@
         }
         darkModeBtn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
       };
+      var applyThemeState = function (toDark) {
+        if (toDark) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+          try { localStorage.setItem('vetgrpet_theme', 'dark'); } catch (err) { }
+        } else {
+          document.documentElement.removeAttribute('data-theme');
+          try { localStorage.setItem('vetgrpet_theme', 'light'); } catch (err) { }
+        }
+        syncDarkModeBtn();
+      };
+
       syncDarkModeBtn();
       darkModeBtn.addEventListener('click', function (e) {
         e.preventDefault();
         var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-        if (isDark) {
-          document.documentElement.removeAttribute('data-theme');
-          try { localStorage.setItem('vetgrpet_theme', 'light'); } catch (err) { }
-        } else {
-          document.documentElement.setAttribute('data-theme', 'dark');
-          try { localStorage.setItem('vetgrpet_theme', 'dark'); } catch (err) { }
+        var toDark = !isDark;
+        var prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        if (prefersReducedMotion || typeof document.startViewTransition !== 'function') {
+          applyThemeState(toDark);
+          return;
         }
-        syncDarkModeBtn();
+
+        var avatarEl = toggleBtn || document.getElementById('admin-profile-toggle') || document.querySelector('.profile-avatar-btn');
+        var rect = avatarEl ? avatarEl.getBoundingClientRect() : null;
+        var cx = rect && rect.width > 0 ? (rect.left + rect.width / 2) : (window.innerWidth - 36);
+        var cy = rect && rect.height > 0 ? (rect.top + rect.height / 2) : 32;
+        var maxRadius = Math.hypot(
+          Math.max(cx, window.innerWidth - cx),
+          Math.max(cy, window.innerHeight - cy)
+        ) + 2;
+
+        var root = document.documentElement;
+        var transitionClass = toDark ? 'theme-transition-to-dark' : 'theme-transition-to-light';
+        root.classList.remove('theme-transition-to-dark', 'theme-transition-to-light');
+        root.classList.add(transitionClass);
+
+        var transition;
+        try {
+          transition = document.startViewTransition(function () {
+            applyThemeState(toDark);
+          });
+        } catch (err) {
+          root.classList.remove('theme-transition-to-dark', 'theme-transition-to-light');
+          applyThemeState(toDark);
+          return;
+        }
+
+        transition.ready.then(function () {
+          var startClip = toDark
+            ? ('circle(' + maxRadius + 'px at ' + cx + 'px ' + cy + 'px)')
+            : ('circle(0px at ' + cx + 'px ' + cy + 'px)');
+          var endClip = toDark
+            ? ('circle(0px at ' + cx + 'px ' + cy + 'px)')
+            : ('circle(' + maxRadius + 'px at ' + cx + 'px ' + cy + 'px)');
+
+          root.animate(
+            { clipPath: [startClip, endClip] },
+            {
+              duration: 580,
+              easing: toDark ? 'cubic-bezier(0.4, 0, 0.2, 1)' : 'cubic-bezier(0.22, 1, 0.36, 1)',
+              fill: 'both',
+              pseudoElement: toDark ? '::view-transition-old(root)' : '::view-transition-new(root)'
+            }
+          );
+        }).catch(function () {});
+
+        transition.finished.finally(function () {
+          root.classList.remove('theme-transition-to-dark', 'theme-transition-to-light');
+        });
       });
     }
   }

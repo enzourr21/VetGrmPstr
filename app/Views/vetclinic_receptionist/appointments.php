@@ -127,14 +127,33 @@ $selectedApptId = $selectedApptId ?? null;
               </div>
 
               <div>
-                <span class="caption muted" style="font-weight: 600; text-transform: uppercase;">Requested Medical Services</span>
-                <div style="margin-top: 0.2rem; display: flex; flex-direction: column; gap: 0.2rem;">
-                  <?php foreach ($req['service_list'] as $sName): ?>
-                    <div style="font-size: 0.85rem; color: var(--color-text, #374151);">
-                      ✓ <?= e($sName) ?>
-                    </div>
-                  <?php endforeach; ?>
-                </div>
+                <?php if (!empty($req['service_list'])): ?>
+                  <span class="caption muted" style="font-weight: 600; text-transform: uppercase;">Requested Medical Services</span>
+                  <div style="margin-top: 0.2rem; display: flex; flex-direction: column; gap: 0.2rem;">
+                    <?php foreach ($req['service_list'] as $sName): ?>
+                      <div style="font-size: 0.85rem; color: var(--color-text, #374151);">
+                        ✓ <?= e($sName) ?>
+                      </div>
+                    <?php endforeach; ?>
+                  </div>
+                <?php else: ?>
+                  <span class="caption muted" style="font-weight: 600; text-transform: uppercase;">Reason for Visit</span>
+                  <div style="margin-top: 0.2rem; display: flex; flex-direction: column; gap: 0.2rem;">
+                    <?php if (!empty($req['pet_complaints']) && count($req['pet_complaints']) > 1): ?>
+                      <?php foreach ($req['pet_complaints'] as $pc): ?>
+                        <div style="font-size: 0.85rem; color: var(--color-text, #374151); white-space: pre-line;">
+                          <strong><?= e($pc['pet_name']) ?>:</strong> <?= e($pc['chief_complaint']) ?>
+                        </div>
+                      <?php endforeach; ?>
+                    <?php elseif (!empty($req['chief_complaint'])): ?>
+                      <div style="font-size: 0.85rem; color: var(--color-text, #374151); white-space: pre-line;">
+                        <?= e($req['chief_complaint']) ?>
+                      </div>
+                    <?php else: ?>
+                      <div style="font-size: 0.85rem; color: var(--color-muted, #6b7280);">—</div>
+                    <?php endif; ?>
+                  </div>
+                <?php endif; ?>
               </div>
 
               <div>
@@ -148,22 +167,21 @@ $selectedApptId = $selectedApptId ?? null;
               </div>
             </div>
 
-            <?php if (!empty($req['notes'])): ?>
+            <?php if (!empty($req['display_notes'])): ?>
               <div style="margin-top: 0.75rem; padding: 0.65rem 0.85rem; background: #fff; border-radius: 6px; border: 1px solid var(--color-border, #e5e7eb); font-size: 0.85rem;">
-                <span style="font-weight: 600; color: var(--color-muted, #4b5563);">Notes / History:</span>
-                <span style="color: var(--color-text, #374151);"><?= nl2br(e($req['notes'])) ?></span>
+                <span style="font-weight: 600; color: var(--color-muted, #4b5563);">Notes:</span>
+                <span style="color: var(--color-text, #374151);"><?= nl2br(e($req['display_notes'])) ?></span>
               </div>
             <?php endif; ?>
 
             <!-- Action Buttons -->
             <div style="display: flex; justify-content: flex-end; align-items: center; gap: 0.6rem; margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid var(--color-border, #e5e7eb);">
-              <!-- Accept Form -->
-              <form method="post" action="/vetclinic/receptionist/appointments/requests/<?= (int)$req['appointment_id'] ?>/accept" onsubmit="return confirm('Accept and confirm appointment #<?= (int)$req['appointment_id'] ?> for <?= e($req['preferred_date']) ?> at <?= date('g:i A', strtotime($req['preferred_time'] ?: '09:00:00')) ?>?');">
-                <?= \App\Core\CSRF::field() ?>
-                <button type="submit" class="btn primary btn-sm">
-                  ✓ Accept &amp; Confirm
-                </button>
-              </form>
+              <!-- Accept & Confirm Button (Opens Confirmation Modal) -->
+              <button type="button"
+                      class="btn primary btn-sm"
+                      onclick="openAcceptConfirmModal(<?= (int)$req['appointment_id'] ?>, '<?= e($req['preferred_date'] ? date('M j, Y', strtotime($req['preferred_date'])) : '—') ?>', '<?= e(date('g:i A', strtotime($req['preferred_time'] ?: '09:00:00'))) ?>')">
+                ✓ Accept &amp; Confirm
+              </button>
 
               <!-- Propose Alternative Button (Opens Modal) -->
               <button type="button" class="btn ghost btn-sm" onclick="openProposeModal(<?= (int)$req['appointment_id'] ?>, '<?= e($req['preferred_date']) ?>', '<?= e($req['preferred_time'] ? substr($req['preferred_time'], 0, 5) : '09:00') ?>')">
@@ -651,6 +669,26 @@ $selectedApptId = $selectedApptId ?? null;
 </dialog>
 
 <!-- ========================================================================= -->
+<!-- MODAL: CONFIRM APPOINTMENT ACCEPTANCE                                     -->
+<!-- ========================================================================= -->
+<dialog class="modal" id="accept-confirm-modal" aria-labelledby="accept-confirm-modal-title">
+  <div class="modal-head">
+    <h3 id="accept-confirm-modal-title" style="margin: 0; font-size: 1.15rem;">Confirm Appointment</h3>
+    <button type="button" class="btn ghost btn-sm" onclick="closeAcceptConfirmModal()" aria-label="Close modal">&times;</button>
+  </div>
+  <div class="modal-body" style="padding: 1.25rem;">
+    <p id="accept-confirm-message" style="margin: 0 0 1.25rem 0; line-height: 1.5; color: var(--ink, #111827);"></p>
+    <form method="post" id="accept-confirm-form" action="">
+      <?= \App\Core\CSRF::field() ?>
+      <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+        <button type="button" class="btn ghost btn-sm" onclick="closeAcceptConfirmModal()">Cancel</button>
+        <button type="submit" class="btn primary btn-sm">✓ Confirm Appointment</button>
+      </div>
+    </form>
+  </div>
+</dialog>
+
+<!-- ========================================================================= -->
 <!-- MODAL: PROPOSE ALTERNATIVE TIME                                           -->
 <!-- ========================================================================= -->
 <dialog class="modal" id="propose-modal" aria-labelledby="propose-modal-title">
@@ -715,6 +753,51 @@ function closeWalkinModal() {
     document.body.classList.remove('has-modal-open');
   }
 }
+
+function openAcceptConfirmModal(apptId, displayDate, displayTime) {
+  var form = document.getElementById('accept-confirm-form');
+  var msgEl = document.getElementById('accept-confirm-message');
+  if (form) {
+    form.action = '/vetclinic/receptionist/appointments/requests/' + apptId + '/accept';
+  }
+  if (msgEl) {
+    msgEl.textContent = 'Accept and confirm appointment #' + apptId + ' for ' + displayDate + ' at ' + displayTime + '?';
+  }
+  var dlg = document.getElementById('accept-confirm-modal');
+  if (dlg) {
+    document.body.classList.add('has-modal-open');
+    if (typeof dlg.showModal === 'function') {
+      dlg.showModal();
+    } else {
+      dlg.setAttribute('open', '');
+    }
+  }
+}
+
+function closeAcceptConfirmModal() {
+  var dlg = document.getElementById('accept-confirm-modal');
+  if (dlg) {
+    if (typeof dlg.close === 'function') {
+      dlg.close();
+    } else {
+      dlg.removeAttribute('open');
+    }
+    document.body.classList.remove('has-modal-open');
+  }
+}
+
+(function () {
+  var dlg = document.getElementById('accept-confirm-modal');
+  if (!dlg) return;
+  dlg.addEventListener('cancel', function () {
+    document.body.classList.remove('has-modal-open');
+  });
+  dlg.addEventListener('click', function (ev) {
+    if (ev.target === dlg) {
+      closeAcceptConfirmModal();
+    }
+  });
+})();
 
 function openProposeModal(apptId, curDate, curTime) {
   var form = document.getElementById('propose-form');
@@ -868,12 +951,25 @@ function addPetEntry() {
         '<label class="caption" style="display: block; margin-bottom: 0.25rem; font-weight: 600;">Choose Registered Pet or Enter New Pet <span style="color: #dc2626;">*</span></label>' +
         '<select name="pets[' + pIdx + '][pet_id]" class="registered-pet-select" style="width: 100%;" onchange="handlePetSelectChange(' + pIdx + ', this.value)">' +
         '<option value="">-- Select a registered pet --</option>';
+      var blockedPets = [];
       registeredPetsList.forEach(function(pt) {
         var dName = pt.pet_name + ' (' + (pt.breed || pt.species) + ')';
-        html += '<option value="' + pt.pet_id + '">' + escapeHtml(dName) + '</option>';
+        if (pt.has_open_visit) {
+          blockedPets.push(pt.pet_name + ' (' + (pt.open_visit_status || 'In Progress') + ')');
+          html += '<option value="' + pt.pet_id + '" disabled>' + escapeHtml(dName + ' — Unavailable: Open Visit (' + (pt.open_visit_status || 'In Progress') + ')') + '</option>';
+        } else {
+          html += '<option value="' + pt.pet_id + '">' + escapeHtml(dName) + '</option>';
+        }
       });
       html += '<option value="__new__">+ Unregistered / New Pet (enter details below)</option>';
-      html += '</select></div>';
+      html += '</select>';
+      if (blockedPets.length > 0) {
+        html += '<p class="caption" style="margin:0.45rem 0 0;padding:0.45rem 0.65rem;border-radius:6px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;">' +
+          '<strong>Unavailable due to open clinical visit:</strong> ' + escapeHtml(blockedPets.join(', ')) +
+          '. Close or finalize the active visit before registering a new veterinary walk-in.' +
+          '</p>';
+      }
+      html += '</div>';
       html += '<div id="unregistered-pet-fields-' + pIdx + '" style="display: none; padding-top: 0.5rem; border-top: 1px dashed var(--color-border, #e5e7eb);">' +
         '<p class="caption muted" style="margin: 0 0 0.6rem 0;">This unregistered pet will be saved under the customer&rsquo;s profile upon booking.</p>' +
         buildManualPetFieldsHtml(pIdx, true) +
