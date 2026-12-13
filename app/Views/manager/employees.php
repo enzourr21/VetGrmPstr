@@ -3,6 +3,7 @@ require __DIR__ . '/_nav.php';
 $q = $searchQuery ?? '';
 $posFilter = $positionFilter ?? '';
 $statusFilter = $workStatusFilter ?? '';
+$acctStatusFilter = $accountStatusFilter ?? 'active';
 $isGroomingUnit = (int)($unitId ?? 0) === \App\Models\Units::groomingId();
 $formAction = $paginationBasePath ?? '/manager/employees';
 $suggestEndpoint = str_contains($formAction, '/units/')
@@ -162,6 +163,15 @@ $assignOld = is_array($assignOld ?? null) ? $assignOld : [];
         <option value="On Duty" <?= $statusFilter === 'On Duty' ? 'selected' : '' ?>>On Duty</option>
         <option value="Free" <?= $statusFilter === 'Free' ? 'selected' : '' ?>>Free</option>
         <option value="Not Present" <?= $statusFilter === 'Not Present' ? 'selected' : '' ?>>Not Present</option>
+      </select>
+    </div>
+
+    <div class="field" style="margin: 0; width: 160px;">
+      <label for="emp-acct-status" class="caption" style="display: block; margin-bottom: 0.25rem;">Account Status</label>
+      <select id="emp-acct-status" name="account_status" data-default-value="active" style="width: 100%;">
+        <option value="active" <?= $acctStatusFilter === 'active' ? 'selected' : '' ?>>Active</option>
+        <option value="inactive" <?= $acctStatusFilter === 'inactive' ? 'selected' : '' ?>>Inactive</option>
+        <option value="all" <?= $acctStatusFilter === 'all' ? 'selected' : '' ?>>All</option>
       </select>
     </div>
   </form>

@@ -9,6 +9,10 @@ $st = (string)$a['status_name'];
 $stSlug = strtolower(str_replace(' ', '-', $st));
 $pets = $a['pets'] ?? [];
 $recordsByPet = $a['records_by_pet'] ?? [];
+$isVet = !empty($vet['is_vet']);
+$isNurse = !empty($vet['is_nurse']);
+$isAssistant = !empty($vet['is_assistant']);
+$myEmpId = (int)($vet['employee_id'] ?? 0);
 ?>
 <section class="vet-shell" data-vet-workspace>
   <div class="vet-breadcrumb" data-vet-stagger>
@@ -27,7 +31,7 @@ $recordsByPet = $a['records_by_pet'] ?? [];
         · Owner: <?= e($a['customer_name']) ?>
       </p>
     </div>
-    <?php if (empty($vet['is_oversight'])): ?>
+    <?php if (empty($vet['is_oversight']) && !$isAssistant): ?>
       <div class="vet-page-actions">
         <?php if ($st === 'Confirmed'): ?>
           <form method="post" action="/vetclinic/vet/appointments/<?= (int)$a['appointment_id'] ?>/status">
@@ -35,7 +39,7 @@ $recordsByPet = $a['records_by_pet'] ?? [];
             <input type="hidden" name="status" value="In Progress">
             <button type="submit" class="vet-btn vet-btn-primary" data-vet-submit>Start Consultation</button>
           </form>
-        <?php elseif ($st === 'In Progress'): ?>
+        <?php elseif ($st === 'In Progress' && ($isVet || ($isNurse && ($a['finalization_type'] ?? '') === \App\Services\VetClinicalWorkflowService::FINALIZATION_TYPE_NURSE_PROCEDURE && ($a['record_status'] ?? '') === 'FINALIZED'))): ?>
           <form method="post" action="/vetclinic/vet/appointments/<?= (int)$a['appointment_id'] ?>/status">
             <?= CSRF::field() ?>
             <input type="hidden" name="status" value="Completed">
@@ -83,21 +87,26 @@ $recordsByPet = $a['records_by_pet'] ?? [];
                 </div>
                 <div class="vet-row-actions">
                   <a href="/vetclinic/vet/patients/<?= $pid ?>" class="vet-btn vet-btn-ghost vet-btn-sm">Profile</a>
-                  <?php if ($existingMr): ?>
-                    <a href="/vet/clinical/consultations/<?= (int)$existingMr['medical_record_id'] ?>" class="vet-btn vet-btn-primary vet-btn-sm">
-                      Open <?= e($existingMr['record_number']) ?>
-                    </a>
-                  <?php elseif (empty($openConsultationPetIds[$pid]) && empty($vet['is_oversight'])): ?>
-                    <form method="post" action="/vet/clinical/consultations/start" style="display:inline;">
-                      <?= CSRF::field() ?>
-                      <input type="hidden" name="appointment_id" value="<?= (int)$a['appointment_id'] ?>">
-                      <input type="hidden" name="pet_id" value="<?= $pid ?>">
-                      <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</button>
-                    </form>
-                  <?php else: ?>
-                    <a href="/vet/clinical/check-in?appointment_id=<?= (int)$a['appointment_id'] ?>&amp;pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary vet-btn-sm">
-                      Start Consultation
-                    </a>
+                  <?php if (!$isAssistant): ?>
+                    <?php if ($existingMr):
+                      $mrAttId = (int)($existingMr['attending_employee_id'] ?? 0);
+                      $isColleagueMr = ($mrAttId > 0 && $myEmpId > 0 && $mrAttId !== $myEmpId);
+                    ?>
+                      <a href="/vet/clinical/consultations/<?= (int)$existingMr['medical_record_id'] ?>" class="vet-btn vet-btn-primary vet-btn-sm">
+                        <?= $isColleagueMr ? 'Join Consultation' : ('Open ' . e($existingMr['record_number'])) ?>
+                      </a>
+                    <?php elseif (empty($openConsultationPetIds[$pid]) && empty($vet['is_oversight'])): ?>
+                      <form method="post" action="/vet/clinical/consultations/start" style="display:inline;">
+                        <?= CSRF::field() ?>
+                        <input type="hidden" name="appointment_id" value="<?= (int)$a['appointment_id'] ?>">
+                        <input type="hidden" name="pet_id" value="<?= $pid ?>">
+                        <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</button>
+                      </form>
+                    <?php else: ?>
+                      <a href="/vet/clinical/check-in?appointment_id=<?= (int)$a['appointment_id'] ?>&amp;pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary vet-btn-sm">
+                        Start Consultation
+                      </a>
+                    <?php endif; ?>
                   <?php endif; ?>
                 </div>
               </article>

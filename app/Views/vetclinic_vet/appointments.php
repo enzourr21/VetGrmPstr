@@ -15,6 +15,8 @@ $openPetMap = $openConsultationPetIds ?? [];
 $range = $filters['range'] ?: 'upcoming';
 $statusFilter = $filters['status'] ?? '';
 $q = $filters['q'] ?? '';
+$isAssistant = !empty($vet['is_assistant']);
+$myEmpId = (int)($vet['employee_id'] ?? 0);
 ?>
 <section class="vet-shell" data-vet-workspace>
   <header class="vet-page-head" data-vet-stagger>
@@ -42,29 +44,55 @@ $q = $filters['q'] ?? '';
     </div>
   </header>
 
+  <?php if ($isAssistant): ?>
+    <section class="vet-panel" data-vet-stagger style="margin-bottom: 1rem;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;">
+        <div>
+          <h2 style="margin:0;font-size:1.05rem;">Open Active Chart</h2>
+          <p class="vet-muted" style="margin:0.2rem 0 0 0;font-size:0.88rem;">Enter an Appointment ID to assist an assigned clinician in Sections 01 &amp; 04, or reopen an active walk-in intake.</p>
+        </div>
+        <form method="post" action="/vetclinic/vet/open-active-chart" style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+          <?= CSRF::field() ?>
+          <input type="hidden" name="return_to" value="/vetclinic/vet/appointments?view=<?= e($viewMode) ?>">
+          <input type="text" name="appointment_id" inputmode="numeric" pattern="[0-9# ]+" required placeholder="Appointment ID" aria-label="Appointment ID" style="width: 170px;">
+          <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Open Active Chart</button>
+        </form>
+      </div>
+    </section>
+  <?php endif; ?>
+
   <section class="vet-panel" data-vet-stagger>
     <?php if ($viewMode === 'walkins'): ?>
       <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1rem;">
         <div>
           <h2 style="margin: 0; font-size: 1.15rem;">Walk-in Queue (<?= count($walkInList) ?> waiting)</h2>
-          <p class="vet-muted" style="margin: 0.2rem 0 0 0;">Unclaimed Unit-2 walk-in arrivals ordered by arrival time (longest waiting first). Claiming a walk-in stamps the actual consultation start time and opens the clinical chart immediately.</p>
+          <p class="vet-muted" style="margin: 0.2rem 0 0 0;">
+            <?php if ($isAssistant): ?>
+              Start initial intake (Sections 01 &amp; 04) on waiting walk-ins. Cases remain on this queue with an <strong>Intake Started · Needs Clinician</strong> badge until a Veterinarian or Vet Nurse claims clinical ownership.
+            <?php else: ?>
+              Unassigned Unit-2 walk-in arrivals ordered by arrival time (longest waiting first). Claiming a walk-in assigns you as Attending Clinician and preserves any existing intake notes.
+            <?php endif; ?>
+          </p>
         </div>
       </div>
 
       <?php if ($walkInList === []): ?>
         <div class="vet-empty">
           <p class="vet-empty-title">No walk-in patients currently waiting</p>
-          <p class="vet-empty-body">When the reception desk registers a walk-in arrival, it will appear here for any Veterinary Nurse or Veterinarian to take over.</p>
+          <p class="vet-empty-body">When the reception desk registers a walk-in arrival, it will appear here for intake or clinical takeover.</p>
         </div>
       <?php else: ?>
         <div style="display: flex; flex-direction: column; gap: 0.85rem;">
-          <?php foreach ($walkInList as $wi): ?>
+          <?php foreach ($walkInList as $wi):
+            $wiIntakeStarted = !empty($wi['intake_started']);
+            $wiRecId = (int)($wi['medical_record_id'] ?? 0);
+          ?>
             <article class="card" style="padding: 1.1rem 1.25rem; border: 1px solid var(--vet-border, #e5e7eb); border-radius: 10px;">
               <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 0.75rem;">
                 <div>
                   <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
                     <strong style="font-size: 1.02rem;">Walk-in #<?= (int)$wi['appointment_id'] ?></strong>
-                    <span class="vet-status vet-status-appt-pending"><?= e($wi['queue_status_label']) ?></span>
+                    <span class="vet-status <?= $wiIntakeStarted ? 'vet-status-appt-in-progress' : 'vet-status-appt-pending' ?>"><?= e($wi['queue_status_label']) ?></span>
                     <?php if (!empty($wi['is_guest'])): ?>
                       <span class="vet-status">Guest Walk-in</span>
                     <?php endif; ?>
@@ -73,10 +101,21 @@ $q = $filters['q'] ?? '';
                     Arrived <?= e($wi['arrived_at_formatted']) ?> (<?= e($wi['timezone']) ?>) · <strong><?= e($wi['wait_label']) ?></strong>
                   </div>
                 </div>
-                <form method="post" action="/vet/clinical/walk-ins/<?= (int)$wi['appointment_id'] ?>/claim">
-                  <?= CSRF::field() ?>
-                  <button type="submit" class="vet-btn vet-btn-primary">Take Over &amp; Start Consultation</button>
-                </form>
+                <?php if ($isAssistant): ?>
+                  <?php if ($wiIntakeStarted && $wiRecId > 0): ?>
+                    <a href="/vet/clinical/consultations/<?= $wiRecId ?>" class="vet-btn vet-btn-secondary">Continue Intake</a>
+                  <?php else: ?>
+                    <form method="post" action="/vet/clinical/walk-ins/<?= (int)$wi['appointment_id'] ?>/start-intake">
+                      <?= CSRF::field() ?>
+                      <button type="submit" class="vet-btn vet-btn-primary">Start Intake</button>
+                    </form>
+                  <?php endif; ?>
+                <?php else: ?>
+                  <form method="post" action="/vet/clinical/walk-ins/<?= (int)$wi['appointment_id'] ?>/claim">
+                    <?= CSRF::field() ?>
+                    <button type="submit" class="vet-btn vet-btn-primary">Claim Attending Clinician</button>
+                  </form>
+                <?php endif; ?>
               </div>
               <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.85rem; margin-top: 0.85rem; padding-top: 0.75rem; border-top: 1px solid var(--vet-border, #e5e7eb);">
                 <div>
@@ -194,7 +233,9 @@ $q = $filters['q'] ?? '';
                 <th>Patient &amp; Owner</th>
                 <th>Consultation &amp; Services</th>
                 <th>Status</th>
-                <th>Medical Record</th>
+                <?php if (!$isAssistant): ?>
+                  <th>Medical Record</th>
+                <?php endif; ?>
                 <th class="vet-th-actions">Actions</th>
               </tr>
             </thead>
@@ -227,33 +268,42 @@ $q = $filters['q'] ?? '';
                   <td data-label="Status">
                     <span class="vet-status vet-status-appt-<?= e($stSlug) ?>"><?= e($st) ?></span>
                   </td>
+                  <?php if (!$isAssistant): ?>
                   <td data-label="Medical Record">
                     <?php if ($recId > 0): ?>
                       <a href="/vet/clinical/consultations/<?= $recId ?>" class="vet-code-link tabular">
                         <?= e($a['record_number']) ?>
                       </a>
-                      <div class="vet-cell-sub"><?= e(VeterinarianClinicalService::statusLabel((string)$a['record_status'])) ?></div>
+                      <div class="vet-cell-sub"><?= e(VeterinarianClinicalService::statusLabel((string)$a['record_status'], $a['finalization_type'] ?? null)) ?></div>
                     <?php else: ?>
                       <span class="vet-muted">Not started</span>
                     <?php endif; ?>
                   </td>
+                  <?php endif; ?>
                   <td class="vet-td-actions">
                     <a href="/vetclinic/vet/appointments/<?= (int)$a['appointment_id'] ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Inspect</a>
-                    <?php
-                      $petCount = count($a['pets'] ?? []);
-                      $canOneClickStart = ($recId === 0 && $petCount === 1 && $firstPetId > 0 && empty($openPetMap[$firstPetId]) && empty($vet['is_oversight']));
-                    ?>
-                    <?php if ($recId > 0 && $petCount <= 1): ?>
-                      <a href="/vet/clinical/consultations/<?= $recId ?>" class="vet-btn vet-btn-primary vet-btn-sm">Open Chart</a>
-                    <?php elseif ($canOneClickStart): ?>
-                      <form method="post" action="/vet/clinical/consultations/start" style="display:inline;">
-                        <?= CSRF::field() ?>
-                        <input type="hidden" name="appointment_id" value="<?= (int)$a['appointment_id'] ?>">
-                        <input type="hidden" name="pet_id" value="<?= $firstPetId ?>">
-                        <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</button>
-                      </form>
-                    <?php elseif ($firstPetId > 0): ?>
-                      <a href="/vet/clinical/check-in?appointment_id=<?= (int)$a['appointment_id'] ?><?= $petCount === 1 ? '&amp;pet_id=' . $firstPetId : '' ?>" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</a>
+                    <?php if (!$isAssistant): ?>
+                      <?php
+                        $petCount = count($a['pets'] ?? []);
+                        $attEmpId = (int)($a['attending_employee_id'] ?? 0);
+                        $canOneClickStart = ($recId === 0 && $petCount === 1 && $firstPetId > 0 && empty($openPetMap[$firstPetId]) && empty($vet['is_oversight']));
+                      ?>
+                      <?php if ($recId > 0 && $petCount <= 1): ?>
+                        <?php if ($attEmpId > 0 && $myEmpId > 0 && $attEmpId !== $myEmpId): ?>
+                          <a href="/vet/clinical/consultations/<?= $recId ?>" class="vet-btn vet-btn-primary vet-btn-sm">Join Consultation</a>
+                        <?php else: ?>
+                          <a href="/vet/clinical/consultations/<?= $recId ?>" class="vet-btn vet-btn-primary vet-btn-sm">Open Chart</a>
+                        <?php endif; ?>
+                      <?php elseif ($canOneClickStart): ?>
+                        <form method="post" action="/vet/clinical/consultations/start" style="display:inline;">
+                          <?= CSRF::field() ?>
+                          <input type="hidden" name="appointment_id" value="<?= (int)$a['appointment_id'] ?>">
+                          <input type="hidden" name="pet_id" value="<?= $firstPetId ?>">
+                          <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</button>
+                        </form>
+                      <?php elseif ($firstPetId > 0): ?>
+                        <a href="/vet/clinical/check-in?appointment_id=<?= (int)$a['appointment_id'] ?><?= $petCount === 1 ? '&amp;pet_id=' . $firstPetId : '' ?>" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</a>
+                      <?php endif; ?>
                     <?php endif; ?>
                   </td>
                 </tr>

@@ -329,8 +329,11 @@ final class VeterinarianClinicalService
     /**
      * Label helper for record status.
      */
-    public static function statusLabel(string $status): string
+    public static function statusLabel(string $status, ?string $finalizationType = null): string
     {
+        if (in_array($status, ['FINALIZED', 'REVISED'], true) && $finalizationType === VetClinicalWorkflowService::FINALIZATION_TYPE_NURSE_PROCEDURE) {
+            return 'Completed · Nurse Procedure';
+        }
         return match ($status) {
             'IN_PROGRESS' => 'In Progress',
             'AWAITING_TEST_RESULTS' => 'Awaiting Test Results',
@@ -372,7 +375,7 @@ final class VeterinarianClinicalService
         $apptParams = [self::UNIT_ID, $today];
         if (!$isSuper && $vetEmpId !== null) {
             $apptSql .= " AND (
-                            st.status_name = 'Confirmed'
+                            st.status_name IN ('Confirmed', 'In Progress')
                             OR EXISTS (
                                 SELECT 1 FROM appointment_pet ap
                                 JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
@@ -397,20 +400,34 @@ final class VeterinarianClinicalService
         $recStmt = $db->prepare(
             "SELECT mr.medical_record_id, mr.record_number, mr.consultation_date, mr.record_status,
                     mr.chief_complaint, mr.updated_at, mr.attending_employee_id, mr.pet_id,
+                    mr.appointment_id, COALESCE(appt.is_walk_in, 0) AS is_walk_in,
+                    appt.walk_in_claimed_at,
                     p.pet_name, p.species, p.breed,
                     CONCAT(c.first_name, ' ', c.last_name) AS owner_name,
-                    CONCAT(e.first_name, ' ', e.last_name) AS attending_name,
+                    COALESCE(
+                        NULLIF(TRIM(CONCAT(e.first_name, ' ', e.last_name)), ''),
+                        IF(appt.walk_in_claimed_at IS NOT NULL, (
+                            SELECT COALESCE(NULLIF(TRIM(CONCAT(e2.first_name, ' ', e2.last_name)), ''), ua2.email)
+                            FROM user_account ua2
+                            LEFT JOIN employee e2 ON e2.user_account_id = ua2.user_account_id
+                            WHERE ua2.user_account_id = COALESCE(mr.updated_by_user_id, mr.created_by_user_id)
+                              AND ua2.is_super_admin = 1
+                            ORDER BY e2.employee_id ASC
+                            LIMIT 1
+                        ), NULL)
+                    ) AS attending_name,
                     (SELECT COUNT(*) FROM medical_diagnostic_test mdt
                      WHERE mdt.medical_record_id = mr.medical_record_id
                        AND mdt.status IN ('PENDING', 'IN_PROGRESS')) AS pending_tests_count
              FROM medical_record mr
              JOIN pet p ON p.pet_id = mr.pet_id
              JOIN customer c ON c.customer_id = mr.customer_id
+             LEFT JOIN appointment appt ON appt.appointment_id = mr.appointment_id AND appt.business_unit_id = mr.business_unit_id
              LEFT JOIN employee e ON e.employee_id = mr.attending_employee_id
              WHERE mr.business_unit_id = ?
                AND mr.record_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')
-             ORDER BY (mr.attending_employee_id = ?) DESC, mr.updated_at DESC
-             LIMIT 8"
+             ORDER BY (mr.attending_employee_id IS NULL AND appt.walk_in_claimed_at IS NULL) DESC, (mr.attending_employee_id = ?) DESC, mr.updated_at DESC
+             LIMIT 10"
         );
         $recStmt->execute([self::UNIT_ID, $vetEmpId ?? 0]);
         $inProgressRecords = $recStmt->fetchAll();
@@ -628,7 +645,7 @@ final class VeterinarianClinicalService
 
         if (!$isSuper && $vetEmpId !== null) {
             $sql .= " AND (
-                        st.status_name = 'Confirmed'
+                        st.status_name IN ('Confirmed', 'In Progress')
                         OR EXISTS (
                             SELECT 1 FROM appointment_pet ap
                             JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
@@ -734,9 +751,10 @@ final class VeterinarianClinicalService
             return ['ok' => false, 'code' => 404, 'appointment' => null, 'error' => 'Appointment not found.'];
         }
 
-        // Any active Unit-2 Veterinarian can inspect Confirmed appointments so they can start them themselves.
-        // Once In Progress or Completed, enforce assignment to the attending Veterinarian (unless Super Admin).
-        if (!$isSuper && $vetEmpId !== null && (string)$row['status_name'] !== 'Confirmed') {
+        // Any active Unit-2 clinical staff can inspect Confirmed and In Progress appointments
+        // so clinicians can start confirmed visits or join active consultations.
+        // Once Completed/closed, enforce assignment unless Super Admin.
+        if (!$isSuper && $vetEmpId !== null && !in_array((string)$row['status_name'], ['Confirmed', 'In Progress'], true)) {
             $chk = $db->prepare(
                 "SELECT 1 FROM appointment_pet ap
                  JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
@@ -756,10 +774,12 @@ final class VeterinarianClinicalService
         // Fetch medical records associated with this appointment
         $mrStmt = $db->prepare(
             "SELECT mr.medical_record_id, mr.record_number, mr.pet_id, mr.record_status,
-                    mr.consultation_date, mr.chief_complaint, mr.updated_at,
-                    p.pet_name
+                    mr.attending_employee_id, mr.consultation_date, mr.chief_complaint, mr.updated_at,
+                    p.pet_name,
+                    CONCAT(att.first_name, ' ', att.last_name) AS attending_name
              FROM medical_record mr
              JOIN pet p ON p.pet_id = mr.pet_id
+             LEFT JOIN employee att ON att.employee_id = mr.attending_employee_id
              WHERE mr.appointment_id = ? AND mr.business_unit_id = ?
              ORDER BY mr.medical_record_id DESC"
         );
@@ -792,7 +812,58 @@ final class VeterinarianClinicalService
         ?int $vetEmpId,
         bool $isSuper = false
     ): array {
-        $auth = self::assertAuthorizedVeterinarianActor($db, $actorUserId, $vetEmpId);
+        if ($targetStatus === 'In Progress') {
+            // Both Veterinarians and Veterinary Nurses may transition Confirmed -> In Progress;
+            // Vet Assistants and other roles are strictly blocked (403).
+            $auth = VetClinicalAuthService::assertAttendingClinician(
+                $db,
+                $actorUserId,
+                $vetEmpId,
+                'start a scheduled clinical consultation'
+            );
+        } elseif ($targetStatus === 'Completed') {
+            $vetAuth = self::assertAuthorizedVeterinarianActor($db, $actorUserId, $vetEmpId);
+            if ($vetAuth['ok']) {
+                $auth = $vetAuth;
+            } else {
+                // Allow a Vet Nurse to close the linked appointment ONLY when all linked medical records
+                // have been finalized as NURSE_PROCEDURE.
+                $nurseAuth = VetClinicalAuthService::assertUnit2Role(
+                    $db,
+                    $actorUserId,
+                    $vetEmpId,
+                    VetClinicalAuthService::ROLES_NURSE,
+                    'complete a nurse procedure appointment'
+                );
+                if (!$nurseAuth['ok']) {
+                    return ['ok' => false, 'code' => 403, 'error' => (string)$nurseAuth['error']];
+                }
+                $mrStmt = $db->prepare(
+                    "SELECT record_status, finalization_type
+                     FROM medical_record
+                     WHERE appointment_id = ? AND business_unit_id = ?"
+                );
+                $mrStmt->execute([$appointmentId, self::UNIT_ID]);
+                $mrRows = $mrStmt->fetchAll();
+                $allNurseFinalized = ($mrRows !== []);
+                foreach ($mrRows as $mrr) {
+                    if ((string)$mrr['record_status'] !== 'FINALIZED' || (string)($mrr['finalization_type'] ?? '') !== VetClinicalWorkflowService::FINALIZATION_TYPE_NURSE_PROCEDURE) {
+                        $allNurseFinalized = false;
+                        break;
+                    }
+                }
+                if (!$allNurseFinalized) {
+                    return [
+                        'ok' => false,
+                        'code' => 403,
+                        'error' => 'Only Veterinarians can complete this appointment (or finalize the eligible Nurse Procedure record first).',
+                    ];
+                }
+                $auth = ['ok' => true, 'code' => 200, 'error' => null];
+            }
+        } else {
+            $auth = self::assertAuthorizedVeterinarianActor($db, $actorUserId, $vetEmpId);
+        }
         if (!$auth['ok']) {
             return $auth;
         }
@@ -957,16 +1028,21 @@ final class VeterinarianClinicalService
 
         // Linked medical record summary (latest for this appointment)
         $mrStmt = $db->prepare(
-            "SELECT medical_record_id, record_number, record_status
-             FROM medical_record
-             WHERE appointment_id = ? AND business_unit_id = ?
-             ORDER BY medical_record_id DESC LIMIT 1"
+            "SELECT mr.medical_record_id, mr.record_number, mr.record_status, mr.finalization_type, mr.attending_employee_id,
+                    CONCAT(att.first_name, ' ', att.last_name) AS attending_name
+             FROM medical_record mr
+             LEFT JOIN employee att ON att.employee_id = mr.attending_employee_id
+             WHERE mr.appointment_id = ? AND mr.business_unit_id = ?
+             ORDER BY mr.medical_record_id DESC LIMIT 1"
         );
         $mrStmt->execute([$apptId, self::UNIT_ID]);
         $mr = $mrStmt->fetch();
         $row['medical_record_id'] = $mr ? (int)$mr['medical_record_id'] : null;
         $row['record_number'] = $mr ? (string)$mr['record_number'] : null;
         $row['record_status'] = $mr ? (string)$mr['record_status'] : null;
+        $row['finalization_type'] = $mr ? ($mr['finalization_type'] ?? null) : null;
+        $row['attending_employee_id'] = ($mr && !empty($mr['attending_employee_id'])) ? (int)$mr['attending_employee_id'] : null;
+        $row['attending_name'] = ($mr && !empty($mr['attending_name'])) ? trim((string)$mr['attending_name']) : null;
 
         // Time formatting
         $startTimeRaw = !empty($row['appointment_begin'])
@@ -1560,7 +1636,7 @@ final class VeterinarianClinicalService
         }
 
         $sql = "SELECT mr.medical_record_id, mr.record_number, mr.appointment_id, mr.pet_id,
-                       mr.consultation_date, mr.record_status, mr.chief_complaint,
+                       mr.consultation_date, mr.record_status, mr.finalization_type, mr.chief_complaint,
                        mr.soap_assessment, mr.revision_count, mr.finalized_at, mr.last_revised_at,
                        mr.updated_at, mr.attending_employee_id,
                        p.pet_name, p.species, p.breed,

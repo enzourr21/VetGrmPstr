@@ -8,14 +8,19 @@ use App\Services\VeterinarianClinicalService;
 
 $patients = $directory['patients'];
 $speciesList = $directory['species_list'];
-$canWrite = empty($vet['is_oversight']);
+$isAssistant = !empty($vet['is_assistant']);
+$canWrite = empty($vet['is_oversight']) && !$isAssistant;
 ?>
 <section class="vet-shell" data-vet-workspace>
   <header class="vet-page-head" data-vet-stagger>
     <div class="vet-page-head-main">
       <p class="vet-eyebrow">Veterinary Clinic · Patient Registry</p>
       <h1>Patients</h1>
-      <p class="vet-subtitle">Search Veterinary Clinic patients, review consultation history, and open medical records.</p>
+      <p class="vet-subtitle">
+        <?= $isAssistant
+            ? 'Search Veterinary Clinic patients and view basic pet and owner demographics.'
+            : 'Search Veterinary Clinic patients, review consultation history, and open medical records.' ?>
+      </p>
     </div>
     <?php if ($canWrite): ?>
       <div class="vet-page-actions">
@@ -84,8 +89,12 @@ $canWrite = empty($vet['is_oversight']);
             <tr>
               <th>Patient</th>
               <th>Owner</th>
-              <th>Clinical Activity</th>
-              <th>Last Visit / Chart</th>
+              <?php if ($isAssistant): ?>
+                <th>Demographics</th>
+              <?php else: ?>
+                <th>Clinical Activity</th>
+                <th>Last Visit / Chart</th>
+              <?php endif; ?>
               <th class="vet-th-actions">Actions</th>
             </tr>
           </thead>
@@ -115,26 +124,35 @@ $canWrite = empty($vet['is_oversight']);
                   <div class="vet-cell-primary"><?= e($p['owner_name']) ?></div>
                   <div class="vet-cell-sub tabular"><?= e($p['owner_phone'] ?: ($p['owner_email'] ?: 'No contact on file')) ?></div>
                 </td>
-                <td data-label="Clinical Activity">
-                  <div class="vet-cell-primary tabular">
-                    <?= (int)$p['record_count'] ?> chart<?= (int)$p['record_count'] === 1 ? '' : 's' ?>
-                    · <?= (int)$p['vet_visit_count'] ?> visit<?= (int)$p['vet_visit_count'] === 1 ? '' : 's' ?>
-                  </div>
-                  <div class="vet-cell-sub tabular">
-                    <?php if ((int)$p['pending_diagnostics'] > 0): ?>
-                      <span class="vet-text-warn"><?= (int)$p['pending_diagnostics'] ?> pending lab<?= (int)$p['pending_diagnostics'] === 1 ? '' : 's' ?></span>
+                <?php if ($isAssistant): ?>
+                  <td data-label="Demographics">
+                    <div class="vet-cell-primary"><?= e(ucfirst((string)($p['sex'] ?? 'unknown'))) ?></div>
+                    <div class="vet-cell-sub tabular">
+                      <?= isset($p['weight_kg']) && $p['weight_kg'] !== null ? e(number_format((float)$p['weight_kg'], 2)) . ' kg' : 'Weight not recorded' ?>
+                    </div>
+                  </td>
+                <?php else: ?>
+                  <td data-label="Clinical Activity">
+                    <div class="vet-cell-primary tabular">
+                      <?= (int)$p['record_count'] ?> chart<?= (int)$p['record_count'] === 1 ? '' : 's' ?>
+                      · <?= (int)$p['vet_visit_count'] ?> visit<?= (int)$p['vet_visit_count'] === 1 ? '' : 's' ?>
+                    </div>
+                    <div class="vet-cell-sub tabular">
+                      <?php if ((int)$p['pending_diagnostics'] > 0): ?>
+                        <span class="vet-text-warn"><?= (int)$p['pending_diagnostics'] ?> pending lab<?= (int)$p['pending_diagnostics'] === 1 ? '' : 's' ?></span>
+                      <?php else: ?>
+                        <?= (int)$p['active_prescriptions'] ?> active Rx
+                      <?php endif; ?>
+                    </div>
+                  </td>
+                  <td data-label="Last Chart">
+                    <?php if (!empty($p['last_record_date'])): ?>
+                      <span class="tabular"><?= e(date('M j, Y', strtotime((string)$p['last_record_date']))) ?></span>
                     <?php else: ?>
-                      <?= (int)$p['active_prescriptions'] ?> active Rx
+                      <span class="vet-muted">No chart yet</span>
                     <?php endif; ?>
-                  </div>
-                </td>
-                <td data-label="Last Chart">
-                  <?php if (!empty($p['last_record_date'])): ?>
-                    <span class="tabular"><?= e(date('M j, Y', strtotime((string)$p['last_record_date']))) ?></span>
-                  <?php else: ?>
-                    <span class="vet-muted">No chart yet</span>
-                  <?php endif; ?>
-                </td>
+                  </td>
+                <?php endif; ?>
                 <td class="vet-td-actions">
                   <a href="/vetclinic/vet/patients/<?= $pid ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Profile</a>
                   <?php if ($canWrite): ?>

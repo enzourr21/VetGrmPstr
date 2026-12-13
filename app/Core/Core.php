@@ -137,6 +137,29 @@ final class Router
     public function dispatch(string $uri, string $method): void
     {
         $path = rtrim((string)parse_url($uri, PHP_URL_PATH), '/') ?: '/';
+
+        // Block any direct HTTP DELETE attempts against catalog or employee resources (no hard deletes)
+        if (strtoupper($method) === 'DELETE' && (
+            str_contains($path, '/services')
+            || str_contains($path, '/products')
+            || str_contains($path, '/employees')
+        )) {
+            if (AsyncContext::expectsJsonError()) {
+                AsyncContext::emitJsonError('hard_delete_disabled', 'Hard deletion is disabled. Use Deactivate instead.', 403);
+            }
+            http_response_code(403);
+            Controller::renderStatic('errors/error', [
+                'code' => 403,
+                'message' => 'Hard deletion is disabled. Use Deactivate instead.',
+            ]);
+            return;
+        }
+
+        // Central middleware checks for authenticated sessions:
+        // 1. Immediate access revocation for deactivated accounts/employees
+        // 2. Checked-In Operational Gate for non-exempt operational employees
+        $this->enforceSessionAndOperationalGates($path, strtoupper($method));
+
         foreach ($this->routes[$method] ?? [] as [$pattern, $class, $action]) {
             $re = '#^' . preg_replace_callback('/\{(\w+)\}/', static function (array $matches): string {
                 $name = $matches[1];
@@ -160,6 +183,217 @@ final class Router
         }
         http_response_code(404);
         Controller::renderStatic('errors/error', ['code' => 404, 'message' => 'That page does not exist.']);
+    }
+
+    /**
+     * Central session-status verification and Checked-In Operational Gate.
+     *
+     * 1. Immediate Access Revocation: On every authenticated request, verifies the user's
+     *    account (and employee profile when operating in employee context) is still active.
+     *    If deactivated, destroys the session and redirects to login with a clear message.
+     * 2. Checked-In Operational Gate: Blocks regular operational employees from operational
+     *    routes and POST mutations unless they have an active open shift (after lazy auto-checkout
+     *    reconciliation). Always allows Attendance, Profile, and Sign Out. Exempts Business Managers
+     *    and System Administrators.
+     */
+    private function enforceSessionAndOperationalGates(string $path, string $method): void
+    {
+        $uid = Session::get('user_id');
+        if (!$uid) {
+            return;
+        }
+
+        // Never intercept sign-out or auth entry routes
+        if (
+            $path === '/logout'
+            || str_starts_with($path, '/login')
+            || $path === '/staff/login'
+            || str_starts_with($path, '/register')
+            || str_starts_with($path, '/invitations')
+        ) {
+            return;
+        }
+
+        $pdo = Database::pdo();
+        $uidInt = (int)$uid;
+
+        // 1. Verify account is still active
+        $acctStmt = $pdo->prepare(
+            'SELECT account_status, is_super_admin FROM user_account WHERE user_account_id = ? LIMIT 1'
+        );
+        $acctStmt->execute([$uidInt]);
+        $acct = $acctStmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$acct || (string)($acct['account_status'] ?? '') !== 'active') {
+            $this->revokeDeactivatedSession('Your account has been deactivated. Please contact your Business Manager or System Administrator.');
+        }
+
+        $isSuperAdmin = !empty($acct['is_super_admin']);
+        $baseContext = (string)Session::get('base_context', (Session::get('employee_id') || $isSuperAdmin) ? 'employee' : 'customer');
+        $activeContext = (string)Session::get('active_context', $baseContext);
+        $authMethod = (string)Session::get('auth_method', 'email');
+
+        // Verify employee profile is still active when operating in employee context
+        $empRow = null;
+        if ($baseContext === 'employee' && $activeContext === 'employee' && $authMethod !== 'username' && !$isSuperAdmin) {
+            $sessionEmpId = (int)Session::get('employee_id', 0);
+            if ($sessionEmpId > 0) {
+                $empStmt = $pdo->prepare(
+                    'SELECT employee_id, business_unit_id, employee_status FROM employee WHERE employee_id = ? AND user_account_id = ? LIMIT 1'
+                );
+                $empStmt->execute([$sessionEmpId, $uidInt]);
+                $empRow = $empStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+            } else {
+                $empStmt = $pdo->prepare(
+                    'SELECT employee_id, business_unit_id, employee_status FROM employee WHERE user_account_id = ? ORDER BY employee_id ASC LIMIT 1'
+                );
+                $empStmt->execute([$uidInt]);
+                $empRow = $empStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+            }
+
+            if (!$empRow || (string)($empRow['employee_status'] ?? '') !== 'active') {
+                $this->revokeDeactivatedSession('Your employee account has been deactivated. Please contact your Business Manager or System Administrator.');
+            }
+        }
+
+        // 2. Checked-In Operational Gate (only for employee-context operational routes)
+        if ($baseContext !== 'employee' || $activeContext !== 'employee' || $authMethod === 'username') {
+            return;
+        }
+
+        // Always-accessible routes (never blocked by the Checked-In Gate): Attendance, Profile, Sign Out, Switchers
+        if (
+            $path === '/staff/attendance'
+            || str_starts_with($path, '/staff/attendance/')
+            || $path === '/profile'
+            || str_starts_with($path, '/profile/')
+            || $path === '/switch-interface'
+            || $path === '/customer-interface'
+            || $path === '/workspace'
+            || $path === '/session/context'
+        ) {
+            return;
+        }
+
+        // Only gate operational staff routes (Business Manager /manager/* and System Admin /sysadmin/*, /system-admin/*, /super-admin/* remain exempt)
+        $operationalUnitId = null;
+        if (str_starts_with($path, '/petstore/receptionist') || str_starts_with($path, '/delivery')) {
+            $operationalUnitId = 1;
+        } elseif (
+            str_starts_with($path, '/vetclinic/receptionist')
+            || str_starts_with($path, '/vetclinic/vet')
+            || str_starts_with($path, '/vet/clinical')
+        ) {
+            $operationalUnitId = 2;
+        } elseif (
+            str_starts_with($path, '/grooming/receptionist')
+            || $path === '/staff/workspace'
+            || $path === '/staff/overview'
+            || str_starts_with($path, '/staff/appointments')
+            || str_starts_with($path, '/staff/inventory-access')
+        ) {
+            $operationalUnitId = (int)($empRow['business_unit_id'] ?? 3);
+        }
+
+        if ($operationalUnitId === null) {
+            return;
+        }
+
+        // Exempt Role: Business Managers are exempt from the Checked-In Gate.
+        // System Administrators are exempt in System Admin & Business Manager interfaces,
+        // but ARE subject to the Checked-In Gate when operating any switched operational interface.
+        $attendanceService = new \App\Services\EmployeeAttendanceService($pdo);
+        if (!$isSuperAdmin && $attendanceService->userHasAnyActiveBusinessManagerRole($uidInt)) {
+            return;
+        }
+
+        if ($isSuperAdmin) {
+            $saEmpStmt = $pdo->prepare(
+                "SELECT employee_id
+                 FROM employee
+                 WHERE user_account_id = ? AND employee_status = 'active'
+                 ORDER BY (business_unit_id = ?) DESC, employee_id ASC
+                 LIMIT 1"
+            );
+            $saEmpStmt->execute([$uidInt, $operationalUnitId]);
+            $empId = (int)($saEmpStmt->fetchColumn() ?: 0);
+            $unitId = $operationalUnitId;
+        } else {
+            $empId = (int)($empRow['employee_id'] ?? Session::get('employee_id', 0));
+            $unitId = (int)($empRow['business_unit_id'] ?? $operationalUnitId);
+        }
+
+        $check = $attendanceService->hasApprovedAttendanceToday($empId, $unitId);
+        if (!empty($check['checked_in'])) {
+            return;
+        }
+
+        // Preserve active operational interface in session so /staff/attendance shows the right unit context
+        if ($isSuperAdmin) {
+            $detectedIface = null;
+            if (str_starts_with($path, '/petstore/receptionist')) {
+                $detectedIface = 'petstore-receptionist';
+            } elseif (str_starts_with($path, '/delivery')) {
+                $detectedIface = 'delivery-personnel';
+            } elseif (str_starts_with($path, '/grooming/receptionist')) {
+                $detectedIface = 'grooming-receptionist';
+            } elseif (str_starts_with($path, '/vetclinic/receptionist')) {
+                $detectedIface = 'vetclinic-receptionist';
+            } elseif (str_starts_with($path, '/vetclinic/vet') || str_starts_with($path, '/vet/clinical')) {
+                $curIface = (string)Session::get('active_workspace_interface', '');
+                if (!in_array($curIface, ['vetclinic-lead-vet', 'vetclinic-associate-vet', 'vetclinic-vet-nurse', 'vetclinic-vet-assistant'], true)) {
+                    $detectedIface = 'vetclinic-lead-vet';
+                }
+            } elseif (str_starts_with($path, '/staff/appointments') || $path === '/staff/overview' || $path === '/staff/workspace') {
+                $detectedIface = 'grooming-salon-worker';
+            }
+            if ($detectedIface !== null) {
+                Session::set('active_workspace_interface', $detectedIface);
+            }
+        }
+
+        $msg = (string)($check['error'] ?? 'Daily attendance approval is required before performing operational actions. Please check in on the Attendance page.');
+
+        // Allow basic GET/HEAD navigation of operational interfaces; show a non-blocking banner in layout.php
+        if ($method === 'GET' || $method === 'HEAD') {
+            $GLOBALS['_pawcarino_attendance_gate_banner'] = $msg;
+            return;
+        }
+
+        // Block all mutating operational actions (POST/PUT/PATCH/DELETE) server-side
+        if (AsyncContext::expectsJsonError()) {
+            AsyncContext::emitJsonError(
+                'attendance_required',
+                $msg,
+                403,
+                ['redirect_url' => '/staff/attendance']
+            );
+        }
+
+        http_response_code(403);
+        Controller::renderStatic('errors/error', [
+            'code' => 403,
+            'message' => $msg,
+        ]);
+        exit;
+    }
+
+    private function revokeDeactivatedSession(string $message): never
+    {
+        Session::destroy();
+        Session::start();
+        if (AsyncContext::expectsJsonError()) {
+            AsyncContext::emitJsonError(
+                'account_inactive',
+                $message,
+                401,
+                ['redirect_url' => '/login'],
+                [AsyncContext::HEADER_REDIRECT => '/login']
+            );
+        }
+        Session::flash('error', $message);
+        header('Location: /login', true, 302);
+        exit;
     }
 }
 
@@ -378,11 +612,17 @@ abstract class Controller
         int $businessUnitId,
         string $fallbackRedirect = '/staff/attendance'
     ): void {
-        if ($this->isSuperAdmin()) {
+        $attendanceService = new \App\Services\EmployeeAttendanceService($this->db);
+        $uid = (int)Session::get('user_id', 0);
+
+        if (!$this->isSuperAdmin() && $uid > 0 && $attendanceService->userHasAnyActiveBusinessManagerRole($uid)) {
             return;
         }
 
-        $attendanceService = new \App\Services\EmployeeAttendanceService($this->db);
+        if ($this->isSuperAdmin() && $employeeId <= 0 && $uid > 0) {
+            $employeeId = $this->resolveOrProvisionSystemAdminEmployeeId($uid, $businessUnitId);
+        }
+
         $check = $attendanceService->hasApprovedAttendanceToday($employeeId, $businessUnitId);
         if (!empty($check['checked_in'])) {
             return;
@@ -396,6 +636,12 @@ abstract class Controller
                 403,
                 ['redirect_url' => '/staff/attendance']
             );
+        }
+
+        if (strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET')) !== 'GET') {
+            http_response_code(403);
+            self::renderStatic('errors/error', ['code' => 403, 'message' => $msg]);
+            exit;
         }
 
         Session::flash('error', $msg);

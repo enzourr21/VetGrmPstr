@@ -205,7 +205,17 @@ document.addEventListener('DOMContentLoaded', function() {
   <thead><tr><th>Pet</th><th>Service</th><th>Duration</th><th class="right">Price</th></tr></thead>
   <tbody>
   <?php foreach ($lines as $l): ?>
-    <tr><td><strong><?= e($l['pet_name']) ?></strong></td><td><?= e($l['service_name']) ?></td><td class="tabular"><?= (int)$l['estimated_duration_minutes'] ?> min</td><td class="right price"><?= money($l['requested_price']) ?></td></tr>
+    <tr>
+      <td><strong><?= e($l['pet_name']) ?></strong></td>
+      <td>
+        <?= e($l['service_name']) ?>
+        <?php if (isset($l['service_status']) && (string)$l['service_status'] !== 'active'): ?>
+          <span class="caption muted">(Inactive)</span>
+        <?php endif; ?>
+      </td>
+      <td class="tabular"><?= (int)$l['estimated_duration_minutes'] ?> min</td>
+      <td class="right price"><?= money($l['requested_price']) ?></td>
+    </tr>
   <?php endforeach; ?>
   </tbody>
 </table>

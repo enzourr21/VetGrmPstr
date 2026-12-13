@@ -34,6 +34,12 @@ final class EmployeeAttendanceService
     public const STATUS_NOT_CHECKED_IN = 'not_checked_in';
     public const STATUS_FREE = 'free';
     public const STATUS_OCCUPIED_ON_DUTY = 'occupied_on_duty';
+    public const STATUS_CHECKED_OUT = 'checked_out';
+
+    public const CHECKOUT_TYPE_MANUAL_EARLY = 'MANUAL_EARLY';
+    public const CHECKOUT_TYPE_AUTO = 'AUTO';
+    public const AUTO_CHECKOUT_GRACE_MINUTES = 30;
+    public const DEFAULT_TIMEZONE = 'Asia/Manila';
 
     public const REQ_PENDING = 'pending';
     public const REQ_APPROVED = 'approved';
@@ -123,8 +129,391 @@ final class EmployeeAttendanceService
         return match ($status) {
             self::STATUS_FREE => 'Free',
             self::STATUS_OCCUPIED_ON_DUTY => 'Occupied / On-Duty',
+            self::STATUS_CHECKED_OUT => 'Checked Out',
             default => 'Not Checked-in',
         };
+    }
+
+    /**
+     * Zero-cron lazy auto check-out reconciliation.
+     *
+     * Finds all open shifts (`check_out_time IS NULL`), looks up each shift date's
+     * configured business closing time in the unit's timezone (default `Asia/Manila`),
+     * computes `cutoff = closing_time + 30 minutes` (or end-of-day cutoff when closed
+     * or unconfigured), and closes expired shifts with:
+     *   - `check_out_time` = exact `cutoff` (stored in UTC, matching `checked_in_at`)
+     *   - `check_out_type` = `'AUTO'`
+     *   - `checked_out_by` = `NULL`
+     *
+     * Idempotent and safe to invoke lazily on gate checks and Attendance page loads.
+     */
+    public static function reconcileExpiredShifts(PDO $pdo, ?DateTimeImmutable $now = null): int
+    {
+        $utcTz = new DateTimeZone('UTC');
+        $nowUtc = $now !== null ? $now->setTimezone($utcTz) : new DateTimeImmutable('now', $utcTz);
+
+        try {
+            $openStmt = $pdo->query(
+                'SELECT attendance_id, employee_id, business_unit_id, attendance_date, checked_in_at
+                 FROM employee_attendance
+                 WHERE check_out_time IS NULL'
+            );
+            $openRows = $openStmt ? ($openStmt->fetchAll(PDO::FETCH_ASSOC) ?: []) : [];
+        } catch (Throwable) {
+            // Gracefully no-op if migration 050 has not been applied yet.
+            return 0;
+        }
+
+        if ($openRows === []) {
+            return 0;
+        }
+
+        $unitTzCache = [];
+        $unitHoursCache = [];
+        $ohStmt = $pdo->prepare(
+            'SELECT is_open, close_time
+             FROM operating_hours
+             WHERE business_unit_id = ? AND day_of_week = ?
+             LIMIT 1'
+        );
+        $updStmt = $pdo->prepare(
+            "UPDATE employee_attendance
+             SET check_out_time = ?,
+                 check_out_type = 'AUTO',
+                 checked_out_by = NULL,
+                 updated_at = NOW()
+             WHERE attendance_id = ?
+               AND check_out_time IS NULL"
+        );
+
+        $closedCount = 0;
+        foreach ($openRows as $row) {
+            $attendanceId = (int)($row['attendance_id'] ?? 0);
+            $unitId = (int)($row['business_unit_id'] ?? 0);
+            $attendanceDate = trim((string)($row['attendance_date'] ?? ''));
+            if ($attendanceId <= 0 || $unitId <= 0 || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $attendanceDate)) {
+                continue;
+            }
+
+            if (!array_key_exists($unitId, $unitTzCache)) {
+                $tzRes = AppointmentScheduleValidator::resolveUnitTimezoneStrict($pdo, $unitId);
+                $unitTzCache[$unitId] = ($tzRes['valid'] && $tzRes['timezone'] instanceof DateTimeZone)
+                    ? $tzRes['timezone']
+                    : new DateTimeZone(self::DEFAULT_TIMEZONE);
+            }
+            $tz = $unitTzCache[$unitId];
+
+            $shiftDateDt = DateTimeImmutable::createFromFormat('!Y-m-d', $attendanceDate, $tz);
+            if (!$shiftDateDt instanceof DateTimeImmutable) {
+                continue;
+            }
+            $dayOfWeek = (int)$shiftDateDt->format('N');
+            $ohKey = "{$unitId}:{$dayOfWeek}";
+            if (!array_key_exists($ohKey, $unitHoursCache)) {
+                try {
+                    $ohStmt->execute([$unitId, $dayOfWeek]);
+                    $unitHoursCache[$ohKey] = $ohStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+                } catch (Throwable) {
+                    $unitHoursCache[$ohKey] = null;
+                }
+            }
+            $oh = $unitHoursCache[$ohKey];
+
+            $cutoffLocal = null;
+            if (is_array($oh) && !empty($oh['is_open'])) {
+                $closeTime = AppointmentScheduleValidator::normalizeTimeString(
+                    isset($oh['close_time']) ? (string)$oh['close_time'] : null
+                );
+                if ($closeTime !== null) {
+                    $closeDt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', "{$attendanceDate} {$closeTime}", $tz);
+                    if ($closeDt instanceof DateTimeImmutable) {
+                        $cutoffLocal = $closeDt->modify('+' . self::AUTO_CHECKOUT_GRACE_MINUTES . ' minutes');
+                    }
+                }
+            }
+
+            // Fallback cleanly to end-of-day cutoff if day is marked closed or has no closing time.
+            if (!$cutoffLocal instanceof DateTimeImmutable) {
+                $cutoffLocal = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', "{$attendanceDate} 23:59:59", $tz);
+            }
+            if (!$cutoffLocal instanceof DateTimeImmutable) {
+                continue;
+            }
+
+            $cutoffUtc = $cutoffLocal->setTimezone($utcTz);
+            if ($nowUtc >= $cutoffUtc) {
+                $updStmt->execute([$cutoffUtc->format('Y-m-d H:i:s'), $attendanceId]);
+                if ($updStmt->rowCount() === 1) {
+                    $closedCount++;
+                }
+            }
+        }
+
+        return $closedCount;
+    }
+
+    /**
+     * Business Manager early check-out (`MANUAL_EARLY`) for a currently checked-in employee.
+     *
+     * Authorization: Strictly an active `BUSINESS_MANAGER` scoped to `$businessUnitId`.
+     * Immediately closes the open shift (`check_out_time IS NULL`), blocking the employee
+     * from operational actions for the rest of the shift.
+     *
+     * @return array{
+     *   attendance_id:int,
+     *   employee_id:int,
+     *   business_unit_id:int,
+     *   attendance_date:string,
+     *   check_out_time:string,
+     *   check_out_type:string,
+     *   checked_out_by:int,
+     *   check_out_reason:?string
+     * }
+     */
+    public function earlyCheckOutEmployee(
+        int $attendanceId,
+        int $businessUnitId,
+        int $actorUserId,
+        ?string $reason = null,
+        ?DateTimeImmutable $now = null
+    ): array {
+        $cleanReason = self::normalizeOptionalNote($reason, 'Early check-out reason');
+        $this->assertTopLevelTransaction('Business Manager early check-out');
+
+        // Reconcile expired shifts lazily before attempting manual early check-out.
+        self::reconcileExpiredShifts($this->db, $now);
+
+        $utcTz = new DateTimeZone('UTC');
+        $utcInstant = $now !== null ? $now->setTimezone($utcTz) : new DateTimeImmutable('now', $utcTz);
+        $utcNow = $utcInstant->format('Y-m-d H:i:s');
+
+        $this->db->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+        $this->db->beginTransaction();
+        try {
+            // Require an active same-unit BUSINESS_MANAGER or DB-verified active global System Administrator.
+            $managerEmpId = $this->assertAuthorizedAttendanceDeciderInTransaction($actorUserId, $businessUnitId);
+
+            $attStmt = $this->db->prepare(
+                'SELECT attendance_id, employee_id, business_unit_id, attendance_date, attendance_status, check_out_time
+                 FROM employee_attendance
+                 WHERE attendance_id = ?
+                 FOR UPDATE'
+            );
+            $attStmt->execute([$attendanceId]);
+            $att = $attStmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$att) {
+                throw new RuntimeException("Attendance record #{$attendanceId} was not found.", self::ERR_NOT_FOUND);
+            }
+            if ((int)$att['business_unit_id'] !== $businessUnitId) {
+                throw new RuntimeException(
+                    'Access denied: you can only early check-out employees belonging to your assigned business unit.',
+                    self::ERR_FORBIDDEN
+                );
+            }
+            if ($att['check_out_time'] !== null) {
+                throw new RuntimeException(
+                    'This employee shift has already been checked out.',
+                    self::ERR_CONFLICT
+                );
+            }
+
+            $targetEmpId = (int)$att['employee_id'];
+            $attDate = (string)$att['attendance_date'];
+
+            $upd = $this->db->prepare(
+                "UPDATE employee_attendance
+                 SET check_out_time = ?,
+                     check_out_type = 'MANUAL_EARLY',
+                     checked_out_by = ?,
+                     check_out_reason = ?,
+                     updated_at = NOW()
+                 WHERE attendance_id = ?
+                   AND business_unit_id = ?
+                   AND check_out_time IS NULL"
+            );
+            $upd->execute([$utcNow, $managerEmpId, $cleanReason, $attendanceId, $businessUnitId]);
+            if ($upd->rowCount() !== 1) {
+                throw new RuntimeException('This employee shift was already checked out concurrently.', self::ERR_CONFLICT);
+            }
+
+            $actorLabel = $managerEmpId !== null ? "employee #{$managerEmpId}" : "user #{$actorUserId}";
+            Audit::record(
+                $this->db,
+                'attendance.manual_early_checkout',
+                "Authorized manager ({$actorLabel}) performed manual early check-out for employee #{$targetEmpId} (attendance #{$attendanceId}, {$attDate})."
+                . ($cleanReason !== null ? " Reason: {$cleanReason}" : ''),
+                $businessUnitId,
+                $actorUserId,
+                $targetEmpId,
+                "attendance:{$attendanceId}; status:{$att['attendance_status']}; check_out_time:NULL",
+                "attendance:{$attendanceId}; check_out_type:MANUAL_EARLY; check_out_time:{$utcNow}; checked_out_by:" . ($managerEmpId !== null ? (string)$managerEmpId : 'NULL'),
+                'employee_attendance',
+                $attendanceId <= 4294967295 ? $attendanceId : null
+            );
+
+            $this->db->commit();
+
+            return [
+                'attendance_id' => $attendanceId,
+                'employee_id' => $targetEmpId,
+                'business_unit_id' => $businessUnitId,
+                'attendance_date' => $attDate,
+                'check_out_time' => $utcNow,
+                'check_out_type' => self::CHECKOUT_TYPE_MANUAL_EARLY,
+                'checked_out_by' => $managerEmpId,
+                'check_out_reason' => $cleanReason,
+            ];
+        } catch (Throwable $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Undo a recorded check-out for an employee's current-day shift, restoring their active
+     * checked-in status (`check_out_time = NULL`) and immediately re-enabling operational actions.
+     *
+     * Authorization: Active same-unit BUSINESS_MANAGER or active global System Administrator.
+     *
+     * @return array{
+     *   attendance_id:int,
+     *   employee_id:int,
+     *   business_unit_id:int,
+     *   attendance_date:string,
+     *   attendance_status:string
+     * }
+     */
+    public function undoCheckOut(
+        int $attendanceId,
+        int $businessUnitId,
+        int $actorUserId,
+        ?DateTimeImmutable $now = null
+    ): array {
+        $this->assertTopLevelTransaction('Undo check-out');
+
+        $this->db->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+        $this->db->beginTransaction();
+        try {
+            $deciderEmpId = $this->assertAuthorizedAttendanceDeciderInTransaction($actorUserId, $businessUnitId);
+
+            $attStmt = $this->db->prepare(
+                'SELECT attendance_id, employee_id, business_unit_id, attendance_date, attendance_status,
+                        check_out_time, check_out_type, checked_out_by, check_out_reason
+                 FROM employee_attendance
+                 WHERE attendance_id = ?
+                 FOR UPDATE'
+            );
+            $attStmt->execute([$attendanceId]);
+            $att = $attStmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$att) {
+                throw new RuntimeException("Attendance record #{$attendanceId} was not found.", self::ERR_NOT_FOUND);
+            }
+            if ((int)$att['business_unit_id'] !== $businessUnitId) {
+                throw new RuntimeException(
+                    'Access denied: you can only undo check-outs for employees belonging to your assigned business unit.',
+                    self::ERR_FORBIDDEN
+                );
+            }
+            if ($att['check_out_time'] === null) {
+                throw new RuntimeException(
+                    'This employee shift is not currently checked out.',
+                    self::ERR_CONFLICT
+                );
+            }
+
+            $tzRes = AppointmentScheduleValidator::resolveUnitTimezoneStrict($this->db, $businessUnitId);
+            $tz = ($tzRes['valid'] && $tzRes['timezone'] instanceof DateTimeZone)
+                ? $tzRes['timezone']
+                : new DateTimeZone(self::DEFAULT_TIMEZONE);
+            $utcTz = new DateTimeZone('UTC');
+            $nowUtc = $now !== null ? $now->setTimezone($utcTz) : new DateTimeImmutable('now', $utcTz);
+            $todayBusinessDate = $nowUtc->setTimezone($tz)->format('Y-m-d');
+            $attDate = (string)$att['attendance_date'];
+
+            if ($attDate !== $todayBusinessDate) {
+                throw new RuntimeException(
+                    "Check-out for {$attDate} can only be undone on the same business day ({$todayBusinessDate}).",
+                    self::ERR_CONFLICT
+                );
+            }
+
+            $upd = $this->db->prepare(
+                "UPDATE employee_attendance
+                 SET check_out_time = NULL,
+                     check_out_type = NULL,
+                     checked_out_by = NULL,
+                     check_out_reason = NULL,
+                     updated_at = NOW()
+                 WHERE attendance_id = ?
+                   AND business_unit_id = ?
+                   AND check_out_time IS NOT NULL"
+            );
+            $upd->execute([$attendanceId, $businessUnitId]);
+            if ($upd->rowCount() !== 1) {
+                throw new RuntimeException('This check-out was already undone concurrently.', self::ERR_CONFLICT);
+            }
+
+            $targetEmpId = (int)$att['employee_id'];
+            $actorLabel = $deciderEmpId !== null ? "employee #{$deciderEmpId}" : "user #{$actorUserId}";
+            Audit::record(
+                $this->db,
+                'attendance.checkout_undone',
+                "Authorized manager ({$actorLabel}) undid check-out for employee #{$targetEmpId} (attendance #{$attendanceId}, {$attDate}); active shift restored.",
+                $businessUnitId,
+                $actorUserId,
+                $targetEmpId,
+                "attendance:{$attendanceId}; check_out_type:{$att['check_out_type']}; check_out_time:{$att['check_out_time']}",
+                "attendance:{$attendanceId}; status:{$att['attendance_status']}; check_out_time:NULL",
+                'employee_attendance',
+                $attendanceId <= 4294967295 ? $attendanceId : null
+            );
+
+            $this->db->commit();
+
+            return [
+                'attendance_id' => $attendanceId,
+                'employee_id' => $targetEmpId,
+                'business_unit_id' => $businessUnitId,
+                'attendance_date' => $attDate,
+                'attendance_status' => (string)$att['attendance_status'],
+            ];
+        } catch (Throwable $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Check whether `$userId` holds an active BUSINESS_MANAGER role in any active business unit
+     * (used to exempt Business Managers from the Checked-In Operational Gate).
+     */
+    public function userHasAnyActiveBusinessManagerRole(int $userId): bool
+    {
+        if ($userId <= 0) {
+            return false;
+        }
+        $stmt = $this->db->prepare(
+            "SELECT 1
+             FROM user_account ua
+             JOIN employee e ON e.user_account_id = ua.user_account_id
+                              AND e.employee_status = 'active'
+             JOIN account_role ar ON ar.user_account_id = ua.user_account_id
+             JOIN role r ON r.role_id = ar.role_id
+                         AND r.role_name = 'BUSINESS_MANAGER'
+             JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id
+                                   AND bu.business_unit_status = 'active'
+             WHERE ua.user_account_id = ?
+               AND ua.account_status = 'active'
+             LIMIT 1"
+        );
+        $stmt->execute([$userId]);
+        return $stmt->fetchColumn() !== false;
     }
 
     /**
@@ -1004,6 +1393,8 @@ final class EmployeeAttendanceService
         int $businessUnitId,
         ?DateTimeImmutable $now = null
     ): array {
+        self::reconcileExpiredShifts($this->db, $now);
+
         $window = self::resolveBusinessUnitWindow($this->db, $businessUnitId, $now);
         $businessDate = $window['business_date'];
 
@@ -1012,10 +1403,14 @@ final class EmployeeAttendanceService
         if ($businessDate !== null) {
             $attStmt = $this->db->prepare(
                 "SELECT ea.*,
-                        COALESCE(CONCAT(ae.first_name, ' ', ae.last_name), aua.email) AS approved_by_name
+                        COALESCE(CONCAT(ae.first_name, ' ', ae.last_name), aua.email) AS approved_by_name,
+                        ae.employee_status AS approved_by_status,
+                        CONCAT(coe.first_name, ' ', coe.last_name) AS checked_out_by_name,
+                        coe.employee_status AS checked_out_by_status
                  FROM employee_attendance ea
                  LEFT JOIN employee ae ON ae.employee_id = ea.approved_by_employee_id
                  LEFT JOIN user_account aua ON aua.user_account_id = ea.approved_by_user_id
+                 LEFT JOIN employee coe ON coe.employee_id = ea.checked_out_by
                  WHERE ea.employee_id = ? AND ea.business_unit_id = ? AND ea.attendance_date = ?
                  LIMIT 1"
             );
@@ -1024,7 +1419,8 @@ final class EmployeeAttendanceService
 
             $reqStmt = $this->db->prepare(
                 "SELECT ear.*,
-                        COALESCE(CONCAT(de.first_name, ' ', de.last_name), dua.email) AS decided_by_name
+                        COALESCE(CONCAT(de.first_name, ' ', de.last_name), dua.email) AS decided_by_name,
+                        de.employee_status AS decided_by_status
                  FROM employee_attendance_request ear
                  LEFT JOIN employee de ON de.employee_id = ear.decided_by_employee_id
                  LEFT JOIN user_account dua ON dua.user_account_id = ear.decided_by_user_id
@@ -1037,7 +1433,8 @@ final class EmployeeAttendanceService
 
         $histReqStmt = $this->db->prepare(
             "SELECT ear.*,
-                    COALESCE(CONCAT(de.first_name, ' ', de.last_name), dua.email) AS decided_by_name
+                    COALESCE(CONCAT(de.first_name, ' ', de.last_name), dua.email) AS decided_by_name,
+                    de.employee_status AS decided_by_status
              FROM employee_attendance_request ear
              LEFT JOIN employee de ON de.employee_id = ear.decided_by_employee_id
              LEFT JOIN user_account dua ON dua.user_account_id = ear.decided_by_user_id
@@ -1050,10 +1447,14 @@ final class EmployeeAttendanceService
 
         $histAttStmt = $this->db->prepare(
             "SELECT ea.*,
-                    COALESCE(CONCAT(ae.first_name, ' ', ae.last_name), aua.email) AS approved_by_name
+                    COALESCE(CONCAT(ae.first_name, ' ', ae.last_name), aua.email) AS approved_by_name,
+                    ae.employee_status AS approved_by_status,
+                    CONCAT(coe.first_name, ' ', coe.last_name) AS checked_out_by_name,
+                    coe.employee_status AS checked_out_by_status
              FROM employee_attendance ea
              LEFT JOIN employee ae ON ae.employee_id = ea.approved_by_employee_id
              LEFT JOIN user_account aua ON aua.user_account_id = ea.approved_by_user_id
+             LEFT JOIN employee coe ON coe.employee_id = ea.checked_out_by
              WHERE ea.employee_id = ? AND ea.business_unit_id = ?
              ORDER BY ea.attendance_date DESC, ea.attendance_id DESC
              LIMIT 14"
@@ -1061,9 +1462,13 @@ final class EmployeeAttendanceService
         $histAttStmt->execute([$employeeId, $businessUnitId]);
         $recentAttendances = $histAttStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
 
-        $currentStatus = $todayAttendance !== null
-            ? (string)$todayAttendance['attendance_status']
-            : self::STATUS_NOT_CHECKED_IN;
+        if ($todayAttendance !== null) {
+            $currentStatus = !empty($todayAttendance['check_out_time'])
+                ? self::STATUS_CHECKED_OUT
+                : (string)$todayAttendance['attendance_status'];
+        } else {
+            $currentStatus = self::STATUS_NOT_CHECKED_IN;
+        }
 
         $canSubmitToday = $window['valid']
             && $todayAttendance === null
@@ -1126,6 +1531,8 @@ final class EmployeeAttendanceService
         int $businessUnitId,
         ?DateTimeImmutable $now = null
     ): array {
+        self::reconcileExpiredShifts($this->db, $now);
+
         $window = self::resolveBusinessUnitWindow($this->db, $businessUnitId, $now);
         $businessDate = $window['business_date'];
 
@@ -1158,9 +1565,10 @@ final class EmployeeAttendanceService
 
         $recentDecidedStmt = $this->db->prepare(
             "SELECT ear.*,
-                    e.first_name, e.last_name, e.position,
+                    e.first_name, e.last_name, e.position, e.employee_status,
                     ua.email AS employee_email,
-                    COALESCE(CONCAT(de.first_name, ' ', de.last_name), dua.email) AS decided_by_name
+                    COALESCE(CONCAT(de.first_name, ' ', de.last_name), dua.email) AS decided_by_name,
+                    de.employee_status AS decided_by_status
              FROM employee_attendance_request ear
              JOIN employee e ON e.employee_id = ear.employee_id
              JOIN user_account ua ON ua.user_account_id = e.user_account_id
@@ -1180,39 +1588,53 @@ final class EmployeeAttendanceService
         }
         unset($decRow);
 
-        // Active employees belonging to this business unit with today's derived attendance status
-        // (employees with no attendance history cleanly show as Not Checked-in).
+        // Active employees belonging to this business unit (matching the Employee Roster)
+        // plus any employee who has an approved attendance record today in this unit.
         $rosterStmt = $this->db->prepare(
             "SELECT e.employee_id, e.user_account_id, e.first_name, e.last_name, e.position,
                     ua.email AS employee_email,
                     ea.attendance_id, ea.attendance_status, ea.source, ea.checked_in_at,
+                    ea.attributed_role,
+                    ea.check_out_time, ea.check_out_type, ea.checked_out_by, ea.check_out_reason,
+                    CONCAT(coe.first_name, ' ', coe.last_name) AS checked_out_by_name,
                     ear.request_id AS today_request_id, ear.request_status AS today_request_status
              FROM employee e
              JOIN user_account ua ON ua.user_account_id = e.user_account_id
              LEFT JOIN employee_attendance ea
                     ON ea.employee_id = e.employee_id
-                   AND ea.business_unit_id = e.business_unit_id
+                   AND ea.business_unit_id = ?
                    AND ea.attendance_date = ?
+             LEFT JOIN employee coe ON coe.employee_id = ea.checked_out_by
              LEFT JOIN employee_attendance_request ear
                     ON ear.employee_id = e.employee_id
-                   AND ear.business_unit_id = e.business_unit_id
+                   AND ear.business_unit_id = ?
                    AND ear.attendance_date = ?
-             WHERE e.business_unit_id = ?
-               AND e.employee_status = 'active'
-               AND ua.account_status = 'active'
-               AND ua.is_super_admin = 0
-             ORDER BY e.last_name ASC, e.first_name ASC"
+             WHERE (
+                     e.business_unit_id = ?
+                     AND e.employee_status = 'active'
+                     AND ua.account_status = 'active'
+                   )
+                OR ea.attendance_id IS NOT NULL
+             ORDER BY (ea.attendance_id IS NOT NULL AND ea.check_out_time IS NULL) DESC,
+                      e.last_name ASC, e.first_name ASC"
         );
         $rosterDateParam = $businessDate ?? '1970-01-01';
-        $rosterStmt->execute([$rosterDateParam, $rosterDateParam, $businessUnitId]);
+        $rosterStmt->execute([$businessUnitId, $rosterDateParam, $businessUnitId, $rosterDateParam, $businessUnitId]);
         $roster = $rosterStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
 
         foreach ($roster as &$r) {
-            $st = ($businessDate !== null && !empty($r['attendance_status']))
-                ? (string)$r['attendance_status']
-                : self::STATUS_NOT_CHECKED_IN;
+            if ($businessDate !== null && !empty($r['attendance_status'])) {
+                $st = !empty($r['check_out_time'])
+                    ? self::STATUS_CHECKED_OUT
+                    : (string)$r['attendance_status'];
+            } else {
+                $st = self::STATUS_NOT_CHECKED_IN;
+            }
             $r['effective_status'] = $st;
             $r['effective_status_label'] = self::statusLabel($st);
+            $r['display_position'] = !empty($r['attributed_role'])
+                ? (string)$r['attributed_role']
+                : (string)($r['position'] ?? '');
         }
         unset($r);
 
@@ -1457,6 +1879,9 @@ final class EmployeeAttendanceService
             ];
         }
 
+        // Lazy zero-cron reconciliation of expired open shifts before evaluating gate.
+        self::reconcileExpiredShifts($this->db, $now);
+
         $tzRes = AppointmentScheduleValidator::resolveUnitTimezoneStrict($this->db, $businessUnitId);
         if (!$tzRes['valid'] || !$tzRes['timezone'] instanceof DateTimeZone) {
             return [
@@ -1472,7 +1897,7 @@ final class EmployeeAttendanceService
         $businessDate = $utcInstant->setTimezone($tzRes['timezone'])->format('Y-m-d');
 
         $stmt = $this->db->prepare(
-            'SELECT attendance_status
+            'SELECT attendance_status, check_out_time, check_out_type
              FROM employee_attendance
              WHERE employee_id = ?
                AND business_unit_id = ?
@@ -1480,15 +1905,32 @@ final class EmployeeAttendanceService
              LIMIT 1'
         );
         $stmt->execute([$employeeId, $businessUnitId, $businessDate]);
-        $status = $stmt->fetchColumn();
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
 
-        if (is_string($status) && in_array($status, [self::STATUS_FREE, self::STATUS_OCCUPIED_ON_DUTY], true)) {
-            return [
-                'checked_in' => true,
-                'status' => $status,
-                'business_date' => $businessDate,
-                'error' => null,
-            ];
+        if (is_array($row)) {
+            $status = (string)($row['attendance_status'] ?? '');
+            $checkOutTime = $row['check_out_time'] ?? null;
+            if ($checkOutTime !== null && trim((string)$checkOutTime) !== '') {
+                $coType = (string)($row['check_out_type'] ?? '');
+                $msg = $coType === self::CHECKOUT_TYPE_MANUAL_EARLY
+                    ? 'You have been checked out early by your Business Manager. Operational actions are blocked for the remainder of this shift.'
+                    : 'Your shift has ended (auto checked-out after closing hours). Operational actions are blocked until your next check-in.';
+                return [
+                    'checked_in' => false,
+                    'status' => self::STATUS_CHECKED_OUT,
+                    'business_date' => $businessDate,
+                    'error' => $msg,
+                ];
+            }
+
+            if (in_array($status, [self::STATUS_FREE, self::STATUS_OCCUPIED_ON_DUTY], true)) {
+                return [
+                    'checked_in' => true,
+                    'status' => $status,
+                    'business_date' => $businessDate,
+                    'error' => null,
+                ];
+            }
         }
 
         return [

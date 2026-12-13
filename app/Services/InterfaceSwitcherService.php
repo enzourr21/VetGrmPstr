@@ -346,10 +346,7 @@ final class InterfaceSwitcherService
 
             $vetWorkspaceMatched = false;
             foreach ($vetWorkspaceCandidates as $cand) {
-                $isVetRoleTarget = ($cand['target'] === 'vetclinic-lead-vet' || $cand['target'] === 'vetclinic-associate-vet');
-                $inCandidateArea = $isVetRoleTarget
-                    ? ($inVetWorkspaceArea || ($inStaffArea && $currentUnitId === self::UNIT_VET_CLINIC))
-                    : ($inClinicalArea || ($inStaffArea && $currentUnitId === self::UNIT_VET_CLINIC));
+                $inCandidateArea = $inVetWorkspaceArea || ($inStaffArea && $currentUnitId === self::UNIT_VET_CLINIC);
                 $isActive = $inCandidateArea && (
                     $activeWorkspaceInterface === $cand['target']
                     || ($activeWorkspaceInterface === '' && !$vetWorkspaceMatched)

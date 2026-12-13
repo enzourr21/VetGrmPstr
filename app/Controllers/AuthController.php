@@ -117,7 +117,7 @@ final class AuthController extends Controller
         }
         foreach ($roles as $r) {
             if (
-                in_array($r['role_name'], ['VETERINARIAN_WORKSPACE', 'VETERINARIAN'], true)
+                in_array($r['role_name'], ['VETERINARIAN_WORKSPACE', 'VETERINARIAN', 'VETERINARY_NURSE_WORKSPACE', 'NURSE', 'VETERINARY_TECHNICIAN_WORKSPACE', 'TECHNICIAN'], true)
                 && ($r['business_unit_name'] === Units::VET_CLINIC || (int)($r['business_unit_id'] ?? 0) === 2)
             ) {
                 return '/vetclinic/vet/overview';
@@ -707,11 +707,7 @@ final class AuthController extends Controller
             Session::set('active_context', 'employee');
             Session::forget('inventory_manager_mode');
             Session::set('active_workspace_interface', $target);
-            if ($target === 'vetclinic-lead-vet' || $target === 'vetclinic-associate-vet') {
-                $this->redirect('/vetclinic/vet/overview');
-                return;
-            }
-            $this->redirect('/staff/workspace?unit_id=' . $uId);
+            $this->redirect('/vetclinic/vet/overview');
             return;
         }
 

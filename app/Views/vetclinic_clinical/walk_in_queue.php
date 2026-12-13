@@ -6,6 +6,7 @@ use App\Core\CSRF;
 require __DIR__ . '/_nav.php';
 
 $canClaim = !empty($staff['is_nurse']) || !empty($staff['is_vet']);
+$isAssistantOnly = !empty($staff['is_assistant']) && !$canClaim;
 ?>
 <section class="vet-shell vc-shell" data-vet-workspace>
   <header class="vet-page-head">
@@ -38,11 +39,24 @@ $canClaim = !empty($staff['is_nurse']) || !empty($staff['is_vet']);
               </div>
             </div>
 
+            <?php
+              $wiIntakeStarted = !empty($wi['intake_started']);
+              $wiRecId = (int)($wi['medical_record_id'] ?? 0);
+            ?>
             <?php if ($canClaim): ?>
               <form method="post" action="/vet/clinical/walk-ins/<?= (int)$wi['appointment_id'] ?>/claim">
                 <?= CSRF::field() ?>
-                <button type="submit" class="vc-btn vc-btn-primary">Take Over &amp; Start Consultation</button>
+                <button type="submit" class="vc-btn vc-btn-primary">Claim Attending Clinician</button>
               </form>
+            <?php elseif ($isAssistantOnly): ?>
+              <?php if ($wiIntakeStarted && $wiRecId > 0): ?>
+                <a href="/vet/clinical/consultations/<?= $wiRecId ?>" class="vc-btn vc-btn-secondary">Continue Intake</a>
+              <?php else: ?>
+                <form method="post" action="/vet/clinical/walk-ins/<?= (int)$wi['appointment_id'] ?>/start-intake">
+                  <?= CSRF::field() ?>
+                  <button type="submit" class="vc-btn vc-btn-primary">Start Intake</button>
+                </form>
+              <?php endif; ?>
             <?php else: ?>
               <a href="/vetclinic/receptionist/appointments?tab=walkins" class="vc-btn vc-btn-secondary">Manage at Reception Desk</a>
             <?php endif; ?>

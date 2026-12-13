@@ -161,7 +161,7 @@ $formatAttDt = static function (?string $raw): string {
 <section class="card" style="margin-bottom: 1.5rem;">
   <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
     <div>
-      <h2 style="margin: 0;">Today's Unit Attendance Status (<?= count($roster) ?>)</h2>
+      <h2 style="margin: 0;">Today's Unit Attendance Status</h2>
     </div>
   </div>
 
@@ -177,21 +177,28 @@ $formatAttDt = static function (?string $raw): string {
             <th>Attendance Status</th>
             <th>Request Status</th>
             <th>Checked In</th>
+            <th>Check-Out</th>
           </tr>
         </thead>
         <tbody>
           <?php foreach ($roster as $empRow): ?>
             <?php
             $effSt = (string)$empRow['effective_status'];
-            $effCls = $effSt === 'free' ? 'ok' : ($effSt === 'occupied_on_duty' ? 'info' : 'warn');
+            $effCls = $effSt === 'free' ? 'ok' : ($effSt === 'occupied_on_duty' ? 'info' : ($effSt === 'checked_out' ? 'neutral' : 'warn'));
             $reqSt = (string)($empRow['today_request_status'] ?? '');
+            $attId = (int)($empRow['attendance_id'] ?? 0);
+            $hasOpenShift = $attId > 0 && empty($empRow['check_out_time']);
+            $hasCheckedOut = $attId > 0 && !empty($empRow['check_out_time']);
+            $coType = (string)($empRow['check_out_type'] ?? '');
+            $coReason = trim((string)($empRow['check_out_reason'] ?? ''));
+            $coByName = trim((string)($empRow['checked_out_by_name'] ?? ''));
             ?>
             <tr>
               <td>
                 <strong><?= e((string)$empRow['first_name'] . ' ' . (string)$empRow['last_name']) ?></strong>
                 <div class="caption muted">EMP-<?= str_pad((string)$empRow['employee_id'], 4, '0', STR_PAD_LEFT) ?></div>
               </td>
-              <td><?= e((string)$empRow['position']) ?></td>
+              <td><?= e((string)($empRow['display_position'] ?? $empRow['position'])) ?></td>
               <td><span class="status <?= $effCls ?>"><?= e((string)$empRow['effective_status_label']) ?></span></td>
               <td class="caption">
                 <?php if ($reqSt !== ''): ?>
@@ -203,11 +210,59 @@ $formatAttDt = static function (?string $raw): string {
                 <?php endif; ?>
               </td>
               <td class="caption muted tabular"><?= e($formatAttDt($empRow['checked_in_at'] ?? null)) ?></td>
+              <td class="caption">
+                <?php if ($hasOpenShift): ?>
+                  <button type="button"
+                          class="btn danger btn-sm"
+                          data-modal-open="early-checkout-modal-<?= $attId ?>">Early Check-Out</button>
+                <?php elseif ($hasCheckedOut): ?>
+                  <?php if ($coReason !== ''): ?>
+                    <div class="muted" style="margin-bottom: 0.4rem;">Reason: <?= e($coReason) ?></div>
+                  <?php endif; ?>
+                  <form method="post" action="<?= e($actionBase . '/' . $attId . '/undo-checkout') ?>" style="margin: 0;">
+                    <?= \App\Core\CSRF::field() ?>
+                    <button type="submit" class="btn secondary btn-sm">Undo Check-Out</button>
+                  </form>
+                <?php else: ?>
+                  <span class="muted">—</span>
+                <?php endif; ?>
+              </td>
             </tr>
           <?php endforeach; ?>
         </tbody>
       </table>
     </div>
+
+    <?php foreach ($roster as $empRow):
+      $attId = (int)($empRow['attendance_id'] ?? 0);
+      if ($attId <= 0 || !empty($empRow['check_out_time'])) {
+          continue;
+      }
+      $empFullName = trim((string)$empRow['first_name'] . ' ' . (string)$empRow['last_name']);
+    ?>
+      <dialog id="early-checkout-modal-<?= $attId ?>" class="modal" aria-labelledby="early-co-title-<?= $attId ?>">
+        <div class="modal-head">
+          <h3 id="early-co-title-<?= $attId ?>">Early Check-Out</h3>
+          <button type="button" class="btn ghost btn-sm" data-modal-close aria-label="Close dialog">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p class="caption muted" style="margin: 0 0 0.85rem;">
+            Check out <strong><?= e($empFullName) ?></strong> early. This will immediately end their active shift and block operational actions for the rest of today.
+          </p>
+          <form method="post" action="<?= e($actionBase . '/' . $attId . '/early-checkout') ?>" style="margin: 0;">
+            <?= \App\Core\CSRF::field() ?>
+            <div class="field" style="margin-bottom: 1rem;">
+              <label for="early-co-reason-<?= $attId ?>" class="caption" style="display: block; margin-bottom: 0.25rem;">Reason (Optional)</label>
+              <input type="text" id="early-co-reason-<?= $attId ?>" name="check_out_reason" maxlength="255" placeholder="e.g., Half-day, Emergency">
+            </div>
+            <div class="row" style="gap: 0.5rem; justify-content: flex-end;">
+              <button type="button" class="btn ghost btn-sm" data-modal-close>Cancel</button>
+              <button type="submit" class="btn danger btn-sm">Confirm Early Check-Out</button>
+            </div>
+          </form>
+        </div>
+      </dialog>
+    <?php endforeach; ?>
   <?php endif; ?>
 </section>
 
@@ -266,12 +321,20 @@ $formatAttDt = static function (?string $raw): string {
               <td><strong><?= e((string)$dec['attendance_date']) ?></strong></td>
               <td>
                 <?= e((string)$dec['first_name'] . ' ' . (string)$dec['last_name']) ?>
+                <?php if ((string)($dec['employee_status'] ?? 'active') !== 'active'): ?>
+                  <span class="caption muted">(Inactive)</span>
+                <?php endif; ?>
                 <?php if (!empty($dec['attributed_role'])): ?>
                   <div class="caption muted"><?= e((string)$dec['attributed_role']) ?></div>
                 <?php endif; ?>
               </td>
               <td><span class="status <?= $dSt === 'approved' ? 'ok' : 'err' ?>"><?= e(ucfirst($dSt)) ?></span></td>
-              <td class="caption"><?= e((string)($dec['decided_by_name'] ?? 'Business Manager')) ?></td>
+              <td class="caption">
+                <?= e((string)($dec['decided_by_name'] ?? 'Business Manager')) ?>
+                <?php if (!empty($dec['decided_by_status']) && (string)$dec['decided_by_status'] !== 'active'): ?>
+                  <span class="muted">(Inactive)</span>
+                <?php endif; ?>
+              </td>
               <td class="caption muted tabular"><?= e($formatAttDt($dec['decided_at'] ?? null)) ?></td>
               <td class="caption"><?= e((string)($dec['decision_note'] ?: '—')) ?></td>
             </tr>

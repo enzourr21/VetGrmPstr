@@ -14,6 +14,7 @@ $recentAttendances = $snapshot['recent_attendances'] ?? [];
 $statusBadgeClass = match ($currentStatus) {
     \App\Services\EmployeeAttendanceService::STATUS_FREE => 'ok',
     \App\Services\EmployeeAttendanceService::STATUS_OCCUPIED_ON_DUTY => 'info',
+    \App\Services\EmployeeAttendanceService::STATUS_CHECKED_OUT => 'neutral',
     default => 'warn',
 };
 $isSystemAdminOperational = !empty($isSystemAdminOperational);
@@ -313,8 +314,23 @@ $approvedAttendanceDates = is_array($approvedAttendanceDates ?? null)
         </div>
         <div class="caption muted" style="margin-top: 0.2rem;">
           Confirmed by: <strong><?= e((string)($todayAttendance['approved_by_name'] ?? 'Business Manager')) ?></strong>
+          <?php if (!empty($todayAttendance['approved_by_status']) && (string)$todayAttendance['approved_by_status'] !== 'active'): ?>
+            <span>(Inactive)</span>
+          <?php endif; ?>
           (<?= ($todayAttendance['source'] ?? '') === 'manager_self_confirm' ? 'Business Manager Self-Confirmation' : 'Manager Approved' ?>)
         </div>
+        <?php if (!empty($todayAttendance['check_out_time'])): ?>
+          <div class="caption muted" style="margin-top: 0.35rem;">
+            Checked out at (UTC): <strong><?= e((string)$todayAttendance['check_out_time']) ?></strong>
+            (<?= ($todayAttendance['check_out_type'] ?? '') === 'MANUAL_EARLY' ? 'Early Check-Out by Business Manager' : 'Auto Check-Out' ?>)
+            <?php if (!empty($todayAttendance['checked_out_by_name'])): ?>
+              &middot; By <strong><?= e((string)$todayAttendance['checked_out_by_name']) ?></strong>
+            <?php endif; ?>
+            <?php if (!empty($todayAttendance['check_out_reason'])): ?>
+              &middot; Reason: <?= e((string)$todayAttendance['check_out_reason']) ?>
+            <?php endif; ?>
+          </div>
+        <?php endif; ?>
       </div>
     <?php else: ?>
       <p class="caption muted" style="margin: 0.75rem 0 0 0;">
@@ -462,14 +478,18 @@ $approvedAttendanceDates = is_array($approvedAttendanceDates ?? null)
               <th>Business Date</th>
               <th>Status</th>
               <th>Checked In (UTC)</th>
+              <th>Checked Out (UTC)</th>
               <th>Confirmed By</th>
             </tr>
           </thead>
           <tbody>
             <?php foreach ($recentAttendances as $att): ?>
               <?php
-              $aSt = (string)$att['attendance_status'];
-              $aCls = $aSt === 'free' ? 'ok' : 'info';
+              $isCheckedOutRow = !empty($att['check_out_time']);
+              $aSt = $isCheckedOutRow
+                  ? \App\Services\EmployeeAttendanceService::STATUS_CHECKED_OUT
+                  : (string)$att['attendance_status'];
+              $aCls = $aSt === 'free' ? 'ok' : ($aSt === 'checked_out' ? 'neutral' : 'info');
               ?>
               <tr>
                 <td>
@@ -480,7 +500,20 @@ $approvedAttendanceDates = is_array($approvedAttendanceDates ?? null)
                 </td>
                 <td><span class="status <?= $aCls ?>"><?= e(\App\Services\EmployeeAttendanceService::statusLabel($aSt)) ?></span></td>
                 <td class="caption muted"><?= e((string)$att['checked_in_at']) ?></td>
-                <td class="caption"><?= e((string)($att['approved_by_name'] ?? 'Business Manager')) ?></td>
+                <td class="caption muted">
+                  <?php if ($isCheckedOutRow): ?>
+                    <?= e((string)$att['check_out_time']) ?>
+                    <div><?= ($att['check_out_type'] ?? '') === 'MANUAL_EARLY' ? 'Manual Early' : 'Auto' ?></div>
+                  <?php else: ?>
+                    —
+                  <?php endif; ?>
+                </td>
+                <td class="caption">
+                  <?= e((string)($att['approved_by_name'] ?? 'Business Manager')) ?>
+                  <?php if (!empty($att['approved_by_status']) && (string)$att['approved_by_status'] !== 'active'): ?>
+                    <span class="muted">(Inactive)</span>
+                  <?php endif; ?>
+                </td>
               </tr>
             <?php endforeach; ?>
           </tbody>

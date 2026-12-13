@@ -156,8 +156,27 @@ final class VetClinicalWorkflowController extends Controller
         $isRecep = $isSuper || in_array('RECEPTIONIST', $roles, true);
         $isNurse = $isSuper || count(array_intersect($roles, VetClinicalAuthService::ROLES_NURSE)) > 0;
         $isVet = $isSuper || count(array_intersect($roles, VetClinicalAuthService::ROLES_VETERINARIAN)) > 0;
+        $isAssistant = $isSuper || count(array_intersect($roles, VetClinicalAuthService::ROLES_ASSISTANT)) > 0;
 
-        if (!$isSuper && !$isBm && !$isRecep && !$isNurse && !$isVet) {
+        // When Super Admin switches into a specific Unit-2 clinical interface, reflect that role's UI scope
+        if ($isSuper) {
+            $activeIface = (string)Session::get('active_workspace_interface', '');
+            if ($activeIface === 'vetclinic-vet-assistant') {
+                $isVet = false;
+                $isNurse = false;
+                $isRecep = false;
+                $isBm = false;
+                $isAssistant = true;
+            } elseif ($activeIface === 'vetclinic-vet-nurse') {
+                $isVet = false;
+                $isRecep = false;
+                $isBm = false;
+                $isNurse = true;
+                $isAssistant = false;
+            }
+        }
+
+        if (!$isSuper && !$isBm && !$isRecep && !$isNurse && !$isVet && !$isAssistant) {
             $this->forbidden('Veterinary Clinic staff authorization is required to access this workspace.');
         }
 
@@ -177,6 +196,7 @@ final class VetClinicalWorkflowController extends Controller
             'is_recep' => $isRecep,
             'is_nurse' => $isNurse,
             'is_vet' => $isVet,
+            'is_assistant' => $isAssistant,
         ];
     }
 
@@ -259,8 +279,8 @@ final class VetClinicalWorkflowController extends Controller
     public function walkInQueue(): void
     {
         $staff = $this->requireUnit2Staff();
-        if (!$staff['is_recep'] && !$staff['is_nurse'] && !$staff['is_vet']) {
-            $this->forbidden('Receptionist, Veterinary Nurse, or Veterinarian access is required for the Walk-in Queue.');
+        if (!$staff['is_recep'] && !$staff['is_nurse'] && !$staff['is_vet'] && !$staff['is_assistant']) {
+            $this->forbidden('Veterinary Clinic clinical or reception access is required for the Walk-in Queue.');
         }
 
         $queue = VetWalkInQueueService::listWaitingQueue($this->db);
@@ -274,6 +294,48 @@ final class VetClinicalWorkflowController extends Controller
         ]);
     }
 
+    public function startWalkInIntake(int $id): void
+    {
+        $staff = $this->requireUnit2Staff();
+        CSRF::check();
+
+        if (empty($staff['is_assistant']) && empty($staff['is_super'])) {
+            $this->respondError(
+                'Start Intake is for Veterinary Assistants. Veterinarians and Vet Nurses should use Claim Attending Clinician.',
+                '/vetclinic/vet/appointments?view=walkins',
+                403
+            );
+        }
+
+        $res = VetWalkInQueueService::startWalkInIntake(
+            $this->db,
+            $id,
+            $staff['uid'],
+            $staff['employee_id']
+        );
+
+        $fallbackUrl = '/vetclinic/vet/appointments?view=walkins';
+        if (!$res['ok']) {
+            $this->respondError(
+                (string)($res['error'] ?? 'Could not start walk-in intake.'),
+                $fallbackUrl,
+                (int)($res['code'] ?? 422)
+            );
+        }
+
+        $recordId = (int)$res['medical_record_id'];
+        $redirectUrl = "/vet/clinical/consultations/{$recordId}";
+        $msg = !empty($res['already_started'])
+            ? "Reopened walk-in intake for #{$id}. Attending clinician is still unassigned."
+            : "Walk-in intake started for #{$id}. The case remains on the Walk-in Queue until a Veterinarian or Vet Nurse claims it.";
+
+        $this->respondSuccess($msg, $redirectUrl, [
+            'appointment_id' => $id,
+            'medical_record_id' => $recordId,
+            'redirect_url' => $redirectUrl,
+        ]);
+    }
+
     public function claimWalkIn(int $id): void
     {
         $staff = $this->requireUnit2Staff();
@@ -281,8 +343,8 @@ final class VetClinicalWorkflowController extends Controller
 
         if (!$staff['is_nurse'] && !$staff['is_vet']) {
             $this->respondError(
-                'Only active Veterinary Nurses and Veterinarians can claim walk-in patients and start clinical consultations.',
-                '/vet/clinical/walk-ins',
+                'Only active Veterinary Nurses and Veterinarians can claim attending clinician ownership for walk-in patients.',
+                '/vetclinic/vet/appointments?view=walkins',
                 403
             );
         }
@@ -294,7 +356,7 @@ final class VetClinicalWorkflowController extends Controller
             $staff['employee_id']
         );
 
-        $fallbackUrl = $staff['is_vet'] ? '/vetclinic/vet/appointments?view=walkins' : '/vet/clinical/walk-ins';
+        $fallbackUrl = '/vetclinic/vet/appointments?view=walkins';
 
         if (!$res['ok']) {
             $this->respondError(
@@ -308,8 +370,8 @@ final class VetClinicalWorkflowController extends Controller
         $redirectUrl = "/vet/clinical/consultations/{$recordId}";
         $extraCount = count($res['medical_record_ids'] ?? []) - 1;
         $msg = $extraCount > 0
-            ? "Walk-in #{$id} claimed and consultation started (+{$extraCount} additional pet consultation(s) initialized)."
-            : "Walk-in #{$id} claimed. Consultation started.";
+            ? "Walk-in #{$id} claimed as Attending Clinician (+{$extraCount} additional pet consultation(s) initialized)."
+            : "Walk-in #{$id} claimed as Attending Clinician.";
 
         $this->respondSuccess($msg, $redirectUrl, [
             'appointment_id' => $id,
@@ -451,7 +513,7 @@ final class VetClinicalWorkflowController extends Controller
 
         $fallbackUrl = '/vet/clinical/check-in' . (!empty($_POST['appointment_id']) ? '?appointment_id=' . (int)$_POST['appointment_id'] : '');
         $payload = $_POST;
-        if (empty($payload['attending_employee_id']) && !empty($staff['is_vet']) && !empty($staff['employee_id'])) {
+        if (empty($payload['attending_employee_id']) && (!empty($staff['is_vet']) || !empty($staff['is_nurse'])) && !empty($staff['employee_id'])) {
             $payload['attending_employee_id'] = (int)$staff['employee_id'];
         }
         $res = VetClinicalWorkflowService::startConsultation($this->db, $payload, $staff['uid'], $staff['employee_id']);
@@ -601,6 +663,27 @@ final class VetClinicalWorkflowController extends Controller
             $this->notFound();
         }
 
+        // Strict Vet Assistant access guard:
+        // Assistants may ONLY view open encounters (IN_PROGRESS / AWAITING_TEST_RESULTS) that
+        // either already have an assigned attending clinician OR are an active walk-in intake
+        // (IN_PROGRESS with attending_employee_id IS NULL). Finalized/historical charts -> 403.
+        $isAssistantOnly = !empty($staff['is_assistant'])
+            && empty($staff['is_vet'])
+            && empty($staff['is_nurse'])
+            && empty($staff['is_recep'])
+            && empty($staff['is_bm']);
+        if ($isAssistantOnly) {
+            $rec = $detail['record'];
+            $recStatus = (string)($rec['record_status'] ?? '');
+            $isOpen = in_array($recStatus, VetClinicalWorkflowService::OPEN_RECORD_STATUSES, true);
+            $hasAttending = !empty($rec['attending_employee_id']);
+            $isWalkInIntake = ((int)($rec['is_walk_in'] ?? 0) === 1) && $recStatus === 'IN_PROGRESS' && !$hasAttending;
+
+            if (!$isOpen || (!$hasAttending && !$isWalkInIntake)) {
+                $this->forbidden('Vet Assistants cannot view finalized, closed, or unstarted medical records.');
+            }
+        }
+
         // Determine active encounter tab (defaults to newest encounter)
         $encounters = $detail['encounters'];
         $requestedEncId = isset($_GET['encounter_id']) ? (int)$_GET['encounter_id'] : 0;
@@ -617,11 +700,23 @@ final class VetClinicalWorkflowController extends Controller
             }
         }
 
+        $nurseFinalizationEligibility = null;
+        if (!empty($staff['is_nurse']) && empty($staff['is_vet'])) {
+            $nurseFinalizationEligibility = VetClinicalWorkflowService::canNurseFinalizeEncounter(
+                $this->db,
+                $recordId,
+                $staff['uid'],
+                $staff['employee_id'],
+                !empty($staff['is_super'])
+            );
+        }
+
         $this->render('vetclinic_clinical/consultation', [
             'title' => 'Consultation ' . $detail['record']['record_number'] . ' - Veterinary Clinic',
             'staff' => $staff,
             'detail' => $detail,
             'activeEncounter' => $activeEncounter,
+            'nurseFinalizationEligibility' => $nurseFinalizationEligibility,
             'hydrationOptions' => VeterinarianClinicalService::HYDRATION_OPTIONS,
             'crtOptions' => VeterinarianClinicalService::CRT_OPTIONS,
             'mmOptions' => VeterinarianClinicalService::MUCOUS_MEMBRANE_OPTIONS,
@@ -663,7 +758,11 @@ final class VetClinicalWorkflowController extends Controller
         $recordId = $this->resolveRecordIdForEncounter($encounterId);
         $redirectUrl = $recordId > 0 ? "/vet/clinical/consultations/{$recordId}?encounter_id={$encounterId}#section-02" : '/vet/clinical/pending-followup';
 
-        if (!empty($staff['is_vet']) && $recordId > 0) {
+        if (empty($staff['is_vet'])) {
+            $this->respondError('Only Veterinarians can record Section 02 examination findings.', $redirectUrl, 403);
+        }
+
+        if ($recordId > 0) {
             $gate = $this->getRecordGateState($recordId);
             if ($gate !== null && !$gate['is_legacy'] && !$gate['sec01_done']) {
                 $this->respondError(
@@ -695,16 +794,17 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = $id;
         $redirectUrl = "/vet/clinical/consultations/{$recordId}#section-03";
-        if (!empty($staff['is_vet'])) {
-            $gate = $this->getRecordGateState($recordId);
-            if ($gate !== null && !$gate['is_legacy'] && !$gate['sec02_done']) {
-                $this->respondError(
-                    'Complete Section 02 (Veterinary Examination) before recording Section 03 clinical assessment.',
-                    $redirectUrl,
-                    422,
-                    ['section_gate' => 'Section 03 is locked until Section 02 is completed.']
-                );
-            }
+        if (empty($staff['is_vet'])) {
+            $this->respondError('Only Veterinarians can record Section 03 clinical assessments.', $redirectUrl, 403);
+        }
+        $gate = $this->getRecordGateState($recordId);
+        if ($gate !== null && !$gate['is_legacy'] && !$gate['sec02_done']) {
+            $this->respondError(
+                'Complete Section 02 (Veterinary Examination) before recording Section 03 clinical assessment.',
+                $redirectUrl,
+                422,
+                ['section_gate' => 'Section 03 is locked until Section 02 is completed.']
+            );
         }
         $res = VetClinicalWorkflowService::recordAssessmentTab($this->db, $recordId, $_POST, $staff['uid'], $staff['employee_id']);
         if (!$res['ok']) {
@@ -728,16 +828,17 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = $id;
         $redirectUrl = "/vet/clinical/consultations/{$recordId}#section-04";
-        if (!empty($staff['is_vet']) || !empty($staff['is_nurse'])) {
-            $gate = $this->getRecordGateState($recordId);
-            if ($gate !== null && !$gate['is_legacy'] && !$gate['sec03_done']) {
-                $this->respondError(
-                    'Complete Section 03 (Clinical Assessment & Care Plan) before logging Section 04 treatments.',
-                    $redirectUrl,
-                    422,
-                    ['section_gate' => 'Section 04 is locked until Section 03 is completed.']
-                );
-            }
+        if (empty($staff['is_vet']) && empty($staff['is_nurse']) && empty($staff['is_assistant'])) {
+            $this->respondError('You do not have permission to log Section 04 in-clinic treatments.', $redirectUrl, 403);
+        }
+        $gate = $this->getRecordGateState($recordId);
+        if ($gate !== null && !$gate['is_legacy'] && !$gate['sec01_done']) {
+            $this->respondError(
+                'Complete Section 01 (Initial Assessment) before logging Section 04 in-clinic treatments.',
+                $redirectUrl,
+                422,
+                ['section_gate' => 'Section 04 is locked until Section 01 is completed.']
+            );
         }
 
         if (isset($_POST['treatments']) && is_array($_POST['treatments'])) {
@@ -793,13 +894,31 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = $id;
         $redirectUrl = "/vet/clinical/consultations/{$recordId}#section-05";
+        if (empty($staff['is_vet'])) {
+            $this->respondError('Only Veterinarians can order diagnostic or laboratory tests.', $redirectUrl, 403);
+        }
         if (isset($_POST['tests']) && is_array($_POST['tests'])) {
             $defaultEncId = isset($_POST['encounter_id']) && (int)$_POST['encounter_id'] > 0 ? (int)$_POST['encounter_id'] : null;
             $defaultOrderedAt = isset($_POST['ordered_at']) ? (string)$_POST['ordered_at'] : null;
+            $orderLocation = strtoupper(trim((string)($_POST['testing_location'] ?? '')));
+            $orderFacility = trim((string)($_POST['facility_and_address'] ?? ''));
+            $testsPayload = $_POST['tests'];
+            foreach ($testsPayload as &$tRow) {
+                if (!is_array($tRow)) {
+                    continue;
+                }
+                if (empty($tRow['testing_location']) && $orderLocation !== '') {
+                    $tRow['testing_location'] = $orderLocation;
+                }
+                if (empty($tRow['facility_and_address']) && empty($tRow['suggested_facility_name']) && $orderFacility !== '') {
+                    $tRow['facility_and_address'] = $orderFacility;
+                }
+            }
+            unset($tRow);
             $res = VetClinicalWorkflowService::orderDiagnosticTestsBatch(
                 $this->db,
                 $recordId,
-                $_POST['tests'],
+                $testsPayload,
                 $staff['uid'],
                 $staff['employee_id'],
                 $defaultEncId,
@@ -848,6 +967,9 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = $id;
         $redirectUrl = "/vet/clinical/consultations/{$recordId}#section-05";
+        if (empty($staff['is_vet']) && empty($staff['is_nurse'])) {
+            $this->respondError('Only Veterinarians and Vet Nurses can upload diagnostic report files.', $redirectUrl, 403);
+        }
         $testIds = isset($_POST['test_ids']) && is_array($_POST['test_ids']) ? $_POST['test_ids'] : [];
         $filePayload = $_FILES['report_file'] ?? [];
 
@@ -884,6 +1006,9 @@ final class VetClinicalWorkflowController extends Controller
         $reportFileId = $id;
         $recordId = $this->resolveRecordIdForReport($reportFileId);
         $redirectUrl = $recordId > 0 ? "/vet/clinical/consultations/{$recordId}#section-05" : '/vet/clinical/pending-followup';
+        if (empty($staff['is_vet']) && empty($staff['is_nurse'])) {
+            $this->respondError('Only Veterinarians and Vet Nurses can supersede diagnostic report files.', $redirectUrl, 403);
+        }
 
         $testIds = isset($_POST['test_ids']) && is_array($_POST['test_ids']) ? $_POST['test_ids'] : [];
         $reason = (string)($_POST['superseded_reason'] ?? '');
@@ -922,6 +1047,9 @@ final class VetClinicalWorkflowController extends Controller
         $testId = $id;
         $recordId = $this->resolveRecordIdForDiagnostic($testId);
         $redirectUrl = $recordId > 0 ? "/vet/clinical/consultations/{$recordId}#section-05" : '/vet/clinical/pending-followup';
+        if (empty($staff['is_vet'])) {
+            $this->respondError('Only Veterinarians can interpret diagnostic test results.', $redirectUrl, 403);
+        }
 
         $res = VetClinicalWorkflowService::interpretDiagnosticTest($this->db, $testId, $_POST, $staff['uid'], $staff['employee_id']);
         if (!$res['ok']) {
@@ -936,6 +1064,58 @@ final class VetClinicalWorkflowController extends Controller
         $this->respondSuccess('Diagnostic test marked COMPLETED with clinical interpretation.', $redirectUrl);
     }
 
+    public function cancelDiagnostic(int $id): void
+    {
+        $staff = $this->requireUnit2Staff();
+        CSRF::check();
+
+        $testId = $id;
+        $recordId = $this->resolveRecordIdForDiagnostic($testId);
+        $redirectUrl = $recordId > 0 ? "/vet/clinical/consultations/{$recordId}#section-05" : '/vet/clinical/pending-followup';
+        if (empty($staff['is_vet'])) {
+            $this->respondError('Only Veterinarians can cancel ordered diagnostic tests.', $redirectUrl, 403);
+        }
+
+        $res = VetClinicalWorkflowService::cancelDiagnosticTest($this->db, $testId, $staff['uid'], $staff['employee_id']);
+        if (!$res['ok']) {
+            $this->respondError(
+                $this->firstErrorMessage($res, 'Could not cancel diagnostic test order.'),
+                $redirectUrl,
+                (int)($res['code'] ?? 422),
+                $res['errors'] ?? []
+            );
+        }
+
+        $this->respondSuccess('Diagnostic test order cancelled.', $redirectUrl);
+    }
+
+    public function toggleDiagnosticAbnormal(int $id): void
+    {
+        $staff = $this->requireUnit2Staff();
+        CSRF::check();
+
+        $testId = $id;
+        $recordId = $this->resolveRecordIdForDiagnostic($testId);
+        $redirectUrl = $recordId > 0 ? "/vet/clinical/consultations/{$recordId}#section-05" : '/vet/clinical/pending-followup';
+        if (empty($staff['is_vet'])) {
+            $this->respondError('Only Veterinarians can flag abnormal diagnostic results.', $redirectUrl, 403);
+        }
+
+        $explicit = array_key_exists('is_abnormal', $_POST) ? (int)$_POST['is_abnormal'] : null;
+        $res = VetClinicalWorkflowService::toggleDiagnosticAbnormal($this->db, $testId, $explicit, $staff['uid'], $staff['employee_id']);
+        if (!$res['ok']) {
+            $this->respondError(
+                $this->firstErrorMessage($res, 'Could not update abnormal flag.'),
+                $redirectUrl,
+                (int)($res['code'] ?? 422),
+                $res['errors'] ?? []
+            );
+        }
+
+        $msg = !empty($res['is_abnormal']) ? 'Diagnostic result flagged as Abnormal.' : 'Abnormal flag cleared.';
+        $this->respondSuccess($msg, $redirectUrl, ['is_abnormal' => (int)($res['is_abnormal'] ?? 0)]);
+    }
+
     public function saveDischarge(int $id): void
     {
         $staff = $this->requireUnit2Staff();
@@ -943,16 +1123,17 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = $id;
         $redirectUrl = "/vet/clinical/consultations/{$recordId}#section-06";
-        if (!empty($staff['is_vet'])) {
-            $gate = $this->getRecordGateState($recordId);
-            if ($gate !== null && !$gate['is_legacy'] && !$gate['sec03_done']) {
-                $this->respondError(
-                    'Complete Section 03 (Clinical Assessment & Care Plan) before saving Section 06 discharge instructions.',
-                    $redirectUrl,
-                    422,
-                    ['section_gate' => 'Section 06 is locked until Section 03 is completed.']
-                );
-            }
+        if (empty($staff['is_vet'])) {
+            $this->respondError('Only Veterinarians can save Section 06 discharge instructions.', $redirectUrl, 403);
+        }
+        $gate = $this->getRecordGateState($recordId);
+        if ($gate !== null && !$gate['is_legacy'] && !$gate['sec03_done']) {
+            $this->respondError(
+                'Complete Section 03 (Clinical Assessment & Care Plan) before saving Section 06 discharge instructions.',
+                $redirectUrl,
+                422,
+                ['section_gate' => 'Section 06 is locked until Section 03 is completed.']
+            );
         }
         $res = VetClinicalWorkflowService::saveDischargeInstructions($this->db, $recordId, $_POST, $staff['uid'], $staff['employee_id']);
         if (!$res['ok']) {
@@ -974,16 +1155,17 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = $id;
         $redirectUrl = "/vet/clinical/consultations/{$recordId}#section-06";
-        if (!empty($staff['is_vet'])) {
-            $gate = $this->getRecordGateState($recordId);
-            if ($gate !== null && !$gate['is_legacy'] && !$gate['sec03_done']) {
-                $this->respondError(
-                    'Complete Section 03 (Clinical Assessment & Care Plan) before issuing Section 06 prescriptions.',
-                    $redirectUrl,
-                    422,
-                    ['section_gate' => 'Section 06 is locked until Section 03 is completed.']
-                );
-            }
+        if (empty($staff['is_vet'])) {
+            $this->respondError('Only Veterinarians can issue Section 06 prescriptions.', $redirectUrl, 403);
+        }
+        $gate = $this->getRecordGateState($recordId);
+        if ($gate !== null && !$gate['is_legacy'] && !$gate['sec03_done']) {
+            $this->respondError(
+                'Complete Section 03 (Clinical Assessment & Care Plan) before issuing Section 06 prescriptions.',
+                $redirectUrl,
+                422,
+                ['section_gate' => 'Section 06 is locked until Section 03 is completed.']
+            );
         }
         $res = VetClinicalWorkflowService::issuePrescription($this->db, $recordId, $_POST, $staff['uid'], $staff['employee_id']);
         if (!$res['ok']) {
@@ -1008,16 +1190,17 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = $id;
         $redirectUrl = "/vet/clinical/consultations/{$recordId}#section-06";
-        if (!empty($staff['is_vet'])) {
-            $gate = $this->getRecordGateState($recordId);
-            if ($gate !== null && !$gate['is_legacy'] && !$gate['sec03_done']) {
-                $this->respondError(
-                    'Complete Section 03 (Clinical Assessment & Care Plan) before editing Section 06 prescriptions.',
-                    $redirectUrl,
-                    422,
-                    ['section_gate' => 'Section 06 is locked until Section 03 is completed.']
-                );
-            }
+        if (empty($staff['is_vet'])) {
+            $this->respondError('Only Veterinarians can edit Section 06 prescriptions.', $redirectUrl, 403);
+        }
+        $gate = $this->getRecordGateState($recordId);
+        if ($gate !== null && !$gate['is_legacy'] && !$gate['sec03_done']) {
+            $this->respondError(
+                'Complete Section 03 (Clinical Assessment & Care Plan) before editing Section 06 prescriptions.',
+                $redirectUrl,
+                422,
+                ['section_gate' => 'Section 06 is locked until Section 03 is completed.']
+            );
         }
         $res = VetClinicalWorkflowService::updatePrescription($this->db, $recordId, $rxId, $_POST, $staff['uid'], $staff['employee_id']);
         if (!$res['ok']) {
@@ -1039,16 +1222,17 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = $id;
         $redirectUrl = "/vet/clinical/consultations/{$recordId}#section-06";
-        if (!empty($staff['is_vet'])) {
-            $gate = $this->getRecordGateState($recordId);
-            if ($gate !== null && !$gate['is_legacy'] && !$gate['sec03_done']) {
-                $this->respondError(
-                    'Complete Section 03 (Clinical Assessment & Care Plan) before deleting Section 06 prescriptions.',
-                    $redirectUrl,
-                    422,
-                    ['section_gate' => 'Section 06 is locked until Section 03 is completed.']
-                );
-            }
+        if (empty($staff['is_vet'])) {
+            $this->respondError('Only Veterinarians can delete Section 06 prescriptions.', $redirectUrl, 403);
+        }
+        $gate = $this->getRecordGateState($recordId);
+        if ($gate !== null && !$gate['is_legacy'] && !$gate['sec03_done']) {
+            $this->respondError(
+                'Complete Section 03 (Clinical Assessment & Care Plan) before deleting Section 06 prescriptions.',
+                $redirectUrl,
+                422,
+                ['section_gate' => 'Section 06 is locked until Section 03 is completed.']
+            );
         }
         $res = VetClinicalWorkflowService::deletePrescription($this->db, $recordId, $rxId, $staff['uid'], $staff['employee_id']);
         if (!$res['ok']) {
@@ -1099,6 +1283,9 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = $id;
         $redirectUrl = "/vet/clinical/consultations/{$recordId}";
+        if (empty($staff['is_vet'])) {
+            $this->respondError('Only Veterinarians can place a consultation on Hold for Lab Results.', $redirectUrl, 403);
+        }
         $res = VetClinicalWorkflowService::holdForLabResults($this->db, $recordId, $staff['uid'], $staff['employee_id']);
         if (!$res['ok']) {
             $this->respondError(
@@ -1122,7 +1309,18 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = $id;
         $redirectUrl = "/vet/clinical/consultations/{$recordId}";
-        $res = VetClinicalWorkflowService::finalizeConsultation($this->db, $recordId, $_POST, $staff['uid'], $staff['employee_id']);
+        if (empty($staff['is_vet']) && empty($staff['is_nurse'])) {
+            $this->respondError('Only Veterinarians and eligible Vet Nurses can finalize a consultation.', $redirectUrl, 403);
+        }
+        $forceNurseMode = empty($staff['is_vet']) && !empty($staff['is_nurse']);
+        $res = VetClinicalWorkflowService::finalizeConsultation(
+            $this->db,
+            $recordId,
+            $_POST,
+            $staff['uid'],
+            $staff['employee_id'],
+            $forceNurseMode
+        );
         if (!$res['ok']) {
             $this->respondError(
                 $this->firstErrorMessage($res, 'Could not finalize consultation.'),
@@ -1132,8 +1330,13 @@ final class VetClinicalWorkflowController extends Controller
             );
         }
 
-        $this->respondSuccess('Consultation finalized and permanently signed.', $redirectUrl, [
+        $finType = (string)($res['finalization_type'] ?? VetClinicalWorkflowService::FINALIZATION_TYPE_VETERINARIAN);
+        $msg = $finType === VetClinicalWorkflowService::FINALIZATION_TYPE_NURSE_PROCEDURE
+            ? 'Encounter finalized as Completed · Nurse Procedure.'
+            : 'Consultation finalized and permanently signed.';
+        $this->respondSuccess($msg, $redirectUrl, [
             'revision_number' => $res['revision_number'] ?? null,
+            'finalization_type' => $finType,
         ]);
     }
 
@@ -1143,10 +1346,11 @@ final class VetClinicalWorkflowController extends Controller
         CSRF::check();
 
         $recordId = $id;
-        $redirectUrl = "/vet/clinical/consultations/{$recordId}";
-        $filePayload = isset($_FILES['report_file']) && is_array($_FILES['report_file'])
-            ? $_FILES['report_file']
-            : null;
+        $redirectUrl = "/vet/clinical/consultations/{$recordId}#addenda";
+        if (empty($staff['is_vet']) && empty($staff['is_nurse'])) {
+            $this->respondError('Only Veterinarians and Vet Nurses can append post-finalization addenda.', $redirectUrl, 403);
+        }
+        $forceNurseRole = empty($staff['is_vet']) && !empty($staff['is_nurse']);
 
         $res = VetClinicalWorkflowService::addPostFinalizationAddendum(
             $this->db,
@@ -1154,7 +1358,9 @@ final class VetClinicalWorkflowController extends Controller
             $_POST,
             $staff['uid'],
             $staff['employee_id'],
-            $filePayload
+            null,
+            null,
+            $forceNurseRole
         );
         if (!$res['ok']) {
             $this->respondError(
@@ -1165,9 +1371,9 @@ final class VetClinicalWorkflowController extends Controller
             );
         }
 
-        $this->respondSuccess('Post-finalization addendum recorded.', $redirectUrl, [
-            'revision_number' => $res['revision_number'] ?? null,
-            'report_file_id' => $res['report_file_id'] ?? null,
+        $this->respondSuccess('Post-finalization addendum appended.', $redirectUrl, [
+            'addendum_id' => $res['addendum_id'] ?? null,
+            'author_role' => $res['author_role'] ?? null,
         ], 201);
     }
 
@@ -1180,6 +1386,9 @@ final class VetClinicalWorkflowController extends Controller
         $redirectUrl = trim((string)($_POST['redirect_to'] ?? ''));
         if ($redirectUrl === '' || !str_starts_with($redirectUrl, '/') || str_starts_with($redirectUrl, '//')) {
             $redirectUrl = "/vet/clinical/consultations/{$recordId}";
+        }
+        if (empty($staff['is_vet'])) {
+            $this->respondError('Only Veterinarians can close a consultation as incomplete.', $redirectUrl, 403);
         }
 
         $reason = (string)($_POST['closed_incomplete_reason'] ?? '');
@@ -1205,6 +1414,9 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = $id;
         $redirectUrl = "/vet/clinical/consultations/{$recordId}";
+        if (empty($staff['is_vet'])) {
+            $this->respondError('Only Veterinarians can reopen a closed-incomplete consultation.', $redirectUrl, 403);
+        }
         $reason = (string)($_POST['reason'] ?? '');
         $targetStatus = (string)($_POST['target_status'] ?? 'AWAITING_TEST_RESULTS');
 

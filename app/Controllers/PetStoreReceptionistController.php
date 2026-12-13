@@ -622,7 +622,21 @@ final class PetStoreReceptionistController extends Controller
             $params[] = "%$q%";
         }
 
-        $sql .= " ORDER BY co.order_date DESC, co.order_id DESC";
+        if ($tab === 'all') {
+            $sql .= " ORDER BY CASE co.order_status
+                        WHEN 'pending' THEN 1
+                        WHEN 'ready_for_pickup' THEN 2
+                        WHEN 'out_for_delivery' THEN 2
+                        WHEN 'confirmed' THEN 3
+                        WHEN 'processing' THEN 3
+                        WHEN 'delivery_failed' THEN 3
+                        WHEN 'completed' THEN 4
+                        WHEN 'cancelled' THEN 4
+                        ELSE 5
+                      END ASC, co.order_date DESC, co.order_id DESC";
+        } else {
+            $sql .= " ORDER BY co.order_date DESC, co.order_id DESC";
+        }
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
         $orders = $stmt->fetchAll();
@@ -674,15 +688,12 @@ final class PetStoreReceptionistController extends Controller
 
         $totalOrdersCount = count($orders);
         $perPage = 8;
-        $isAllOrdersPaginated = ($tab === 'all');
-        $totalPages = $isAllOrdersPaginated ? max(1, (int)ceil($totalOrdersCount / $perPage)) : 1;
-        $currentPage = $isAllOrdersPaginated ? max(1, (int)($querySource['page'] ?? 1)) : 1;
+        $totalPages = max(1, (int)ceil($totalOrdersCount / $perPage));
+        $currentPage = max(1, (int)($querySource['page'] ?? 1));
         if ($currentPage > $totalPages) {
             $currentPage = $totalPages;
         }
-        if ($isAllOrdersPaginated) {
-            $orders = array_slice($orders, ($currentPage - 1) * $perPage, $perPage);
-        }
+        $orders = array_slice($orders, ($currentPage - 1) * $perPage, $perPage);
 
         $deliveryOrderIds = [];
         foreach ($orders as $row) {
@@ -943,11 +954,11 @@ final class PetStoreReceptionistController extends Controller
                 $service = new OrderReservationService($this->db);
                 if ($targetStatus === 'confirmed') {
                     $result = $service->confirmPickupOrderAndReserve($orderId, $unitId, $uid);
-                    return "Order #{$orderId} status updated to Confirmed ({$result['total_reserved_quantity']} unit(s) reserved).";
+                    return "Order #{$orderId} status updated to Ready ({$result['total_reserved_quantity']} unit(s) reserved).";
                 }
                 if ($targetStatus === 'ready_for_pickup') {
                     $service->markPickupOrderReady($orderId, $unitId, $uid);
-                    return "Order #{$orderId} status updated to Ready For Pickup.";
+                    return "Order #{$orderId} status updated to Awaiting Customer.";
                 }
 
                 $onCompleted = null;
@@ -1028,7 +1039,7 @@ final class PetStoreReceptionistController extends Controller
                 $service = new OrderReservationService($this->db);
                 if ($targetStatus === 'confirmed') {
                     $result = $service->confirmDeliveryOrderAndReserve($orderId, $unitId, $uid);
-                    return "Delivery order #{$orderId} confirmed ({$result['total_reserved_quantity']} unit(s) reserved).";
+                    return "Delivery order #{$orderId} status updated to Ready ({$result['total_reserved_quantity']} unit(s) reserved).";
                 }
                 if ($targetStatus === 'out_for_delivery') {
                     $service->markDeliveryOrderOutForDelivery($orderId, $unitId, $uid);

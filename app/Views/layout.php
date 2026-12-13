@@ -102,7 +102,10 @@ if (
     str_starts_with($curPath, '/vetclinic/receptionist')
     || str_starts_with($curPath, '/vetclinic/vet')
     || str_starts_with($curPath, '/vet/clinical')
-    || (str_starts_with($curPath, '/staff/attendance') && str_starts_with($activeWorkspaceInterface, 'vetclinic-'))
+    || (str_starts_with($curPath, '/staff/attendance') && (
+        str_starts_with($activeWorkspaceInterface, 'vetclinic-')
+        || ($activeWorkspaceInterface === '' && !$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && (int)($switcherCtx['emp_unit_id'] ?? 0) === 2)
+    ))
 ) {
     $activeUnitId = 2;
 } elseif (
@@ -622,8 +625,29 @@ if ($isVetWorkspace) {
   <?php elseif (
       str_starts_with($curPath, '/vetclinic/vet')
       || str_starts_with($curPath, '/vet/clinical')
-      || (str_starts_with($curPath, '/staff/attendance') && in_array($activeWorkspaceInterface, ['vetclinic-lead-vet', 'vetclinic-associate-vet', 'vetclinic-vet-nurse'], true))
+      || (str_starts_with($curPath, '/staff/attendance') && (
+          in_array($activeWorkspaceInterface, ['vetclinic-lead-vet', 'vetclinic-associate-vet', 'vetclinic-vet-nurse', 'vetclinic-vet-assistant'], true)
+          || ($activeWorkspaceInterface === '' && !$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_VET_CLINIC, ['VETERINARIAN_WORKSPACE', 'VETERINARIAN', 'VETERINARY_NURSE_WORKSPACE', 'NURSE', 'VETERINARY_TECHNICIAN_WORKSPACE', 'TECHNICIAN']))
+      ))
   ): ?>
+      <?php
+        $vetNavTier = 'vet';
+        if ($activeWorkspaceInterface === 'vetclinic-vet-assistant') {
+            $vetNavTier = 'assistant';
+        } elseif ($activeWorkspaceInterface === 'vetclinic-vet-nurse') {
+            $vetNavTier = 'nurse';
+        } elseif (in_array($activeWorkspaceInterface, ['vetclinic-lead-vet', 'vetclinic-associate-vet'], true)) {
+            $vetNavTier = 'vet';
+        } elseif (!$isSuperAdmin && is_array($switcherCtx)) {
+            if (\App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_VET_CLINIC, ['VETERINARIAN_WORKSPACE', 'VETERINARIAN'])) {
+                $vetNavTier = 'vet';
+            } elseif (\App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_VET_CLINIC, ['VETERINARY_NURSE_WORKSPACE', 'NURSE'])) {
+                $vetNavTier = 'nurse';
+            } elseif (\App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_VET_CLINIC, ['VETERINARY_TECHNICIAN_WORKSPACE', 'TECHNICIAN'])) {
+                $vetNavTier = 'assistant';
+            }
+        }
+      ?>
       <a href="/vetclinic/vet/overview" class="has-nav-icon <?= ($curPath === '/vetclinic/vet' || str_starts_with($curPath, '/vetclinic/vet/overview')) ? 'is-current' : '' ?>">
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"></rect><rect x="14" y="3" width="7" height="5" rx="1.5"></rect><rect x="14" y="12" width="7" height="9" rx="1.5"></rect><rect x="3" y="16" width="7" height="5" rx="1.5"></rect></svg>
         <span>Overview</span>
@@ -636,6 +660,7 @@ if ($isVetWorkspace) {
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="4" r="2"></circle><circle cx="18" cy="8" r="2"></circle><circle cx="20" cy="16" r="2"></circle><path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z"></path></svg>
         <span>Patients</span>
       </a>
+      <?php if ($vetNavTier !== 'assistant'): ?>
       <a href="/vetclinic/vet/medical-records" class="has-nav-icon <?= (str_starts_with($curPath, '/vetclinic/vet/medical-records') || str_starts_with($curPath, '/vet/clinical/consultations')) ? 'is-current' : '' ?>">
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="11" x2="12" y2="17"></line><line x1="9" y1="14" x2="15" y2="14"></line></svg>
         <span>Medical Records</span>
@@ -644,14 +669,13 @@ if ($isVetWorkspace) {
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"></path><path d="M8.5 2h7"></path><path d="M7 16h10"></path></svg>
         <span>Diagnostic Results</span>
       </a>
-      <a href="/vetclinic/vet/prescriptions" class="has-nav-icon <?= str_starts_with($curPath, '/vetclinic/vet/prescriptions') ? 'is-current' : '' ?>">
-        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"></path><path d="m8.5 8.5 7 7"></path></svg>
-        <span>Prescriptions</span>
+      <?php endif; ?>
+      <?php if ($vetNavTier === 'vet'): ?>
+      <a href="/vetclinic/vet/employees" class="has-nav-icon <?= str_starts_with($curPath, '/vetclinic/vet/employees') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+        <span>Employees</span>
       </a>
-      <a href="/vet/clinical/pending-followup" class="has-nav-icon <?= str_starts_with($curPath, '/vet/clinical/pending-followup') ? 'is-current' : '' ?>">
-        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
-        <span>Pending Follow-Up</span>
-      </a>
+      <?php endif; ?>
       <a href="/staff/attendance" class="has-nav-icon <?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
         <span>Attendance</span>
@@ -771,6 +795,88 @@ if ($isVetWorkspace) {
   <?php require APP_ROOT . '/app/Views/partials/scenic_rails.php'; ?>
 <?php endif; ?>
 <main id="main">
+<?php if (!$isIsolatedChrome && !empty($GLOBALS['_pawcarino_attendance_gate_banner'])): ?>
+  <?php $gateBannerMsg = (string)$GLOBALS['_pawcarino_attendance_gate_banner']; ?>
+  <dialog id="attendance-gate-modal" class="modal" aria-labelledby="attendance-gate-modal-title">
+    <div class="modal-head">
+      <h3 id="attendance-gate-modal-title">Operational Actions Restricted</h3>
+      <button type="button" class="btn ghost btn-sm" data-modal-close aria-label="Close dialog">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p id="attendance-gate-modal-message" style="margin: 0 0 1.25rem; line-height: 1.5;"><?= e($gateBannerMsg) ?></p>
+      <div class="row" style="gap: 0.5rem; justify-content: flex-end;">
+        <button type="button" class="btn ghost btn-sm" data-modal-close>Close</button>
+        <a href="/staff/attendance" class="btn primary btn-sm">Go to Attendance &rarr;</a>
+      </div>
+    </div>
+  </dialog>
+  <script>
+  (function () {
+    var modal = document.getElementById('attendance-gate-modal');
+    if (!modal) return;
+    var mainEl = document.getElementById('main');
+    var lastClickedBtn = null;
+
+    function isExemptAction(actionUrl) {
+      if (!actionUrl) return false;
+      try {
+        var u = new URL(actionUrl, window.location.origin);
+        var p = u.pathname;
+        return p === '/logout'
+          || p === '/switch-interface'
+          || p === '/session/context'
+          || p === '/profile'
+          || p.indexOf('/profile/') === 0
+          || p === '/staff/attendance'
+          || p.indexOf('/staff/attendance/') === 0;
+      } catch (err) {
+        return false;
+      }
+    }
+
+    function shakeAndShow(btn) {
+      if (btn && btn.classList) {
+        btn.classList.remove('is-gate-shaking');
+        void btn.offsetWidth;
+        btn.classList.add('is-gate-shaking');
+        window.setTimeout(function () {
+          btn.classList.remove('is-gate-shaking');
+        }, 450);
+      }
+      window.setTimeout(function () {
+        if (typeof modal.showModal === 'function') {
+          if (!modal.open) modal.showModal();
+        } else {
+          modal.setAttribute('open', 'open');
+        }
+      }, 120);
+    }
+
+    if (mainEl) {
+      mainEl.addEventListener('click', function (e) {
+        var btn = e.target && e.target.closest ? e.target.closest('button, input[type="submit"]') : null;
+        if (btn) {
+          lastClickedBtn = btn;
+        }
+      }, true);
+
+      mainEl.addEventListener('submit', function (e) {
+        var form = e.target;
+        if (!form || form.tagName !== 'FORM') return;
+        var method = (form.getAttribute('method') || 'get').toLowerCase();
+        if (method !== 'post') return;
+        if (isExemptAction(form.getAttribute('action') || window.location.pathname)) return;
+
+        e.preventDefault();
+        e.stopImmediatePropagation();
+
+        var triggerBtn = e.submitter || lastClickedBtn || form.querySelector('button[type="submit"], button:not([type]), input[type="submit"]');
+        shakeAndShow(triggerBtn);
+      }, true);
+    }
+  })();
+  </script>
+<?php endif; ?>
 <?= $content ?>
 </main>
 <div class="ui-toast-region" data-ui-toast-region aria-live="polite" aria-atomic="false">

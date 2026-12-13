@@ -13,9 +13,13 @@ use RuntimeException;
 
 final class AttendanceController extends Controller
 {
-    private const RECEPTIONIST_INTERFACES = [
+    private const CALENDAR_ATTENDANCE_INTERFACES = [
         'petstore-receptionist',
         'vetclinic-receptionist',
+        'vetclinic-lead-vet',
+        'vetclinic-associate-vet',
+        'vetclinic-vet-nurse',
+        'vetclinic-vet-assistant',
         'grooming-receptionist',
         'delivery-personnel',
     ];
@@ -161,7 +165,7 @@ final class AttendanceController extends Controller
 
     /**
      * Determine whether the current attendance page request uses the calendar-based attendance view
-     * (Receptionist or Delivery Personnel workspace context).
+     * (Pet Store Receptionist/Delivery, Grooming Receptionist, and all Veterinary Clinic interfaces).
      */
     private function isReceptionistAttendanceContext(
         int $uid,
@@ -171,7 +175,7 @@ final class AttendanceController extends Controller
     ): bool {
         $activeIface = strtolower(trim((string)($explicitInterface ?? Session::get('active_workspace_interface', ''))));
         if ($activeIface !== '') {
-            return in_array($activeIface, self::RECEPTIONIST_INTERFACES, true);
+            return in_array($activeIface, self::CALENDAR_ATTENDANCE_INTERFACES, true);
         }
 
         if ($isUnitBm) {
@@ -179,7 +183,16 @@ final class AttendanceController extends Controller
         }
 
         $switcherCtx = InterfaceSwitcherService::loadContext($this->db, $uid);
-        return InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, $businessUnitId, ['RECEPTIONIST', 'DELIVERY_PERSONNEL']);
+        return InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, $businessUnitId, [
+            'RECEPTIONIST',
+            'DELIVERY_PERSONNEL',
+            'VETERINARIAN_WORKSPACE',
+            'VETERINARIAN',
+            'VETERINARY_NURSE_WORKSPACE',
+            'NURSE',
+            'VETERINARY_TECHNICIAN_WORKSPACE',
+            'TECHNICIAN',
+        ]);
     }
 
     /**
@@ -214,7 +227,7 @@ final class AttendanceController extends Controller
             Session::set('active_workspace_interface', $sysCtx['interface_key']);
             $service = new EmployeeAttendanceService($this->db);
             $snapshot = $service->getEmployeeAttendanceSnapshot($sysCtx['employee_id'], $sysCtx['business_unit_id']);
-            $isReceptionistView = in_array($sysCtx['interface_key'], self::RECEPTIONIST_INTERFACES, true);
+            $isReceptionistView = in_array($sysCtx['interface_key'], self::CALENDAR_ATTENDANCE_INTERFACES, true);
             $approvedAttendanceDates = $isReceptionistView
                 ? $service->getApprovedAttendanceDates($sysCtx['employee_id'], $sysCtx['business_unit_id'])
                 : [];
@@ -405,6 +418,102 @@ final class AttendanceController extends Controller
                     "Rejected attendance request #{$requestId} for {$res['attendance_date']}. Employee status remains Not Checked-in."
                 );
             }
+        } catch (RuntimeException $e) {
+            $code = $e->getCode();
+            if ($code === EmployeeAttendanceService::ERR_NOT_FOUND) {
+                $this->notFound();
+            }
+            if ($code === EmployeeAttendanceService::ERR_FORBIDDEN) {
+                $this->forbidden($e->getMessage());
+            }
+            $this->flash('error', $e->getMessage());
+        }
+
+        $this->redirect($redirectUrl);
+    }
+
+    /**
+     * Block any employee self-service check-out attempt on the server side (403 Forbidden).
+     */
+    public function blockSelfCheckOut(): void
+    {
+        $this->forbidden('Self-service check-out is not permitted. Only your Business Manager can perform an early check-out.');
+    }
+
+    /**
+     * Business Manager Manual Early Check-Out (POST /manager/attendance/{id}/early-checkout).
+     */
+    public function earlyCheckOut(int $id): void
+    {
+        $this->handleEarlyCheckOut($id, null);
+    }
+
+    public function earlyCheckOutUnit(int $unitId, int $id): void
+    {
+        $this->handleEarlyCheckOut($id, $unitId);
+    }
+
+    private function handleEarlyCheckOut(int $attendanceId, ?int $routeUnitId): void
+    {
+        CSRF::check();
+        [$uid, , $unitId, , $isSuper] = $this->checkBusinessManagerForAttendance($routeUnitId);
+        $reason = trim((string)($_POST['check_out_reason'] ?? ''));
+
+        $redirectUrl = '/manager/attendance' . ($isSuper ? ('?unit_id=' . (int)$unitId) : '');
+
+        try {
+            $service = new EmployeeAttendanceService($this->db);
+            $res = $service->earlyCheckOutEmployee(
+                $attendanceId,
+                $unitId,
+                $uid,
+                $reason !== '' ? $reason : null
+            );
+            $this->flash(
+                'success',
+                "Early check-out recorded for attendance #{$attendanceId} ({$res['attendance_date']}). The employee's operational access is now blocked for the remainder of this shift."
+            );
+        } catch (RuntimeException $e) {
+            $code = $e->getCode();
+            if ($code === EmployeeAttendanceService::ERR_NOT_FOUND) {
+                $this->notFound();
+            }
+            if ($code === EmployeeAttendanceService::ERR_FORBIDDEN) {
+                $this->forbidden($e->getMessage());
+            }
+            $this->flash('error', $e->getMessage());
+        }
+
+        $this->redirect($redirectUrl);
+    }
+
+    /**
+     * Business Manager Undo Check-Out (POST /manager/attendance/{id}/undo-checkout).
+     */
+    public function undoCheckOut(int $id): void
+    {
+        $this->handleUndoCheckOut($id, null);
+    }
+
+    public function undoCheckOutUnit(int $unitId, int $id): void
+    {
+        $this->handleUndoCheckOut($id, $unitId);
+    }
+
+    private function handleUndoCheckOut(int $attendanceId, ?int $routeUnitId): void
+    {
+        CSRF::check();
+        [$uid, , $unitId, , $isSuper] = $this->checkBusinessManagerForAttendance($routeUnitId);
+
+        $redirectUrl = '/manager/attendance' . ($isSuper ? ('?unit_id=' . (int)$unitId) : '');
+
+        try {
+            $service = new EmployeeAttendanceService($this->db);
+            $res = $service->undoCheckOut($attendanceId, $unitId, $uid);
+            $this->flash(
+                'success',
+                "Check-out undone for attendance #{$attendanceId} ({$res['attendance_date']}). The employee's active shift has been restored."
+            );
         } catch (RuntimeException $e) {
             $code = $e->getCode();
             if ($code === EmployeeAttendanceService::ERR_NOT_FOUND) {

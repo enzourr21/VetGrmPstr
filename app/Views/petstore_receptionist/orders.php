@@ -77,8 +77,8 @@ $buildTabUrl = function (string $t) use ($statusFilter, $q): string {
         <select id="status-filter" name="status" data-default-value="all" aria-label="Filter by Status" style="width: 100%;">
           <option value="all" <?= $statusFilter === 'all' ? 'selected' : '' ?>>All Statuses</option>
           <option value="pending" <?= $statusFilter === 'pending' ? 'selected' : '' ?>>Pending</option>
-          <option value="confirmed" <?= $statusFilter === 'confirmed' ? 'selected' : '' ?>>Confirmed</option>
-          <option value="ready_for_pickup" <?= $statusFilter === 'ready_for_pickup' ? 'selected' : '' ?>>Ready for Pickup</option>
+          <option value="confirmed" <?= $statusFilter === 'confirmed' ? 'selected' : '' ?>>Ready</option>
+          <option value="ready_for_pickup" <?= $statusFilter === 'ready_for_pickup' ? 'selected' : '' ?>>Awaiting Customer</option>
           <option value="out_for_delivery" <?= $statusFilter === 'out_for_delivery' ? 'selected' : '' ?>>Out for Delivery</option>
           <option value="delivery_failed" <?= $statusFilter === 'delivery_failed' ? 'selected' : '' ?>>Delivery Failed</option>
           <option value="completed" <?= $statusFilter === 'completed' ? 'selected' : '' ?>>Completed</option>

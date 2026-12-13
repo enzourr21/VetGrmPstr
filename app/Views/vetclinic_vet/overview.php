@@ -1,6 +1,8 @@
 <?php
 /** @var array $vet */
 /** @var array $overview */
+/** @var array $walkInQueue */
+use App\Core\CSRF;
 use App\Services\VeterinarianClinicalService;
 
 $counts = $overview['counts'];
@@ -9,7 +11,12 @@ $attention = $overview['attention_patients'];
 $inProgress = $overview['in_progress_records'];
 $pendingDiag = $overview['pending_diagnostics'];
 $recentActivity = $overview['recent_activity'];
+$walkInList = $walkInQueue ?? [];
 $isOversight = !empty($vet['is_oversight']);
+$isVet = !empty($vet['is_vet']);
+$isNurse = !empty($vet['is_nurse']);
+$isAssistant = !empty($vet['is_assistant']);
+$myEmpId = (int)($vet['employee_id'] ?? 0);
 $pendingDiagCount = (int)$counts['pending_diagnostics'];
 ?>
 <section class="vet-shell vet-overview-shell" data-vet-workspace>
@@ -35,13 +42,17 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
       </div>
     </div>
 
-    <?php if (!$isOversight): ?>
+    <?php if (!$isOversight && !$isAssistant): ?>
       <div class="vet-ov-actions" style="display:flex;gap:0.5rem;flex-wrap:wrap;">
         <a href="/vet/clinical/check-in" class="vet-btn vet-btn-primary">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
           <span>Start Consultation</span>
         </a>
-        <a href="/vet/clinical/pending-followup" class="vet-btn vet-btn-secondary">Pending Follow-Up</a>
+        <a href="/vetclinic/vet/appointments?view=walkins" class="vet-btn vet-btn-secondary">Walk-in Queue (<?= count($walkInList) ?>)</a>
+      </div>
+    <?php elseif ($isAssistant): ?>
+      <div class="vet-ov-actions" style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+        <a href="/vetclinic/vet/appointments?view=walkins" class="vet-btn vet-btn-primary">Walk-in Queue (<?= count($walkInList) ?>)</a>
       </div>
     <?php endif; ?>
   </header>
@@ -52,19 +63,95 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
       <span class="vet-ov-metric-label">Today's Consultations</span>
       <span class="vet-ov-metric-val tabular"><?= (int)$counts['today_appointments'] ?></span>
     </a>
-    <a href="/vetclinic/vet/medical-records?status=IN_PROGRESS" class="vet-ov-metric">
-      <span class="vet-ov-metric-label">In-Progress Charts</span>
-      <span class="vet-ov-metric-val tabular"><?= (int)$counts['in_progress_records'] ?></span>
+    <a href="/vetclinic/vet/appointments?view=walkins" class="vet-ov-metric <?= count($walkInList) > 0 ? 'is-alert' : '' ?>">
+      <span class="vet-ov-metric-label">Walk-in Queue</span>
+      <span class="vet-ov-metric-val tabular"><?= count($walkInList) ?></span>
     </a>
-    <a href="/vetclinic/vet/diagnostics?status=PENDING_ALL" class="vet-ov-metric <?= $pendingDiagCount > 0 ? 'is-alert' : '' ?>">
-      <span class="vet-ov-metric-label">Pending Diagnostics</span>
-      <span class="vet-ov-metric-val tabular"><?= $pendingDiagCount ?></span>
-    </a>
-    <a href="/vetclinic/vet/prescriptions?status=ACTIVE" class="vet-ov-metric">
-      <span class="vet-ov-metric-label">Active Prescriptions</span>
-      <span class="vet-ov-metric-val tabular"><?= (int)$counts['active_prescriptions'] ?></span>
-    </a>
+    <?php if (!$isAssistant): ?>
+      <a href="/vetclinic/vet/medical-records?status=IN_PROGRESS" class="vet-ov-metric">
+        <span class="vet-ov-metric-label">In-Progress Charts</span>
+        <span class="vet-ov-metric-val tabular"><?= (int)$counts['in_progress_records'] ?></span>
+      </a>
+      <a href="/vetclinic/vet/diagnostics?status=PENDING_ALL" class="vet-ov-metric <?= $pendingDiagCount > 0 ? 'is-alert' : '' ?>">
+        <span class="vet-ov-metric-label">Pending Diagnostics</span>
+        <span class="vet-ov-metric-val tabular"><?= $pendingDiagCount ?></span>
+      </a>
+    <?php endif; ?>
   </nav>
+
+  <?php if ($isAssistant): ?>
+    <!-- Vet Assistant: Open Active Chart Lookup by Appointment ID -->
+    <section class="vet-ov-card" data-vet-stagger aria-labelledby="ov-open-active-chart-title" style="margin-bottom: 1.25rem;">
+      <div class="vet-ov-card-head">
+        <div class="vet-ov-card-title-wrap">
+          <h2 id="ov-open-active-chart-title">Open Active Chart</h2>
+        </div>
+      </div>
+      <p class="vet-muted" style="margin: 0 0 0.85rem;">
+        Enter an active <strong>Appointment ID</strong> to assist an attending Veterinarian or Vet Nurse in Sections 01 &amp; 04, or to reopen an active walk-in intake. Finalized and unstarted appointments are restricted.
+      </p>
+      <form method="post" action="/vetclinic/vet/open-active-chart" style="display:flex;gap:0.65rem;align-items:center;flex-wrap:wrap;">
+        <?= CSRF::field() ?>
+        <input type="hidden" name="return_to" value="/vetclinic/vet/overview">
+        <input type="text" name="appointment_id" inputmode="numeric" pattern="[0-9# ]+" required placeholder="Enter Appointment ID (e.g., 104)" aria-label="Appointment ID" style="max-width: 260px;">
+        <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Open Active Chart</button>
+      </form>
+    </section>
+  <?php endif; ?>
+
+  <?php if ($walkInList !== []): ?>
+    <!-- Unassigned Walk-in Queue (Waiting + Intake Started · Needs Clinician) -->
+    <section class="vet-ov-card" data-vet-stagger aria-labelledby="ov-walkins-title" style="margin-bottom: 1.25rem;">
+      <div class="vet-ov-card-head">
+        <div class="vet-ov-card-title-wrap">
+          <h2 id="ov-walkins-title">Walk-in Queue</h2>
+          <span class="vet-ov-count is-urgent tabular"><?= count($walkInList) ?></span>
+        </div>
+        <a href="/vetclinic/vet/appointments?view=walkins" class="vet-link-action">View full queue &rarr;</a>
+      </div>
+      <div class="vet-ov-list" role="list">
+        <?php foreach (array_slice($walkInList, 0, 5) as $wi):
+          $wiIntakeStarted = !empty($wi['intake_started']);
+          $wiRecId = (int)($wi['medical_record_id'] ?? 0);
+        ?>
+          <article class="vet-ov-row" role="listitem">
+            <div class="vet-ov-time">
+              <span class="vet-time-main tabular"><?= e($wi['arrived_time_short']) ?></span>
+              <span class="vet-time-dur tabular"><?= e($wi['wait_label']) ?></span>
+            </div>
+            <div class="vet-row-body">
+              <div class="vet-row-top">
+                <span class="vet-row-title">Walk-in #<?= (int)$wi['appointment_id'] ?> · <?= e($wi['pets_summary']) ?></span>
+                <span class="vet-status <?= $wiIntakeStarted ? 'vet-status-appt-in-progress' : 'vet-status-appt-pending' ?>">
+                  <?= e($wi['queue_status_label']) ?>
+                </span>
+              </div>
+              <p class="vet-row-meta">
+                <?= e($wi['owner_name']) ?><?= !empty($wi['chief_complaint']) ? ' · ' . e($wi['chief_complaint']) : '' ?>
+              </p>
+            </div>
+            <div class="vet-row-actions">
+              <?php if ($isAssistant): ?>
+                <?php if ($wiIntakeStarted && $wiRecId > 0): ?>
+                  <a href="/vet/clinical/consultations/<?= $wiRecId ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Continue Intake</a>
+                <?php else: ?>
+                  <form method="post" action="/vet/clinical/walk-ins/<?= (int)$wi['appointment_id'] ?>/start-intake" style="display:inline;">
+                    <?= CSRF::field() ?>
+                    <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Start Intake</button>
+                  </form>
+                <?php endif; ?>
+              <?php else: ?>
+                <form method="post" action="/vet/clinical/walk-ins/<?= (int)$wi['appointment_id'] ?>/claim" style="display:inline;">
+                  <?= CSRF::field() ?>
+                  <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Claim Attending Clinician</button>
+                </form>
+              <?php endif; ?>
+            </div>
+          </article>
+        <?php endforeach; ?>
+      </div>
+    </section>
+  <?php endif; ?>
 
   <!-- Band 1: 1. Today's Assigned Consultations + 2. Patients Requiring Attention -->
   <div class="vet-ov-band">
@@ -108,10 +195,17 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
               <div class="vet-row-actions">
                 <?php
                   $apptPetCount = count($appt['pets'] ?? []);
+                  $attEmpId = (int)($appt['attending_employee_id'] ?? 0);
                   $canOneClickStart = ($recId === 0 && $apptPetCount === 1 && $firstPetId > 0 && empty($openConsultationPetIds[$firstPetId]) && !$isOversight);
                 ?>
-                <?php if ($recId > 0 && $apptPetCount <= 1): ?>
-                  <a href="/vet/clinical/consultations/<?= $recId ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Open Chart</a>
+                <?php if ($isAssistant): ?>
+                  <a href="/vetclinic/vet/appointments/<?= (int)$appt['appointment_id'] ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Inspect</a>
+                <?php elseif ($recId > 0 && $apptPetCount <= 1): ?>
+                  <?php if ($attEmpId > 0 && $myEmpId > 0 && $attEmpId !== $myEmpId): ?>
+                    <a href="/vet/clinical/consultations/<?= $recId ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Join Consultation</a>
+                  <?php else: ?>
+                    <a href="/vet/clinical/consultations/<?= $recId ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Open Chart</a>
+                  <?php endif; ?>
                 <?php elseif ($canOneClickStart): ?>
                   <form method="post" action="/vet/clinical/consultations/start" style="display:inline;">
                     <?= \App\Core\CSRF::field() ?>
@@ -131,6 +225,7 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
       <?php endif; ?>
     </section>
 
+    <?php if (!$isAssistant): ?>
     <section class="vet-ov-card <?= $attention !== [] ? 'is-attention-active' : '' ?>" data-vet-stagger aria-labelledby="ov-attention-title">
       <div class="vet-ov-card-head">
         <div class="vet-ov-card-title-wrap">
@@ -163,8 +258,10 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
         </div>
       <?php endif; ?>
     </section>
+    <?php endif; ?>
   </div>
 
+  <?php if (!$isAssistant): ?>
   <!-- Band 2: 3. Open Medical Records (Full Width) -->
   <div class="vet-ov-band" style="grid-template-columns: 1fr;">
     <section class="vet-ov-card" data-vet-stagger aria-labelledby="ov-records-title">
@@ -182,7 +279,11 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
         <p class="vet-empty-plain">No open medical records.</p>
       <?php else: ?>
         <div class="vet-ov-list" role="list">
-          <?php foreach ($inProgress as $rec): ?>
+          <?php foreach ($inProgress as $rec):
+            $recAttId = (int)($rec['attending_employee_id'] ?? 0);
+            $recIsUnassignedWalkIn = ($recAttId === 0 && empty($rec['walk_in_claimed_at']) && !empty($rec['is_walk_in']) && !empty($rec['appointment_id']));
+            $recIsColleague = ($recAttId > 0 && $myEmpId > 0 && $recAttId !== $myEmpId);
+          ?>
             <article class="vet-ov-row" role="listitem">
               <div class="vet-row-body">
                 <div class="vet-row-top">
@@ -190,20 +291,36 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
                     <span class="vet-code tabular"><?= e($rec['record_number']) ?></span>
                     <span><?= e($rec['pet_name']) ?></span>
                   </a>
-                  <span class="vet-status vet-status-<?= strtolower((string)$rec['record_status']) ?>">
-                    <?= e(VeterinarianClinicalService::statusLabel((string)$rec['record_status'])) ?>
-                  </span>
+                  <?php if ($recIsUnassignedWalkIn): ?>
+                    <span class="vet-status vet-status-appt-pending">Intake Started · Needs Clinician</span>
+                  <?php else: ?>
+                    <span class="vet-status vet-status-<?= strtolower((string)$rec['record_status']) ?>">
+                      <?= e(VeterinarianClinicalService::statusLabel((string)$rec['record_status'])) ?>
+                    </span>
+                  <?php endif; ?>
                 </div>
                 <p class="vet-row-meta">
                   <?= e($rec['species']) ?><?= !empty($rec['breed']) ? ' · ' . e($rec['breed']) : '' ?>
                   · <?= e($rec['owner_name']) ?>
+                  <?php if (!empty($rec['attending_name'])): ?>
+                    · Attending: <?= e($rec['attending_name']) ?>
+                  <?php endif; ?>
                   <?php if (!empty($rec['chief_complaint'])): ?>
                     · <?= e($rec['chief_complaint']) ?>
                   <?php endif; ?>
                 </p>
               </div>
               <div class="vet-row-actions">
-                <a href="/vet/clinical/consultations/<?= (int)$rec['medical_record_id'] ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Continue</a>
+                <?php if ($recIsUnassignedWalkIn): ?>
+                  <form method="post" action="/vet/clinical/walk-ins/<?= (int)$rec['appointment_id'] ?>/claim" style="display:inline;">
+                    <?= CSRF::field() ?>
+                    <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Claim Attending Clinician</button>
+                  </form>
+                <?php elseif ($recIsColleague): ?>
+                  <a href="/vet/clinical/consultations/<?= (int)$rec['medical_record_id'] ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Join Consultation</a>
+                <?php else: ?>
+                  <a href="/vet/clinical/consultations/<?= (int)$rec['medical_record_id'] ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Continue</a>
+                <?php endif; ?>
               </div>
             </article>
           <?php endforeach; ?>
@@ -242,4 +359,5 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
       </ol>
     <?php endif; ?>
   </section>
+  <?php endif; ?>
 </section>

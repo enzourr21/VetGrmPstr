@@ -6,12 +6,14 @@ $isGroomingUnit = (int)($unitId ?? 0) === \App\Models\Units::groomingId();
 $paginationBasePath = $paginationBasePath ?? '/manager/employees';
 $paginationQuery = $paginationQuery ?? [];
 $paginationAriaLabel = 'Employee roster pagination';
+$actorUid = (int)($actorUid ?? 0);
+$actorEmployeeId = (int)($actorEmployeeId ?? 0);
+$employeeStatusActionBase = (string)($employeeStatusActionBase ?? '/manager/employees');
 ?>
 <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
   <div>
-    <h2 style="margin: 0;"><?= e($unitName) ?> Employee Roster (<?= $totalEmployees ?>)</h2>
+    <h2 style="margin: 0;"><?= e($unitName) ?> Employee Roster</h2>
   </div>
-  <span class="caption tabular"><?= $totalEmployees ?> staff <?= $totalEmployees === 1 ? 'member' : 'members' ?></span>
 </div>
 
 <?php if (empty($employees)): ?>
@@ -26,12 +28,15 @@ $paginationAriaLabel = 'Employee roster pagination';
           <th class="emp-col-nowrap">Position</th>
           <th>Email</th>
           <th class="emp-col-nowrap">Work Status</th>
+          <th class="emp-col-nowrap">Account Status</th>
         </tr>
       </thead>
       <tbody>
         <?php foreach ($employees as $emp):
           $ws = $emp['work_status'] ?? 'Free';
           $wsBadgeClass = $ws === 'On Duty' ? 'ok' : ($ws === 'Free' ? 'secondary' : 'err');
+          $empStatus = (string)($emp['employee_status'] ?? 'active');
+          $isEmpActive = ($empStatus === 'active');
           $fullName = trim((string)$emp['first_name'] . ' ' . (string)$emp['last_name']);
         ?>
           <tr class="clickable-row"
@@ -41,6 +46,9 @@ $paginationAriaLabel = 'Employee roster pagination';
               aria-label="View profile for <?= e($fullName) ?>">
             <td class="emp-col-nowrap">
               <strong><?= e($fullName) ?></strong>
+              <?php if (!$isEmpActive): ?>
+                <span class="caption muted">(Inactive)</span>
+              <?php endif; ?>
             </td>
             <td class="emp-col-nowrap"><code>EMP-<?= str_pad((string)$emp['employee_id'], 4, '0', STR_PAD_LEFT) ?></code></td>
             <td class="emp-col-nowrap"><?= e($emp['position']) ?></td>
@@ -48,6 +56,11 @@ $paginationAriaLabel = 'Employee roster pagination';
             <td class="emp-col-nowrap">
               <span class="status <?= $wsBadgeClass ?>">
                 <?= e($ws) ?>
+              </span>
+            </td>
+            <td class="emp-col-nowrap">
+              <span class="status <?= $isEmpActive ? 'ok' : 'err' ?>">
+                <?= $isEmpActive ? 'Active' : 'Inactive' ?>
               </span>
             </td>
           </tr>
@@ -122,13 +135,38 @@ $paginationAriaLabel = 'Employee roster pagination';
         </div>
         <div class="row" style="justify-content: space-between;">
           <span class="caption">Employment Status:</span>
-          <span class="status ok"><?= e(ucfirst((string)$emp['employee_status'])) ?></span>
+          <?php $modalEmpActive = ((string)($emp['employee_status'] ?? 'active') === 'active'); ?>
+          <span class="status <?= $modalEmpActive ? 'ok' : 'err' ?>"><?= e(ucfirst((string)$emp['employee_status'])) ?></span>
         </div>
       </div>
 
-      <p class="caption" style="margin: 0; font-style: italic;">
-        Note: Employee profile, account, and role administration permissions are reserved for the System Administrator.
-      </p>
+      <?php
+        $isSelfRow = ((int)($emp['user_account_id'] ?? 0) === $actorUid)
+            || ($actorEmployeeId > 0 && (int)$emp['employee_id'] === $actorEmployeeId);
+        $isSysAdminRow = !empty($emp['is_super_admin']) || !empty($emp['has_sysadmin_role']);
+        $isSuspendedRow = ((string)($emp['account_status'] ?? 'active') === 'suspended');
+        $targetNextStatus = $modalEmpActive ? 'inactive' : 'active';
+      ?>
+      <div style="margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border, #e5e7eb); display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+        <?php if ($isSelfRow): ?>
+          <span class="caption muted">You cannot deactivate your own account.</span>
+        <?php elseif ($isSysAdminRow): ?>
+          <span class="caption muted">System Administrator accounts cannot be modified or deactivated by a Business Manager.</span>
+        <?php elseif ($isSuspendedRow): ?>
+          <span class="caption muted">Globally suspended accounts can only be updated by a System Administrator.</span>
+        <?php else: ?>
+          <span class="caption muted">
+            <?= $modalEmpActive ? 'Deactivating immediately revokes employee access while preserving all historical records.' : 'Reactivating restores employee access for this business unit.' ?>
+          </span>
+          <form method="post" action="<?= e($employeeStatusActionBase . '/' . (int)$emp['employee_id'] . '/status') ?>" style="margin: 0;">
+            <?= \App\Core\CSRF::field() ?>
+            <input type="hidden" name="employee_status" value="<?= e($targetNextStatus) ?>">
+            <button type="submit" class="btn <?= $modalEmpActive ? 'danger' : 'primary' ?> btn-sm">
+              <?= $modalEmpActive ? 'Deactivate Employee' : 'Reactivate Employee' ?>
+            </button>
+          </form>
+        <?php endif; ?>
+      </div>
     </div>
   </dialog>
 <?php endforeach; ?>

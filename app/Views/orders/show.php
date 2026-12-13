@@ -24,9 +24,9 @@ $isDelivery = ($fulfillment === 'delivery');
 
 $statusLabelMap = [
     'pending' => 'Pending confirmation',
-    'confirmed' => 'Order confirmed',
+    'confirmed' => 'Ready',
     'processing' => 'Preparing order',
-    'ready_for_pickup' => 'Ready for pickup',
+    'ready_for_pickup' => 'Awaiting Customer',
     'out_for_delivery' => 'Out for delivery',
     'completed' => $isDelivery ? 'Delivered' : 'Picked up',
     'delivery_failed' => 'Delivery failed',
@@ -46,15 +46,15 @@ $orderDateFormatted = $orderTs !== false ? date('M j, Y · g:i A', $orderTs) : $
 // Build 4-step order tracking milestones tailored to delivery vs pickup
 $steps = $isDelivery
     ? [
-        ['key' => 'confirmed', 'label' => 'Order confirmed'],
+        ['key' => 'confirmed', 'label' => 'Ready'],
         ['key' => 'processing', 'label' => 'Preparing'],
         ['key' => 'out_for_delivery', 'label' => 'Out for delivery'],
         ['key' => 'completed', 'label' => 'Delivered'],
     ]
     : [
-        ['key' => 'confirmed', 'label' => 'Order confirmed'],
+        ['key' => 'confirmed', 'label' => 'Ready'],
         ['key' => 'processing', 'label' => 'Preparing'],
-        ['key' => 'ready_for_pickup', 'label' => 'Ready for pickup'],
+        ['key' => 'ready_for_pickup', 'label' => 'Awaiting Customer'],
         ['key' => 'completed', 'label' => 'Picked up'],
     ];
 
@@ -292,7 +292,12 @@ $isModal = !empty($isModal);
             <img src="<?= e($imgUrl) ?>" alt="<?= e((string)$l['product_name']) ?>" loading="lazy">
           </div>
           <div class="od-item-main">
-            <div class="od-item-name"><?= e((string)$l['product_name']) ?></div>
+            <div class="od-item-name">
+              <?= e((string)$l['product_name']) ?>
+              <?php if (isset($l['product_status']) && (string)$l['product_status'] !== 'active'): ?>
+                <span class="caption muted">(Inactive)</span>
+              <?php endif; ?>
+            </div>
             <div class="od-item-sub caption muted tabular">
               <?php if ($category !== ''): ?>
                 <span><?= e($category) ?></span>

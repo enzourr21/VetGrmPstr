@@ -52,9 +52,9 @@ $totalOrders = count($ordersList);
       <select id="order-status" name="status" style="width: 100%;" onchange="this.form.submit()">
         <option value="all" <?= $status === 'all' ? 'selected' : '' ?>>All Statuses</option>
         <option value="pending" <?= $status === 'pending' ? 'selected' : '' ?>>Pending</option>
-        <option value="confirmed" <?= $status === 'confirmed' ? 'selected' : '' ?>>Confirmed</option>
+        <option value="confirmed" <?= $status === 'confirmed' ? 'selected' : '' ?>>Ready</option>
         <option value="processing" <?= $status === 'processing' ? 'selected' : '' ?>>Processing</option>
-        <option value="ready_for_pickup" <?= $status === 'ready_for_pickup' ? 'selected' : '' ?>>Ready for Pickup</option>
+        <option value="ready_for_pickup" <?= $status === 'ready_for_pickup' ? 'selected' : '' ?>>Awaiting Customer</option>
         <option value="out_for_delivery" <?= $status === 'out_for_delivery' ? 'selected' : '' ?>>Out for Delivery</option>
         <option value="completed" <?= $status === 'completed' ? 'selected' : '' ?>>Completed</option>
         <option value="delivery_failed" <?= $status === 'delivery_failed' ? 'selected' : '' ?>>Delivery Failed</option>

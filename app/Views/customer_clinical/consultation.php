@@ -27,7 +27,9 @@ $prescriptions = array_values(array_filter(
     }
 ));
 
+$isNurseProc = in_array($status, ['FINALIZED', 'REVISED'], true) && ((string)($rec['finalization_type'] ?? '') === \App\Services\VetClinicalWorkflowService::FINALIZATION_TYPE_NURSE_PROCEDURE);
 [$statusLabel, $statusBadgeCls] = match (true) {
+    $isNurseProc => ['Completed · Nurse Procedure', 'vc-badge-ok'],
     in_array($status, ['FINALIZED', 'REVISED'], true) && !empty($rec['has_post_finalization_addendum']) => ['Finalized · Addendum Added', 'vc-badge-ok'],
     in_array($status, ['FINALIZED', 'REVISED'], true) => ['Finalized', 'vc-badge-ok'],
     $status === 'AWAITING_TEST_RESULTS' => ['Awaiting Lab Results', 'vc-badge-warn'],
@@ -70,12 +72,16 @@ $hasDischarge = trim((string)($rec['home_care_instructions'] ?? '')) !== ''
 $hasSection06 = $hasDischarge || $prescriptions !== [];
 $hasAnyDocument = $hasSection01 || $hasSection02 || $hasSection05 || $hasSection04 || $hasSection06;
 
-// Group external referral tests for Digital Referral Slip
+// Group external referral tests by Facility & Address for Digital Referral Slip
 $referralGroups = [];
 foreach ($diagnostics as $d) {
-    if ((string)($d['testing_location'] ?? 'IN_HOUSE') === 'EXTERNAL_REFERRAL') {
-        $code = trim((string)($d['referral_reference_code'] ?? 'REFERRAL'));
-        $referralGroups[$code][] = $d;
+    if ((string)($d['testing_location'] ?? 'IN_HOUSE') === 'EXTERNAL_REFERRAL' && strtoupper((string)($d['status'] ?? '')) !== 'CANCELLED') {
+        $facLabel = trim((string)($d['suggested_facility_name'] ?? ''));
+        if (!empty($d['suggested_facility_address'])) {
+            $facLabel = $facLabel !== '' ? ($facLabel . ' (' . trim((string)$d['suggested_facility_address']) . ')') : trim((string)$d['suggested_facility_address']);
+        }
+        $grpKey = $facLabel !== '' ? $facLabel : 'External Laboratory';
+        $referralGroups[$grpKey][] = $d;
     }
 }
 
@@ -426,12 +432,9 @@ $stageRaw = strtoupper((string)($latestAssessmentTab['assessment_stage'] ?? ($re
                           · Clinic Receiving Email: <strong><?= e($settings['vet_lab_receiving_email']) ?></strong>
                         <?php endif; ?>
                       </div>
-                      <?php foreach ($referralGroups as $refCode => $gTests): $first = $gTests[0]; ?>
+                      <?php foreach ($referralGroups as $facLabel => $gTests): $first = $gTests[0]; ?>
                         <div style="margin-top:0.5rem;">
-                          <strong>Referral Code: <?= e($refCode) ?></strong>
-                          <?php if (!empty($first['suggested_facility_name'])): ?>
-                            — <?= e($first['suggested_facility_name']) ?><?= !empty($first['suggested_facility_address']) ? ' (' . e($first['suggested_facility_address']) . ')' : '' ?>
-                          <?php endif; ?>
+                          <strong><?= e($facLabel) ?></strong>
                           <?php if (!empty($first['prep_instructions'])): ?>
                             <div class="vc-muted">Preparation: <?= e($first['prep_instructions']) ?></div>
                           <?php endif; ?>
@@ -649,17 +652,29 @@ $stageRaw = strtoupper((string)($latestAssessmentTab['assessment_stage'] ?? ($re
   <?php if ($addenda !== []): ?>
     <article class="vc-card vc-stagger-enter" id="addenda" style="--stagger-index: <?= $staggerIndex++ ?>;">
       <div class="vc-section-head">
-        <h2 class="vc-section-title">Additional Clinical Notes (Post-Finalization Addenda)</h2>
+        <h2 class="vc-section-title">Post-Finalization Addenda</h2>
       </div>
-      <?php foreach ($addenda as $add): $ed = $add['snapshot']['event_details'] ?? []; ?>
-        <div class="vc-subblock" style="margin-top:0.5rem;">
-          <strong><?= e($add['revision_reason']) ?></strong>
-          <?php if (!empty($ed['addendum_notes'])): ?>
-            <p><?= nl2br(e($ed['addendum_notes'])) ?></p>
-          <?php endif; ?>
-          <div class="vc-muted"><?= e($add['actor_name']) ?> · <?= e(VetClinicalSettingsService::formatForClinic((string)($ed['recorded_at_utc'] ?? $add['created_at']), $tz)) ?></div>
-        </div>
-      <?php endforeach; ?>
+      <div class="vc-addenda-list">
+        <?php foreach ($addenda as $idx => $add):
+          $seqNum = (int)($add['sequence_number'] ?? ($idx + 1));
+          $authorRole = (string)($add['author_role'] ?? 'Veterinarian');
+          $rolePillClass = $authorRole === 'Vet Nurse' ? 'vc-role-pill--nurse' : 'vc-role-pill--vet';
+          $authorName = (string)($add['author_name'] ?? $authorRole);
+          $timeManila = (string)($add['created_at_manila'] ?? VetClinicalSettingsService::formatForClinic((string)($add['created_at'] ?? ''), 'Asia/Manila', 'M j, Y · g:i A'));
+        ?>
+          <div class="vc-addendum-item">
+            <div class="vc-addendum-head">
+              <div class="vc-addendum-meta-left">
+                <strong class="vc-addendum-seq">Addendum #<?= $seqNum ?></strong>
+                <span class="vc-addendum-author"><?= e($authorName) ?></span>
+                <span class="vc-role-pill <?= $rolePillClass ?>"><?= e($authorRole) ?></span>
+              </div>
+              <time class="vc-addendum-time vc-muted"><?= e($timeManila) ?></time>
+            </div>
+            <div class="vc-addendum-body"><?= nl2br(e((string)($add['note_body'] ?? ''))) ?></div>
+          </div>
+        <?php endforeach; ?>
+      </div>
     </article>
   <?php endif; ?>
 </section>

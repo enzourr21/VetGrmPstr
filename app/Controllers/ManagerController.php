@@ -5295,6 +5295,10 @@ final class ManagerController extends Controller
         $q = trim((string)($_GET['q'] ?? ''));
         $posFilter = trim((string)($_GET['position'] ?? ''));
         $wsFilter = trim((string)($_GET['work_status'] ?? ''));
+        $acctStatusFilter = strtolower(trim((string)($_GET['account_status'] ?? 'active')));
+        if (!in_array($acctStatusFilter, ['active', 'inactive', 'all'], true)) {
+            $acctStatusFilter = 'active';
+        }
         $requestedPage = Pagination::parsePage($_GET['page'] ?? 1);
         $perPage = 6;
 
@@ -5303,6 +5307,12 @@ final class ManagerController extends Controller
                 LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id";
         $whereSql = "WHERE e.business_unit_id = ?";
         $params = [$unitId];
+
+        if ($acctStatusFilter === 'active') {
+            $whereSql .= " AND e.employee_status = 'active' AND ua.account_status = 'active'";
+        } elseif ($acctStatusFilter === 'inactive') {
+            $whereSql .= " AND (e.employee_status <> 'active' OR ua.account_status <> 'active')";
+        }
 
         if ($q !== '') {
             $cleanQ = strtoupper(ltrim($q, '#'));
@@ -5340,8 +5350,15 @@ final class ManagerController extends Controller
         $totalEmployees = (int)$cntStmt->fetchColumn();
         $pagination = Pagination::resolve($totalEmployees, $requestedPage, $perPage);
 
-        $sql = "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.phone, e.employee_status, e.created_at,
-                       ua.email,
+        $sql = "SELECT e.employee_id, e.user_account_id, e.first_name, e.last_name, e.position, e.phone, e.employee_status, e.created_at,
+                       ua.email, ua.account_status, ua.is_super_admin,
+                       EXISTS (
+                           SELECT 1
+                           FROM account_role ar_sa
+                           JOIN role r_sa ON r_sa.role_id = ar_sa.role_id
+                           WHERE ar_sa.user_account_id = ua.user_account_id
+                             AND r_sa.role_name IN ('SYSTEM_ADMINISTRATOR', 'SUPER_ADMINISTRATOR')
+                       ) AS has_sysadmin_role,
                        COALESCE(ews.work_status, 'Free') AS work_status
                 {$fromJoins}
                 {$whereSql}
@@ -5395,6 +5412,13 @@ final class ManagerController extends Controller
         if ($wsFilter !== '') {
             $paginationQuery['work_status'] = $wsFilter;
         }
+        if ($acctStatusFilter !== 'active') {
+            $paginationQuery['account_status'] = $acctStatusFilter;
+        }
+
+        $employeeStatusActionBase = $routeUnitId !== null
+            ? "/manager/units/{$routeUnitId}/employees"
+            : '/manager/employees';
 
         $viewData = [
             'title' => "Employees · $unitName",
@@ -5402,6 +5426,9 @@ final class ManagerController extends Controller
             'unitId' => $unitId,
             'unitName' => $unitName,
             'isSuper' => $isSuper,
+            'actorUid' => (int)Session::get('user_id', 0),
+            'actorEmployeeId' => (int)Session::get('employee_id', 0),
+            'employeeStatusActionBase' => $employeeStatusActionBase,
             'isInventoryManagerOnly' => $isInventoryManagerOnly,
             'allUnits' => $isSuper ? Units::all() : [],
             'employees' => $employees,
@@ -5416,6 +5443,7 @@ final class ManagerController extends Controller
             'searchQuery' => $q,
             'positionFilter' => $posFilter,
             'workStatusFilter' => $wsFilter,
+            'accountStatusFilter' => $acctStatusFilter,
         ];
 
         if ($partialTarget === 'manager-employees-results') {
@@ -5447,6 +5475,144 @@ final class ManagerController extends Controller
             return "/manager/units/{$routeUnitId}/employees";
         }
         return '/manager/employees' . ($isSuper ? ('?unit_id=' . $unitId) : '');
+    }
+
+    /**
+     * Explicitly block any direct hard-delete POST attempts on Services, Products, or Employees.
+     */
+    public function blockHardDelete(): void
+    {
+        $this->forbidden('Hard deletion is disabled. Use Deactivate instead.');
+    }
+
+    /**
+     * Business Manager: safely deactivate or reactivate an employee account within their assigned unit.
+     *
+     * Strict Server-Side Guardrails:
+     *  1. A Business Manager cannot deactivate their own account.
+     *  2. A Business Manager cannot modify or deactivate System Administrator accounts.
+     *  3. A Business Manager can only deactivate/reactivate employees within their own assigned business unit(s).
+     */
+    public function updateEmployeeStatus(int $id, ?int $routeUnitId = null): void
+    {
+        [$actorUid, $actorEmployeeId, $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        CSRF::check();
+
+        $redirectUrl = $this->managerEmployeesRedirectUrl($isSuper, $unitId, $routeUnitId);
+
+        $empStmt = $this->db->prepare(
+            "SELECT e.employee_id, e.user_account_id, e.business_unit_id, e.first_name, e.last_name,
+                    e.employee_status, ua.email, ua.account_status, ua.is_super_admin
+             FROM employee e
+             JOIN user_account ua ON ua.user_account_id = e.user_account_id
+             WHERE e.employee_id = ?
+             LIMIT 1"
+        );
+        $empStmt->execute([$id]);
+        $emp = $empStmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$emp) {
+            $this->notFound();
+        }
+
+        // Guardrail 3: Unit scoping
+        if ((int)$emp['business_unit_id'] !== (int)$unitId) {
+            $this->forbidden('Access denied: you can only deactivate or reactivate employees within your assigned business unit.');
+        }
+
+        // Guardrail 1: Cannot deactivate own account
+        if (
+            (int)$emp['user_account_id'] === (int)$actorUid
+            || ($actorEmployeeId > 0 && (int)$emp['employee_id'] === (int)$actorEmployeeId)
+        ) {
+            $this->forbidden('You cannot deactivate or modify the status of your own account.');
+        }
+
+        // Guardrail 2: Cannot modify or deactivate System Administrator accounts
+        $targetIsSysAdmin = !empty($emp['is_super_admin']);
+        if (!$targetIsSysAdmin) {
+            $saRoleStmt = $this->db->prepare(
+                "SELECT 1
+                 FROM account_role ar
+                 JOIN role r ON r.role_id = ar.role_id
+                 WHERE ar.user_account_id = ?
+                   AND r.role_name IN ('SYSTEM_ADMINISTRATOR', 'SUPER_ADMINISTRATOR')
+                 LIMIT 1"
+            );
+            $saRoleStmt->execute([(int)$emp['user_account_id']]);
+            $targetIsSysAdmin = $saRoleStmt->fetchColumn() !== false;
+        }
+        if ($targetIsSysAdmin) {
+            $this->forbidden('Business Managers cannot modify or deactivate System Administrator accounts.');
+        }
+
+        if (EmployeeInvitationService::isAccountBlockedByUnacceptedInvitation($this->db, (int)$emp['user_account_id'])) {
+            $this->flash('error', 'Employee status cannot be changed while the employee has an unaccepted invitation.');
+            $this->redirect($redirectUrl);
+        }
+
+        if ((string)$emp['account_status'] === 'suspended') {
+            $this->flash('error', 'This account is globally suspended by a System Administrator and cannot be modified here.');
+            $this->redirect($redirectUrl);
+        }
+
+        $rawTarget = strtolower(trim((string)($_POST['employee_status'] ?? ($_POST['status'] ?? ''))));
+        if (!in_array($rawTarget, ['active', 'inactive'], true)) {
+            $rawTarget = ((string)$emp['employee_status'] === 'active') ? 'inactive' : 'active';
+        }
+
+        $this->db->beginTransaction();
+        try {
+            $lockStmt = $this->db->prepare(
+                'SELECT employee_status FROM employee WHERE employee_id = ? AND business_unit_id = ? FOR UPDATE'
+            );
+            $lockStmt->execute([$id, $unitId]);
+            $currentStatus = (string)$lockStmt->fetchColumn();
+            if ($currentStatus === '') {
+                $this->db->rollBack();
+                $this->notFound();
+            }
+
+            if ($currentStatus === $rawTarget) {
+                $this->db->rollBack();
+                $this->flash('info', 'This employee already has that status.');
+                $this->redirect($redirectUrl);
+            }
+
+            $this->db->prepare('UPDATE employee SET employee_status = ? WHERE employee_id = ? AND business_unit_id = ?')
+                ->execute([$rawTarget, $id, $unitId]);
+
+            $verb = $rawTarget === 'inactive' ? 'Deactivated' : 'Reactivated';
+            $code = $rawTarget === 'inactive' ? 'employee.deactivated' : 'employee.reactivated';
+            Audit::record(
+                $this->db,
+                $code,
+                "{$verb} employee {$emp['first_name']} {$emp['last_name']} ({$emp['email']}) in {$unitName}.",
+                $unitId,
+                $actorUid,
+                $id,
+                $currentStatus,
+                $rawTarget,
+                'employee',
+                $id
+            );
+
+            $this->db->commit();
+        } catch (\Throwable $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $e;
+        }
+
+        $verb = $rawTarget === 'inactive' ? 'Deactivated' : 'Reactivated';
+        $this->flash('success', "{$verb} employee account for {$emp['first_name']} {$emp['last_name']}. Historical records and attendance attribution remain preserved.");
+        $this->redirect($redirectUrl);
+    }
+
+    public function updateEmployeeStatusUnit(int $routeUnitId, int $id): void
+    {
+        $this->updateEmployeeStatus($id, $routeUnitId);
     }
 
     /**
@@ -5970,6 +6136,11 @@ final class ManagerController extends Controller
             $operatingHours = $hrsStmt->fetchAll();
         }
 
+        $expandedSettingsSection = (string)Session::get('settings_error_section', '');
+        if ($expandedSettingsSection !== '') {
+            Session::forget('settings_error_section');
+        }
+
         $this->render('manager/settings', [
             'title' => "Business Settings · $unitName",
             'activeTab' => 'settings',
@@ -5980,10 +6151,11 @@ final class ManagerController extends Controller
             'settings' => $settings,
             'paymentConfig' => $paymentConfig,
             'operatingHours' => $operatingHours,
+            'expandedSettingsSection' => $expandedSettingsSection,
         ]);
     }
 
-    private function respondSettingsError(string $message, string $redirectUrl, int $status = 422, array $errors = []): void
+    private function respondSettingsError(string $message, string $redirectUrl, int $status = 422, array $errors = [], ?string $sectionId = null): void
     {
         if ($this->isAsyncJsonRequest()) {
             $payload = [
@@ -5994,7 +6166,13 @@ final class ManagerController extends Controller
             if ($errors !== []) {
                 $payload['errors'] = $errors;
             }
+            if ($sectionId !== null) {
+                $payload['section_id'] = $sectionId;
+            }
             $this->respondJsonPayload($payload, $status);
+        }
+        if ($sectionId !== null && $sectionId !== '') {
+            Session::set('settings_error_section', $sectionId);
         }
         $this->flash('error', $message);
         $this->redirect($redirectUrl);
@@ -6034,7 +6212,7 @@ final class ManagerController extends Controller
             $errors['business_email'] = 'Please provide a valid business email address.';
         }
         if ($errors !== []) {
-            $this->respondSettingsError('Please provide a valid business name and business email address.', $redirectUrl, 422, $errors);
+            $this->respondSettingsError('Please provide a valid business name and business email address.', $redirectUrl, 422, $errors, 'business-profile-section');
         }
 
         // Contact Number validation: accepts either 8-digit number or 11-digit phone number
@@ -6044,7 +6222,8 @@ final class ManagerController extends Controller
                 'Contact Number must be either an 8-digit landline number or an 11-digit mobile phone number.',
                 $redirectUrl,
                 422,
-                ['contact_number' => 'Contact Number must be an 8-digit landline or 11-digit mobile number.']
+                ['contact_number' => 'Contact Number must be an 8-digit landline or 11-digit mobile number.'],
+                'business-profile-section'
             );
         }
 
@@ -6185,7 +6364,7 @@ final class ManagerController extends Controller
 
         $res = self::persistOperatingHours($this->db, (int)$unitId, $_POST['hours'] ?? null, (int)$uid);
         if (!$res['ok']) {
-            $this->respondSettingsError((string)$res['error'], $redirectUrl, 422);
+            $this->respondSettingsError((string)$res['error'], $redirectUrl, 422, [], 'operating-hours-section');
         }
 
         $this->respondSettingsSuccess('Operating hours schedule updated successfully.', $redirectUrl);
@@ -6355,7 +6534,7 @@ final class ManagerController extends Controller
             );
         }
 
-        $this->respondSettingsError('Invalid payment configuration request.', $redirectUrl, 422);
+        $this->respondSettingsError('Invalid payment configuration request.', $redirectUrl, 422, [], 'transaction-settings-section');
     }
 
     public function updateOverlapSettings(?int $routeUnitId = null): void
@@ -6368,7 +6547,7 @@ final class ManagerController extends Controller
             : (($this->isSuperAdmin() && isset($_GET['unit_id'])) ? '/manager/settings?unit_id=' . (int)$unitId : '/manager/settings');
 
         if ((int)$unitId === Units::petStoreId()) {
-            $this->respondSettingsError('Appointment overlap settings are only applicable to service-based business units.', $redirectUrl, 422);
+            $this->respondSettingsError('Appointment overlap settings are only applicable to service-based business units.', $redirectUrl, 422, [], 'business-policies-section');
             return;
         }
 
@@ -6380,7 +6559,8 @@ final class ManagerController extends Controller
                 'Maximum Appointment Overlap must be a valid non-negative whole number (in minutes).',
                 $redirectUrl,
                 422,
-                ['max_appointment_overlap_minutes' => 'Enter a valid non-negative whole number in minutes.']
+                ['max_appointment_overlap_minutes' => 'Enter a valid non-negative whole number in minutes.'],
+                'business-policies-section'
             );
             return;
         }

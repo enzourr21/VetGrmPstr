@@ -428,7 +428,7 @@ final class OrderController extends Controller
         $o = $s->fetch() ?: $this->notFound();
         $hydrated = (new OrderCancellationService($this->db))->hydrateOrders([$o], (int)$o['business_unit_id']);
         $o = $hydrated[0] ?? $o;
-        $i = $this->db->prepare('SELECT oi.quantity, oi.unit_price, p.product_name, p.product_category, p.image_url FROM order_item oi JOIN business_product bp ON bp.business_product_id=oi.business_product_id JOIN product p ON p.product_id=bp.product_id WHERE oi.order_id=? ORDER BY oi.order_item_id');
+        $i = $this->db->prepare('SELECT oi.quantity, oi.unit_price, p.product_name, p.product_category, p.image_url, bp.product_status FROM order_item oi JOIN business_product bp ON bp.business_product_id=oi.business_product_id JOIN product p ON p.product_id=bp.product_id WHERE oi.order_id=? ORDER BY oi.order_item_id');
         $i->execute([$id]);
         $lines = $i->fetchAll();
         $isModal = (($_GET['modal'] ?? '') === '1');

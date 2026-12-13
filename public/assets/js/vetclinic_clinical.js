@@ -8,124 +8,221 @@
   'use strict';
 
   // ---------------------------------------------------------------------------
-  // 0. One-Time Open-Section & Scroll Position Persistence Across Form Submits
+  // 0. Toast Helper & In-Place AJAX Section Updates (No Full-Page Rerender)
   // ---------------------------------------------------------------------------
   var consultRoot = document.querySelector('[data-vc-consultation]');
-  var stateStorageKey = consultRoot
-    ? 'vc_consult_state:' + window.location.pathname + window.location.search
-    : null;
 
-  function saveConsultationViewState(source) {
-    if (!consultRoot || !stateStorageKey) return;
-    try {
-      var openSections = [];
-      consultRoot.querySelectorAll('[data-vc-sec-acc].is-open').forEach(function (card) {
-        if (card.id) {
-          openSections.push(card.id);
-        }
-      });
-
-      var extraSectionId = null;
-      if (typeof source === 'string' && source !== '') {
-        extraSectionId = source;
-      } else if (source && typeof source.closest === 'function') {
-        var parentSec = source.closest('[data-vc-sec-acc]');
-        if (parentSec && parentSec.id) {
-          extraSectionId = parentSec.id;
-        } else if (source.closest('[data-vc-rx-modal]')) {
-          extraSectionId = 'section-06';
-        }
-      }
-      if (extraSectionId && openSections.indexOf(extraSectionId) === -1) {
-        openSections.push(extraSectionId);
-      }
-
-      sessionStorage.setItem(stateStorageKey, JSON.stringify({
-        openSections: openSections,
-        scrollY: window.scrollY || window.pageYOffset || 0,
-        ts: Date.now()
-      }));
-    } catch (e) {}
-  }
-
-  function restoreConsultationViewState() {
-    if (!consultRoot || !stateStorageKey) return;
-    var raw = null;
-    try {
-      raw = sessionStorage.getItem(stateStorageKey);
-      if (raw !== null) {
-        sessionStorage.removeItem(stateStorageKey);
-      }
-    } catch (e) {
-      return;
+  function showConsultationToast(message, isError) {
+    if (!message) return;
+    var existing = document.querySelector('[data-vc-ajax-toast]');
+    if (existing && existing.parentNode) {
+      existing.parentNode.removeChild(existing);
     }
-    if (!raw) return;
+    var toast = document.createElement('div');
+    toast.setAttribute('data-vc-ajax-toast', '1');
+    toast.setAttribute('role', isError ? 'alert' : 'status');
+    toast.style.cssText =
+      'position:fixed;right:1.25rem;bottom:1.25rem;z-index:9999;max-width:420px;' +
+      'padding:0.85rem 1.1rem;border-radius:10px;font-size:0.9rem;line-height:1.4;' +
+      'box-shadow:0 10px 30px rgba(15,23,42,0.16);display:flex;align-items:center;gap:0.75rem;' +
+      (isError
+        ? 'background:#fef2f2;color:#991b1b;border:1px solid #fecaca;'
+        : 'background:#f0fdf4;color:#14532d;border:1px solid #bbf7d0;');
 
-    var state = null;
-    try {
-      state = JSON.parse(raw);
-    } catch (e) {
-      return;
-    }
-    if (!state || typeof state !== 'object') return;
-    if (typeof state.ts !== 'number' || (Date.now() - state.ts) > 15000) return;
-
-    var openList = Array.isArray(state.openSections) ? state.openSections : [];
-    var savedScrollY = typeof state.scrollY === 'number' && state.scrollY >= 0 ? state.scrollY : 0;
-
-    consultRoot.classList.add('vc-no-transition');
-
-    openList.forEach(function (secId) {
-      if (typeof secId !== 'string' || !secId) return;
-      var card = document.getElementById(secId);
-      if (!card || !card.hasAttribute('data-vc-sec-acc')) return;
-      if (card.getAttribute('data-locked') === '1') return;
-      var trigger = card.querySelector('[data-vc-sec-trigger]');
-      var panel = card.querySelector('.vc-sec-acc-panel');
-      if (!trigger || trigger.disabled || !panel) return;
-      card.classList.add('is-open');
-      trigger.setAttribute('aria-expanded', 'true');
-      panel.setAttribute('aria-hidden', 'false');
+    var textSpan = document.createElement('span');
+    textSpan.textContent = message;
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '\u00d7';
+    closeBtn.setAttribute('aria-label', 'Dismiss notification');
+    closeBtn.style.cssText =
+      'background:none;border:0;color:inherit;font-size:1.15rem;cursor:pointer;padding:0 0.2rem;line-height:1;';
+    closeBtn.addEventListener('click', function () {
+      if (toast.parentNode) toast.parentNode.removeChild(toast);
     });
 
-    if (window.location.hash && window.history && typeof window.history.replaceState === 'function') {
-      try {
-        window.history.replaceState(null, '', window.location.pathname + window.location.search);
-      } catch (e) {}
-    }
-
-    var applyScroll = function () {
-      try {
-        window.scrollTo({ top: savedScrollY, behavior: 'instant' });
-      } catch (e) {
-        window.scrollTo(0, savedScrollY);
-      }
-    };
-
-    window.requestAnimationFrame(function () {
-      applyScroll();
-      window.requestAnimationFrame(function () {
-        applyScroll();
-        consultRoot.classList.remove('vc-no-transition');
-      });
-    });
+    toast.appendChild(textSpan);
+    toast.appendChild(closeBtn);
+    document.body.appendChild(toast);
+    window.setTimeout(function () {
+      if (toast.parentNode) toast.parentNode.removeChild(toast);
+    }, 5500);
   }
 
-  restoreConsultationViewState();
+  function isInPlaceSectionForm(form) {
+    if (!form || !consultRoot) return false;
+    if (form.closest('.vc-emr-sections')) return true;
+    if (
+      form.hasAttribute('data-vc-rx-form')
+      || form.hasAttribute('data-vc-rx-delete-form')
+      || form.hasAttribute('data-vc-addendum-form')
+      || form.hasAttribute('data-vc-report-form')
+      || form.hasAttribute('data-vc-diag-builder')
+    ) return true;
+    return false;
+  }
+
+  function refreshConsultationInPlace(openSectionIds) {
+    if (!consultRoot) return Promise.resolve();
+    var savedScrollY = window.scrollY || window.pageYOffset || 0;
+
+    return fetch(window.location.href, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' }
+    })
+      .then(function (resp) { return resp.text(); })
+      .then(function (html) {
+        var doc = new DOMParser().parseFromString(html, 'text/html');
+        var freshRoot = doc.querySelector('[data-vc-consultation]');
+        if (!freshRoot) return;
+
+        consultRoot.classList.add('vc-no-transition');
+
+        var swapSelectors = [
+          'header.vc-emr-header',
+          'ol.vc-progress-strip',
+          '.vc-emr-sections',
+          'aside.vc-emr-rail',
+          '[data-vc-report-modal]'
+        ];
+        swapSelectors.forEach(function (sel) {
+          var curEl = consultRoot.querySelector(sel);
+          var newEl = freshRoot.querySelector(sel);
+          if (curEl && newEl) {
+            curEl.replaceWith(newEl);
+          }
+        });
+
+        // Remove omission modal if Section 01 is now completed
+        var curOmitModal = consultRoot.querySelector('[data-vc-omission-modal]');
+        var freshOmitModal = freshRoot.querySelector('[data-vc-omission-modal]');
+        if (curOmitModal && !freshOmitModal) {
+          curOmitModal.remove();
+        }
+
+        // Restore previously open unlocked sections in place
+        (openSectionIds || []).forEach(function (secId) {
+          var card = document.getElementById(secId);
+          if (!card || !card.hasAttribute('data-vc-sec-acc')) return;
+          if (card.getAttribute('data-locked') === '1') return;
+          var trigger = card.querySelector('[data-vc-sec-trigger]');
+          var panel = card.querySelector('.vc-sec-acc-panel');
+          if (!trigger || trigger.disabled || !panel) return;
+          card.classList.add('is-open');
+          trigger.setAttribute('aria-expanded', 'true');
+          panel.setAttribute('aria-hidden', 'false');
+        });
+
+        bindConsultationSectionHandlers();
+
+        window.requestAnimationFrame(function () {
+          try {
+            window.scrollTo({ top: savedScrollY, behavior: 'instant' });
+          } catch (e) {
+            window.scrollTo(0, savedScrollY);
+          }
+          consultRoot.classList.remove('vc-no-transition');
+        });
+      });
+  }
+
+  function submitConsultationFormAjax(form) {
+    if (!form || !consultRoot) return;
+    if (form.dataset.vcSubmitting === '1') return;
+    form.dataset.vcSubmitting = '1';
+
+    var openSectionIds = [];
+    consultRoot.querySelectorAll('[data-vc-sec-acc].is-open').forEach(function (card) {
+      if (card.id) openSectionIds.push(card.id);
+    });
+    var parentSec = form.closest('[data-vc-sec-acc]');
+    if (parentSec && parentSec.id && openSectionIds.indexOf(parentSec.id) === -1) {
+      openSectionIds.push(parentSec.id);
+    } else if (form.closest('[data-vc-rx-modal]') && openSectionIds.indexOf('section-06') === -1) {
+      openSectionIds.push('section-06');
+    } else if (form.closest('[data-vc-report-modal]') && openSectionIds.indexOf('section-05') === -1) {
+      openSectionIds.push('section-05');
+    } else if (form.closest('[data-vc-diag-order-modal]') && openSectionIds.indexOf('section-05') === -1) {
+      openSectionIds.push('section-05');
+    }
+
+    var submitBtns = form.querySelectorAll('button[type="submit"], input[type="submit"]');
+    submitBtns.forEach(function (b) { b.disabled = true; });
+
+    var formData = new FormData(form);
+    fetch(form.action, {
+      method: 'POST',
+      body: formData,
+      credentials: 'same-origin',
+      headers: {
+        'Accept': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest'
+      }
+    })
+      .then(function (resp) {
+        return resp.json().catch(function () {
+          return { ok: false, error: 'Unexpected server response.' };
+        }).then(function (data) {
+          return { httpOk: resp.ok, data: data };
+        });
+      })
+      .then(function (result) {
+        if (!result.httpOk || !result.data || !result.data.ok) {
+          var errMsg = (result.data && result.data.error) ? result.data.error : 'Could not save section changes.';
+          showConsultationToast(errMsg, true);
+          return;
+        }
+        var rxModalEl = document.querySelector('[data-vc-rx-modal]');
+        if (rxModalEl && !rxModalEl.hidden && (form.hasAttribute('data-vc-rx-form') || form.hasAttribute('data-vc-rx-delete-form'))) {
+          rxModalEl.hidden = true;
+        }
+        var addendumModalEl = document.querySelector('[data-vc-addendum-modal]');
+        if (addendumModalEl && !addendumModalEl.hidden && form.hasAttribute('data-vc-addendum-form')) {
+          addendumModalEl.hidden = true;
+          var noteInput = addendumModalEl.querySelector('textarea[name="note_body"]');
+          if (noteInput) noteInput.value = '';
+        }
+        var reportModalEl = document.querySelector('[data-vc-report-modal]');
+        if (reportModalEl && !reportModalEl.hidden && form.hasAttribute('data-vc-report-form')) {
+          reportModalEl.hidden = true;
+        }
+        var diagOrderModalEl = document.querySelector('[data-vc-diag-order-modal]');
+        if (diagOrderModalEl && !diagOrderModalEl.hidden && form.hasAttribute('data-vc-diag-builder')) {
+          diagOrderModalEl.hidden = true;
+        }
+        return refreshConsultationInPlace(openSectionIds).then(function () {
+          showConsultationToast(result.data.message || 'Section saved.', false);
+        });
+      })
+      .catch(function () {
+        showConsultationToast('Network error while saving section. Please try again.', true);
+      })
+      .finally(function () {
+        form.dataset.vcSubmitting = '0';
+        submitBtns.forEach(function (b) { b.disabled = false; });
+      });
+  }
 
   if (consultRoot) {
     consultRoot.addEventListener('submit', function (ev) {
       if (ev.defaultPrevented) return;
       var form = ev.target;
       if (!form || form.tagName !== 'FORM') return;
-      saveConsultationViewState(form);
+      if (isInPlaceSectionForm(form)) {
+        ev.preventDefault();
+        submitConsultationFormAjax(form);
+      }
     });
   }
 
+  function bindConsultationSectionHandlers() {
   // ---------------------------------------------------------------------------
   // 1. Collapsible Staff Section Accordions (Collapsed by Default)
   // ---------------------------------------------------------------------------
   document.querySelectorAll('[data-vc-sec-acc]').forEach(function (card) {
+    if (card.dataset.vcAccBound === '1') return;
+    card.dataset.vcAccBound = '1';
     var trigger = card.querySelector('[data-vc-sec-trigger]');
     var panel = card.querySelector('.vc-sec-acc-panel');
     if (!trigger || !panel) return;
@@ -144,7 +241,8 @@
   // 2. Section 01 On-Demand Omission-Reason Modal
   // ---------------------------------------------------------------------------
   var intakeForm = document.querySelector('[data-vc-intake-form]');
-  if (intakeForm) {
+  if (intakeForm && intakeForm.dataset.vcIntakeBound !== '1') {
+    intakeForm.dataset.vcIntakeBound = '1';
     var modal = document.querySelector('[data-vc-omission-modal]');
     var fieldsHost = modal ? modal.querySelector('[data-vc-omission-fields]') : null;
     var errorBox = modal ? modal.querySelector('[data-vc-omission-error]') : null;
@@ -285,8 +383,7 @@
       if (modal) {
         modal.hidden = true;
       }
-      saveConsultationViewState(intakeForm);
-      intakeForm.submit();
+      submitConsultationFormAjax(intakeForm);
     }
 
     intakeForm.querySelectorAll('button[data-intake-submit-status]').forEach(function (btn) {
@@ -338,89 +435,322 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 3. Section 05 Dynamic Multi-Test Order Builder
+  // 3. Section 05 Two-Step Order Modal + Focused Upload Modal
   // ---------------------------------------------------------------------------
-  var diagBuilder = document.querySelector('[data-vc-diag-builder]');
-  if (diagBuilder) {
+  var diagModal = document.querySelector('[data-vc-diag-order-modal]');
+  var diagBuilder = diagModal ? diagModal.querySelector('[data-vc-diag-builder]') : null;
+
+  if (diagModal && diagBuilder) {
+    var step1El = diagModal.querySelector('[data-vc-diag-step="1"]');
+    var step2El = diagModal.querySelector('[data-vc-diag-step="2"]');
+    var modalSubtitle = diagModal.querySelector('[data-vc-diag-modal-subtitle]');
+    var locBadge = diagModal.querySelector('[data-vc-diag-selected-loc-badge]');
+    var nextBtn = diagModal.querySelector('[data-vc-diag-next]');
+    var backBtn = diagModal.querySelector('[data-vc-diag-back]');
+    var confirmBtn = diagModal.querySelector('[data-vc-diag-confirm]');
+    var closeOrderBtns = diagModal.querySelectorAll('[data-vc-diag-order-close]');
     var rowsHost = diagBuilder.querySelector('[data-vc-diag-rows]');
     var addBtn = diagBuilder.querySelector('[data-vc-diag-add]');
+    var lastOrderTrigger = null;
 
-    function syncReferralVisibility(row) {
-      var locSelect = row.querySelector('[data-vc-diag-location]');
-      var refBox = row.querySelector('[data-vc-diag-referral-fields]');
-      if (!locSelect || !refBox) return;
-      var isExternal = locSelect.value === 'EXTERNAL_REFERRAL';
-      refBox.hidden = !isExternal;
-      if (!isExternal) {
-        refBox.querySelectorAll('input').forEach(function (inp) {
-          inp.value = '';
-        });
+    function syncOrderReferralScope() {
+      var checkedLoc = diagBuilder.querySelector('[data-vc-diag-order-location]:checked');
+      var isExternal = checkedLoc && checkedLoc.value === 'EXTERNAL_REFERRAL';
+      var refBox = diagBuilder.querySelector('[data-vc-diag-referral-fields]');
+      var facInput = diagBuilder.querySelector('[data-vc-diag-facility]');
+      if (refBox) refBox.hidden = !isExternal;
+      if (facInput) {
+        facInput.required = !!isExternal;
+        if (!isExternal) facInput.value = '';
+      }
+      if (locBadge) {
+        locBadge.textContent = isExternal ? 'External Referral' : 'In-House';
       }
     }
 
-    function reindexDiagRows() {
-      if (!rowsHost) return;
-      var rows = rowsHost.querySelectorAll('[data-vc-diag-row]');
-      var showRemove = rows.length > 1;
-      rows.forEach(function (row, idx) {
-        var lbl = row.querySelector('[data-vc-diag-row-label]');
-        if (lbl) {
-          lbl.textContent = 'Test #' + (idx + 1);
+    function setOrderModalStep(step) {
+      var isStep2 = step === 2;
+      if (step1El) step1El.hidden = isStep2;
+      if (step2El) step2El.hidden = !isStep2;
+      if (nextBtn) nextBtn.hidden = isStep2;
+      if (confirmBtn) confirmBtn.hidden = !isStep2;
+      if (backBtn) backBtn.hidden = !isStep2;
+      if (modalSubtitle) {
+        modalSubtitle.textContent = isStep2
+          ? 'Step 2 of 2 · Enter diagnostic test details and confirm.'
+          : 'Step 1 of 2 · Select where the test(s) will be performed.';
+      }
+      if (isStep2) {
+        syncOrderReferralScope();
+        var facInput = diagBuilder.querySelector('[data-vc-diag-facility]');
+        var firstTest = diagBuilder.querySelector('[data-vc-diag-row] input[type="text"]');
+        if (facInput && facInput.required && !facInput.value.trim()) {
+          facInput.focus();
+        } else if (firstTest) {
+          firstTest.focus();
         }
+      }
+    }
+
+    function resetDiagOrderModal() {
+      var inHouseRadio = diagBuilder.querySelector('[data-vc-diag-order-location][value="IN_HOUSE"]');
+      if (inHouseRadio) inHouseRadio.checked = true;
+      syncOrderReferralScope();
+      if (rowsHost) {
+        rowsHost.querySelectorAll('[data-vc-diag-row]').forEach(function (row, idx) {
+          if (idx > 0) {
+            row.remove();
+          } else {
+            row.querySelectorAll('input').forEach(function (inp) { if (!inp.readOnly) inp.value = ''; });
+            row.querySelectorAll('select').forEach(function (sel) { sel.selectedIndex = 0; });
+            var rmBtn = row.querySelector('[data-vc-diag-remove]');
+            if (rmBtn) rmBtn.hidden = true;
+          }
+        });
+      }
+      setOrderModalStep(1);
+    }
+
+    function closeDiagOrderModal() {
+      if (diagModal.hidden) return;
+      diagModal.hidden = true;
+      if (lastOrderTrigger && typeof lastOrderTrigger.focus === 'function') {
+        lastOrderTrigger.focus();
+      }
+    }
+
+    document.querySelectorAll('[data-vc-diag-order-open]').forEach(function (btn) {
+      if (btn.dataset.vcDiagOpenBound === '1') return;
+      btn.dataset.vcDiagOpenBound = '1';
+      btn.addEventListener('click', function () {
+        lastOrderTrigger = btn;
+        resetDiagOrderModal();
+        diagModal.hidden = false;
+      });
+    });
+
+    if (diagModal.dataset.vcDiagModalBound !== '1') {
+      diagModal.dataset.vcDiagModalBound = '1';
+
+      if (nextBtn) {
+        nextBtn.addEventListener('click', function () {
+          setOrderModalStep(2);
+        });
+      }
+      if (backBtn) {
+        backBtn.addEventListener('click', function () {
+          setOrderModalStep(1);
+        });
+      }
+      closeOrderBtns.forEach(function (btn) {
+        btn.addEventListener('click', closeDiagOrderModal);
+      });
+      diagModal.addEventListener('click', function (ev) {
+        if (ev.target === diagModal) closeDiagOrderModal();
+      });
+      document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && !diagModal.hidden) {
+          ev.preventDefault();
+          closeDiagOrderModal();
+        }
+      });
+
+      function reindexDiagRows() {
+        if (!rowsHost) return;
+        var rows = rowsHost.querySelectorAll('[data-vc-diag-row]');
+        var showRemove = rows.length > 1;
+        rows.forEach(function (row, idx) {
+          var rmBtn = row.querySelector('[data-vc-diag-remove]');
+          if (rmBtn) rmBtn.hidden = !showRemove;
+          row.querySelectorAll('[name]').forEach(function (field) {
+            var currentName = field.getAttribute('name') || '';
+            var updatedName = currentName.replace(/^tests\[\d+\]/, 'tests[' + idx + ']');
+            field.setAttribute('name', updatedName);
+          });
+        });
+      }
+
+      function bindDiagRow(row) {
         var rmBtn = row.querySelector('[data-vc-diag-remove]');
         if (rmBtn) {
-          rmBtn.hidden = !showRemove;
+          rmBtn.addEventListener('click', function () {
+            if (!rowsHost) return;
+            var rows = rowsHost.querySelectorAll('[data-vc-diag-row]');
+            if (rows.length <= 1) return;
+            row.remove();
+            reindexDiagRows();
+          });
         }
-        row.querySelectorAll('[name]').forEach(function (field) {
-          var currentName = field.getAttribute('name') || '';
-          var updatedName = currentName.replace(/^tests\[\d+\]/, 'tests[' + idx + ']');
-          field.setAttribute('name', updatedName);
-        });
-      });
-    }
-
-    function bindDiagRow(row) {
-      var locSelect = row.querySelector('[data-vc-diag-location]');
-      if (locSelect) {
-        locSelect.addEventListener('change', function () {
-          syncReferralVisibility(row);
-        });
       }
-      var rmBtn = row.querySelector('[data-vc-diag-remove]');
-      if (rmBtn) {
-        rmBtn.addEventListener('click', function () {
-          if (!rowsHost) return;
-          var rows = rowsHost.querySelectorAll('[data-vc-diag-row]');
-          if (rows.length <= 1) return;
-          row.remove();
-          reindexDiagRows();
-        });
-      }
-      syncReferralVisibility(row);
-    }
 
-    if (rowsHost) {
-      rowsHost.querySelectorAll('[data-vc-diag-row]').forEach(bindDiagRow);
-      reindexDiagRows();
-    }
-
-    if (addBtn && rowsHost) {
-      addBtn.addEventListener('click', function () {
-        var firstRow = rowsHost.querySelector('[data-vc-diag-row]');
-        if (!firstRow) return;
-        var clone = firstRow.cloneNode(true);
-        clone.querySelectorAll('input').forEach(function (inp) {
-          inp.value = '';
-        });
-        clone.querySelectorAll('select').forEach(function (sel) {
-          sel.selectedIndex = 0;
-        });
-        rowsHost.appendChild(clone);
-        bindDiagRow(clone);
+      if (rowsHost) {
+        rowsHost.querySelectorAll('[data-vc-diag-row]').forEach(bindDiagRow);
         reindexDiagRows();
-        var nameInput = clone.querySelector('input[type="text"]');
-        if (nameInput) {
-          nameInput.focus();
+      }
+
+      if (addBtn && rowsHost) {
+        addBtn.addEventListener('click', function () {
+          var firstRow = rowsHost.querySelector('[data-vc-diag-row]');
+          if (!firstRow) return;
+          var clone = firstRow.cloneNode(true);
+          clone.querySelectorAll('input').forEach(function (inp) {
+            if (!inp.readOnly) inp.value = '';
+          });
+          clone.querySelectorAll('select').forEach(function (sel) {
+            sel.selectedIndex = 0;
+          });
+          rowsHost.appendChild(clone);
+          bindDiagRow(clone);
+          reindexDiagRows();
+          var nameInput = clone.querySelector('input[type="text"]');
+          if (nameInput) nameInput.focus();
+        });
+      }
+    }
+  }
+
+  // Cancel Order confirmation
+  document.querySelectorAll('[data-vc-diag-cancel-form]').forEach(function (cForm) {
+    if (cForm.dataset.vcCancelBound === '1') return;
+    cForm.dataset.vcCancelBound = '1';
+    cForm.addEventListener('submit', function (ev) {
+      if (!window.confirm('Cancel this ordered diagnostic test?')) {
+        ev.preventDefault();
+      }
+    });
+  });
+
+  // Focused Report Upload / Supersede Modal
+  var reportModal = document.querySelector('[data-vc-report-modal]');
+  if (reportModal) {
+    var rRecordId = reportModal.getAttribute('data-record-id') || '';
+    var todayManila = reportModal.getAttribute('data-today-manila') || '';
+    var pendingTestsRaw = reportModal.getAttribute('data-pending-tests') || '[]';
+    var pendingTests = [];
+    try { pendingTests = JSON.parse(pendingTestsRaw); } catch (e) { pendingTests = []; }
+
+    var rForm = reportModal.querySelector('[data-vc-report-form]');
+    var rTitle = reportModal.querySelector('[data-vc-report-modal-title]');
+    var rSub = reportModal.querySelector('[data-vc-report-modal-subtitle]');
+    var rPrimaryTest = reportModal.querySelector('[data-vc-report-primary-test]');
+    var rFileInput = reportModal.querySelector('#vc-report-file');
+    var rDateInput = reportModal.querySelector('#vc-report-date');
+    var rFacilityInput = reportModal.querySelector('#vc-report-facility');
+    var rSupWrap = reportModal.querySelector('[data-vc-report-supersede-wrap]');
+    var rSupInput = reportModal.querySelector('#vc-report-supersede-reason');
+    var rExtraWrap = reportModal.querySelector('[data-vc-report-extra-wrap]');
+    var rExtraList = reportModal.querySelector('[data-vc-report-extra-list]');
+    var rSubmitBtn = reportModal.querySelector('[data-vc-report-submit]');
+    var rCloseBtns = reportModal.querySelectorAll('[data-vc-report-close]');
+    var lastReportTrigger = null;
+
+    function closeReportModal() {
+      if (reportModal.hidden) return;
+      reportModal.hidden = true;
+      if (lastReportTrigger && typeof lastReportTrigger.focus === 'function') {
+        lastReportTrigger.focus();
+      }
+    }
+
+    function openReportModal(mode, opts, triggerEl) {
+      if (!rForm) return;
+      lastReportTrigger = triggerEl || null;
+      if (rFileInput) rFileInput.value = '';
+      if (rDateInput) rDateInput.value = todayManila;
+      if (rPrimaryTest) rPrimaryTest.value = String(opts.testId || '');
+
+      var isInHouse = String(opts.testLocation || 'IN_HOUSE').toUpperCase() === 'IN_HOUSE';
+      if (rFacilityInput) {
+        rFacilityInput.value = isInHouse ? 'In-House' : String(opts.facilityName || '');
+      }
+
+      if (mode === 'supersede') {
+        rForm.action = '/vet/clinical/reports/' + opts.reportId + '/supersede';
+        if (rTitle) rTitle.textContent = 'Supersede Diagnostic Report';
+        if (rSub) rSub.textContent = 'Replace the active report file for ' + (opts.testName || 'this test') + '.';
+        if (rSupWrap) rSupWrap.hidden = false;
+        if (rSupInput) { rSupInput.required = true; rSupInput.value = ''; }
+        if (rExtraWrap) rExtraWrap.hidden = true;
+        if (rExtraList) rExtraList.textContent = '';
+        if (rSubmitBtn) rSubmitBtn.textContent = 'Upload Replacement';
+      } else {
+        rForm.action = '/vet/clinical/consultations/' + rRecordId + '/reports/upload';
+        if (rTitle) rTitle.textContent = 'Upload Diagnostic Report';
+        if (rSub) rSub.textContent = 'Pre-linked to ' + (opts.testName || 'selected test') + '.';
+        if (rSupWrap) rSupWrap.hidden = true;
+        if (rSupInput) { rSupInput.required = false; rSupInput.value = ''; }
+        if (rSubmitBtn) rSubmitBtn.textContent = 'Upload Report';
+
+        // Combined report support: show checkbox list ONLY when 2+ pending tests exist
+        var otherPending = pendingTests.filter(function (pt) {
+          return Number(pt.id) !== Number(opts.testId);
+        });
+        if (rExtraWrap && rExtraList) {
+          rExtraList.textContent = '';
+          if (pendingTests.length >= 2 && otherPending.length > 0) {
+            otherPending.forEach(function (pt) {
+              var lbl = document.createElement('label');
+              lbl.className = 'vc-check-inline';
+              var cb = document.createElement('input');
+              cb.type = 'checkbox';
+              cb.name = 'test_ids[]';
+              cb.value = String(pt.id);
+              var txt = document.createElement('span');
+              txt.textContent = pt.name;
+              lbl.appendChild(cb);
+              lbl.appendChild(txt);
+              rExtraList.appendChild(lbl);
+            });
+            rExtraWrap.hidden = false;
+          } else {
+            rExtraWrap.hidden = true;
+          }
+        }
+      }
+
+      reportModal.hidden = false;
+      if (rFileInput) rFileInput.focus();
+    }
+
+    document.querySelectorAll('[data-vc-report-open-upload]').forEach(function (btn) {
+      if (btn.dataset.vcRepBtnBound === '1') return;
+      btn.dataset.vcRepBtnBound = '1';
+      btn.addEventListener('click', function () {
+        openReportModal('upload', {
+          testId: btn.getAttribute('data-test-id') || '',
+          testName: btn.getAttribute('data-test-name') || '',
+          testLocation: btn.getAttribute('data-test-location') || 'IN_HOUSE',
+          facilityName: btn.getAttribute('data-facility-name') || ''
+        }, btn);
+      });
+    });
+
+    document.querySelectorAll('[data-vc-report-open-supersede]').forEach(function (btn) {
+      if (btn.dataset.vcRepBtnBound === '1') return;
+      btn.dataset.vcRepBtnBound = '1';
+      btn.addEventListener('click', function () {
+        openReportModal('supersede', {
+          reportId: btn.getAttribute('data-report-id') || '',
+          testId: btn.getAttribute('data-test-id') || '',
+          testName: btn.getAttribute('data-test-name') || '',
+          testLocation: btn.getAttribute('data-test-location') || 'IN_HOUSE',
+          facilityName: btn.getAttribute('data-facility-name') || ''
+        }, btn);
+      });
+    });
+
+    if (reportModal.dataset.vcRepModalBound !== '1') {
+      reportModal.dataset.vcRepModalBound = '1';
+      rCloseBtns.forEach(function (btn) {
+        btn.addEventListener('click', closeReportModal);
+      });
+      reportModal.addEventListener('click', function (ev) {
+        if (ev.target === reportModal) closeReportModal();
+      });
+      document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && !reportModal.hidden) {
+          ev.preventDefault();
+          closeReportModal();
         }
       });
     }
@@ -430,7 +760,8 @@
   // 4. Section 04 Dynamic Multi-Treatment Batch Builder
   // ---------------------------------------------------------------------------
   var treatBuilder = document.querySelector('[data-vc-treat-builder]');
-  if (treatBuilder) {
+  if (treatBuilder && treatBuilder.dataset.vcTreatBound !== '1') {
+    treatBuilder.dataset.vcTreatBound = '1';
     var treatHost = treatBuilder.querySelector('[data-vc-treat-rows]');
     var treatAddBtn = treatBuilder.querySelector('[data-vc-treat-add]');
 
@@ -628,12 +959,16 @@
     }
 
     document.querySelectorAll('[data-vc-rx-open-add]').forEach(function (btn) {
+      if (btn.dataset.vcRxBtnBound === '1') return;
+      btn.dataset.vcRxBtnBound = '1';
       btn.addEventListener('click', function () {
         openAddRxModal(btn);
       });
     });
 
     document.querySelectorAll('[data-vc-rx-stop-prop]').forEach(function (el) {
+      if (el.dataset.vcRxStopBound === '1') return;
+      el.dataset.vcRxStopBound = '1';
       el.addEventListener('click', function (ev) {
         ev.stopPropagation();
       });
@@ -643,6 +978,8 @@
     });
 
     document.querySelectorAll('[data-vc-rx-card]').forEach(function (card) {
+      if (card.dataset.vcRxCardBound === '1') return;
+      card.dataset.vcRxCardBound = '1';
       function handleOpen() {
         var raw = card.getAttribute('data-rx-json');
         if (!raw) return;
@@ -660,32 +997,34 @@
       });
     });
 
-    if (rxDeleteBtn && rxDeleteForm) {
-      rxDeleteBtn.addEventListener('click', function () {
-        if (!canEdit) return;
-        if (window.confirm('Delete this prescribed medication from the consultation?')) {
-          saveConsultationViewState('section-06');
-          rxDeleteForm.submit();
+    if (rxModal.dataset.vcRxModalBound !== '1') {
+      rxModal.dataset.vcRxModalBound = '1';
+      if (rxDeleteBtn && rxDeleteForm) {
+        rxDeleteBtn.addEventListener('click', function () {
+          if (!canEdit) return;
+          if (window.confirm('Delete this prescribed medication from the consultation?')) {
+            submitConsultationFormAjax(rxDeleteForm);
+          }
+        });
+      }
+
+      rxCloseBtns.forEach(function (btn) {
+        btn.addEventListener('click', closeRxModal);
+      });
+
+      rxModal.addEventListener('click', function (ev) {
+        if (ev.target === rxModal) {
+          closeRxModal();
+        }
+      });
+
+      document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && !rxModal.hidden) {
+          ev.preventDefault();
+          closeRxModal();
         }
       });
     }
-
-    rxCloseBtns.forEach(function (btn) {
-      btn.addEventListener('click', closeRxModal);
-    });
-
-    rxModal.addEventListener('click', function (ev) {
-      if (ev.target === rxModal) {
-        closeRxModal();
-      }
-    });
-
-    document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape' && !rxModal.hidden) {
-        ev.preventDefault();
-        closeRxModal();
-      }
-    });
   }
 
   // ---------------------------------------------------------------------------
@@ -694,7 +1033,8 @@
   var newVisitModal = document.querySelector('[data-vc-new-visit-modal]');
   var newVisitForm = document.querySelector('[data-vc-new-visit-form]');
   var newVisitTrigger = document.querySelector('[data-vc-new-visit-trigger]');
-  if (newVisitModal && newVisitForm && newVisitTrigger) {
+  if (newVisitModal && newVisitForm && newVisitTrigger && newVisitTrigger.dataset.vcNewVisitBound !== '1') {
+    newVisitTrigger.dataset.vcNewVisitBound = '1';
     var confirmNewVisitBtn = newVisitModal.querySelector('[data-vc-new-visit-confirm]');
     var closeNewVisitBtns = newVisitModal.querySelectorAll('[data-vc-new-visit-close]');
 
@@ -737,6 +1077,8 @@
   var delVisitForm = document.querySelector('[data-vc-del-visit-form]');
   if (delVisitForm) {
     document.querySelectorAll('[data-vc-del-visit-btn]').forEach(function (btn) {
+      if (btn.dataset.vcDelBound === '1') return;
+      btn.dataset.vcDelBound = '1';
       btn.addEventListener('click', function (ev) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -750,4 +1092,53 @@
       });
     });
   }
+  // ---------------------------------------------------------------------------
+  // 7. Post-Finalization Addendum Modal (+ Add Addendum)
+  // ---------------------------------------------------------------------------
+  var addendumModal = document.querySelector('[data-vc-addendum-modal]');
+  if (addendumModal) {
+    var addendumNoteInput = addendumModal.querySelector('textarea[name="note_body"]');
+    var addendumCloseBtns = addendumModal.querySelectorAll('[data-vc-addendum-close]');
+    var lastAddendumTrigger = null;
+
+    function closeAddendumModal() {
+      if (addendumModal.hidden) return;
+      addendumModal.hidden = true;
+      if (lastAddendumTrigger && typeof lastAddendumTrigger.focus === 'function') {
+        lastAddendumTrigger.focus();
+      }
+    }
+
+    document.querySelectorAll('[data-vc-addendum-open]').forEach(function (btn) {
+      if (btn.dataset.vcAddendumBtnBound === '1') return;
+      btn.dataset.vcAddendumBtnBound = '1';
+      btn.addEventListener('click', function () {
+        lastAddendumTrigger = btn;
+        if (addendumNoteInput) addendumNoteInput.value = '';
+        addendumModal.hidden = false;
+        if (addendumNoteInput) addendumNoteInput.focus();
+      });
+    });
+
+    if (addendumModal.dataset.vcAddendumModalBound !== '1') {
+      addendumModal.dataset.vcAddendumModalBound = '1';
+      addendumCloseBtns.forEach(function (btn) {
+        btn.addEventListener('click', closeAddendumModal);
+      });
+      addendumModal.addEventListener('click', function (ev) {
+        if (ev.target === addendumModal) {
+          closeAddendumModal();
+        }
+      });
+      document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && !addendumModal.hidden) {
+          ev.preventDefault();
+          closeAddendumModal();
+        }
+      });
+    }
+  }
+  } // end bindConsultationSectionHandlers
+
+  bindConsultationSectionHandlers();
 })();

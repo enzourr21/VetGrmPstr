@@ -113,6 +113,14 @@ final class VetWalkInQueueService
              WHERE ap.appointment_id = ?
              ORDER BY ap.appointment_pet_id ASC"
         );
+        $intakeMrStmt = $db->prepare(
+            "SELECT medical_record_id, record_number, record_status, attending_employee_id
+             FROM medical_record
+             WHERE appointment_id = ? AND business_unit_id = ?
+               AND record_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')
+             ORDER BY medical_record_id ASC
+             LIMIT 1"
+        );
 
         $queue = [];
         foreach ($rows as $r) {
@@ -196,10 +204,18 @@ final class VetWalkInQueueService
             $arrivedAtUtc = (string)($r['walk_in_arrived_at'] ?: $r['created_at']);
             $wait = self::computeWaitDuration($arrivedAtUtc, $nowUtc);
 
+            $intakeMrStmt->execute([$apptId, self::UNIT_ID]);
+            $intakeMr = $intakeMrStmt->fetch() ?: null;
+            $intakeStarted = ((string)$r['status_name'] === 'In Progress') || ($intakeMr !== null && empty($intakeMr['attending_employee_id']));
+            $intakeRecordId = $intakeMr ? (int)$intakeMr['medical_record_id'] : null;
+
             $queue[] = [
                 'appointment_id' => $apptId,
                 'status_name' => (string)$r['status_name'],
-                'queue_status_label' => 'Waiting for Nurse/Vet',
+                'intake_started' => $intakeStarted,
+                'medical_record_id' => $intakeRecordId,
+                'record_number' => $intakeMr ? (string)$intakeMr['record_number'] : null,
+                'queue_status_label' => $intakeStarted ? 'Intake Started · Needs Clinician' : 'Waiting for Clinician',
                 'is_guest' => $isGuest,
                 'owner_name' => $ownerName,
                 'owner_phone' => $ownerPhone,
@@ -221,11 +237,270 @@ final class VetWalkInQueueService
     }
 
     /**
-     * Claim an unclaimed Unit-2 walk-in appointment and immediately initialize its clinical consultation(s).
+     * Vet Assistant action: Start Intake on a waiting Unit-2 walk-in.
+     *
+     * Transitions the walk-in appointment to `In Progress` and initializes an active
+     * `medical_record` + `clinical_encounter` with `attending_employee_id = NULL` and
+     * `walk_in_claimed_at = NULL`, so the walk-in remains visible on the Walk-in Queue
+     * with an `Intake Started · Needs Clinician` badge until a Veterinarian or Vet Nurse
+     * claims clinical ownership.
+     *
+     * @return array{
+     *   ok:bool,
+     *   code:int,
+     *   error?:string,
+     *   appointment_id?:int,
+     *   medical_record_id?:int,
+     *   medical_record_ids?:int[],
+     *   already_started?:bool
+     * }
+     */
+    public static function startWalkInIntake(
+        PDO $db,
+        int $appointmentId,
+        int $actorUserId,
+        ?int $actorEmployeeId,
+        ?string $startedAtUtcOverride = null
+    ): array {
+        $auth = VetClinicalAuthService::assertWalkInIntakeStarter($db, $actorUserId, $actorEmployeeId);
+        if (!$auth['ok']) {
+            return ['ok' => false, 'code' => 403, 'error' => (string)$auth['error']];
+        }
+
+        $verifiedEmpId = $auth['employee_id'];
+        $startedAtUtc = $startedAtUtcOverride !== null && trim($startedAtUtcOverride) !== ''
+            ? VetClinicalWorkflowService::normalizeUtcTimestamp($startedAtUtcOverride)
+            : VetClinicalSettingsService::utcNow();
+        if ($startedAtUtc === null) {
+            return ['ok' => false, 'code' => 422, 'error' => 'Invalid intake start timestamp.'];
+        }
+
+        $settings = VetClinicalSettingsService::getSettings($db);
+        $tzName = (string)$settings['timezone'];
+        $tzObj = new DateTimeZone($tzName);
+        $utcObj = new DateTimeZone('UTC');
+
+        $startedUtcDt = new DateTimeImmutable($startedAtUtc, $utcObj);
+        $startedLocalDt = $startedUtcDt->setTimezone($tzObj);
+
+        $inProgressStatusId = (int)$db->query(
+            "SELECT appointment_status_id FROM appointment_status WHERE status_name = 'In Progress' LIMIT 1"
+        )->fetchColumn();
+        if ($inProgressStatusId <= 0) {
+            return ['ok' => false, 'code' => 500, 'error' => 'Appointment status "In Progress" is not configured.'];
+        }
+
+        $petsToStart = [];
+        $petComplaintsById = [];
+        $fallbackComplaint = '';
+
+        $db->beginTransaction();
+        try {
+            $lockStmt = $db->prepare(
+                "SELECT a.appointment_id, a.business_unit_id, a.appointment_type,
+                        a.is_walk_in, a.walk_in_arrived_at, a.walk_in_claimed_at,
+                        a.notes, a.created_at, st.status_name
+                 FROM appointment a
+                 JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+                 WHERE a.appointment_id = ?
+                 FOR UPDATE"
+            );
+            $lockStmt->execute([$appointmentId]);
+            $appt = $lockStmt->fetch();
+
+            if (!$appt || (int)$appt['business_unit_id'] !== self::UNIT_ID || (string)$appt['appointment_type'] !== 'medical') {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'error' => 'Walk-in appointment was not found in the Veterinary Clinic.'];
+            }
+            if ((int)$appt['is_walk_in'] !== 1) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'error' => 'Start Intake is only available for walk-in appointments.'];
+            }
+
+            $statusName = (string)$appt['status_name'];
+            if (!empty($appt['walk_in_claimed_at']) || in_array($statusName, ['Completed', 'Cancelled', 'Rejected', 'No-Show'], true)) {
+                $db->rollBack();
+                return [
+                    'ok' => false,
+                    'code' => 409,
+                    'error' => 'This walk-in patient has already been claimed by a clinician or is closed.',
+                ];
+            }
+
+            // Check for existing medical_record rows on this walk-in appointment
+            $mrLockStmt = $db->prepare(
+                "SELECT medical_record_id, attending_employee_id, record_status
+                 FROM medical_record
+                 WHERE appointment_id = ? AND business_unit_id = ?
+                 ORDER BY medical_record_id ASC
+                 FOR UPDATE"
+            );
+            $mrLockStmt->execute([$appointmentId, self::UNIT_ID]);
+            $existingMrs = $mrLockStmt->fetchAll();
+
+            if ($existingMrs !== []) {
+                $existingOpenUnassigned = [];
+                foreach ($existingMrs as $emr) {
+                    if (!empty($emr['attending_employee_id'])) {
+                        $db->rollBack();
+                        return [
+                            'ok' => false,
+                            'code' => 409,
+                            'error' => 'This walk-in patient already has an assigned attending clinician.',
+                        ];
+                    }
+                    if ((string)$emr['record_status'] === 'IN_PROGRESS') {
+                        $existingOpenUnassigned[] = (int)$emr['medical_record_id'];
+                    }
+                }
+                if ($existingOpenUnassigned !== []) {
+                    $db->commit();
+                    return [
+                        'ok' => true,
+                        'code' => 200,
+                        'appointment_id' => $appointmentId,
+                        'medical_record_id' => $existingOpenUnassigned[0],
+                        'medical_record_ids' => $existingOpenUnassigned,
+                        'already_started' => true,
+                    ];
+                }
+            }
+
+            $arrivedAtUtc = (string)($appt['walk_in_arrived_at'] ?: $appt['created_at']);
+            $arrivedDt = new DateTimeImmutable($arrivedAtUtc, $utcObj);
+            if ($startedUtcDt < $arrivedDt) {
+                $startedUtcDt = $arrivedDt;
+                $startedAtUtc = $startedUtcDt->format('Y-m-d H:i:s');
+                $startedLocalDt = $startedUtcDt->setTimezone($tzObj);
+            }
+
+            $apStmt = $db->prepare(
+                "SELECT ap.appointment_pet_id, ap.pet_id
+                 FROM appointment_pet ap
+                 WHERE ap.appointment_id = ?
+                 ORDER BY ap.appointment_pet_id ASC"
+            );
+            $apStmt->execute([$appointmentId]);
+            $petsToStart = $apStmt->fetchAll();
+            if ($petsToStart === []) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'error' => 'Walk-in appointment has no patient linked.'];
+            }
+
+            $notesData = json_decode((string)($appt['notes'] ?? ''), true);
+            if (is_array($notesData)) {
+                $fallbackComplaint = trim((string)($notesData['chief_complaint'] ?? ($notesData['reason_for_visit'] ?? '')));
+                if (!empty($notesData['pet_complaints']) && is_array($notesData['pet_complaints'])) {
+                    foreach ($notesData['pet_complaints'] as $pc) {
+                        $pid = (int)($pc['pet_id'] ?? 0);
+                        if ($pid > 0) {
+                            $petComplaintsById[$pid] = trim((string)($pc['chief_complaint'] ?? ''));
+                        }
+                    }
+                }
+            }
+
+            $petCount = count($petsToStart);
+            $durationMins = max(30, $petCount * 30);
+            $localDate = $startedLocalDt->format('Y-m-d');
+            $localTime = $startedLocalDt->format('H:i:s');
+            $beginLocal = $startedLocalDt->format('Y-m-d H:i:s');
+            $endLocal = $startedLocalDt->modify("+{$durationMins} minutes")->format('Y-m-d H:i:s');
+
+            // Transition to In Progress while leaving walk_in_claimed_at and walk_in_claimed_by_employee_id NULL
+            $db->prepare(
+                "UPDATE appointment
+                 SET appointment_status_id = ?,
+                     preferred_date = ?,
+                     preferred_time = ?,
+                     appointment_begin = COALESCE(appointment_begin, ?),
+                     appointment_end = COALESCE(appointment_end, ?),
+                     started_at = COALESCE(started_at, ?),
+                     updated_at = NOW()
+                 WHERE appointment_id = ? AND walk_in_claimed_at IS NULL"
+            )->execute([
+                $inProgressStatusId,
+                $localDate,
+                $localTime,
+                $beginLocal,
+                $endLocal,
+                $startedAtUtc,
+                $appointmentId,
+            ]);
+
+            Audit::record(
+                $db,
+                'vetclinic.walkin.intake_started',
+                "Started walk-in intake for appointment #{$appointmentId} (attending clinician remains unassigned).",
+                self::UNIT_ID,
+                $actorUserId,
+                $verifiedEmpId,
+                $statusName,
+                'In Progress',
+                'appointment',
+                $appointmentId
+            );
+
+            $db->commit();
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            return ['ok' => false, 'code' => 500, 'error' => 'Failed to start walk-in intake: ' . $e->getMessage()];
+        }
+
+        $createdRecordIds = [];
+        $consultationDate = VetClinicalSettingsService::clinicDateFromUtc($startedAtUtc, $tzName);
+
+        foreach ($petsToStart as $ptRow) {
+            $pid = (int)$ptRow['pet_id'];
+            $startRes = VetClinicalWorkflowService::startConsultation(
+                $db,
+                [
+                    'pet_id' => $pid,
+                    'appointment_id' => $appointmentId,
+                    'encounter_started_at' => $startedAtUtc,
+                    'consultation_date' => $consultationDate,
+                    'attending_employee_id' => null,
+                    'allow_assistant_walkin_intake' => true,
+                ],
+                $actorUserId,
+                $actorEmployeeId
+            );
+            if ($startRes['ok'] && !empty($startRes['medical_record_id'])) {
+                $recId = (int)$startRes['medical_record_id'];
+                $createdRecordIds[] = $recId;
+
+                $complaint = $petComplaintsById[$pid] ?? $fallbackComplaint;
+                if ($complaint !== '') {
+                    $db->prepare("UPDATE medical_record SET chief_complaint = ? WHERE medical_record_id = ? AND chief_complaint IS NULL")
+                        ->execute([$complaint, $recId]);
+                }
+            }
+        }
+
+        if ($createdRecordIds === []) {
+            return ['ok' => false, 'code' => 500, 'error' => 'Walk-in intake was started, but medical record initialization failed.'];
+        }
+
+        return [
+            'ok' => true,
+            'code' => 200,
+            'appointment_id' => $appointmentId,
+            'medical_record_id' => $createdRecordIds[0],
+            'medical_record_ids' => $createdRecordIds,
+            'already_started' => false,
+        ];
+    }
+
+    /**
+     * Claim Attending Clinician ownership for an unassigned Unit-2 walk-in appointment
+     * (either untouched WAITING or already IN_PROGRESS via Assistant Start Intake).
      *
      * Restricted strictly to active Unit-2 Veterinarians (`VETERINARIAN_WORKSPACE` / `VETERINARIAN`),
      * Veterinary Nurses (`VETERINARY_NURSE_WORKSPACE` / `NURSE`), or Super Administrator.
-     * Uses `SELECT ... FOR UPDATE` inside a DB transaction to prevent concurrent double-claims.
+     * Uses `SELECT ... FOR UPDATE` + atomic `WHERE attending_employee_id IS NULL` update inside
+     * a DB transaction to prevent concurrent double-claims.
      *
      * @return array{
      *   ok:bool,
@@ -246,31 +521,24 @@ final class VetWalkInQueueService
         ?int $actorEmployeeId,
         ?string $claimedAtUtcOverride = null
     ): array {
-        $allowedRoles = array_merge(
-            VetClinicalAuthService::ROLES_VETERINARIAN,
-            VetClinicalAuthService::ROLES_NURSE
-        );
-        $auth = VetClinicalAuthService::assertUnit2Role(
+        $auth = VetClinicalAuthService::assertAttendingClinician(
             $db,
             $actorUserId,
             $actorEmployeeId,
-            $allowedRoles,
-            'claim a walk-in patient and start consultation'
+            'claim attending clinician ownership for a walk-in patient'
         );
         if (!$auth['ok']) {
             return ['ok' => false, 'code' => 403, 'error' => (string)$auth['error']];
         }
 
         $verifiedEmpId = $auth['employee_id'];
-        $vetAuth = VetClinicalAuthService::assertUnit2Role(
-            $db,
-            $actorUserId,
-            $actorEmployeeId,
-            VetClinicalAuthService::ROLES_VETERINARIAN,
-            'act as attending veterinarian'
-        );
-        $isVetActor = $vetAuth['ok'] && !$vetAuth['is_super_admin'];
-        $attendingEmpId = ($isVetActor && $verifiedEmpId !== null && $verifiedEmpId > 0) ? $verifiedEmpId : null;
+        // Both Veterinarians and Vet Nurses hold attending_employee_id upon claiming.
+        $attendingEmpId = ($verifiedEmpId !== null && $verifiedEmpId > 0 && VetClinicalAuthService::isAttendingEligibleEmployee($db, $verifiedEmpId))
+            ? $verifiedEmpId
+            : null;
+        if ($attendingEmpId === null && empty($auth['is_super_admin'])) {
+            return ['ok' => false, 'code' => 403, 'error' => 'Only active Veterinary Clinic Veterinarians and Veterinary Nurses can hold attending clinician ownership.'];
+        }
 
         $claimedAtUtc = $claimedAtUtcOverride !== null && trim($claimedAtUtcOverride) !== ''
             ? VetClinicalWorkflowService::normalizeUtcTimestamp($claimedAtUtcOverride)
@@ -298,6 +566,7 @@ final class VetWalkInQueueService
         $petComplaintsById = [];
         $fallbackComplaint = '';
         $arrivedAtUtc = '';
+        $existingClaimedRecordIds = [];
 
         $db->beginTransaction();
         try {
@@ -324,13 +593,35 @@ final class VetWalkInQueueService
             }
 
             $statusName = (string)$appt['status_name'];
-            if (!empty($appt['walk_in_claimed_at']) || in_array($statusName, ['In Progress', 'Completed', 'Cancelled', 'Rejected', 'No-Show'], true)) {
+            if (!empty($appt['walk_in_claimed_at']) || in_array($statusName, ['Completed', 'Cancelled', 'Rejected', 'No-Show'], true)) {
                 $db->rollBack();
                 return [
                     'ok' => false,
                     'code' => 409,
                     'error' => 'This walk-in patient has already been claimed or is no longer waiting in the queue.',
                 ];
+            }
+
+            // Lock any existing medical_record rows (e.g., created by Vet Assistant Start Intake)
+            $mrLockStmt = $db->prepare(
+                "SELECT medical_record_id, attending_employee_id, record_status
+                 FROM medical_record
+                 WHERE appointment_id = ? AND business_unit_id = ?
+                 ORDER BY medical_record_id ASC
+                 FOR UPDATE"
+            );
+            $mrLockStmt->execute([$appointmentId, self::UNIT_ID]);
+            $existingMrs = $mrLockStmt->fetchAll();
+
+            foreach ($existingMrs as $emr) {
+                if (!empty($emr['attending_employee_id'])) {
+                    $db->rollBack();
+                    return [
+                        'ok' => false,
+                        'code' => 409,
+                        'error' => 'This walk-in patient has already been claimed by another clinician.',
+                    ];
+                }
             }
 
             $arrivedAtUtc = (string)($appt['walk_in_arrived_at'] ?: $appt['created_at']);
@@ -382,13 +673,13 @@ final class VetWalkInQueueService
                  SET appointment_status_id = ?,
                      preferred_date = ?,
                      preferred_time = ?,
-                     appointment_begin = ?,
-                     appointment_end = ?,
-                     started_at = ?,
+                     appointment_begin = COALESCE(appointment_begin, ?),
+                     appointment_end = COALESCE(appointment_end, ?),
+                     started_at = COALESCE(started_at, ?),
                      walk_in_claimed_at = ?,
                      walk_in_claimed_by_employee_id = ?,
                      updated_at = NOW()
-                 WHERE appointment_id = ?"
+                 WHERE appointment_id = ? AND walk_in_claimed_at IS NULL"
             );
             $upd->execute([
                 $inProgressStatusId,
@@ -401,6 +692,45 @@ final class VetWalkInQueueService
                 $verifiedEmpId,
                 $appointmentId,
             ]);
+            if ($upd->rowCount() !== 1) {
+                $db->rollBack();
+                return [
+                    'ok' => false,
+                    'code' => 409,
+                    'error' => 'This walk-in patient was just claimed by another clinician.',
+                ];
+            }
+
+            // If Vet Assistant already started intake, atomically assign attending_employee_id
+            // while preserving all existing Section 01/04 entries intact.
+            if ($existingMrs !== []) {
+                $mrClaimUpd = $db->prepare(
+                    "UPDATE medical_record
+                     SET attending_employee_id = ?,
+                         updated_by_user_id = ?,
+                         updated_at = NOW()
+                     WHERE appointment_id = ?
+                       AND business_unit_id = ?
+                       AND attending_employee_id IS NULL"
+                );
+                $mrClaimUpd->execute([
+                    $attendingEmpId,
+                    $actorUserId,
+                    $appointmentId,
+                    self::UNIT_ID,
+                ]);
+                if ($attendingEmpId !== null && $mrClaimUpd->rowCount() < 1) {
+                    $db->rollBack();
+                    return [
+                        'ok' => false,
+                        'code' => 409,
+                        'error' => 'This walk-in patient has already been claimed by another clinician.',
+                    ];
+                }
+                foreach ($existingMrs as $emr) {
+                    $existingClaimedRecordIds[] = (int)$emr['medical_record_id'];
+                }
+            }
 
             // Ensure performed_service rows exist and reflect the claiming clinician for active schedule visibility
             $existingPsStmt = $db->prepare(
@@ -472,6 +802,20 @@ final class VetWalkInQueueService
                 $db->rollBack();
             }
             return ['ok' => false, 'code' => 500, 'error' => 'Failed to claim walk-in: ' . $e->getMessage()];
+        }
+
+        // If medical_record(s) already existed from Assistant Start Intake, return them intact!
+        if ($existingClaimedRecordIds !== []) {
+            return [
+                'ok' => true,
+                'code' => 200,
+                'appointment_id' => $appointmentId,
+                'walk_in_arrived_at' => $arrivedAtUtc,
+                'claimed_at_utc' => $claimedAtUtc,
+                'medical_record_id' => $existingClaimedRecordIds[0],
+                'medical_record_ids' => $existingClaimedRecordIds,
+                'encounter_ids' => [],
+            ];
         }
 
         // Delegate medical_record & initial clinical_encounter creation to VetClinicalWorkflowService

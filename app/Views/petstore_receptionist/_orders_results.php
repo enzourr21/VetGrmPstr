@@ -26,9 +26,9 @@ $resolveOrderMeta = static function (array $row): array {
 
     $statusLabel = match ($st) {
         'pending' => 'Pending',
-        'confirmed' => 'Confirmed',
+        'confirmed' => 'Ready',
         'processing' => 'Ready for dispatch',
-        'ready_for_pickup' => 'Ready for pickup',
+        'ready_for_pickup' => 'Awaiting Customer',
         'out_for_delivery' => 'Out for delivery',
         'completed' => $isDelivery ? 'Delivered' : 'Completed',
         'delivery_failed' => 'Delivery failed',
@@ -147,7 +147,7 @@ $resolveOrderMeta = static function (array $row): array {
     </table>
   </div>
 
-  <?php if ($activeTab === 'all' && $totalOrdersCount > 0): ?>
+  <?php if ($totalOrdersCount > 0): ?>
     <?php
     $buildOrdersPageUrl = static function (int $pageNum) use ($activeTab, $statusFilter, $q): string {
         $params = ['tab' => $activeTab];
@@ -373,135 +373,7 @@ if (!empty($selectedOrder)) {
           <?php endif; ?>
         </section>
 
-        <!-- Section 2: Receptionist Actions (Shown only when actionable) -->
-        <?php if ($hasStatusAction || $hasCancelAction): ?>
-          <section class="card dlv-actions-card" aria-label="Order actions">
-            <h4 class="od-section-title" style="margin-bottom: 0.85rem;">Actions</h4>
-            <div class="dlv-action-stack">
-              <?php if ($isPickup): ?>
-                <?php if ($st === 'pending'): ?>
-                  <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Confirming..." style="margin: 0;">
-                    <div class="async-form-errors" data-async-form-errors hidden></div>
-                    <?= \App\Core\CSRF::field() ?>
-                    <input type="hidden" name="status" value="confirmed">
-                    <button type="submit" class="btn primary btn-sm">Confirm Order</button>
-                  </form>
-                <?php elseif ($st === 'confirmed'): ?>
-                  <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Updating..." style="margin: 0;">
-                    <div class="async-form-errors" data-async-form-errors hidden></div>
-                    <?= \App\Core\CSRF::field() ?>
-                    <input type="hidden" name="status" value="ready_for_pickup">
-                    <button type="submit" class="btn primary btn-sm">Mark Ready for Pickup</button>
-                  </form>
-                <?php elseif ($st === 'ready_for_pickup'): ?>
-                  <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Completing..." class="dlv-complete-form">
-                    <div class="async-form-errors" data-async-form-errors hidden></div>
-                    <?= \App\Core\CSRF::field() ?>
-                    <input type="hidden" name="status" value="completed">
-                    <?php if ($isPickupPendingCod): ?>
-                      <label class="dlv-check-row dlv-cod-confirm">
-                        <input type="checkbox" name="confirm_cod_collected" value="1">
-                        <span>Confirm COD cash collected in-store (₱<?= number_format((float)$orderModal['total_amount'], 2) ?>)</span>
-                      </label>
-                    <?php endif; ?>
-                    <div>
-                      <button type="submit" class="btn primary btn-sm">Complete In-Store Pickup</button>
-                    </div>
-                  </form>
-                <?php elseif ($st === 'completed' && $isPickupPendingCod): ?>
-                  <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/collect-cod" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Confirming..." style="margin: 0;">
-                    <div class="async-form-errors" data-async-form-errors hidden></div>
-                    <?= \App\Core\CSRF::field() ?>
-                    <button type="submit" class="btn primary btn-sm">Confirm In-Store COD Collected (₱<?= number_format((float)$orderModal['total_amount'], 2) ?>)</button>
-                  </form>
-                <?php elseif ($st === 'void'): ?>
-                  <form method="post"
-                        action="/petstore/receptionist/orders/<?= $ordId ?>/remove-void"
-                        data-async-mutate
-                        data-async-target="receptionist-orders-results"
-                        data-async-pending="Removing..."
-                        data-confirm="Remove voided Order #ORD-<?= $ordId ?> from the interface?"
-                        style="margin: 0;">
-                    <?= \App\Core\CSRF::field() ?>
-                    <div class="async-form-errors" data-async-form-errors hidden></div>
-                    <button type="submit" class="btn danger btn-sm">Remove from Interface</button>
-                  </form>
-                <?php endif; ?>
-              <?php else: ?>
-                <?php if ($st === 'pending'): ?>
-                  <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/delivery-status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Confirming..." style="margin: 0;">
-                    <div class="async-form-errors" data-async-form-errors hidden></div>
-                    <?= \App\Core\CSRF::field() ?>
-                    <input type="hidden" name="status" value="confirmed">
-                    <button type="submit" class="btn primary btn-sm">Confirm Delivery Order</button>
-                  </form>
-                <?php elseif ($st === 'confirmed'): ?>
-                  <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/delivery-status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Updating..." style="margin: 0;">
-                    <div class="async-form-errors" data-async-form-errors hidden></div>
-                    <?= \App\Core\CSRF::field() ?>
-                    <input type="hidden" name="status" value="out_for_delivery">
-                    <button type="submit" class="btn primary btn-sm">Mark Out for Delivery</button>
-                  </form>
-                <?php elseif ($st === 'void'): ?>
-                  <form method="post"
-                        action="/petstore/receptionist/orders/<?= $ordId ?>/remove-void"
-                        data-async-mutate
-                        data-async-target="receptionist-orders-results"
-                        data-async-pending="Removing..."
-                        data-confirm="Remove voided Order #ORD-<?= $ordId ?> from the interface?"
-                        style="margin: 0;">
-                    <?= \App\Core\CSRF::field() ?>
-                    <div class="async-form-errors" data-async-form-errors hidden></div>
-                    <button type="submit" class="btn danger btn-sm">Remove from Interface</button>
-                  </form>
-                <?php endif; ?>
-              <?php endif; ?>
-
-              <?php if ($hasCancelAction): ?>
-                <div class="<?= $hasStatusAction ? 'dlv-fail-form' : '' ?>">
-                  <?php if (!empty($orderModal['can_cancel_unpaid'])): ?>
-                    <form method="post"
-                          action="/petstore/receptionist/orders/<?= $ordId ?>/cancel"
-                          data-async-mutate
-                          data-async-target="receptionist-orders-results"
-                          data-async-pending="Cancelling..."
-                          data-confirm="Cancel Order #ORD-<?= $ordId ?>?"
-                          style="margin: 0;">
-                      <?= \App\Core\CSRF::field() ?>
-                      <div class="async-form-errors" data-async-form-errors hidden></div>
-                      <label for="cancel-reason-<?= $ordId ?>" class="dlv-attempt-summary-label" style="margin-bottom: 0.35rem;">Cancel order</label>
-                      <div class="dlv-inline-form-row">
-                        <input type="text" id="cancel-reason-<?= $ordId ?>" name="cancellation_reason" required maxlength="255" placeholder="Cancellation reason" class="dlv-text-input">
-                        <button type="submit" class="btn danger btn-sm">Cancel Unpaid Order</button>
-                      </div>
-                    </form>
-                  <?php elseif (!empty($orderModal['can_request_paid_cancellation'])): ?>
-                    <form method="post"
-                          action="/petstore/receptionist/orders/<?= $ordId ?>/cancel-refund-request"
-                          data-async-mutate
-                          data-async-target="receptionist-orders-results"
-                          data-async-pending="Submitting..."
-                          style="margin: 0;">
-                      <?= \App\Core\CSRF::field() ?>
-                      <div class="async-form-errors" data-async-form-errors hidden></div>
-                      <label for="cancel-rf-reason-<?= $ordId ?>" class="dlv-attempt-summary-label" style="margin-bottom: 0.35rem;">Request cancellation &amp; refund</label>
-                      <div class="dlv-inline-form-row">
-                        <input type="text" id="cancel-rf-reason-<?= $ordId ?>" name="cancellation_reason" required maxlength="500" placeholder="Cancellation &amp; refund reason" class="dlv-text-input">
-                        <button type="submit" class="btn secondary btn-sm">Submit Request</button>
-                      </div>
-                    </form>
-                  <?php elseif (($orderModal['refund_request_status'] ?? '') === 'pending'): ?>
-                    <p class="caption muted" style="margin: 0;">
-                      Cancellation &amp; refund request is pending Business Manager review.
-                    </p>
-                  <?php endif; ?>
-                </div>
-              <?php endif; ?>
-            </div>
-          </section>
-        <?php endif; ?>
-
-        <!-- Section 3: Customer & Fulfillment + Payment -->
+        <!-- Section 2: Customer & Fulfillment + Payment -->
         <div class="od-info-grid">
           <section class="card od-info-card">
             <div class="od-info-card-head">
@@ -722,5 +594,164 @@ if (!empty($selectedOrder)) {
         <?php endif; ?>
       </div>
     </div>
+
+    <?php if ($hasStatusAction || $hasCancelAction): ?>
+      <div class="modal-foot ord-modal-footer-actions" aria-label="Order actions" style="display: flex; justify-content: flex-end; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+        <?php if ($hasCancelAction): ?>
+          <?php if (!empty($orderModal['can_cancel_unpaid'])): ?>
+            <button type="button"
+                    class="btn danger btn-sm"
+                    data-modal-open="rec-cancel-order-modal-<?= $ordId ?>">
+              Cancel Order
+            </button>
+          <?php elseif (!empty($orderModal['can_request_paid_cancellation'])): ?>
+            <button type="button"
+                    class="btn danger btn-sm"
+                    data-modal-open="rec-cancel-refund-modal-<?= $ordId ?>">
+              Cancel Order
+            </button>
+          <?php elseif (($orderModal['refund_request_status'] ?? '') === 'pending'): ?>
+            <span class="caption muted" style="margin-right: auto;">Cancellation &amp; refund request pending Business Manager review.</span>
+          <?php endif; ?>
+        <?php endif; ?>
+
+        <?php if ($isPickup): ?>
+          <?php if ($st === 'pending'): ?>
+            <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Confirming..." style="margin: 0;">
+              <div class="async-form-errors" data-async-form-errors hidden></div>
+              <?= \App\Core\CSRF::field() ?>
+              <input type="hidden" name="status" value="confirmed">
+              <button type="submit" class="btn primary btn-sm">Confirm Order</button>
+            </form>
+          <?php elseif ($st === 'confirmed'): ?>
+            <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Updating..." style="margin: 0;">
+              <div class="async-form-errors" data-async-form-errors hidden></div>
+              <?= \App\Core\CSRF::field() ?>
+              <input type="hidden" name="status" value="ready_for_pickup">
+              <button type="submit" class="btn primary btn-sm">Mark Awaiting Customer</button>
+            </form>
+          <?php elseif ($st === 'ready_for_pickup'): ?>
+            <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Completing..." class="dlv-complete-form" style="margin: 0; display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+              <div class="async-form-errors" data-async-form-errors hidden></div>
+              <?= \App\Core\CSRF::field() ?>
+              <input type="hidden" name="status" value="completed">
+              <?php if ($isPickupPendingCod): ?>
+                <label class="dlv-check-row dlv-cod-confirm" style="margin: 0;">
+                  <input type="checkbox" name="confirm_cod_collected" value="1">
+                  <span>Confirm COD collected (₱<?= number_format((float)$orderModal['total_amount'], 2) ?>)</span>
+                </label>
+              <?php endif; ?>
+              <button type="submit" class="btn primary btn-sm">Complete In-Store Pickup</button>
+            </form>
+          <?php elseif ($st === 'completed' && $isPickupPendingCod): ?>
+            <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/collect-cod" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Confirming..." style="margin: 0;">
+              <div class="async-form-errors" data-async-form-errors hidden></div>
+              <?= \App\Core\CSRF::field() ?>
+              <button type="submit" class="btn primary btn-sm">Confirm In-Store COD Collected (₱<?= number_format((float)$orderModal['total_amount'], 2) ?>)</button>
+            </form>
+          <?php elseif ($st === 'void'): ?>
+            <form method="post"
+                  action="/petstore/receptionist/orders/<?= $ordId ?>/remove-void"
+                  data-async-mutate
+                  data-async-target="receptionist-orders-results"
+                  data-async-pending="Removing..."
+                  data-confirm="Remove voided Order #ORD-<?= $ordId ?> from the interface?"
+                  style="margin: 0;">
+              <?= \App\Core\CSRF::field() ?>
+              <div class="async-form-errors" data-async-form-errors hidden></div>
+              <button type="submit" class="btn danger btn-sm">Remove from Interface</button>
+            </form>
+          <?php endif; ?>
+        <?php else: ?>
+          <?php if ($st === 'pending'): ?>
+            <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/delivery-status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Confirming..." style="margin: 0;">
+              <div class="async-form-errors" data-async-form-errors hidden></div>
+              <?= \App\Core\CSRF::field() ?>
+              <input type="hidden" name="status" value="confirmed">
+              <button type="submit" class="btn primary btn-sm">Confirm Order</button>
+            </form>
+          <?php elseif ($st === 'confirmed'): ?>
+            <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/delivery-status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Updating..." style="margin: 0;">
+              <div class="async-form-errors" data-async-form-errors hidden></div>
+              <?= \App\Core\CSRF::field() ?>
+              <input type="hidden" name="status" value="out_for_delivery">
+              <button type="submit" class="btn primary btn-sm">Mark Out for Delivery</button>
+            </form>
+          <?php elseif ($st === 'void'): ?>
+            <form method="post"
+                  action="/petstore/receptionist/orders/<?= $ordId ?>/remove-void"
+                  data-async-mutate
+                  data-async-target="receptionist-orders-results"
+                  data-async-pending="Removing..."
+                  data-confirm="Remove voided Order #ORD-<?= $ordId ?> from the interface?"
+                  style="margin: 0;">
+              <?= \App\Core\CSRF::field() ?>
+              <div class="async-form-errors" data-async-form-errors hidden></div>
+              <button type="submit" class="btn danger btn-sm">Remove from Interface</button>
+            </form>
+          <?php endif; ?>
+        <?php endif; ?>
+      </div>
+    <?php endif; ?>
   </dialog>
+
+  <?php if (!empty($orderModal['can_cancel_unpaid'])): ?>
+    <dialog id="rec-cancel-order-modal-<?= $ordId ?>" class="modal" aria-labelledby="rec-cancel-order-title-<?= $ordId ?>">
+      <div class="modal-head">
+        <h3 id="rec-cancel-order-title-<?= $ordId ?>">Cancel Order #ORD-<?= $ordId ?></h3>
+        <button type="button" class="btn ghost btn-sm" data-modal-close aria-label="Close dialog">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="caption muted" style="margin: 0 0 0.85rem;">
+          Please provide a reason for cancelling this order. Reserved inventory (if any) will be released automatically.
+        </p>
+        <form method="post"
+              action="/petstore/receptionist/orders/<?= $ordId ?>/cancel"
+              data-async-mutate
+              data-async-target="receptionist-orders-results"
+              data-async-pending="Cancelling..."
+              style="margin: 0;">
+          <?= \App\Core\CSRF::field() ?>
+          <div class="async-form-errors" data-async-form-errors hidden></div>
+          <div class="field" style="margin-bottom: 1rem;">
+            <label for="cancel-reason-<?= $ordId ?>" class="caption" style="display: block; margin-bottom: 0.25rem;">Cancellation Reason *</label>
+            <textarea id="cancel-reason-<?= $ordId ?>" name="cancellation_reason" required maxlength="255" rows="3" placeholder="Enter reason for cancelling this order..." style="width: 100%;"></textarea>
+          </div>
+          <div class="row" style="gap: 0.5rem; justify-content: flex-end;">
+            <button type="button" class="btn ghost btn-sm" data-modal-close>Keep Order</button>
+            <button type="submit" class="btn danger btn-sm">Confirm Cancellation</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+  <?php elseif (!empty($orderModal['can_request_paid_cancellation'])): ?>
+    <dialog id="rec-cancel-refund-modal-<?= $ordId ?>" class="modal" aria-labelledby="rec-cancel-refund-title-<?= $ordId ?>">
+      <div class="modal-head">
+        <h3 id="rec-cancel-refund-title-<?= $ordId ?>">Cancel &amp; Request Refund — #ORD-<?= $ordId ?></h3>
+        <button type="button" class="btn ghost btn-sm" data-modal-close aria-label="Close dialog">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="caption muted" style="margin: 0 0 0.85rem;">
+          This order is already paid. Provide a required reason to submit a cancellation and refund request for Business Manager review.
+        </p>
+        <form method="post"
+              action="/petstore/receptionist/orders/<?= $ordId ?>/cancel-refund-request"
+              data-async-mutate
+              data-async-target="receptionist-orders-results"
+              data-async-pending="Submitting..."
+              style="margin: 0;">
+          <?= \App\Core\CSRF::field() ?>
+          <div class="async-form-errors" data-async-form-errors hidden></div>
+          <div class="field" style="margin-bottom: 1rem;">
+            <label for="cancel-rf-reason-<?= $ordId ?>" class="caption" style="display: block; margin-bottom: 0.25rem;">Cancellation &amp; Refund Reason *</label>
+            <textarea id="cancel-rf-reason-<?= $ordId ?>" name="cancellation_reason" required maxlength="500" rows="3" placeholder="Enter reason for cancellation &amp; refund request..." style="width: 100%;"></textarea>
+          </div>
+          <div class="row" style="gap: 0.5rem; justify-content: flex-end;">
+            <button type="button" class="btn ghost btn-sm" data-modal-close>Keep Order</button>
+            <button type="submit" class="btn danger btn-sm">Submit Cancellation Request</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+  <?php endif; ?>
 <?php endforeach; ?>

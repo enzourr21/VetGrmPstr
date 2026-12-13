@@ -20,11 +20,15 @@ final class VetClinicalAuthService
     public const ROLES_RECEPTIONIST = ['RECEPTIONIST'];
     public const ROLES_NURSE = ['VETERINARY_NURSE_WORKSPACE', 'NURSE'];
     public const ROLES_VETERINARIAN = ['VETERINARIAN_WORKSPACE', 'VETERINARIAN'];
+    public const ROLES_ASSISTANT = ['VETERINARY_TECHNICIAN_WORKSPACE', 'TECHNICIAN'];
+    public const ROLES_ATTENDING_CLINICIANS = ['VETERINARIAN_WORKSPACE', 'VETERINARIAN', 'VETERINARY_NURSE_WORKSPACE', 'NURSE'];
 
     public const ROLES_CHECKIN_OR_LINK = ['RECEPTIONIST', 'VETERINARY_NURSE_WORKSPACE', 'NURSE'];
-    public const ROLES_INTAKE_WRITERS = ['VETERINARY_NURSE_WORKSPACE', 'NURSE', 'VETERINARIAN_WORKSPACE', 'VETERINARIAN'];
-    public const ROLES_TREATMENT_WRITERS = ['VETERINARY_NURSE_WORKSPACE', 'NURSE', 'VETERINARIAN_WORKSPACE', 'VETERINARIAN'];
+    public const ROLES_INTAKE_WRITERS = ['VETERINARY_TECHNICIAN_WORKSPACE', 'TECHNICIAN', 'VETERINARY_NURSE_WORKSPACE', 'NURSE', 'VETERINARIAN_WORKSPACE', 'VETERINARIAN'];
+    public const ROLES_TREATMENT_WRITERS = ['VETERINARY_TECHNICIAN_WORKSPACE', 'TECHNICIAN', 'VETERINARY_NURSE_WORKSPACE', 'NURSE', 'VETERINARIAN_WORKSPACE', 'VETERINARIAN'];
     public const ROLES_REPORT_UPLOADERS = ['VETERINARY_NURSE_WORKSPACE', 'NURSE', 'VETERINARIAN_WORKSPACE', 'VETERINARIAN'];
+    public const ROLES_FINALIZERS = ['VETERINARY_NURSE_WORKSPACE', 'NURSE', 'VETERINARIAN_WORKSPACE', 'VETERINARIAN'];
+    public const ROLES_ADDENDUM_WRITERS = ['VETERINARY_NURSE_WORKSPACE', 'NURSE', 'VETERINARIAN_WORKSPACE', 'VETERINARIAN'];
     public const ROLES_COLLECTION_UPDATERS = ['RECEPTIONIST', 'VETERINARY_NURSE_WORKSPACE', 'NURSE', 'VETERINARIAN_WORKSPACE', 'VETERINARIAN'];
     public const ROLES_CLINICAL_STAFF_READ = ['BUSINESS_MANAGER', 'RECEPTIONIST', 'VETERINARY_NURSE_WORKSPACE', 'NURSE', 'VETERINARIAN_WORKSPACE', 'VETERINARIAN'];
 
@@ -175,9 +179,81 @@ final class VetClinicalAuthService
         return self::assertUnit2Role($db, $userId, $empId, self::ROLES_REPORT_UPLOADERS, 'upload or supersede diagnostic reports');
     }
 
+    public static function assertFinalizer(PDO $db, int $userId, ?int $empId, string $action = 'finalize a consultation'): array
+    {
+        return self::assertUnit2Role($db, $userId, $empId, self::ROLES_FINALIZERS, $action);
+    }
+
+    public static function assertAddendumWriter(PDO $db, int $userId, ?int $empId): array
+    {
+        return self::assertUnit2Role($db, $userId, $empId, self::ROLES_ADDENDUM_WRITERS, 'append a post-finalization addendum');
+    }
+
     public static function assertCollectionUpdater(PDO $db, int $userId, ?int $empId): array
     {
         return self::assertUnit2Role($db, $userId, $empId, self::ROLES_COLLECTION_UPDATERS, 'update medication collection status');
+    }
+
+    public static function assertAttendingClinician(PDO $db, int $userId, ?int $empId, string $action = 'claim or attend a clinical consultation'): array
+    {
+        return self::assertUnit2Role($db, $userId, $empId, self::ROLES_ATTENDING_CLINICIANS, $action);
+    }
+
+    public static function assertWalkInIntakeStarter(PDO $db, int $userId, ?int $empId): array
+    {
+        return self::assertUnit2Role($db, $userId, $empId, self::ROLES_ASSISTANT, 'start walk-in intake');
+    }
+
+    /**
+     * Resolve the highest clinical role tier of an active Unit-2 employee_id.
+     *
+     * @return 'vet'|'nurse'|'assistant'|'other'|'none'
+     */
+    public static function resolveClinicianRoleType(PDO $db, ?int $employeeId): string
+    {
+        if ($employeeId === null || $employeeId <= 0) {
+            return 'none';
+        }
+        $stmt = $db->prepare(
+            "SELECT r.role_name
+             FROM employee e
+             JOIN user_account ua
+               ON ua.user_account_id = e.user_account_id
+              AND ua.account_status = 'active'
+             JOIN account_role ar
+               ON ar.user_account_id = ua.user_account_id
+              AND ar.business_unit_id = ?
+             JOIN role r
+               ON r.role_id = ar.role_id
+             WHERE e.employee_id = ?
+               AND e.business_unit_id = ?
+               AND e.employee_status = 'active'"
+        );
+        $stmt->execute([self::UNIT_ID, $employeeId, self::UNIT_ID]);
+        $roles = $stmt->fetchAll(PDO::FETCH_COLUMN);
+        if ($roles === []) {
+            return 'other';
+        }
+        if (count(array_intersect($roles, self::ROLES_VETERINARIAN)) > 0) {
+            return 'vet';
+        }
+        if (count(array_intersect($roles, self::ROLES_NURSE)) > 0) {
+            return 'nurse';
+        }
+        if (count(array_intersect($roles, self::ROLES_ASSISTANT)) > 0) {
+            return 'assistant';
+        }
+        return 'other';
+    }
+
+    /**
+     * Verify whether an employee_id is eligible to hold medical_record.attending_employee_id.
+     * Strictly limited to active Unit-2 Veterinarians and Veterinary Nurses.
+     */
+    public static function isAttendingEligibleEmployee(PDO $db, int $employeeId): bool
+    {
+        $tier = self::resolveClinicianRoleType($db, $employeeId);
+        return $tier === 'vet' || $tier === 'nurse';
     }
 
     /**

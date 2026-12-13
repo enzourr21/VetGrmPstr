@@ -134,7 +134,7 @@ $mineOnly = !empty($filters['mine']);
                 </td>
                 <td data-label="Status">
                   <span class="vet-status vet-status-<?= strtolower($st) ?>">
-                    <?= e(VeterinarianClinicalService::statusLabel($st)) ?>
+                    <?= e(VeterinarianClinicalService::statusLabel($st, $r['finalization_type'] ?? null)) ?>
                   </span>
                   <?php if ((int)$r['revision_count'] > 0): ?>
                     <div class="vet-cell-sub tabular">Rev #<?= (int)$r['revision_count'] ?></div>

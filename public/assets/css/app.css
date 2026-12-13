@@ -2900,6 +2900,31 @@ body.has-modal-open {
   min-height: 0;
 }
 
+.modal-foot {
+  flex-shrink: 0;
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  padding: var(--space-3, 0.85rem) var(--space-5, 1.25rem);
+}
+
+.ord-modal-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.ord-modal-footer-group {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
 /* Role picker (Non-Pill Rectangular Selection Items) */
 .role-list {
   display: flex;
@@ -4257,8 +4282,9 @@ body:has(.grooming-weekly-calendar-card) .scenic-rail {
    Shared Business Settings Refinements
    ========================================== */
 .settings-section-card {
-  margin-bottom: 1.75rem;
-  padding: 1.5rem;
+  margin-bottom: 1.25rem;
+  padding: 0;
+  overflow: hidden;
 }
 
 .settings-section-card:last-child {
@@ -4268,20 +4294,85 @@ body:has(.grooming-weekly-calendar-card) .scenic-rail {
 .settings-card-head {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
   gap: 1rem;
-  margin-bottom: 1.25rem;
-  padding-bottom: 1rem;
-  border-bottom: 1px solid var(--line);
-  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
+  border-bottom: none;
+}
+
+.settings-accordion-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.15rem 1.5rem;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  transition: background-color 0.15s ease;
+}
+
+.settings-accordion-trigger:hover {
+  background: var(--surface-raised, rgba(15, 23, 42, 0.03));
+}
+
+.settings-accordion-trigger:focus-visible {
+  outline: 2px solid var(--brand-emerald, #059669);
+  outline-offset: -2px;
+}
+
+.settings-accordion-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.settings-accordion-chevron {
+  flex-shrink: 0;
+  color: var(--muted, #64748b);
+  transition: transform 0.2s ease, color 0.15s ease;
+  transform: rotate(0deg);
+}
+
+.settings-accordion-trigger[aria-expanded="true"] .settings-accordion-chevron {
+  transform: rotate(90deg);
+  color: var(--brand-emerald, #059669);
+}
+
+.settings-accordion-body {
+  padding: 1.25rem 1.5rem 1.5rem;
+  border-top: 1px solid var(--line);
+}
+
+.settings-accordion-body[hidden] {
+  display: none;
 }
 
 .settings-card-title {
   margin: 0;
-  font-size: 1.2rem;
+  font-size: 1.15rem;
   font-weight: 750;
   color: var(--ink);
   letter-spacing: 0;
+}
+
+@keyframes pawGateShake {
+  0%, 100% { transform: translateX(0); }
+  15% { transform: translateX(-6px); }
+  30% { transform: translateX(6px); }
+  45% { transform: translateX(-5px); }
+  60% { transform: translateX(5px); }
+  75% { transform: translateX(-3px); }
+  90% { transform: translateX(3px); }
+}
+
+.is-gate-shaking {
+  animation: pawGateShake 0.42s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
 }
 
 .settings-profile-grid {

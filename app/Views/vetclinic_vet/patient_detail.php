@@ -11,6 +11,7 @@ $prescriptions = $profile['prescriptions'];
 $latestVitals = $profile['latest_vitals'];
 $pid = (int)$pet['pet_id'];
 $initials = strtoupper(substr((string)$pet['pet_name'], 0, 2));
+$isAssistant = !empty($vet['is_assistant']);
 ?>
 <section class="vet-shell" data-vet-workspace>
   <div class="vet-breadcrumb" data-vet-stagger>
@@ -38,7 +39,7 @@ $initials = strtoupper(substr((string)$pet['pet_name'], 0, 2));
         </p>
       </div>
     </div>
-    <?php if (empty($vet['is_oversight'])): ?>
+    <?php if (empty($vet['is_oversight']) && !$isAssistant): ?>
       <div class="vet-page-actions">
         <a href="/vet/clinical/check-in?pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
@@ -49,7 +50,8 @@ $initials = strtoupper(substr((string)$pet['pet_name'], 0, 2));
   </section>
 
   <!-- Unified Profile Metadata + Latest Vitals -->
-  <div class="vet-detail-grid">
+  <div class="vet-detail-grid" <?= $isAssistant ? 'style="grid-template-columns: 1fr;"' : '' ?>>
+    <?php if (!$isAssistant): ?>
     <div class="vet-col-primary">
       <!-- Medical Records History -->
       <section class="vet-panel" data-vet-stagger>
@@ -83,7 +85,7 @@ $initials = strtoupper(substr((string)$pet['pet_name'], 0, 2));
                       <span><?= e($r['chief_complaint'] ?: 'Clinical Consultation') ?></span>
                     </a>
                     <span class="vet-status vet-status-<?= strtolower((string)$r['record_status']) ?>">
-                      <?= e(VeterinarianClinicalService::statusLabel((string)$r['record_status'])) ?>
+                      <?= e(VeterinarianClinicalService::statusLabel((string)$r['record_status'], $r['finalization_type'] ?? null)) ?>
                     </span>
                   </div>
                   <p class="vet-row-meta">
@@ -200,6 +202,7 @@ $initials = strtoupper(substr((string)$pet['pet_name'], 0, 2));
         </details>
       </section>
     </div>
+    <?php endif; ?>
 
     <!-- Right Column: Owner Info, Patient Notes, Latest Vitals -->
     <div class="vet-col-secondary">
@@ -237,6 +240,7 @@ $initials = strtoupper(substr((string)$pet['pet_name'], 0, 2));
         <?php endif; ?>
       </section>
 
+      <?php if (!$isAssistant): ?>
       <section class="vet-panel" data-vet-stagger>
         <div class="vet-panel-head">
           <h2>Latest Recorded Vitals</h2>
@@ -265,6 +269,7 @@ $initials = strtoupper(substr((string)$pet['pet_name'], 0, 2));
           <p class="vet-vital-stamp">Recorded <?= e(date('M j, Y', strtotime((string)$latestVitals['consultation_date']))) ?> (<?= e($latestVitals['record_number']) ?>)</p>
         <?php endif; ?>
       </section>
+      <?php endif; ?>
     </div>
   </div>
 </section>
