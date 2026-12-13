@@ -179,44 +179,125 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
       <?php endif; ?>
     </form>
 
-    <?php if ($viewMode === 'calendar'): ?>
-      <div class="vet-cal-toolbar">
-        <div class="vet-cal-nav">
-          <a href="/vetclinic/vet/appointments?view=calendar&amp;start=<?= e($schedule['prev_week']) ?>&amp;status=<?= urlencode($statusFilter) ?>&amp;q=<?= urlencode($q) ?>" class="vet-btn vet-btn-ghost vet-btn-sm">&larr; Prev</a>
-          <a href="/vetclinic/vet/appointments?view=calendar&amp;start=<?= e($schedule['today_week']) ?>&amp;status=<?= urlencode($statusFilter) ?>&amp;q=<?= urlencode($q) ?>" class="vet-btn vet-btn-secondary vet-btn-sm">This Week</a>
-          <a href="/vetclinic/vet/appointments?view=calendar&amp;start=<?= e($schedule['next_week']) ?>&amp;status=<?= urlencode($statusFilter) ?>&amp;q=<?= urlencode($q) ?>" class="vet-btn vet-btn-ghost vet-btn-sm">Next &rarr;</a>
+    <?php if ($viewMode === 'calendar'):
+      $gridStartHour = (int)($schedule['grid_start_hour'] ?? 8);
+      $gridEndHour = (int)($schedule['grid_end_hour'] ?? 20);
+      $gridHeightPx = (int)($schedule['grid_height_px'] ?? 720);
+      $isCurrentWeek = !empty($schedule['is_current_week']);
+      $monthPickerValue = (string)($schedule['month_picker_value'] ?? date('Y-m'));
+      $calExtraQuery = ($statusFilter !== '' ? '&status=' . urlencode($statusFilter) : '')
+          . ($q !== '' ? '&q=' . urlencode($q) : '');
+    ?>
+      <!-- Calendar Navigation Toolbar Matching Pet Salon Weekly Calendar -->
+      <div class="card grooming-cal-toolbar" style="padding: 0.75rem 1.25rem; margin-bottom: 0.85rem;">
+        <div class="grooming-cal-nav-row">
+          <a href="/vetclinic/vet/appointments?view=calendar&amp;start=<?= e($schedule['prev_week']) ?><?= e($calExtraQuery) ?>"
+             class="btn secondary btn-sm grooming-cal-nav-btn"
+             id="grooming-cal-prev"
+             title="Previous 7 days"
+             aria-label="Previous 7 days">&lsaquo;</a>
+
+          <div class="grooming-cal-nav-center">
+            <a href="/vetclinic/vet/appointments?view=calendar&amp;start=<?= e($schedule['today_week']) ?><?= e($calExtraQuery) ?>"
+               class="btn <?= $isCurrentWeek ? 'secondary' : 'ghost' ?> btn-sm grooming-cal-today-btn"
+               id="grooming-cal-today">
+              Today
+            </a>
+
+            <strong class="grooming-cal-range-label" id="grooming-cal-range-label">
+              <?= e($schedule['range_label']) ?>
+            </strong>
+
+            <form method="get" action="/vetclinic/vet/appointments" class="grooming-cal-month-form" id="grooming-cal-month-form">
+              <input type="hidden" name="view" value="calendar">
+              <?php if ($statusFilter !== ''): ?>
+                <input type="hidden" name="status" value="<?= e($statusFilter) ?>">
+              <?php endif; ?>
+              <?php if ($q !== ''): ?>
+                <input type="hidden" name="q" value="<?= e($q) ?>">
+              <?php endif; ?>
+              <input type="month"
+                     id="grooming-cal-month-picker"
+                     name="month"
+                     value="<?= e($monthPickerValue) ?>"
+                     onchange="this.form.submit()"
+                     title="Select month to start calendar at first day"
+                     aria-label="Select month to start calendar at first day"
+                     class="grooming-cal-month-input">
+              <noscript><button type="submit" class="btn ghost btn-sm">Go</button></noscript>
+            </form>
+          </div>
+
+          <a href="/vetclinic/vet/appointments?view=calendar&amp;start=<?= e($schedule['next_week']) ?><?= e($calExtraQuery) ?>"
+             class="btn secondary btn-sm grooming-cal-nav-btn"
+             id="grooming-cal-next"
+             title="Next 7 days"
+             aria-label="Next 7 days">&rsaquo;</a>
         </div>
-        <h2 class="vet-cal-range"><?= e($schedule['range_label']) ?></h2>
       </div>
 
-      <div class="vet-week-grid">
-        <?php foreach ($weekDays as $day):
-          $dayAppts = $byDate[$day['date']] ?? [];
-        ?>
-          <div class="vet-week-col <?= $day['is_today'] ? 'is-today' : '' ?>">
-            <div class="vet-week-col-head">
-              <span class="vet-week-dow"><?= e($day['dow']) ?></span>
-              <span class="vet-week-num tabular"><?= e($day['month_short']) ?> <?= e($day['day_num']) ?></span>
+      <!-- Google Calendar-inspired 7-Day Weekly Calendar Matching Pet Salon -->
+      <div class="card grooming-weekly-calendar-card" id="grooming-weekly-calendar-card">
+        <div class="grooming-cal-header-grid">
+          <div class="grooming-cal-time-gutter-head">GMT+8</div>
+          <?php foreach ($weekDays as $day): ?>
+            <div class="grooming-cal-day-head <?= !empty($day['is_today']) ? 'is-today' : '' ?>" data-date="<?= e($day['date']) ?>">
+              <span class="grooming-cal-day-name"><?= e($day['day_short'] ?? $day['dow'] ?? '') ?></span>
+              <strong class="grooming-cal-day-num <?= !empty($day['is_today']) ? 'is-today-num' : '' ?>">
+                <?= e($day['day_label'] ?? (($day['month_short'] ?? '') . ' ' . ($day['day_num'] ?? ''))) ?>
+              </strong>
             </div>
-            <div class="vet-week-col-body">
-              <?php if ($dayAppts === []): ?>
-                <p class="vet-week-empty">No visits</p>
-              <?php else: ?>
+          <?php endforeach; ?>
+        </div>
+
+        <div class="grooming-cal-body-wrap" id="grooming-cal-body-wrap">
+          <div class="grooming-cal-body-grid" style="height: <?= $gridHeightPx ?>px;">
+            <div class="grooming-cal-time-gutter">
+              <?php for ($hour = $gridStartHour; $hour <= $gridEndHour; $hour++):
+                $topPx = ($hour - $gridStartHour) * 60;
+                $label = date('g A', mktime($hour, 0, 0));
+              ?>
+                <div class="grooming-cal-time-label" style="top: <?= (int)$topPx ?>px;">
+                  <span><?= e($label) ?></span>
+                </div>
+              <?php endfor; ?>
+            </div>
+
+            <?php foreach ($weekDays as $dayIndex => $day):
+              $dateKey = $day['date'];
+              $dayAppts = $byDate[$dateKey] ?? [];
+            ?>
+              <div class="grooming-cal-day-col <?= !empty($day['is_today']) ? 'is-today-col' : '' ?>"
+                   data-date="<?= e($dateKey) ?>"
+                   data-day-index="<?= (int)$dayIndex ?>">
+                <?php for ($hour = $gridStartHour; $hour < $gridEndHour; $hour++): ?>
+                  <div class="grooming-cal-hour-cell" style="top: <?= (int)(($hour - $gridStartHour) * 60) ?>px; height: 60px;"></div>
+                <?php endfor; ?>
+
                 <?php foreach ($dayAppts as $a):
-                  $stSlug = strtolower(str_replace(' ', '-', (string)$a['status_name']));
+                  $apptId = (int)$a['appointment_id'];
+                  $totalCols = max(1, (int)($a['overlap_total_cols'] ?? 1));
+                  $colIdx = (int)($a['overlap_col_index'] ?? 0);
+                  $widthPct = round(100 / $totalCols, 4);
+                  $leftPct = round($colIdx * (100 / $totalCols), 4);
+                  $colorClass = (string)($a['color_class'] ?? 'cal-status-green');
+                  $timeCov = (string)($a['time_coverage'] ?? $a['formatted_time']);
                 ?>
-                  <a href="/vetclinic/vet/appointments/<?= (int)$a['appointment_id'] ?>" class="vet-week-card is-<?= e($stSlug) ?>">
-                    <span class="vet-week-time tabular"><?= e($a['formatted_time']) ?></span>
-                    <strong class="vet-week-pet"><?= e($a['pet_summary']) ?></strong>
-                    <span class="vet-week-owner"><?= e($a['customer_name']) ?></span>
-                    <span class="vet-week-svc"><?= e($a['services_summary']) ?></span>
-                    <span class="vet-status vet-status-appt-<?= e($stSlug) ?>"><?= e($a['status_name']) ?></span>
+                  <a href="/vetclinic/vet/appointments/<?= $apptId ?>"
+                     class="grooming-cal-appt-block <?= e($colorClass) ?>"
+                     style="top: <?= (int)($a['top_px'] ?? 0) ?>px; height: <?= (int)($a['height_px'] ?? 45) ?>px; left: calc(<?= $leftPct ?>% + 2px); width: calc(<?= $widthPct ?>% - 4px); text-decoration: none;"
+                     title="Appt #<?= $apptId ?>: <?= e($a['customer_name']) ?> (<?= e($timeCov) ?>)">
+                    <strong class="grooming-cal-block-id">#<?= $apptId ?><?= !empty($a['customer_name']) ? ' · ' . e($a['customer_name']) : '' ?></strong>
+                    <span class="grooming-cal-block-time"><?= e($timeCov) ?></span>
+                    <?php if (!empty($a['pet_summary']) && $a['pet_summary'] !== 'No pet recorded'): ?>
+                      <span class="grooming-cal-block-customer">🐾 <?= e($a['pet_summary']) ?></span>
+                    <?php endif; ?>
                   </a>
                 <?php endforeach; ?>
-              <?php endif; ?>
-            </div>
+              </div>
+            <?php endforeach; ?>
           </div>
-        <?php endforeach; ?>
+        </div>
       </div>
     <?php else: ?>
       <?php if ($appointments === []): ?>

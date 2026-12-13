@@ -39,7 +39,7 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
             <input type="hidden" name="status" value="In Progress">
             <button type="submit" class="vet-btn vet-btn-primary" data-vet-submit>Start Consultation</button>
           </form>
-        <?php elseif ($st === 'In Progress' && ($isVet || ($isNurse && ($a['finalization_type'] ?? '') === \App\Services\VetClinicalWorkflowService::FINALIZATION_TYPE_NURSE_PROCEDURE && ($a['record_status'] ?? '') === 'FINALIZED'))): ?>
+        <?php elseif ($st === 'In Progress' && $isVet): ?>
           <form method="post" action="/vetclinic/vet/appointments/<?= (int)$a['appointment_id'] ?>/status">
             <?= CSRF::field() ?>
             <input type="hidden" name="status" value="Completed">

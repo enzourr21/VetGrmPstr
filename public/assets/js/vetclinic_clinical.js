@@ -58,6 +58,7 @@
       || form.hasAttribute('data-vc-addendum-form')
       || form.hasAttribute('data-vc-report-form')
       || form.hasAttribute('data-vc-diag-builder')
+      || form.hasAttribute('data-vc-treat-builder')
     ) return true;
     return false;
   }
@@ -145,6 +146,8 @@
       openSectionIds.push('section-05');
     } else if (form.closest('[data-vc-diag-order-modal]') && openSectionIds.indexOf('section-05') === -1) {
       openSectionIds.push('section-05');
+    } else if (form.closest('[data-vc-treat-modal]') && openSectionIds.indexOf('section-04') === -1) {
+      openSectionIds.push('section-04');
     }
 
     var submitBtns = form.querySelectorAll('button[type="submit"], input[type="submit"]');
@@ -171,6 +174,14 @@
         if (!result.httpOk || !result.data || !result.data.ok) {
           var errMsg = (result.data && result.data.error) ? result.data.error : 'Could not save section changes.';
           showConsultationToast(errMsg, true);
+          if (form.hasAttribute('data-vc-treat-builder')) {
+            var failSubmitBtn = form.querySelector('button[type="submit"]');
+            if (failSubmitBtn) {
+              failSubmitBtn.classList.remove('vet-shake');
+              void failSubmitBtn.offsetWidth;
+              failSubmitBtn.classList.add('vet-shake');
+            }
+          }
           return;
         }
         var rxModalEl = document.querySelector('[data-vc-rx-modal]');
@@ -190,6 +201,10 @@
         var diagOrderModalEl = document.querySelector('[data-vc-diag-order-modal]');
         if (diagOrderModalEl && !diagOrderModalEl.hidden && form.hasAttribute('data-vc-diag-builder')) {
           diagOrderModalEl.hidden = true;
+        }
+        var treatModalEl = document.querySelector('[data-vc-treat-modal]');
+        if (treatModalEl && !treatModalEl.hidden && form.hasAttribute('data-vc-treat-builder')) {
+          treatModalEl.hidden = true;
         }
         return refreshConsultationInPlace(openSectionIds).then(function () {
           showConsultationToast(result.data.message || 'Section saved.', false);
@@ -602,6 +617,9 @@
           rowsHost.appendChild(clone);
           bindDiagRow(clone);
           reindexDiagRows();
+          if (typeof clone.scrollIntoView === 'function') {
+            clone.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          }
           var nameInput = clone.querySelector('input[type="text"]');
           if (nameInput) nameInput.focus();
         });
@@ -757,13 +775,14 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 4. Section 04 Dynamic Multi-Treatment Batch Builder
+  // 4. Section 04 Log In-Clinic Treatment Modal + Dynamic Batch Builder
   // ---------------------------------------------------------------------------
-  var treatBuilder = document.querySelector('[data-vc-treat-builder]');
-  if (treatBuilder && treatBuilder.dataset.vcTreatBound !== '1') {
-    treatBuilder.dataset.vcTreatBound = '1';
+  var treatModal = document.querySelector('[data-vc-treat-modal]');
+  var treatBuilder = treatModal ? treatModal.querySelector('[data-vc-treat-builder]') : document.querySelector('[data-vc-treat-builder]');
+  if (treatBuilder) {
     var treatHost = treatBuilder.querySelector('[data-vc-treat-rows]');
     var treatAddBtn = treatBuilder.querySelector('[data-vc-treat-add]');
+    var lastTreatTrigger = null;
 
     function reindexTreatRows() {
       if (!treatHost) return;
@@ -786,47 +805,306 @@
       });
     }
 
-    function bindTreatRow(row) {
-      var rmBtn = row.querySelector('[data-vc-treat-remove]');
-      if (rmBtn) {
-        rmBtn.addEventListener('click', function () {
-          if (!treatHost) return;
-          var rows = treatHost.querySelectorAll('[data-vc-treat-row]');
-          if (rows.length <= 1) return;
+    function resetTreatModal() {
+      if (!treatHost) return;
+      treatHost.querySelectorAll('[data-vc-treat-row]').forEach(function (row, idx) {
+        if (idx > 0) {
           row.remove();
-          reindexTreatRows();
+        } else {
+          row.querySelectorAll('input').forEach(function (inp) {
+            if (inp.type === 'checkbox') {
+              inp.checked = false;
+            } else if (!inp.readOnly) {
+              inp.value = '';
+            }
+          });
+          row.querySelectorAll('select').forEach(function (sel) {
+            sel.selectedIndex = 0;
+          });
+        }
+      });
+      reindexTreatRows();
+    }
+
+    function closeTreatModal() {
+      if (!treatModal || treatModal.hidden) return;
+      treatModal.hidden = true;
+      if (lastTreatTrigger && typeof lastTreatTrigger.focus === 'function') {
+        lastTreatTrigger.focus();
+      }
+    }
+
+    if (treatModal) {
+      document.querySelectorAll('[data-vc-treat-open]').forEach(function (btn) {
+        if (btn.dataset.vcTreatOpenBound === '1') return;
+        btn.dataset.vcTreatOpenBound = '1';
+        btn.addEventListener('click', function () {
+          lastTreatTrigger = btn;
+          resetTreatModal();
+          treatModal.hidden = false;
+          var firstNameInput = treatBuilder.querySelector('[data-vc-treat-row] input[name$="[treatment_name]"]');
+          if (firstNameInput) firstNameInput.focus();
+        });
+      });
+
+      if (treatModal.dataset.vcTreatModalBound !== '1') {
+        treatModal.dataset.vcTreatModalBound = '1';
+        treatModal.querySelectorAll('[data-vc-treat-close]').forEach(function (btn) {
+          btn.addEventListener('click', closeTreatModal);
+        });
+        treatModal.addEventListener('click', function (ev) {
+          if (ev.target === treatModal) closeTreatModal();
+        });
+        document.addEventListener('keydown', function (ev) {
+          if (ev.key === 'Escape' && !treatModal.hidden) {
+            ev.preventDefault();
+            closeTreatModal();
+          }
         });
       }
     }
 
-    if (treatHost) {
-      treatHost.querySelectorAll('[data-vc-treat-row]').forEach(bindTreatRow);
-      reindexTreatRows();
-    }
+    if (treatBuilder.dataset.vcTreatBound !== '1') {
+      treatBuilder.dataset.vcTreatBound = '1';
 
-    if (treatAddBtn && treatHost) {
-      treatAddBtn.addEventListener('click', function () {
-        var firstRow = treatHost.querySelector('[data-vc-treat-row]');
-        if (!firstRow) return;
-        var clone = firstRow.cloneNode(true);
-        clone.querySelectorAll('input').forEach(function (inp) {
-          if (inp.type === 'checkbox') {
-            inp.checked = false;
-          } else {
-            inp.value = '';
+      var treatSubmitBtn = treatBuilder.querySelector('button[type="submit"]');
+      var treatShakeTimer = null;
+      function shakeTreatSubmit() {
+        if (!treatSubmitBtn) return;
+        treatSubmitBtn.classList.remove('vet-shake');
+        void treatSubmitBtn.offsetWidth;
+        treatSubmitBtn.classList.add('vet-shake');
+        if (treatShakeTimer) window.clearTimeout(treatShakeTimer);
+        treatShakeTimer = window.setTimeout(function () {
+          treatSubmitBtn.classList.remove('vet-shake');
+        }, 360);
+      }
+
+      var invalidShakePending = false;
+      treatBuilder.addEventListener('invalid', function () {
+        if (invalidShakePending) return;
+        invalidShakePending = true;
+        shakeTreatSubmit();
+        window.setTimeout(function () {
+          invalidShakePending = false;
+        }, 50);
+      }, true);
+
+      treatBuilder.addEventListener('submit', function (ev) {
+        var missingField = null;
+        treatBuilder.querySelectorAll('[required]').forEach(function (field) {
+          if (missingField) return;
+          if (typeof field.value === 'string' && field.value.trim() === '') {
+            field.value = '';
+            missingField = field;
           }
         });
-        clone.querySelectorAll('select').forEach(function (sel) {
-          sel.selectedIndex = 0;
-        });
-        treatHost.appendChild(clone);
-        bindTreatRow(clone);
-        reindexTreatRows();
-        var nameInput = clone.querySelector('input[type="text"]');
-        if (nameInput) {
-          nameInput.focus();
+        if (missingField) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          shakeTreatSubmit();
+          if (typeof treatBuilder.reportValidity === 'function') {
+            treatBuilder.reportValidity();
+          } else {
+            missingField.focus();
+          }
         }
       });
+
+      treatBuilder.addEventListener('input', function (ev) {
+        var target = ev.target;
+        if (!target || !target.hasAttribute('data-vc-uppercase')) return;
+        var start = target.selectionStart;
+        var end = target.selectionEnd;
+        var upper = target.value.toUpperCase();
+        if (target.value !== upper) {
+          target.value = upper;
+          if (typeof start === 'number' && typeof end === 'number') {
+            target.setSelectionRange(start, end);
+          }
+        }
+      });
+
+      var TREAT_ROUTES = [
+        'Subcutaneous (SC)',
+        'Intravenous (IV)',
+        'Intramuscular (IM)',
+        'Oral (PO)',
+        'Topical',
+        'Ophthalmic (Eye)',
+        'Otic (Ear)',
+        'Intranasal (IN)',
+        'Intradermal (ID)',
+        'Inhaled',
+        'Rectal (PR)',
+        'Sublingual (SL)',
+        'Transdermal',
+        'Intraosseous (IO)',
+        'Intraperitoneal (IP)',
+        'Intralesional',
+        'Epidural',
+        'Wound Irrigation'
+      ];
+
+      function bindRouteCombo(row) {
+        var combo = row.querySelector('[data-vc-route-combo]');
+        if (!combo || combo.dataset.vcRouteBound === '1') return;
+        combo.dataset.vcRouteBound = '1';
+
+        var input = combo.querySelector('[data-vc-route-input]');
+        var menu = combo.querySelector('[data-vc-route-menu]');
+        if (!input || !menu) return;
+
+        var activeIdx = -1;
+        var currentMatches = [];
+
+        function closeMenu() {
+          menu.hidden = true;
+          input.setAttribute('aria-expanded', 'false');
+          activeIdx = -1;
+        }
+
+        function setActive(idx) {
+          var items = menu.querySelectorAll('.vc-combo-item');
+          items.forEach(function (el, i) {
+            el.classList.toggle('is-active', i === idx);
+          });
+          activeIdx = idx;
+          if (idx >= 0 && items[idx] && typeof items[idx].scrollIntoView === 'function') {
+            items[idx].scrollIntoView({ block: 'nearest' });
+          }
+        }
+
+        function renderMenu(filterText) {
+          var q = (filterText || '').trim().toLowerCase();
+          currentMatches = TREAT_ROUTES.filter(function (route) {
+            return q === '' || route.toLowerCase().indexOf(q) !== -1;
+          });
+
+          menu.innerHTML = '';
+          if (currentMatches.length === 0) {
+            var emptyEl = document.createElement('div');
+            emptyEl.className = 'vc-combo-empty';
+            emptyEl.textContent = 'Custom route: "' + filterText.trim() + '"';
+            menu.appendChild(emptyEl);
+          } else {
+            currentMatches.forEach(function (route, i) {
+              var btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'vc-combo-item';
+              btn.setAttribute('role', 'option');
+              btn.textContent = route;
+              btn.addEventListener('mousedown', function (ev) {
+                ev.preventDefault();
+                input.value = route;
+                closeMenu();
+              });
+              btn.addEventListener('mouseenter', function () {
+                setActive(i);
+              });
+              menu.appendChild(btn);
+            });
+          }
+
+          menu.hidden = false;
+          input.setAttribute('aria-expanded', 'true');
+          activeIdx = currentMatches.length > 0 ? 0 : -1;
+          if (activeIdx === 0) setActive(0);
+        }
+
+        input.addEventListener('focus', function () {
+          renderMenu(input.value);
+        });
+        input.addEventListener('click', function () {
+          if (menu.hidden) renderMenu(input.value);
+        });
+        input.addEventListener('input', function () {
+          renderMenu(input.value);
+        });
+        input.addEventListener('blur', function () {
+          window.setTimeout(closeMenu, 120);
+        });
+        input.addEventListener('keydown', function (ev) {
+          if (ev.key === 'ArrowDown') {
+            ev.preventDefault();
+            if (menu.hidden) {
+              renderMenu(input.value);
+            } else if (currentMatches.length > 0) {
+              setActive((activeIdx + 1) % currentMatches.length);
+            }
+          } else if (ev.key === 'ArrowUp') {
+            ev.preventDefault();
+            if (!menu.hidden && currentMatches.length > 0) {
+              setActive((activeIdx - 1 + currentMatches.length) % currentMatches.length);
+            }
+          } else if (ev.key === 'Enter' && !menu.hidden && activeIdx >= 0 && currentMatches[activeIdx]) {
+            ev.preventDefault();
+            input.value = currentMatches[activeIdx];
+            closeMenu();
+          } else if (ev.key === 'Escape' && !menu.hidden) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            closeMenu();
+          }
+        });
+      }
+
+      function bindTreatRow(row) {
+        bindRouteCombo(row);
+        var rmBtn = row.querySelector('[data-vc-treat-remove]');
+        if (rmBtn) {
+          rmBtn.addEventListener('click', function () {
+            if (!treatHost) return;
+            var rows = treatHost.querySelectorAll('[data-vc-treat-row]');
+            if (rows.length <= 1) return;
+            row.remove();
+            reindexTreatRows();
+          });
+        }
+      }
+
+      if (treatHost) {
+        treatHost.querySelectorAll('[data-vc-treat-row]').forEach(bindTreatRow);
+        reindexTreatRows();
+      }
+
+      if (treatAddBtn && treatHost) {
+        treatAddBtn.addEventListener('click', function () {
+          var firstRow = treatHost.querySelector('[data-vc-treat-row]');
+          if (!firstRow) return;
+          var clone = firstRow.cloneNode(true);
+          clone.querySelectorAll('input').forEach(function (inp) {
+            if (inp.type === 'checkbox') {
+              inp.checked = false;
+            } else {
+              inp.value = '';
+            }
+          });
+          clone.querySelectorAll('select').forEach(function (sel) {
+            sel.selectedIndex = 0;
+          });
+          clone.querySelectorAll('[data-vc-route-combo]').forEach(function (combo) {
+            delete combo.dataset.vcRouteBound;
+            var menu = combo.querySelector('[data-vc-route-menu]');
+            if (menu) {
+              menu.hidden = true;
+              menu.innerHTML = '';
+            }
+            var inp = combo.querySelector('[data-vc-route-input]');
+            if (inp) inp.setAttribute('aria-expanded', 'false');
+          });
+          treatHost.appendChild(clone);
+          bindTreatRow(clone);
+          reindexTreatRows();
+          if (typeof clone.scrollIntoView === 'function') {
+            clone.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          }
+          var nameInput = clone.querySelector('input[name$="[treatment_name]"]') || clone.querySelector('input[type="text"]');
+          if (nameInput) {
+            nameInput.focus();
+          }
+        });
+      }
     }
   }
 
@@ -1138,6 +1416,82 @@
       });
     }
   }
+
+  // ---------------------------------------------------------------------------
+  // 7b. Close Consultation as Incomplete Modal (Vet Only, Mandatory Reason)
+  // ---------------------------------------------------------------------------
+  var closeIncModal = document.querySelector('[data-vc-close-incomplete-modal]');
+  if (closeIncModal) {
+    var closeIncReason = closeIncModal.querySelector('textarea[name="closed_incomplete_reason"]');
+    var closeIncCloseBtns = closeIncModal.querySelectorAll('[data-vc-close-incomplete-close]');
+    var lastCloseIncTrigger = null;
+
+    function closeIncompleteModal() {
+      if (closeIncModal.hidden) return;
+      closeIncModal.hidden = true;
+      if (lastCloseIncTrigger && typeof lastCloseIncTrigger.focus === 'function') {
+        lastCloseIncTrigger.focus();
+      }
+    }
+
+    document.querySelectorAll('[data-vc-close-incomplete-open]').forEach(function (btn) {
+      if (btn.dataset.vcCloseIncBtnBound === '1') return;
+      btn.dataset.vcCloseIncBtnBound = '1';
+      btn.addEventListener('click', function () {
+        lastCloseIncTrigger = btn;
+        if (closeIncReason) closeIncReason.value = '';
+        closeIncModal.hidden = false;
+        if (closeIncReason) closeIncReason.focus();
+      });
+    });
+
+    if (closeIncModal.dataset.vcCloseIncModalBound !== '1') {
+      closeIncModal.dataset.vcCloseIncModalBound = '1';
+      closeIncCloseBtns.forEach(function (btn) {
+        btn.addEventListener('click', closeIncompleteModal);
+      });
+      closeIncModal.addEventListener('click', function (ev) {
+        if (ev.target === closeIncModal) {
+          closeIncompleteModal();
+        }
+      });
+      document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && !closeIncModal.hidden) {
+          ev.preventDefault();
+          closeIncompleteModal();
+        }
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 8. Section 06 Recommend Follow-Up Checkbox Toggle
+  // ---------------------------------------------------------------------------
+  document.querySelectorAll('[data-vc-followup-toggle]').forEach(function (wrap) {
+    if (wrap.dataset.vcFollowupBound === '1') return;
+    wrap.dataset.vcFollowupBound = '1';
+
+    var checkbox = wrap.querySelector('[data-vc-followup-checkbox]');
+    var fieldWrap = wrap.querySelector('[data-vc-followup-field]');
+    var textInput = wrap.querySelector('[data-vc-followup-text]');
+    if (!checkbox || !fieldWrap || !textInput) return;
+
+    function syncFollowUpToggle(shouldFocus) {
+      var on = !!checkbox.checked;
+      fieldWrap.hidden = !on;
+      textInput.disabled = !on;
+      if (!on) {
+        textInput.value = '';
+      } else if (shouldFocus) {
+        textInput.focus();
+      }
+    }
+
+    checkbox.addEventListener('change', function () {
+      syncFollowUpToggle(true);
+    });
+    syncFollowUpToggle(false);
+  });
   } // end bindConsultationSectionHandlers
 
   bindConsultationSectionHandlers();

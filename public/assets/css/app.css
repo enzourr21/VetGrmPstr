@@ -11048,17 +11048,23 @@ html[data-theme="dark"] .vet-shell {
   background: var(--vet-danger-soft);
 }
 
-.vet-th-actions,
-.vet-td-actions {
+.vet-table th.vet-th-actions,
+.vet-table td.vet-td-actions {
   text-align: right;
   white-space: nowrap;
 }
 
-.vet-td-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  align-items: center;
+.vet-table td.vet-td-actions > * + * {
+  margin-left: 8px;
+}
+
+.vet-table td.vet-td-actions .vet-btn {
+  vertical-align: middle;
+}
+
+.vet-table td.vet-td-actions .vet-btn-primary {
+  min-width: 138px;
+  justify-content: center;
 }
 
 .vet-cell-primary {
@@ -11970,9 +11976,13 @@ html[data-theme="dark"] .vet-shell {
     flex-shrink: 0;
   }
 
-  .vet-td-actions {
+  .vet-table td.vet-td-actions {
     justify-content: flex-end;
     padding-top: 10px;
+  }
+
+  .vet-table td.vet-td-actions > * + * {
+    margin-left: 0;
   }
 
   .vet-td-actions::before {

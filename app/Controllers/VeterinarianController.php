@@ -285,6 +285,7 @@ final class VeterinarianController extends Controller
     public function appointments(): void
     {
         $ctx = $this->requireUnit2ClinicalWorkspace(['vet', 'nurse', 'assistant']);
+        \App\Services\BookingProposalService::reconcileExpiredProposals($this->db);
         $rawView = $this->get('view', 'list');
         $viewMode = in_array($rawView, ['list', 'calendar', 'walkins'], true) ? $rawView : 'list';
         $filters = [
@@ -293,6 +294,7 @@ final class VeterinarianController extends Controller
             'range' => $this->get('range', 'upcoming'),
             'q' => $this->get('q'),
             'start' => $this->get('start'),
+            'month' => $this->get('month'),
         ];
 
         $data = VeterinarianClinicalService::listAppointments($this->db, $ctx['employee_id'], !empty($ctx['is_super']) || !empty($ctx['is_assistant']), $filters);

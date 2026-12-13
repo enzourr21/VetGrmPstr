@@ -200,6 +200,7 @@ final class GroomingReceptionistController extends Controller
     public function appointments(): void
     {
         [$uid, $empId, $unitId, $isSuper] = $this->checkGroomingReceptionist();
+        \App\Services\BookingProposalService::reconcileExpiredProposals($this->db);
         GroomingWorkflowService::syncDueConfirmedAppointmentsToPending($this->db);
 
         $activeTab = $this->get('tab') === 'calendar' ? 'calendar' : 'requests';
@@ -373,8 +374,10 @@ final class GroomingReceptionistController extends Controller
      */
     public function acceptRequest(int $id): void
     {
-        [$uid] = $this->checkGroomingReceptionist();
+        [$uid, $empId, $unitId] = $this->checkGroomingReceptionist();
         CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
+        \App\Services\BookingProposalService::reconcileExpiredProposals($this->db);
 
         $assignedTime = trim((string)$this->post('scheduled_time'));
 
@@ -407,66 +410,33 @@ final class GroomingReceptionistController extends Controller
      */
     public function proposeSchedule(int $id): void
     {
-        [$uid, , $unitId] = $this->checkGroomingReceptionist();
+        [$uid, $empId, $unitId] = $this->checkGroomingReceptionist();
         CSRF::check();
-
-        $stmt = $this->db->prepare(
-            "SELECT a.*, st.status_name
-             FROM appointment a
-             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-             WHERE a.appointment_id = ? AND a.business_unit_id = ?"
-        );
-        $stmt->execute([$id, $unitId]);
-        $appt = $stmt->fetch();
-
-        if (!$appt || !in_array($appt['status_name'], ['Pending', 'Awaiting Customer Response'], true)) {
-            $this->flash('error', 'Appointment request is not eligible for time proposal.');
-            $this->redirect('/grooming/receptionist/appointments?tab=requests');
-        }
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
         $newDate = trim((string)$this->post('proposed_date'));
         $newTime = trim((string)$this->post('proposed_time'));
         $proposalNote = trim((string)$this->post('proposal_note'));
 
-        if ($newDate === '' || $newTime === '') {
-            $this->flash('error', 'Both proposed date and time are required.');
-            $this->redirect('/grooming/receptionist/appointments?tab=requests');
-            return;
-        }
-
-        $hydrated = $this->hydrateAppointmentDetails($appt);
-        $durationMinutes = (int)($hydrated['duration_minutes'] ?: 45);
-
-        // Validate that proposed alternative schedule does not violate overlap rules
-        $valResult = \App\Models\AppointmentScheduleValidator::validateAppointment(
+        $res = \App\Services\BookingProposalService::proposeAlternativeTime(
             $this->db,
-            $unitId,
+            $id,
+            (int)$unitId,
             $newDate,
             $newTime,
-            $durationMinutes,
-            $id
+            $proposalNote,
+            (int)$uid,
+            $empId > 0 ? (int)$empId : null
         );
 
-        if (!$valResult['valid']) {
-            $this->flash('error', "Cannot propose this time: " . $valResult['error']);
+        if (!$res['ok']) {
+            $this->flash('error', 'Cannot propose this time: ' . (string)($res['error'] ?? 'Unable to propose schedule.'));
             $this->redirect('/grooming/receptionist/appointments?tab=requests');
             return;
         }
 
-        $awaitingStatusId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Awaiting Customer Response'")->fetchColumn();
-
-        $existingNotes = (string)($appt['notes'] ?? '');
-        $noteAppend = "[Proposed by Receptionist: " . date('M j, Y g:i A') . " -> New Date: $newDate, New Time: $newTime. Note: " . ($proposalNote ?: 'Alternative schedule suggested') . "]";
-        $updatedNotes = $existingNotes !== '' ? $existingNotes . "\n" . $noteAppend : $noteAppend;
-
-        $this->db->prepare(
-            "UPDATE appointment
-             SET appointment_status_id = ?, preferred_date = ?, preferred_time = ?, notes = ?, updated_at = NOW()
-             WHERE appointment_id = ?"
-        )->execute([$awaitingStatusId, $newDate, $newTime, $updatedNotes, $id]);
-
-        Audit::log('grooming.appointment.propose', "Proposed new schedule for Grooming appointment #$id: $newDate at $newTime.", $unitId, 'appointment', $id, $uid);
-        $this->flash('success', "Proposed schedule for request #$id sent. Booking remains pending awaiting customer response.");
+        $deadlineStr = !empty($res['deadline_manila']) ? " (20-min soft-hold until {$res['deadline_manila']})" : '';
+        $this->flash('success', "Proposed schedule for request #{$id} sent{$deadlineStr}. Awaiting customer response.");
         $this->redirect('/grooming/receptionist/appointments?tab=requests');
     }
 

@@ -556,24 +556,78 @@ class AppointmentScheduleValidator
     }
 
     /**
+     * Zero-cron lazy expiration: mark all overdue Awaiting Customer Response proposals as Expired,
+     * releasing their soft-held slots immediately. Safe to call on every schedule/booking read or write.
+     */
+    public static function reconcileExpiredProposals(PDO $db): int
+    {
+        try {
+            $expiredIdStmt = $db->prepare("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Expired' LIMIT 1");
+            $expiredIdStmt->execute();
+            $expiredStatusId = $expiredIdStmt->fetchColumn();
+            if ($expiredStatusId === false) {
+                return 0;
+            }
+
+            $awaitingIdStmt = $db->prepare("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Awaiting Customer Response' LIMIT 1");
+            $awaitingIdStmt->execute();
+            $awaitingStatusId = $awaitingIdStmt->fetchColumn();
+            if ($awaitingStatusId === false) {
+                return 0;
+            }
+
+            $up = $db->prepare(
+                "UPDATE appointment
+                 SET appointment_status_id = ?,
+                     expiration_reason = COALESCE(expiration_reason, 'No customer response within 20 minutes'),
+                     updated_at = NOW()
+                 WHERE appointment_status_id = ?
+                   AND proposal_expires_at IS NOT NULL
+                   AND proposal_expires_at < UTC_TIMESTAMP()"
+            );
+            $up->execute([(int)$expiredStatusId, (int)$awaitingStatusId]);
+            return $up->rowCount();
+        } catch (\Throwable $e) {
+            return 0;
+        }
+    }
+
+    /**
+     * Alias for validateAppointment() implementing the Pass 4 15-minute overlap rule.
+     */
+    public static function checkSlotOverlap(
+        PDO $db,
+        int $businessUnitId,
+        string $date,
+        string $startTime,
+        int $durationMinutes,
+        int $excludeAppointmentId = 0,
+        ?int $maxOverlapMinutes = null,
+        bool $forUpdate = false
+    ): array {
+        return self::validateAppointment(
+            $db,
+            $businessUnitId,
+            $date,
+            $startTime,
+            $durationMinutes,
+            $excludeAppointmentId,
+            $maxOverlapMinutes,
+            $forUpdate
+        );
+    }
+
+    /**
      * Authoritatively validate appointment timing and overlap constraints.
      *
-     * @param PDO $db
-     * @param int $businessUnitId Business unit (2 = Vet Clinic, 3 = Grooming Services)
-     * @param string $date Date formatted as 'Y-m-d'
-     * @param string $startTime Time formatted as 'H:i' or 'H:i:s'
-     * @param int $durationMinutes Duration of the appointment in minutes
-     * @param int $excludeAppointmentId Appointment ID to exclude from self-comparison
-     * @param int|null $maxOverlapMinutes Override limit, or null to load saved setting
-     * @param bool $forUpdate Set true inside database transaction to acquire exclusive lock
-     * @return array [
-     *     'valid' => bool,
-     *     'error' => ?string,
-     *     'rule' => ?string ('same_start' | 'max_overlap'),
-     *     'conflict_id' => ?int,
-     *     'overlap_minutes' => ?int,
-     *     'max_allowed' => ?int,
-     * ]
+     * Rules:
+     * 1. Lazily expires overdue proposals before checking conflicts.
+     * 2. Blocking pool includes active scheduled appointments (Confirmed, Checked-In, In Progress,
+     *    scheduled Grooming Pending) AND unexpired soft-held proposals (Awaiting Customer Response
+     *    with proposal_expires_at > UTC_TIMESTAMP()). Excludes Cancelled, Rejected, Expired,
+     *    No-Show, Completed, and the appointment itself.
+     * 3. Blocks nested/enclosing slots (X inside A or A inside X) and exact same start times.
+     * 4. Allows boundary overlaps <= maxOverlapMinutes (default 15m); rejects > maxOverlapMinutes.
      */
     public static function validateAppointment(
         PDO $db,
@@ -585,6 +639,9 @@ class AppointmentScheduleValidator
         ?int $maxOverlapMinutes = null,
         bool $forUpdate = false
     ): array {
+        // 1. Lazily expire overdue proposals so stale soft-holds never cause false conflicts
+        self::reconcileExpiredProposals($db);
+
         // Concurrency Control: Serialize confirmation/booking within the business unit
         if ($forUpdate && $db->inTransaction()) {
             $lockStmt = $db->prepare("SELECT setting_id, max_appointment_overlap_minutes FROM business_settings WHERE business_unit_id = ? FOR UPDATE");
@@ -614,76 +671,106 @@ class AppointmentScheduleValidator
         $targetStartTs = $targetStartDt->getTimestamp();
         $targetEndTs = $targetEndDt->getTimestamp();
 
-        // Query active appointments that occupy the schedule on that date.
-        // Unconfirmed Pending requests (appointment_begin IS NULL) and Awaiting Customer Response do not reserve slots,
-        // whereas scheduled Grooming appointments auto-promoted to Pending (appointment_begin IS NOT NULL) still do.
+        // Query active blocking appointments AND unexpired soft-held proposals on $date
         $stmt = $db->prepare(
-            "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin, a.appointment_end,
+            "SELECT a.appointment_id, a.preferred_date, a.preferred_time,
+                    a.appointment_begin, a.appointment_end,
+                    a.proposed_start_at, a.proposed_end_at, a.proposal_expires_at,
                     st.status_name
              FROM appointment a
              JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
              WHERE a.business_unit_id = ?
-               AND a.preferred_date = ?
-               AND (
-                   st.status_name IN ('Confirmed', 'In Progress', 'Completed')
-                   OR (st.status_name = 'Pending' AND a.appointment_begin IS NOT NULL)
-               )
                AND a.appointment_id <> ?
-             ORDER BY COALESCE(TIME(a.appointment_begin), a.preferred_time) ASC, a.appointment_id ASC"
+               AND (
+                   (
+                       (st.status_name IN ('Confirmed', 'Checked-In', 'In Progress')
+                        OR (st.status_name = 'Pending' AND a.appointment_begin IS NOT NULL))
+                       AND a.preferred_date = ?
+                   )
+                   OR (
+                       st.status_name = 'Awaiting Customer Response'
+                       AND a.proposal_expires_at IS NOT NULL
+                       AND a.proposal_expires_at > UTC_TIMESTAMP()
+                       AND a.proposed_start_at IS NOT NULL
+                       AND DATE(a.proposed_start_at) = ?
+                   )
+               )
+             ORDER BY COALESCE(a.appointment_begin, a.proposed_start_at, CONCAT(a.preferred_date, ' ', COALESCE(a.preferred_time, '09:00:00'))) ASC, a.appointment_id ASC"
         );
-        $stmt->execute([$businessUnitId, $date, $excludeAppointmentId]);
+        $stmt->execute([$businessUnitId, $excludeAppointmentId, $date, $date]);
         $existingAppts = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         foreach ($existingAppts as $row) {
-            $rawStart = !empty($row['appointment_begin'])
-                ? (string)$row['appointment_begin']
-                : ((string)$row['preferred_date'] . ' ' . ((string)($row['preferred_time'] ?: '09:00:00')));
+            $isSoftHold = ((string)$row['status_name'] === 'Awaiting Customer Response');
+            if ($isSoftHold) {
+                $rawStart = (string)$row['proposed_start_at'];
+                $rawEnd = !empty($row['proposed_end_at']) ? (string)$row['proposed_end_at'] : null;
+            } else {
+                $rawStart = !empty($row['appointment_begin'])
+                    ? (string)$row['appointment_begin']
+                    : ((string)$row['preferred_date'] . ' ' . ((string)($row['preferred_time'] ?: '09:00:00')));
+                $rawEnd = !empty($row['appointment_end']) ? (string)$row['appointment_end'] : null;
+            }
+
             $existStartDt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', substr($rawStart, 0, 19), $tz);
             if (!$existStartDt) {
                 continue;
             }
             $existStartTs = $existStartDt->getTimestamp();
 
-            if (!empty($row['appointment_end'])) {
-                $existEndDt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', substr((string)$row['appointment_end'], 0, 19), $tz);
-                $existEndTs = $existEndDt ? $existEndDt->getTimestamp() : ($existStartTs + (self::calculateAppointmentDuration($db, (int)$row['appointment_id'], 30) * 60));
+            if ($rawEnd !== null) {
+                $existEndDt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', substr($rawEnd, 0, 19), $tz);
+                if (!$existEndDt) {
+                    $dur = self::calculateAppointmentDuration($db, (int)$row['appointment_id'], 30);
+                    $existEndDt = $existStartDt->modify("+{$dur} minutes");
+                }
             } else {
                 $dur = self::calculateAppointmentDuration($db, (int)$row['appointment_id'], 30);
                 $existEndDt = $existStartDt->modify("+{$dur} minutes");
-                $existEndTs = $existEndDt->getTimestamp();
             }
+            $existEndTs = $existEndDt->getTimestamp();
 
-            // RULE A — Same start time is ALWAYS prohibited within the business unit
-            if ($targetStartTs === $existStartTs) {
-                $timeDisplay = $existStartDt->format('g:i A');
+            $existStartDisplay = $existStartDt->format('g:i A');
+            $existEndDisplay = $existEndDt->format('g:i A');
+            $endByDisplay = $existStartDt->modify("+{$maxOverlapMinutes} minutes")->format('g:i A');
+            $startAtDisplay = $existEndDt->modify("-{$maxOverlapMinutes} minutes")->format('g:i A');
+            $holdTag = $isSoftHold ? ' (active 20-min proposal hold)' : '';
+            $actionableMsg = "Conflicts with Appointment #{$row['appointment_id']} ({$existStartDisplay} – {$existEndDisplay}){$holdTag}. Schedule this slot to end by {$endByDisplay} or start at/after {$startAtDisplay}.";
+
+            // RULE 1 — Block nested/enclosing slots (X inside A or A inside X) and identical start times
+            $isNestedOrEnclosing = ($targetStartTs >= $existStartTs && $targetEndTs <= $existEndTs)
+                || ($targetStartTs <= $existStartTs && $targetEndTs >= $existEndTs);
+
+            if ($isNestedOrEnclosing || $targetStartTs === $existStartTs) {
                 return [
                     'valid' => false,
-                    'error' => "An existing appointment (#{$row['appointment_id']}) is already scheduled at the exact same start time ({$timeDisplay}). Two appointments must never have identical start times within the same business unit.",
-                    'rule' => 'same_start',
+                    'error' => $actionableMsg,
+                    'rule' => $targetStartTs === $existStartTs ? 'same_start' : 'nested_or_enclosing',
                     'conflict_id' => (int)$row['appointment_id'],
                     'conflict_start' => $existStartDt->format('H:i:s'),
-                    'conflict_end' => (new DateTimeImmutable('@' . $existEndTs))->setTimezone($tz)->format('H:i:s'),
+                    'conflict_end' => $existEndDt->format('H:i:s'),
+                    'end_by' => $endByDisplay,
+                    'start_at' => $startAtDisplay,
                     'max_allowed' => $maxOverlapMinutes,
                 ];
             }
 
-            // RULE B & C — Maximum overlap duration (bidirectional interval intersection)
-            // Overlap Minutes = MAX(0, MIN(endA, endB) - MAX(startA, startB))
+            // RULE 2 — 15-Minute Boundary Tolerance: overlap_minutes = min(A_end, X_end) - max(A_start, X_start)
             $overlapSecs = max(0, min($targetEndTs, $existEndTs) - max($targetStartTs, $existStartTs));
             $overlapMins = (int)ceil($overlapSecs / 60);
 
-            if ($overlapMins > 0 && $overlapMins > $maxOverlapMinutes) {
-                $existStartDisplay = $existStartDt->format('g:i A');
-                $existEndDisplay = (new DateTimeImmutable('@' . $existEndTs))->setTimezone($tz)->format('g:i A');
+            if ($overlapMins > $maxOverlapMinutes) {
                 return [
                     'valid' => false,
-                    'error' => "The requested appointment overlaps with appointment #{$row['appointment_id']} ({$existStartDisplay} – {$existEndDisplay}) by {$overlapMins} minutes, which exceeds the allowed maximum overlap of {$maxOverlapMinutes} minutes.",
+                    'error' => $actionableMsg,
                     'rule' => 'max_overlap',
                     'conflict_id' => (int)$row['appointment_id'],
                     'overlap_minutes' => $overlapMins,
                     'max_allowed' => $maxOverlapMinutes,
                     'conflict_start' => $existStartDt->format('H:i:s'),
-                    'conflict_end' => (new DateTimeImmutable('@' . $existEndTs))->setTimezone($tz)->format('H:i:s'),
+                    'conflict_end' => $existEndDt->format('H:i:s'),
+                    'end_by' => $endByDisplay,
+                    'start_at' => $startAtDisplay,
                 ];
             }
         }

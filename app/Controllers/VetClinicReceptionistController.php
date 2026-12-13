@@ -197,6 +197,7 @@ final class VetClinicReceptionistController extends Controller
     public function appointments(): void
     {
         [$uid, , $unitId] = $this->checkVetReceptionist();
+        \App\Services\BookingProposalService::reconcileExpiredProposals($this->db);
 
         $rawTab = $this->get('tab');
         $activeTab = in_array($rawTab, ['requests', 'walkins', 'calendar'], true) ? $rawTab : 'requests';
@@ -336,6 +337,7 @@ final class VetClinicReceptionistController extends Controller
         [$uid, $empId, $unitId] = $this->checkVetReceptionist();
         CSRF::check();
         $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
+        \App\Services\BookingProposalService::reconcileExpiredProposals($this->db);
 
         $stmt = $this->db->prepare(
             "SELECT a.*, st.status_name
@@ -353,7 +355,11 @@ final class VetClinicReceptionistController extends Controller
 
         $hydrated = $this->hydrateAppointmentDetails($appt);
         $targetDate = $appt['preferred_date'];
-        $targetTime = $appt['preferred_time'] ?: '09:00:00';
+        $assignedTime = trim((string)$this->post('scheduled_time'));
+        $isAnytime = empty($appt['preferred_time']);
+        $targetTime = ($isAnytime && $assignedTime !== '')
+            ? $assignedTime
+            : ($appt['preferred_time'] ?: '09:00:00');
         $durationMinutes = (int)($hydrated['duration_minutes'] ?: 30);
 
         $confirmedId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Confirmed'")->fetchColumn();
@@ -396,10 +402,12 @@ final class VetClinicReceptionistController extends Controller
 
             $up = $this->db->prepare(
                 "UPDATE appointment
-                 SET appointment_status_id = ?, appointment_begin = ?, appointment_end = ?, updated_at = NOW()
+                 SET appointment_status_id = ?, preferred_time = ?, appointment_begin = ?, appointment_end = ?,
+                     proposed_start_at = NULL, proposed_end_at = NULL, proposal_expires_at = NULL,
+                     expiration_reason = NULL, updated_at = NOW()
                  WHERE appointment_id = ?"
             );
-            $up->execute([$confirmedId, $beginDt, $endDt, $id]);
+            $up->execute([$confirmedId, $valResult['start_dt']->format('H:i:s'), $beginDt, $endDt, $id]);
 
             // Idempotently seed missing non-declined performed_service rows and assign active rows (NULL when Unassigned)
             \App\Services\VeterinarianClinicalService::seedAndAssignVetPerformedServices($this->db, $id, $assignedEmpId);
@@ -430,64 +438,29 @@ final class VetClinicReceptionistController extends Controller
         CSRF::check();
         $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
-        $stmt = $this->db->prepare(
-            "SELECT a.*, st.status_name
-             FROM appointment a
-             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-             WHERE a.appointment_id = ? AND a.business_unit_id = ?"
-        );
-        $stmt->execute([$id, $unitId]);
-        $appt = $stmt->fetch();
-
-        if (!$appt || !in_array($appt['status_name'], ['Pending', 'Awaiting Customer Response'], true)) {
-            $this->flash('error', 'Appointment request is not eligible for time proposal.');
-            $this->redirect('/vetclinic/receptionist/appointments?tab=requests');
-        }
-
         $newDate = trim((string)$this->post('proposed_date'));
         $newTime = trim((string)$this->post('proposed_time'));
         $proposalNote = trim((string)$this->post('proposal_note'));
 
-        if ($newDate === '' || $newTime === '') {
-            $this->flash('error', 'Both proposed date and time are required.');
-            $this->redirect('/vetclinic/receptionist/appointments?tab=requests');
-            return;
-        }
-
-        $hydrated = $this->hydrateAppointmentDetails($appt);
-        $durationMinutes = (int)($hydrated['duration_minutes'] ?: 30);
-
-        // Validate that proposed alternative schedule does not violate overlap rules
-        $valResult = AppointmentScheduleValidator::validateAppointment(
+        $res = \App\Services\BookingProposalService::proposeAlternativeTime(
             $this->db,
-            $unitId,
+            $id,
+            (int)$unitId,
             $newDate,
             $newTime,
-            $durationMinutes,
-            $id
+            $proposalNote,
+            (int)$uid,
+            $empId > 0 ? (int)$empId : null
         );
 
-        if (!$valResult['valid']) {
-            $this->flash('error', "Cannot propose this time: " . $valResult['error']);
+        if (!$res['ok']) {
+            $this->flash('error', 'Cannot propose this time: ' . (string)($res['error'] ?? 'Unable to propose schedule.'));
             $this->redirect('/vetclinic/receptionist/appointments?tab=requests');
             return;
         }
 
-        $awaitingStatusId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Awaiting Customer Response'")->fetchColumn();
-
-        $existingNotes = (string)($appt['notes'] ?? '');
-        $noteAppend = "[Proposed Alternative Schedule by Receptionist: " . date('M j, Y g:i A') . " -> Proposed Date: $newDate, Proposed Time: $newTime. Note: " . ($proposalNote ?: 'Alternative schedule suggested') . "]";
-        $updatedNotes = $existingNotes !== '' ? $existingNotes . "\n" . $noteAppend : $noteAppend;
-
-        // Preserve original customer requested date and time in appointment table
-        $this->db->prepare(
-            "UPDATE appointment
-             SET appointment_status_id = ?, notes = ?, updated_at = NOW()
-             WHERE appointment_id = ?"
-        )->execute([$awaitingStatusId, $updatedNotes, $id]);
-
-        Audit::log('vetclinic.appointment.propose', "Proposed new schedule for Veterinary Clinic appointment #$id: $newDate at $newTime.", $unitId, 'appointment', $id, $uid);
-        $this->flash('success', "Proposed alternative schedule for request #$id recorded. Booking remains pending awaiting customer response.");
+        $deadlineStr = !empty($res['deadline_manila']) ? " (20-min soft-hold until {$res['deadline_manila']})" : '';
+        $this->flash('success', "Proposed alternative schedule for request #{$id} sent{$deadlineStr}. Awaiting customer response.");
         $this->redirect('/vetclinic/receptionist/appointments?tab=requests');
     }
 
@@ -1797,55 +1770,78 @@ final class VetClinicReceptionistController extends Controller
     }
 
     /**
-     * Build 7-day chronological week context matching Business Manager calendar:
+     * Build 7-day chronological week context matching Grooming Receptionist & Business Manager calendars
+     * (Monday–Sunday current week default, consistent range heading & month picker).
      */
     private function buildCalendarWeekContext(?string $startParam, ?string $monthParam, ?int $weekOffset): array
     {
-        $todayDt = new \DateTime('today');
+        $today = new \DateTimeImmutable('today');
+        // Current week start (Monday of current week)
+        $dow = (int)$today->format('N'); // 1 (Mon) .. 7 (Sun)
+        $todayWeekStartObj = $today->modify('-' . ($dow - 1) . ' days');
 
-        if ($startParam && preg_match('/^\d{4}-\d{2}-\d{2}$/', $startParam)) {
-            $startDate = new \DateTime($startParam);
-        } elseif ($monthParam && preg_match('/^\d{4}-\d{2}$/', $monthParam)) {
-            $startDate = new \DateTime($monthParam . '-01');
+        $startParam = trim((string)$startParam);
+        $monthParam = trim((string)$monthParam);
+
+        $startDate = $todayWeekStartObj;
+        if ($startParam !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $startParam)) {
+            try {
+                $parsed = new \DateTimeImmutable($startParam);
+                if ($parsed->format('Y-m-d') === $startParam) {
+                    $startDate = $parsed;
+                }
+            } catch (\Throwable $e) {
+                $startDate = $todayWeekStartObj;
+            }
+        } elseif ($monthParam !== '' && preg_match('/^\d{4}-\d{2}$/', $monthParam)) {
+            $firstOfMonthStr = $monthParam . '-01';
+            try {
+                $parsed = new \DateTimeImmutable($firstOfMonthStr);
+                if ($parsed->format('Y-m-d') === $firstOfMonthStr) {
+                    $startDate = $parsed;
+                }
+            } catch (\Throwable $e) {
+                $startDate = $todayWeekStartObj;
+            }
         } elseif ($weekOffset !== null && $weekOffset !== 0) {
-            $startDate = clone $todayDt;
-            $startDate->modify(($weekOffset * 7) . ' days');
-        } else {
-            $startDate = clone $todayDt;
+            $startDate = $todayWeekStartObj->modify(($weekOffset > 0 ? "+$weekOffset" : "$weekOffset") . ' week');
         }
-
-        $startDateStr = $startDate->format('Y-m-d');
-        $endDate = clone $startDate;
-        $endDate->modify('+6 days');
-        $endDateStr = $endDate->format('Y-m-d');
-
-        $prevWeekStart = (clone $startDate)->modify('-7 days')->format('Y-m-d');
-        $nextWeekStart = (clone $startDate)->modify('+7 days')->format('Y-m-d');
-        $todayWeekStart = $todayDt->format('Y-m-d');
-
-        $isCurrentWeek = ($todayDt >= $startDate && $todayDt <= $endDate);
-        $monthPickerValue = $startDate->format('Y-m');
 
         $weekDays = [];
         $dateIndexMap = [];
-        $curDay = clone $startDate;
         for ($i = 0; $i < 7; $i++) {
-            $dStr = $curDay->format('Y-m-d');
+            $d = $startDate->modify("+{$i} days");
+            $dStr = $d->format('Y-m-d');
+            $dateIndexMap[$dStr] = $i;
             $weekDays[] = [
                 'date' => $dStr,
-                'day_short' => $curDay->format('D'),
-                'day_label' => $curDay->format('M j'),
-                'day_name' => $curDay->format('D'),
-                'day_num' => (int)$curDay->format('j'),
-                'month_short' => $curDay->format('M'),
-                'is_today' => ($dStr === $todayDt->format('Y-m-d')),
-                'is_past' => ($dStr < $todayDt->format('Y-m-d')),
+                'day_short' => $d->format('D'),
+                'day_label' => $d->format('M j'),
+                'day_name' => $d->format('D'),
+                'day_num' => (int)$d->format('j'),
+                'month_short' => $d->format('M'),
+                'is_today' => ($dStr === $today->format('Y-m-d')),
+                'is_past' => ($dStr < $today->format('Y-m-d')),
             ];
-            $dateIndexMap[$dStr] = $i;
-            $curDay->modify('+1 day');
         }
 
-        $rangeHeading = $weekDays[0]['month_short'] . ' ' . $weekDays[0]['day_num'] . ' – ' . $weekDays[6]['month_short'] . ' ' . $weekDays[6]['day_num'] . ', ' . $startDate->format('Y');
+        $endDate = $startDate->modify('+6 days');
+        $startDateStr = $startDate->format('Y-m-d');
+        $endDateStr = $endDate->format('Y-m-d');
+
+        $prevWeekStart = $startDate->modify('-7 days')->format('Y-m-d');
+        $nextWeekStart = $startDate->modify('+7 days')->format('Y-m-d');
+        $todayWeekStart = $todayWeekStartObj->format('Y-m-d');
+        $isCurrentWeek = ($today->format('Y-m-d') >= $startDateStr && $today->format('Y-m-d') <= $endDateStr);
+        $monthPickerValue = $startDate->format('Y-m');
+
+        if ($startDate->format('Y') !== $endDate->format('Y')) {
+            $rangeHeading = $startDate->format('M j, Y') . ' – ' . $endDate->format('M j, Y');
+        } elseif ($startDate->format('m') !== $endDate->format('m')) {
+            $rangeHeading = $startDate->format('M j') . ' – ' . $endDate->format('M j, Y');
+        } else {
+            $rangeHeading = $startDate->format('M j') . ' – ' . $endDate->format('j, Y');
+        }
 
         return [
             'startDate' => $startDate,
@@ -1869,7 +1865,7 @@ final class VetClinicReceptionistController extends Controller
     private function layoutAppointmentsForWeek(array $hydratedAppts, array $weekDays, array $dateIndexMap): array
     {
         $gridStartHour = 8;
-        $gridEndHour = 18;
+        $gridEndHour = 20;
 
         foreach ($hydratedAppts as $h) {
             $apptStartHour = (int)floor($h['start_minutes'] / 60);

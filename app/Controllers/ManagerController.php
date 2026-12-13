@@ -1312,6 +1312,7 @@ final class ManagerController extends Controller
     public function appointments(?int $routeUnitId = null): void
     {
         [, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        \App\Services\BookingProposalService::reconcileExpiredProposals($this->db);
 
         // Veterinary Clinic Appointments (business_unit_id = 2)
         if ((int)$unitId === Units::vetClinicId()) {

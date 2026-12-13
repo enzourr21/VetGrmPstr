@@ -690,6 +690,10 @@ final class VetClinicalWorkflowService
                 $db->rollBack();
                 return ['ok' => false, 'code' => 422, 'errors' => ['timestamp' => 'Hold timestamp cannot predate consultation start time.']];
             }
+            if (self::countAwaitingDiagnosticTests($db, $recordId) <= 0) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Order a diagnostic test in Section 05 before placing this consultation on Hold for Lab Results.']];
+            }
 
             $oldStatus = (string)$record['record_status'];
             $db->prepare(
@@ -743,104 +747,162 @@ final class VetClinicalWorkflowService
     }
 
     /**
-     * Evaluate whether a Vet Nurse is eligible to self-finalize a routine procedure encounter.
+     * Count non-cancelled Section 05 diagnostic tests still awaiting a result upload.
+     */
+    public static function countAwaitingDiagnosticTests(PDO $db, int $recordId): int
+    {
+        $stmt = $db->prepare(
+            "SELECT COUNT(*)
+             FROM medical_diagnostic_test mdt
+             WHERE mdt.medical_record_id = ?
+               AND mdt.business_unit_id = ?
+               AND mdt.status NOT IN ('CANCELLED', 'RESULTS_SUBMITTED', 'COMPLETED')
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM diagnostic_test_report_file dtrf
+                   JOIN diagnostic_report_file drf
+                     ON drf.report_file_id = dtrf.report_file_id
+                    AND drf.is_active = 1
+                   WHERE dtrf.diagnostic_test_id = mdt.diagnostic_test_id
+                     AND dtrf.medical_record_id = mdt.medical_record_id
+                     AND dtrf.business_unit_id = mdt.business_unit_id
+               )"
+        );
+        $stmt->execute([$recordId, self::UNIT_ID]);
+        return (int)$stmt->fetchColumn();
+    }
+
+    /**
+     * Returns true when a consultation is either a legacy 034 record (zero clinical_encounter rows)
+     * or has at least one clinical_encounter with Section 01 intake_status = 'COMPLETED'.
+     */
+    private static function isSection01Completed(PDO $db, int $recordId): bool
+    {
+        $stmt = $db->prepare(
+            "SELECT intake_status
+             FROM clinical_encounter
+             WHERE medical_record_id = ? AND business_unit_id = ?"
+        );
+        $stmt->execute([$recordId, self::UNIT_ID]);
+        $statuses = $stmt->fetchAll(PDO::FETCH_COLUMN);
+        if ($statuses === []) {
+            return true; // legacy 034 record
+        }
+        foreach ($statuses as $st) {
+            if (strtoupper((string)$st) === 'COMPLETED') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Centralized server-side finalization readiness evaluator (strictly Veterinarian-only).
      *
-     * Returns eligible = true ONLY when ALL five conditions hold:
-     *   1. Acting user is an active Unit-2 Vet Nurse (and checked in today per Pass 1).
-     *   2. Record is IN_PROGRESS and has an assigned attending clinician (attending_employee_id IS NOT NULL).
-     *   3. Linked appointment service(s) exist and NONE require a Veterinarian.
-     *   4. Section 01 (Initial Assessment) and Section 04 (In-Clinic Treatments) are both completed.
-     *   5. Zero clinical entries exist in Section 02, Section 03, Section 05 (orders or results), or Section 06.
+     * Universal Finalization Prerequisites:
+     *   1. Acting user is an active Unit-2 Veterinarian (and checked in per Pass 1).
+     *   2. Encounter is open (IN_PROGRESS or AWAITING_TEST_RESULTS) with an assigned attending clinician.
+     *   3. Section 01 (Initial Assessment) is completed.
+     *   4. Section 02 (Veterinary Examination) is completed.
+     *   5. Section 03 (Clinical Assessment & Care Plan) is completed AND Confirmed (not Preliminary/Interim).
+     *   6. Section 05 Pending Guard: zero ordered diagnostic tests remain in Awaiting Results status.
+     *
+     * Optional sections (04, 05 with zero tests, 06) never block finalization.
      *
      * @return array{
-     *   eligible:bool,
+     *   can_finalize:bool,
+     *   prerequisites_met:bool,
      *   code:int,
-     *   reason:?string,
-     *   disqualified_by_vet_activity:bool,
-     *   requires_vet_service:bool,
-     *   has_attending:bool,
-     *   sec01_done:bool,
-     *   sec04_done:bool
+     *   blockers:string[],
+     *   clinical_blockers:string[],
+     *   checks:array<string,mixed>
      * }
      */
-    public static function canNurseFinalizeEncounter(
+    public static function getFinalizationReadiness(
         PDO $db,
         int $recordId,
-        int $actorUserId,
-        ?int $actorEmployeeId,
-        bool $skipAttendanceCheckForSuperAdmin = false
+        ?int $actorUserId = null,
+        ?int $actorEmployeeId = null,
+        bool $checkAttendance = true
     ): array {
-        $base = [
-            'eligible' => false,
-            'code' => 403,
-            'reason' => null,
-            'disqualified_by_vet_activity' => false,
-            'requires_vet_service' => false,
-            'has_attending' => false,
-            'sec01_done' => false,
-            'sec04_done' => false,
-        ];
+        $blockers = [];
+        $clinicalBlockers = [];
+        $code = 200;
 
-        // 1. Acting user must be an active Unit-2 Vet Nurse
-        $nurseAuth = VetClinicalAuthService::assertUnit2Role(
-            $db,
-            $actorUserId,
-            $actorEmployeeId,
-            VetClinicalAuthService::ROLES_NURSE,
-            'finalize a nurse procedure encounter'
-        );
-        if (!$nurseAuth['ok']) {
-            $base['reason'] = (string)$nurseAuth['error'];
-            return $base;
-        }
+        $isVet = false;
+        $checkedIn = true;
+        $isSuperAdmin = false;
 
-        // Checked-in operational gate (Pass 1)
-        if (!($skipAttendanceCheckForSuperAdmin && !empty($nurseAuth['is_super_admin']))) {
-            $empIdForGate = $nurseAuth['employee_id'];
-            if ($empIdForGate === null || $empIdForGate <= 0) {
-                $base['reason'] = 'Active checked-in Veterinary Nurse profile is required to finalize.';
-                return $base;
-            }
-            $attSvc = new EmployeeAttendanceService($db);
-            $attCheck = $attSvc->hasApprovedAttendanceToday($empIdForGate, self::UNIT_ID);
-            if (empty($attCheck['checked_in'])) {
-                $base['reason'] = (string)($attCheck['error'] ?? 'Daily attendance check-in is required before finalizing.');
-                return $base;
+        if ($actorUserId !== null) {
+            $vetAuth = VetClinicalAuthService::assertVeterinarian(
+                $db,
+                $actorUserId,
+                $actorEmployeeId,
+                'finalize a medical record'
+            );
+            $isVet = (bool)$vetAuth['ok'];
+            $isSuperAdmin = !empty($vetAuth['is_super_admin']);
+            if (!$isVet) {
+                $code = 403;
+                $blockers[] = 'Only Veterinarians can finalize a medical record.';
+            } elseif ($checkAttendance && !$isSuperAdmin && !empty($vetAuth['employee_id'])) {
+                $attCheck = (new EmployeeAttendanceService($db))->hasApprovedAttendanceToday(
+                    (int)$vetAuth['employee_id'],
+                    self::UNIT_ID
+                );
+                if (empty($attCheck['checked_in'])) {
+                    $checkedIn = false;
+                    $code = 403;
+                    $blockers[] = (string)($attCheck['error'] ?? 'Daily attendance check-in is required before finalizing.');
+                }
             }
         }
 
-        // 2. Load record and verify status + attending clinician
         $recStmt = $db->prepare(
-            "SELECT medical_record_id, record_status, attending_employee_id, appointment_id, appointment_pet_id,
-                    declined_diagnostics_notes, discharge_issued_at, home_care_instructions,
-                    warning_signs, follow_up_instructions
-             FROM medical_record
-             WHERE medical_record_id = ? AND business_unit_id = ?
+            "SELECT mr.medical_record_id, mr.record_status, mr.assessment_stage, mr.attending_employee_id,
+                    appt.walk_in_claimed_at
+             FROM medical_record mr
+             LEFT JOIN appointment appt
+               ON appt.appointment_id = mr.appointment_id
+              AND appt.business_unit_id = mr.business_unit_id
+             WHERE mr.medical_record_id = ? AND mr.business_unit_id = ?
              LIMIT 1"
         );
         $recStmt->execute([$recordId, self::UNIT_ID]);
         $record = $recStmt->fetch();
         if (!$record) {
-            $base['code'] = 404;
-            $base['reason'] = 'Medical record not found.';
-            return $base;
+            return [
+                'can_finalize' => false,
+                'prerequisites_met' => false,
+                'code' => 404,
+                'blockers' => ['Medical record not found.'],
+                'clinical_blockers' => ['Medical record not found.'],
+                'checks' => [
+                    'is_vet' => $isVet,
+                    'checked_in' => $checkedIn,
+                    'is_open' => false,
+                    'has_attending' => false,
+                    'sec01_done' => false,
+                    'sec02_done' => false,
+                    'sec03_done' => false,
+                    'sec03_confirmed' => false,
+                    'pending_tests_count' => 0,
+                    'has_no_pending_tests' => true,
+                ],
+            ];
         }
 
-        if ((string)$record['record_status'] !== 'IN_PROGRESS') {
-            $base['code'] = 422;
-            $base['reason'] = 'Only open IN_PROGRESS encounters can be finalized by a Vet Nurse.';
-            return $base;
+        $recStatus = (string)($record['record_status'] ?? '');
+        $isOpen = in_array($recStatus, self::OPEN_RECORD_STATUSES, true);
+        if (!$isOpen) {
+            $clinicalBlockers[] = 'Only open encounters can be finalized.';
         }
 
-        $attendingEmpId = !empty($record['attending_employee_id']) ? (int)$record['attending_employee_id'] : null;
-        $base['has_attending'] = ($attendingEmpId !== null);
-        if (!$base['has_attending']) {
-            $base['code'] = 422;
-            $base['reason'] = 'An attending clinician must claim this encounter before it can be finalized.';
-            return $base;
+        $hasAttending = !empty($record['attending_employee_id']) || !empty($record['walk_in_claimed_at']);
+        if (!$hasAttending) {
+            $clinicalBlockers[] = 'Claim this encounter as Attending Clinician before finalizing.';
         }
 
-        // 5. Check for any Veterinarian clinical entries in Sections 02, 03, 05, or 06
         $encStmt = $db->prepare(
             "SELECT intake_status, examined_at, vet_exam_findings
              FROM clinical_encounter
@@ -849,180 +911,111 @@ final class VetClinicalWorkflowService
         $encStmt->execute([$recordId, self::UNIT_ID]);
         $encounters = $encStmt->fetchAll();
 
-        $sec01Done = false;
-        $hasSec02 = false;
-        foreach ($encounters as $e) {
-            if (strtoupper((string)($e['intake_status'] ?? '')) === 'COMPLETED') {
-                $sec01Done = true;
-            }
-            if (!empty($e['examined_at']) || trim((string)($e['vet_exam_findings'] ?? '')) !== '') {
-                $hasSec02 = true;
-            }
-        }
-        $base['sec01_done'] = $sec01Done;
-
-        $sec04Stmt = $db->prepare(
-            "SELECT COUNT(*) FROM medical_treatment WHERE medical_record_id = ? AND business_unit_id = ?"
-        );
-        $sec04Stmt->execute([$recordId, self::UNIT_ID]);
-        $sec04Done = ((int)$sec04Stmt->fetchColumn()) > 0;
-        $base['sec04_done'] = $sec04Done;
-
-        $sec03Stmt = $db->prepare(
-            "SELECT COUNT(*) FROM medical_record_revision
-             WHERE medical_record_id = ? AND business_unit_id = ? AND event_type = 'ASSESSMENT_TAB'"
-        );
-        $sec03Stmt->execute([$recordId, self::UNIT_ID]);
-        $hasSec03 = ((int)$sec03Stmt->fetchColumn()) > 0
-            || trim((string)($record['declined_diagnostics_notes'] ?? '')) !== '';
-
-        $sec05TestStmt = $db->prepare(
-            "SELECT COUNT(*) FROM medical_diagnostic_test WHERE medical_record_id = ? AND business_unit_id = ?"
-        );
-        $sec05TestStmt->execute([$recordId, self::UNIT_ID]);
-        $sec05FileStmt = $db->prepare(
-            "SELECT COUNT(*) FROM diagnostic_report_file WHERE medical_record_id = ? AND business_unit_id = ?"
-        );
-        $sec05FileStmt->execute([$recordId, self::UNIT_ID]);
-        $hasSec05 = ((int)$sec05TestStmt->fetchColumn()) > 0 || ((int)$sec05FileStmt->fetchColumn()) > 0;
-
-        $sec06RxStmt = $db->prepare(
-            "SELECT COUNT(*) FROM medical_prescription WHERE medical_record_id = ? AND business_unit_id = ?"
-        );
-        $sec06RxStmt->execute([$recordId, self::UNIT_ID]);
-        $hasSec06 = ((int)$sec06RxStmt->fetchColumn()) > 0
-            || !empty($record['discharge_issued_at'])
-            || trim((string)($record['home_care_instructions'] ?? '')) !== ''
-            || trim((string)($record['warning_signs'] ?? '')) !== ''
-            || trim((string)($record['follow_up_instructions'] ?? '')) !== '';
-
-        $attendingIsVet = VetClinicalAuthService::resolveClinicianRoleType($db, $attendingEmpId) === 'vet';
-        if ($hasSec02 || $hasSec03 || $hasSec05 || $hasSec06 || $attendingIsVet) {
-            $base['disqualified_by_vet_activity'] = true;
-            $base['code'] = 403;
-            $base['reason'] = 'Requires Veterinarian finalization.';
-            return $base;
-        }
-
-        // 3. Verify linked service does NOT require a Veterinarian
-        $apptId = !empty($record['appointment_id']) ? (int)$record['appointment_id'] : 0;
-        $apptPetId = !empty($record['appointment_pet_id']) ? (int)$record['appointment_pet_id'] : 0;
-        if ($apptId <= 0) {
-            $base['requires_vet_service'] = true;
-            $base['code'] = 403;
-            $base['reason'] = 'Requires Veterinarian finalization (no routine procedure service linked).';
-            return $base;
-        }
-
-        $svcRows = [];
-        if ($apptPetId > 0) {
-            $sStmt = $db->prepare(
-                "SELECT DISTINCT s.service_id, s.service_name, s.requires_veterinarian
-                 FROM (
-                     SELECT ps.service_id FROM performed_service ps
-                     WHERE ps.appointment_pet_id = ? AND ps.performed_status <> 'cancelled'
-                     UNION
-                     SELECT rps.service_id FROM requested_pet_service rps
-                     WHERE rps.appointment_pet_id = ? AND rps.request_status <> 'declined'
-                 ) x
-                 JOIN service s ON s.service_id = x.service_id"
-            );
-            $sStmt->execute([$apptPetId, $apptPetId]);
-            $svcRows = $sStmt->fetchAll();
-        }
-        if ($svcRows === []) {
-            $sStmt = $db->prepare(
-                "SELECT DISTINCT s.service_id, s.service_name, s.requires_veterinarian
-                 FROM appointment_pet ap
-                 JOIN (
-                     SELECT ps.appointment_pet_id, ps.service_id FROM performed_service ps
-                     WHERE ps.performed_status <> 'cancelled'
-                     UNION
-                     SELECT rps.appointment_pet_id, rps.service_id FROM requested_pet_service rps
-                     WHERE rps.request_status <> 'declined'
-                 ) x ON x.appointment_pet_id = ap.appointment_pet_id
-                 JOIN service s ON s.service_id = x.service_id
-                 WHERE ap.appointment_id = ?"
-            );
-            $sStmt->execute([$apptId]);
-            $svcRows = $sStmt->fetchAll();
-        }
-
-        if ($svcRows === []) {
-            $base['requires_vet_service'] = true;
-            $base['code'] = 403;
-            $base['reason'] = 'Requires Veterinarian finalization (no routine procedure service linked).';
-            return $base;
-        }
-
-        foreach ($svcRows as $sv) {
-            $flag = isset($sv['requires_veterinarian']) ? (int)$sv['requires_veterinarian'] : 1;
-            $name = (string)($sv['service_name'] ?? '');
-            if ($flag === 1 || VeterinarianClinicalService::serviceRequiresDoctor($name)) {
-                $base['requires_vet_service'] = true;
-                $base['code'] = 403;
-                $base['reason'] = 'Requires Veterinarian finalization (linked service requires a Veterinarian).';
-                return $base;
+        $isLegacy034 = ($encounters === []);
+        $sec01Done = $isLegacy034;
+        $sec02Done = $isLegacy034;
+        if (!$isLegacy034) {
+            foreach ($encounters as $enc) {
+                if (strtoupper((string)($enc['intake_status'] ?? '')) === 'COMPLETED') {
+                    $sec01Done = true;
+                }
+                if (!empty($enc['examined_at']) || trim((string)($enc['vet_exam_findings'] ?? '')) !== '') {
+                    $sec02Done = true;
+                }
             }
         }
-
-        // 4. Both Section 01 and Section 04 must be completed
-        if (!$sec01Done || !$sec04Done) {
-            $base['code'] = 422;
-            $base['reason'] = !$sec01Done
-                ? 'Complete Section 01 (Initial Assessment) and Section 04 (In-Clinic Treatments) before finalizing.'
-                : 'Log at least one entry in Section 04 (In-Clinic Treatments) before finalizing as a Nurse Procedure.';
-            return $base;
+        if (!$sec01Done) {
+            $clinicalBlockers[] = 'Complete Section 01 (Initial Assessment).';
+        }
+        if (!$sec02Done) {
+            $clinicalBlockers[] = 'Complete Section 02 (Veterinary Examination).';
         }
 
-        $base['eligible'] = true;
-        $base['code'] = 200;
-        $base['reason'] = null;
-        return $base;
+        $revStmt = $db->prepare(
+            "SELECT assessment_stage
+             FROM medical_record_revision
+             WHERE medical_record_id = ? AND business_unit_id = ? AND event_type = 'ASSESSMENT_TAB'
+             ORDER BY revision_number ASC"
+        );
+        $revStmt->execute([$recordId, self::UNIT_ID]);
+        $assessmentStages = $revStmt->fetchAll(PDO::FETCH_COLUMN);
+
+        $sec03Done = $isLegacy034 || ($assessmentStages !== []);
+        $hasConfirmedTab = false;
+        foreach ($assessmentStages as $st) {
+            if (strtoupper((string)$st) === 'CONFIRMED') {
+                $hasConfirmedTab = true;
+                break;
+            }
+        }
+        $recordStageConfirmed = strtoupper((string)($record['assessment_stage'] ?? '')) === 'CONFIRMED';
+        $sec03Confirmed = $isLegacy034 ? $recordStageConfirmed : ($hasConfirmedTab && $recordStageConfirmed);
+
+        if (!$sec03Done) {
+            $clinicalBlockers[] = 'Complete Section 03 (Clinical Assessment & Care Plan).';
+        } elseif (!$sec03Confirmed) {
+            $clinicalBlockers[] = 'Confirm Final Diagnosis & Care Plan in Section 03.';
+        }
+
+        $pendingTestsCount = self::countAwaitingDiagnosticTests($db, $recordId);
+        $hasNoPendingTests = ($pendingTestsCount === 0);
+        if (!$hasNoPendingTests) {
+            $clinicalBlockers[] = $pendingTestsCount === 1
+                ? '1 lab test still awaiting results in Section 05.'
+                : "{$pendingTestsCount} lab tests still awaiting results in Section 05.";
+        }
+
+        $allBlockers = array_values(array_merge($blockers, $clinicalBlockers));
+        $prerequisitesMet = ($clinicalBlockers === []);
+        $canFinalize = ($actorUserId === null)
+            ? $prerequisitesMet
+            : ($isVet && $checkedIn && $prerequisitesMet);
+
+        if (!$canFinalize && $code === 200) {
+            $code = 422;
+        }
+
+        return [
+            'can_finalize' => $canFinalize,
+            'prerequisites_met' => $prerequisitesMet,
+            'code' => $code,
+            'blockers' => $allBlockers,
+            'clinical_blockers' => $clinicalBlockers,
+            'checks' => [
+                'is_vet' => $isVet,
+                'checked_in' => $checkedIn,
+                'is_open' => $isOpen,
+                'has_attending' => $hasAttending,
+                'sec01_done' => $sec01Done,
+                'sec02_done' => $sec02Done,
+                'sec03_done' => $sec03Done,
+                'sec03_confirmed' => $sec03Confirmed,
+                'pending_tests_count' => $pendingTestsCount,
+                'has_no_pending_tests' => $hasNoPendingTests,
+            ],
+        ];
     }
 
     /**
      * Permanently finalize a consultation (FINALIZED), locking all child encounters and treatments
      * and inserting a FINALIZED snapshot into medical_record_revision.
-     * Allowed for Veterinarians (standard) and eligible Vet Nurses (NURSE_PROCEDURE).
-     * Blocks Vet Assistants, Receptionists, and Business Managers with 403.
+     * Strictly Veterinarian-only. Blocks Vet Nurses, Vet Assistants, Receptionists, and Business Managers with 403.
      *
-     * @return array{ok:bool, code:int, errors?:array<string,string>, revision_number?:int, finalization_type?:string}
+     * @return array{ok:bool, code:int, errors?:array<string,string>, blockers?:string[], revision_number?:int, finalization_type?:string}
      */
     public static function finalizeConsultation(
         PDO $db,
         int $recordId,
         array $input,
         int $actorUserId,
-        ?int $actorEmployeeId,
-        bool $forceNurseMode = false
+        ?int $actorEmployeeId
     ): array {
-        $auth = VetClinicalAuthService::assertFinalizer($db, $actorUserId, $actorEmployeeId, 'finalize a consultation');
+        $auth = VetClinicalAuthService::assertVeterinarian($db, $actorUserId, $actorEmployeeId, 'finalize a consultation');
         if (!$auth['ok']) {
             return ['ok' => false, 'code' => 403, 'errors' => ['general' => (string)$auth['error']]];
         }
 
-        // Determine if actor is finalizing as Veterinarian or Vet Nurse
-        $isVetActor = false;
-        if (!$forceNurseMode) {
-            $vetAuth = VetClinicalAuthService::assertVeterinarian($db, $actorUserId, $actorEmployeeId, 'finalize a consultation');
-            $isVetActor = (bool)$vetAuth['ok'];
-        }
-
-        $finalizationType = $isVetActor
-            ? self::FINALIZATION_TYPE_VETERINARIAN
-            : self::FINALIZATION_TYPE_NURSE_PROCEDURE;
-
-        if (!$isVetActor) {
-            $elig = self::canNurseFinalizeEncounter($db, $recordId, $actorUserId, $actorEmployeeId, $forceNurseMode);
-            if (!$elig['eligible']) {
-                return [
-                    'ok' => false,
-                    'code' => (int)$elig['code'],
-                    'errors' => ['general' => (string)($elig['reason'] ?? 'Requires Veterinarian finalization.')],
-                ];
-            }
-        } elseif (empty($auth['is_super_admin']) && !empty($auth['employee_id'])) {
+        if (empty($auth['is_super_admin']) && !empty($auth['employee_id'])) {
             $attCheck = (new EmployeeAttendanceService($db))->hasApprovedAttendanceToday((int)$auth['employee_id'], self::UNIT_ID);
             if (empty($attCheck['checked_in'])) {
                 return [
@@ -1041,9 +1034,8 @@ final class VetClinicalWorkflowService
             return ['ok' => false, 'code' => 422, 'errors' => ['finalized_at' => 'Invalid UTC timestamp for finalization.']];
         }
 
-        $defaultReason = $finalizationType === self::FINALIZATION_TYPE_NURSE_PROCEDURE
-            ? 'Consultation finalized by Vet Nurse (Nurse Procedure)'
-            : 'Consultation finalized by Veterinarian';
+        $finalizationType = self::FINALIZATION_TYPE_VETERINARIAN;
+        $defaultReason = 'Consultation finalized by Veterinarian';
         $reason = trim((string)($input['revision_reason'] ?? $defaultReason));
         if ($reason === '') {
             $reason = $defaultReason;
@@ -1066,10 +1058,21 @@ final class VetClinicalWorkflowService
                 return ['ok' => false, 'code' => 422, 'errors' => ['finalized_at' => 'Finalization timestamp cannot predate consultation start time.']];
             }
 
+            // Re-evaluate all universal finalization prerequisites under row lock
+            $readiness = self::getFinalizationReadiness($db, $recordId, $actorUserId, $actorEmployeeId, empty($auth['is_super_admin']));
+            if (!$readiness['can_finalize']) {
+                $db->rollBack();
+                $firstBlocker = $readiness['blockers'][0] ?? 'Finalization prerequisites are not yet met.';
+                return [
+                    'ok' => false,
+                    'code' => (int)$readiness['code'],
+                    'errors' => ['general' => $firstBlocker],
+                    'blockers' => $readiness['blockers'],
+                ];
+            }
+
             $oldStatus = (string)$record['record_status'];
-            $assessmentStage = in_array((string)($input['assessment_stage'] ?? ''), self::ASSESSMENT_STAGES, true)
-                ? (string)$input['assessment_stage']
-                : (string)$record['assessment_stage'];
+            $assessmentStage = 'CONFIRMED';
 
             $db->prepare(
                 "UPDATE medical_record
@@ -1974,6 +1977,11 @@ final class VetClinicalWorkflowService
         if ($name === null) {
             return ['ok' => false, 'code' => 422, 'errors' => ['treatment_name' => 'Treatment name is required.']];
         }
+        $batchLot = self::cleanNullableString($input['batch_lot_number'] ?? null, 80);
+        if ($batchLot === null) {
+            return ['ok' => false, 'code' => 422, 'errors' => ['batch_lot_number' => 'Batch / lot number is required.']];
+        }
+        $batchLot = strtoupper($batchLot);
 
         $type = strtoupper(trim((string)($input['treatment_type'] ?? 'PROCEDURE')));
         if (!isset(VeterinarianClinicalService::TREATMENT_TYPES[$type])) {
@@ -1994,7 +2002,7 @@ final class VetClinicalWorkflowService
         }
 
         $encounterId = isset($input['encounter_id']) && (int)$input['encounter_id'] > 0 ? (int)$input['encounter_id'] : null;
-        $ownerConsent = !empty($input['owner_consent_logged']) ? 1 : 0;
+        $ownerConsent = 1;
 
         $db->beginTransaction();
         try {
@@ -2006,6 +2014,10 @@ final class VetClinicalWorkflowService
             if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
                 $db->rollBack();
                 return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Treatments cannot be added to a finalized or closed consultation.']];
+            }
+            if (!self::isSection01Completed($db, $recordId)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['section_gate' => 'Complete Section 01 (Initial Assessment) before logging Section 04 in-clinic treatments.']];
             }
             if ($adminAtUtc !== null && !self::isOnOrAfterFloor($adminAtUtc, (string)$record['encounter_started_at'])) {
                 $db->rollBack();
@@ -2043,7 +2055,7 @@ final class VetClinicalWorkflowService
                 $name,
                 self::cleanNullableString($input['dosage_or_details'] ?? null, 255),
                 self::cleanNullableString($input['route'] ?? null, 80),
-                self::cleanNullableString($input['batch_lot_number'] ?? null, 80),
+                $batchLot,
                 $status,
                 $auth['employee_id'],
                 $adminAtUtc,
@@ -2110,6 +2122,11 @@ final class VetClinicalWorkflowService
             if ($name === null) {
                 return ['ok' => false, 'code' => 422, 'errors' => ['treatment_name' => "Treatment / medication name is required for treatment #{$idx}."]];
             }
+            $batchLot = self::cleanNullableString($row['batch_lot_number'] ?? null, 80);
+            if ($batchLot === null) {
+                return ['ok' => false, 'code' => 422, 'errors' => ['batch_lot_number' => "Batch / lot number is required for treatment #{$idx}."]];
+            }
+            $batchLot = strtoupper($batchLot);
 
             $type = strtoupper(trim((string)($row['treatment_type'] ?? 'PROCEDURE')));
             if (!isset(VeterinarianClinicalService::TREATMENT_TYPES[$type])) {
@@ -2139,11 +2156,11 @@ final class VetClinicalWorkflowService
                 'treatment_name' => $name,
                 'dosage_or_details' => self::cleanNullableString($row['dosage_or_details'] ?? null, 255),
                 'route' => self::cleanNullableString($row['route'] ?? null, 80),
-                'batch_lot_number' => self::cleanNullableString($row['batch_lot_number'] ?? null, 80),
+                'batch_lot_number' => $batchLot,
                 'status' => $status,
                 'administered_at' => $adminAtUtc,
                 'clinical_notes' => self::cleanNullableString($row['clinical_notes'] ?? null, 5000),
-                'owner_consent_logged' => !empty($row['owner_consent_logged']) ? 1 : 0,
+                'owner_consent_logged' => 1,
             ];
         }
 
@@ -2161,6 +2178,10 @@ final class VetClinicalWorkflowService
             if (!in_array((string)$record['record_status'], self::OPEN_RECORD_STATUSES, true)) {
                 $db->rollBack();
                 return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Treatments cannot be added to a finalized or closed consultation.']];
+            }
+            if (!self::isSection01Completed($db, $recordId)) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'errors' => ['section_gate' => 'Complete Section 01 (Initial Assessment) before logging Section 04 in-clinic treatments.']];
             }
 
             $eStmt = $db->prepare("SELECT is_locked FROM clinical_encounter WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? LIMIT 1");
@@ -4067,19 +4088,36 @@ final class VetClinicalWorkflowService
         // Revisions (Section 03 assessment tabs + lifecycle/addendum history)
         $revStmt = $db->prepare(
             "SELECT r.*,
-                    COALESCE(CONCAT(e.first_name, ' ', e.last_name), ua.email, 'Veterinarian') AS actor_name
+                    COALESCE(
+                        NULLIF(TRIM(CONCAT(e.first_name, ' ', e.last_name)), ''),
+                        (SELECT NULLIF(TRIM(CONCAT(eu.first_name, ' ', eu.last_name)), '')
+                         FROM employee eu
+                         WHERE eu.user_account_id = r.actor_user_id
+                         ORDER BY (eu.business_unit_id = 2) DESC, eu.employee_id ASC
+                         LIMIT 1),
+                        'Veterinarian'
+                    ) AS actor_name
              FROM medical_record_revision r
              LEFT JOIN employee e ON e.employee_id = r.actor_employee_id
-             LEFT JOIN user_account ua ON ua.user_account_id = r.actor_user_id
              WHERE r.medical_record_id = ? AND r.business_unit_id = ?
              ORDER BY r.revision_number ASC"
         );
         $revStmt->execute([$recordId, self::UNIT_ID]);
         $revisions = [];
         $assessmentTabs = [];
-        $addenda = [];
+        $revRoleCache = [];
         foreach ($revStmt->fetchAll() as $r) {
             $r['snapshot'] = json_decode((string)$r['snapshot_json'], true) ?: [];
+            $revEmpId = !empty($r['actor_employee_id']) ? (int)$r['actor_employee_id'] : 0;
+            if ($revEmpId > 0) {
+                if (!isset($revRoleCache[$revEmpId])) {
+                    $tier = VetClinicalAuthService::resolveClinicianRoleType($db, $revEmpId);
+                    $revRoleCache[$revEmpId] = $tier === 'nurse' ? 'Vet Nurse' : 'Veterinarian';
+                }
+                $r['actor_role'] = $revRoleCache[$revEmpId];
+            } else {
+                $r['actor_role'] = 'Veterinarian';
+            }
             $revisions[] = $r;
             if ((string)$r['event_type'] === 'ASSESSMENT_TAB') {
                 $assessmentTabs[] = $r;
@@ -4090,10 +4128,17 @@ final class VetClinicalWorkflowService
         $addStmt = $db->prepare(
             "SELECT mra.id, mra.medical_record_id, mra.employee_id, mra.user_account_id,
                     mra.author_role, mra.note_body, mra.created_at,
-                    COALESCE(NULLIF(TRIM(CONCAT(e.first_name, ' ', e.last_name)), ''), ua.email, mra.author_role) AS author_name
+                    COALESCE(
+                        NULLIF(TRIM(CONCAT(e.first_name, ' ', e.last_name)), ''),
+                        (SELECT NULLIF(TRIM(CONCAT(eu.first_name, ' ', eu.last_name)), '')
+                         FROM employee eu
+                         WHERE eu.user_account_id = mra.user_account_id
+                         ORDER BY (eu.business_unit_id = 2) DESC, eu.employee_id ASC
+                         LIMIT 1),
+                        mra.author_role
+                    ) AS author_name
              FROM medical_record_addenda mra
              LEFT JOIN employee e ON e.employee_id = mra.employee_id
-             LEFT JOIN user_account ua ON ua.user_account_id = mra.user_account_id
              WHERE mra.medical_record_id = ? AND mra.business_unit_id = ?
              ORDER BY mra.created_at ASC, mra.id ASC"
         );

@@ -25,6 +25,8 @@ $hasDischarge = trim((string)($rec['home_care_instructions'] ?? '')) !== ''
 $issuedAtUtc = $rec['finalized_at'] ?? $rec['discharge_issued_at'] ?? $rec['header_display_at'];
 $vetName = $rec['finalized_by_name'] ?? $rec['discharge_issued_by_name'] ?? $rec['attending_name'] ?? 'Attending Veterinarian';
 $vetTitle = $rec['attending_position'] ?? 'Licensed Veterinarian (DVM)';
+$recordStatus = strtoupper((string)($rec['record_status'] ?? 'IN_PROGRESS'));
+$isDraftSummary = !in_array($recordStatus, ['FINALIZED', 'REVISED'], true);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -36,7 +38,10 @@ $vetTitle = $rec['attending_position'] ?? 'Licensed Veterinarian (DVM)';
   :root { --ink: #111827; --muted: #4b5563; --line: #d1d5db; --accent: #059669; }
   * { box-sizing: border-box; }
   body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color: var(--ink); background: #f3f4f6; margin: 0; padding: 1.5rem; line-height: 1.45; }
-  .sheet { max-width: 820px; margin: 0 auto; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 2rem; }
+  .sheet { position: relative; overflow: hidden; max-width: 820px; margin: 0 auto; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 2rem; }
+  .draft-banner { background: #fef3c7; border: 1px solid #f59e0b; color: #92400e; border-radius: 8px; padding: 0.6rem 0.9rem; margin-bottom: 1rem; font-size: 0.88rem; font-weight: 700; text-align: center; letter-spacing: 0.04em; text-transform: uppercase; position: relative; z-index: 2; }
+  .draft-watermark { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%) rotate(-32deg); font-size: 7.5rem; font-weight: 900; letter-spacing: 0.18em; color: rgba(185, 28, 28, 0.12); pointer-events: none; user-select: none; z-index: 1; white-space: nowrap; }
+  .sheet > *:not(.draft-watermark) { position: relative; z-index: 2; }
   .toolbar { max-width: 820px; margin: 0 auto 1rem; display: flex; justify-content: space-between; align-items: center; }
   .btn { display: inline-block; padding: 0.55rem 1rem; border-radius: 8px; border: 1px solid var(--line); background: #fff; color: var(--ink); font-weight: 600; text-decoration: none; cursor: pointer; font-size: 0.9rem; }
   .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); }
@@ -65,6 +70,10 @@ $vetTitle = $rec['attending_position'] ?? 'Licensed Veterinarian (DVM)';
   </div>
 
   <main class="sheet">
+    <?php if ($isDraftSummary): ?>
+      <div class="draft-watermark" aria-hidden="true">DRAFT</div>
+      <div class="draft-banner" role="status">DRAFT PREVIEW — ENCOUNTER NOT YET FINALIZED</div>
+    <?php endif; ?>
     <header class="clinic-head">
       <div>
         <h1><?= e($settings['business_name']) ?></h1>

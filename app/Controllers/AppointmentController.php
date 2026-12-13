@@ -7,6 +7,7 @@ use App\Core\Controller;
 use App\Core\CSRF;
 use App\Core\Session;
 use App\Models\Units;
+use App\Services\BookingProposalService;
 use App\Services\GroomingWorkflowService;
 
 final class AppointmentController extends Controller
@@ -14,7 +15,8 @@ final class AppointmentController extends Controller
     public function index(): void
     {
         [, $cid] = $this->requireCustomer();
-        $s = $this->db->prepare('SELECT a.appointment_id, a.appointment_type, a.preferred_date, a.preferred_time, a.created_at, st.status_name, bu.business_unit_name,
+        BookingProposalService::reconcileExpiredProposals($this->db);
+        $s = $this->db->prepare('SELECT a.appointment_id, a.appointment_type, a.preferred_date, a.preferred_time, a.appointment_begin, a.proposed_start_at, a.proposal_expires_at, a.counter_proposal_count, a.expiration_reason, a.created_at, st.status_name, bu.business_unit_name,
                 (SELECT GROUP_CONCAT(DISTINCT p.pet_name ORDER BY p.pet_name SEPARATOR ", ") FROM appointment_pet ap JOIN pet p ON p.pet_id=ap.pet_id WHERE ap.appointment_id=a.appointment_id) AS pets
             FROM appointment a
             JOIN appointment_status st ON st.appointment_status_id=a.appointment_status_id
@@ -192,21 +194,26 @@ final class AppointmentController extends Controller
     public function show(int $id): void
     {
         [, $cid] = $this->requireCustomer();
+        BookingProposalService::reconcileExpiredProposals($this->db);
+
         $s = $this->db->prepare('SELECT a.*, st.status_name FROM appointment a JOIN appointment_status st ON st.appointment_status_id=a.appointment_status_id WHERE a.appointment_id=? AND a.customer_id=?');
         $s->execute([$id, $cid]);
         $a = $s->fetch() ?: $this->notFound();
         $lines = self::lines($this->db, $id);
         $parsedNotes = GroomingWorkflowService::parseCustomerAppointmentNotes($a['notes'] ?? null);
-        $canAcceptProposal = ((int)$a['business_unit_id'] === Units::groomingId())
-            && ((string)$a['status_name'] === 'Awaiting Customer Response')
-            && empty($a['appointment_begin']);
+        $statusName = (string)$a['status_name'];
+        $canAcceptProposal = ($statusName === 'Awaiting Customer Response') && empty($a['appointment_begin']);
+        $canCounterPropose = $canAcceptProposal && ((int)($a['counter_proposal_count'] ?? 0) < BookingProposalService::MAX_CUSTOMER_COUNTER_PROPOSALS);
+        $canCancelBooking = in_array($statusName, ['Pending', 'Awaiting Customer Response'], true) && empty($a['appointment_begin']);
+        $deadlineManila = BookingProposalService::formatDeadlineManila($a['proposal_expires_at'] ?? null, 'g:i A');
+        $expiresIsoUtc = BookingProposalService::formatIsoUtc($a['proposal_expires_at'] ?? null);
 
         $totalDuration = 0;
         foreach ($lines as $l) {
             $totalDuration += max(15, (int)($l['estimated_duration_minutes'] ?? 30));
         }
         if ($totalDuration <= 0) {
-            $totalDuration = 60;
+            $totalDuration = ((int)$a['business_unit_id'] === Units::vetClinicId()) ? 30 : 60;
         }
 
         $isModal = (($_GET['modal'] ?? '') === '1');
@@ -225,6 +232,10 @@ final class AppointmentController extends Controller
             'staff' => false,
             'parsedNotes' => $parsedNotes,
             'canAcceptProposal' => $canAcceptProposal,
+            'canCounterPropose' => $canCounterPropose,
+            'canCancelBooking' => $canCancelBooking,
+            'deadlineManila' => $deadlineManila,
+            'expiresIsoUtc' => $expiresIsoUtc,
             'totalDurationMinutes' => $totalDuration,
         ]);
     }
@@ -234,13 +245,7 @@ final class AppointmentController extends Controller
         [$uid, $cid] = $this->requireCustomer();
         CSRF::check();
 
-        $res = GroomingWorkflowService::confirmGroomingAppointment(
-            $this->db,
-            $id,
-            $uid,
-            'customer',
-            $cid
-        );
+        $res = BookingProposalService::customerAcceptProposal($this->db, $id, $uid, $cid);
 
         if (!$res['ok']) {
             $code = (int)($res['code'] ?? 422);
@@ -257,7 +262,7 @@ final class AppointmentController extends Controller
 
         $dateDisp = date('F j, Y', strtotime((string)$res['preferred_date']));
         $timeDisp = date('g:i A', strtotime((string)$res['preferred_time']));
-        Session::flash('success', "Proposed schedule accepted! Your Grooming appointment #{$id} is confirmed for {$dateDisp} at {$timeDisp}.");
+        Session::flash('success', "Proposed schedule accepted! Your appointment #{$id} is confirmed for {$dateDisp} at {$timeDisp}.");
         $this->redirect("/appointments/{$id}");
     }
 
@@ -270,7 +275,7 @@ final class AppointmentController extends Controller
         $proposedTime = $this->post('proposed_time');
         $proposalNote = $this->post('proposal_note');
 
-        $res = GroomingWorkflowService::customerProposeGroomingSchedule(
+        $res = BookingProposalService::customerCounterPropose(
             $this->db,
             $id,
             $uid,
@@ -295,7 +300,32 @@ final class AppointmentController extends Controller
 
         $dateDisp = date('F j, Y', strtotime((string)$res['preferred_date']));
         $timeDisp = date('g:i A', strtotime((string)$res['preferred_time']));
-        Session::flash('success', "Your alternative schedule ({$dateDisp} at {$timeDisp}) has been sent to the receptionist for review.");
+        Session::flash('success', "Your alternative schedule ({$dateDisp} at {$timeDisp}) has been sent to our staff for review.");
+        $this->redirect("/appointments/{$id}");
+    }
+
+    public function cancel(int $id): void
+    {
+        [$uid, $cid] = $this->requireCustomer();
+        CSRF::check();
+
+        $reason = $this->post('cancellation_reason', 'Cancelled by customer');
+        $res = BookingProposalService::customerCancelAppointment($this->db, $id, $uid, $cid, $reason);
+
+        if (!$res['ok']) {
+            $code = (int)($res['code'] ?? 422);
+            $msg = (string)($res['error'] ?? 'Unable to cancel this booking.');
+            if ($code === 404) {
+                $this->notFound();
+            }
+            if ($code === 403) {
+                $this->forbidden($msg);
+            }
+            Session::flash('error', $msg);
+            $this->redirect("/appointments/{$id}");
+        }
+
+        Session::flash('success', "Booking #{$id} has been cancelled.");
         $this->redirect("/appointments/{$id}");
     }
 

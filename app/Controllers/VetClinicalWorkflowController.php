@@ -700,23 +700,20 @@ final class VetClinicalWorkflowController extends Controller
             }
         }
 
-        $nurseFinalizationEligibility = null;
-        if (!empty($staff['is_nurse']) && empty($staff['is_vet'])) {
-            $nurseFinalizationEligibility = VetClinicalWorkflowService::canNurseFinalizeEncounter(
-                $this->db,
-                $recordId,
-                $staff['uid'],
-                $staff['employee_id'],
-                !empty($staff['is_super'])
-            );
-        }
+        $finalizationReadiness = VetClinicalWorkflowService::getFinalizationReadiness(
+            $this->db,
+            $recordId,
+            !empty($staff['is_vet']) ? $staff['uid'] : null,
+            !empty($staff['is_vet']) ? $staff['employee_id'] : null,
+            empty($staff['is_super'])
+        );
 
         $this->render('vetclinic_clinical/consultation', [
             'title' => 'Consultation ' . $detail['record']['record_number'] . ' - Veterinary Clinic',
             'staff' => $staff,
             'detail' => $detail,
             'activeEncounter' => $activeEncounter,
-            'nurseFinalizationEligibility' => $nurseFinalizationEligibility,
+            'finalizationReadiness' => $finalizationReadiness,
             'hydrationOptions' => VeterinarianClinicalService::HYDRATION_OPTIONS,
             'crtOptions' => VeterinarianClinicalService::CRT_OPTIONS,
             'mmOptions' => VeterinarianClinicalService::MUCOUS_MEMBRANE_OPTIONS,
@@ -1309,34 +1306,32 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = $id;
         $redirectUrl = "/vet/clinical/consultations/{$recordId}";
-        if (empty($staff['is_vet']) && empty($staff['is_nurse'])) {
-            $this->respondError('Only Veterinarians and eligible Vet Nurses can finalize a consultation.', $redirectUrl, 403);
+        if (empty($staff['is_vet'])) {
+            $this->respondError('Only Veterinarians can finalize a medical record.', $redirectUrl, 403);
         }
-        $forceNurseMode = empty($staff['is_vet']) && !empty($staff['is_nurse']);
         $res = VetClinicalWorkflowService::finalizeConsultation(
             $this->db,
             $recordId,
             $_POST,
             $staff['uid'],
-            $staff['employee_id'],
-            $forceNurseMode
+            $staff['employee_id']
         );
         if (!$res['ok']) {
+            $blockers = is_array($res['blockers'] ?? null) ? array_values(array_filter($res['blockers'], 'is_string')) : [];
+            $errMsg = $blockers !== []
+                ? 'Cannot finalize record: ' . implode(' ', $blockers)
+                : $this->firstErrorMessage($res, 'Could not finalize consultation.');
             $this->respondError(
-                $this->firstErrorMessage($res, 'Could not finalize consultation.'),
+                $errMsg,
                 $redirectUrl,
                 (int)($res['code'] ?? 422),
                 $res['errors'] ?? []
             );
         }
 
-        $finType = (string)($res['finalization_type'] ?? VetClinicalWorkflowService::FINALIZATION_TYPE_VETERINARIAN);
-        $msg = $finType === VetClinicalWorkflowService::FINALIZATION_TYPE_NURSE_PROCEDURE
-            ? 'Encounter finalized as Completed · Nurse Procedure.'
-            : 'Consultation finalized and permanently signed.';
-        $this->respondSuccess($msg, $redirectUrl, [
+        $this->respondSuccess('Consultation finalized and permanently signed.', $redirectUrl, [
             'revision_number' => $res['revision_number'] ?? null,
-            'finalization_type' => $finType,
+            'finalization_type' => VetClinicalWorkflowService::FINALIZATION_TYPE_VETERINARIAN,
         ]);
     }
 

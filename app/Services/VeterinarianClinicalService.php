@@ -604,26 +604,50 @@ final class VeterinarianClinicalService
         $search = trim((string)($filters['q'] ?? ''));
         $dateRange = trim((string)($filters['range'] ?? 'upcoming'));
 
-        // Build 7-day calendar window when in calendar view
+        // Build 7-day calendar window matching Pet Salon & Vet Receptionist weekly calendars (Mon–Sun)
+        $today = new \DateTimeImmutable('today');
+        $dow = (int)$today->format('N'); // 1=Mon .. 7=Sun
+        $todayWeekStartObj = $today->modify('-' . ($dow - 1) . ' days');
+
         $weekStartParam = trim((string)($filters['start'] ?? ''));
+        $monthParam = trim((string)($filters['month'] ?? ''));
+        $startDt = $todayWeekStartObj;
         if ($weekStartParam !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $weekStartParam)) {
-            $startDt = new \DateTimeImmutable($weekStartParam);
-        } else {
-            $today = new \DateTimeImmutable('today');
-            $dow = (int)$today->format('N'); // 1=Mon .. 7=Sun
-            $startDt = $today->modify('-' . ($dow - 1) . ' days');
+            try {
+                $parsed = new \DateTimeImmutable($weekStartParam);
+                if ($parsed->format('Y-m-d') === $weekStartParam) {
+                    $startDt = $parsed;
+                }
+            } catch (\Throwable $e) {
+                $startDt = $todayWeekStartObj;
+            }
+        } elseif ($monthParam !== '' && preg_match('/^\d{4}-\d{2}$/', $monthParam)) {
+            $firstOfMonthStr = $monthParam . '-01';
+            try {
+                $parsed = new \DateTimeImmutable($firstOfMonthStr);
+                if ($parsed->format('Y-m-d') === $firstOfMonthStr) {
+                    $startDt = $parsed;
+                }
+            } catch (\Throwable $e) {
+                $startDt = $todayWeekStartObj;
+            }
         }
         $endDt = $startDt->modify('+6 days');
+        $todayIso = $today->format('Y-m-d');
         $weekDays = [];
+        $dateIndexMap = [];
         for ($i = 0; $i < 7; $i++) {
             $d = $startDt->modify("+$i days");
             $iso = $d->format('Y-m-d');
+            $dateIndexMap[$iso] = $i;
             $weekDays[] = [
                 'date' => $iso,
                 'dow' => $d->format('D'),
+                'day_short' => $d->format('D'),
+                'day_label' => $d->format('M j'),
                 'day_num' => $d->format('j'),
                 'month_short' => $d->format('M'),
-                'is_today' => $iso === date('Y-m-d'),
+                'is_today' => $iso === $todayIso,
             ];
         }
 
@@ -702,13 +726,115 @@ final class VeterinarianClinicalService
         foreach ($weekDays as $wd) {
             $byDate[$wd['date']] = [];
         }
+        $gridStartHour = 8;
+        $gridEndHour = 20;
         foreach ($stmt->fetchAll() as $raw) {
             $hydrated = self::hydrateAppointment($db, $raw);
+
+            // Compute start/end minutes, time coverage, and Pet Salon-matching status color class
+            $rawTime = !empty($raw['appointment_begin'])
+                ? date('H:i:s', strtotime((string)$raw['appointment_begin']))
+                : (string)($raw['preferred_time'] ?: '09:00:00');
+            $parts = explode(':', $rawTime);
+            $startMinutes = ((int)($parts[0] ?? 9) * 60) + (int)($parts[1] ?? 0);
+            $durMins = max(15, (int)($hydrated['duration_minutes'] ?? 30));
+            $endMinutes = min(24 * 60, $startMinutes + $durMins);
+            $startFmt = date('g:i A', mktime((int)floor($startMinutes / 60), $startMinutes % 60, 0));
+            $endFmt = date('g:i A', mktime((int)floor($endMinutes / 60), $endMinutes % 60, 0));
+
+            $stName = (string)($hydrated['status_name'] ?? 'Pending');
+            $colorClass = match ($stName) {
+                'Confirmed' => 'cal-status-green',
+                'In Progress', 'Awaiting Customer Response' => 'cal-status-yellow',
+                'Rejected', 'Cancelled' => 'cal-status-red',
+                default => 'cal-status-transparent',
+            };
+
+            $hydrated['start_minutes'] = $startMinutes;
+            $hydrated['end_minutes'] = $endMinutes;
+            $hydrated['time_coverage'] = "{$startFmt} - {$endFmt}";
+            $hydrated['color_class'] = $colorClass;
+
             $rows[] = $hydrated;
             $dKey = (string)$hydrated['preferred_date'];
             if (isset($byDate[$dKey])) {
+                $apptStartHour = (int)floor($startMinutes / 60);
+                $apptEndHour = (int)ceil($endMinutes / 60);
+                if ($apptStartHour < $gridStartHour) {
+                    $gridStartHour = max(0, $apptStartHour);
+                }
+                if ($apptEndHour > $gridEndHour) {
+                    $gridEndHour = min(24, $apptEndHour);
+                }
                 $byDate[$dKey][] = $hydrated;
             }
+        }
+
+        $gridHeightPx = ($gridEndHour - $gridStartHour) * 60;
+        foreach ($byDate as $dKey => &$dayList) {
+            usort($dayList, static function (array $a, array $b): int {
+                if ($a['start_minutes'] !== $b['start_minutes']) {
+                    return $a['start_minutes'] <=> $b['start_minutes'];
+                }
+                return (int)$a['appointment_id'] <=> (int)$b['appointment_id'];
+            });
+            // Greedy overlap column assignment per overlapping cluster
+            $clusters = [];
+            $currentCluster = [];
+            $clusterEnd = -1;
+            foreach ($dayList as $item) {
+                $item['top_px'] = max(0, $item['start_minutes'] - ($gridStartHour * 60));
+                $item['height_px'] = max(38, $item['end_minutes'] - $item['start_minutes']);
+                if ($currentCluster === [] || $item['start_minutes'] < $clusterEnd) {
+                    $currentCluster[] = $item;
+                    $clusterEnd = max($clusterEnd, $item['end_minutes']);
+                } else {
+                    $clusters[] = $currentCluster;
+                    $currentCluster = [$item];
+                    $clusterEnd = $item['end_minutes'];
+                }
+            }
+            if ($currentCluster !== []) {
+                $clusters[] = $currentCluster;
+            }
+            $laidOut = [];
+            foreach ($clusters as $cluster) {
+                $colEnds = [];
+                $assigned = [];
+                foreach ($cluster as $item) {
+                    $placedCol = null;
+                    foreach ($colEnds as $cIdx => $cEnd) {
+                        if ($item['start_minutes'] >= $cEnd) {
+                            $placedCol = $cIdx;
+                            $colEnds[$cIdx] = $item['end_minutes'];
+                            break;
+                        }
+                    }
+                    if ($placedCol === null) {
+                        $placedCol = count($colEnds);
+                        $colEnds[] = $item['end_minutes'];
+                    }
+                    $item['overlap_col_index'] = $placedCol;
+                    $assigned[] = $item;
+                }
+                $totalCols = max(1, count($colEnds));
+                foreach ($assigned as $item) {
+                    $item['overlap_total_cols'] = $totalCols;
+                    $laidOut[] = $item;
+                }
+            }
+            $dayList = $laidOut;
+        }
+        unset($dayList);
+
+        $startDateStr = $startDt->format('Y-m-d');
+        $endDateStr = $endDt->format('Y-m-d');
+        if ($startDt->format('Y') !== $endDt->format('Y')) {
+            $rangeLabel = $startDt->format('M j, Y') . ' – ' . $endDt->format('M j, Y');
+        } elseif ($startDt->format('m') !== $endDt->format('m')) {
+            $rangeLabel = $startDt->format('M j') . ' – ' . $endDt->format('M j, Y');
+        } else {
+            $rangeLabel = $startDt->format('M j') . ' – ' . $endDt->format('j, Y');
         }
 
         return [
@@ -716,11 +842,16 @@ final class VeterinarianClinicalService
             'appointments' => $rows,
             'week_days' => $weekDays,
             'by_date' => $byDate,
-            'week_start' => $startDt->format('Y-m-d'),
+            'week_start' => $startDateStr,
             'prev_week' => $startDt->modify('-7 days')->format('Y-m-d'),
             'next_week' => $startDt->modify('+7 days')->format('Y-m-d'),
-            'today_week' => (new \DateTimeImmutable('today'))->modify('-' . (((int)(new \DateTimeImmutable('today'))->format('N')) - 1) . ' days')->format('Y-m-d'),
-            'range_label' => $startDt->format('M j') . ' – ' . $endDt->format('M j, Y'),
+            'today_week' => $todayWeekStartObj->format('Y-m-d'),
+            'is_current_week' => ($todayIso >= $startDateStr && $todayIso <= $endDateStr),
+            'month_picker_value' => $startDt->format('Y-m'),
+            'range_label' => $rangeLabel,
+            'grid_start_hour' => $gridStartHour,
+            'grid_end_hour' => $gridEndHour,
+            'grid_height_px' => $gridHeightPx,
         ];
     }
 
@@ -821,46 +952,6 @@ final class VeterinarianClinicalService
                 $vetEmpId,
                 'start a scheduled clinical consultation'
             );
-        } elseif ($targetStatus === 'Completed') {
-            $vetAuth = self::assertAuthorizedVeterinarianActor($db, $actorUserId, $vetEmpId);
-            if ($vetAuth['ok']) {
-                $auth = $vetAuth;
-            } else {
-                // Allow a Vet Nurse to close the linked appointment ONLY when all linked medical records
-                // have been finalized as NURSE_PROCEDURE.
-                $nurseAuth = VetClinicalAuthService::assertUnit2Role(
-                    $db,
-                    $actorUserId,
-                    $vetEmpId,
-                    VetClinicalAuthService::ROLES_NURSE,
-                    'complete a nurse procedure appointment'
-                );
-                if (!$nurseAuth['ok']) {
-                    return ['ok' => false, 'code' => 403, 'error' => (string)$nurseAuth['error']];
-                }
-                $mrStmt = $db->prepare(
-                    "SELECT record_status, finalization_type
-                     FROM medical_record
-                     WHERE appointment_id = ? AND business_unit_id = ?"
-                );
-                $mrStmt->execute([$appointmentId, self::UNIT_ID]);
-                $mrRows = $mrStmt->fetchAll();
-                $allNurseFinalized = ($mrRows !== []);
-                foreach ($mrRows as $mrr) {
-                    if ((string)$mrr['record_status'] !== 'FINALIZED' || (string)($mrr['finalization_type'] ?? '') !== VetClinicalWorkflowService::FINALIZATION_TYPE_NURSE_PROCEDURE) {
-                        $allNurseFinalized = false;
-                        break;
-                    }
-                }
-                if (!$allNurseFinalized) {
-                    return [
-                        'ok' => false,
-                        'code' => 403,
-                        'error' => 'Only Veterinarians can complete this appointment (or finalize the eligible Nurse Procedure record first).',
-                    ];
-                }
-                $auth = ['ok' => true, 'code' => 200, 'error' => null];
-            }
         } else {
             $auth = self::assertAuthorizedVeterinarianActor($db, $actorUserId, $vetEmpId);
         }

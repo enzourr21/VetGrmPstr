@@ -20,14 +20,29 @@
   <?php foreach ($rows as $r):
     $apptId = (int)$r['appointment_id'];
     $apptHref = '/appointments/' . $apptId;
+    $rawSt = (string)($r['status_name'] ?? 'Pending');
+    $isProcessing = ($rawSt === 'Pending' && empty($r['appointment_begin']));
+    $displaySt = match (true) {
+        $isProcessing => 'Processing',
+        $rawSt === 'Awaiting Customer Response' => 'Awaiting Confirmation',
+        default => $rawSt,
+    };
+    $stCls = match ($rawSt) {
+        'Confirmed', 'In Progress', 'Completed' => 'ok',
+        'Rejected', 'Cancelled', 'No-Show', 'Expired' => 'err',
+        default => 'warn',
+    };
+    $prefDisplay = !empty($r['proposed_start_at']) && $rawSt === 'Awaiting Customer Response'
+        ? date('Y-m-d g:i A', strtotime((string)$r['proposed_start_at']))
+        : trim((string)$r['preferred_date'] . ' ' . ($r['preferred_time'] ? date('g:i A', strtotime((string)$r['preferred_time'])) : 'Anytime'));
   ?>
     <tr class="clickable-row" data-detail-modal-url="<?= e($apptHref . '?modal=1') ?>" data-detail-modal-fallback="<?= e($apptHref) ?>" data-detail-modal-title="Appointment request #<?= $apptId ?>" tabindex="0">
       <td class="tabular"><a href="<?= e($apptHref) ?>" data-detail-modal-trigger>#<?= $apptId ?></a></td>
       <td><span class="meta-label"><?= e($r['business_unit_name'] ?? (($r['appointment_type'] ?? '') === 'medical' ? 'Veterinary Clinic' : 'Grooming Services')) ?></span></td>
       <td><strong><?= e($r['pets']) ?></strong></td>
-      <td class="tabular"><?= e($r['preferred_date']) ?> <?= e($r['preferred_time'] ? substr($r['preferred_time'], 0, 5) : '') ?></td>
+      <td class="tabular"><?= e($prefDisplay) ?></td>
       <td class="tabular caption"><?= e($r['created_at']) ?></td>
-      <td><span class="status <?= $r['status_name'] === 'Confirmed' ? 'ok' : (in_array($r['status_name'], ['Rejected', 'Cancelled', 'No-Show']) ? 'err' : 'warn') ?>"><?= e($r['status_name']) ?></span></td>
+      <td><span class="status <?= e($stCls) ?>"><?= e($displaySt) ?></span></td>
     </tr>
   <?php endforeach; ?>
   </tbody>
