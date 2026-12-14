@@ -240,15 +240,13 @@ $totalSvcPages = $totalServicePages ?? 1;
         <tbody>
           <?php foreach ($employeesPresent as $emp): ?>
             <?php
-            $ws = (string)($emp['work_status'] ?? 'Free');
-            $wsBadge = 'neutral';
-            if ($ws === 'On Duty') {
-                $wsBadge = 'ok';
-            } elseif ($ws === 'Free') {
-                $wsBadge = 'info';
-            } elseif ($ws === 'Not Present') {
-                $wsBadge = 'err';
-            }
+            $ws = (string)($emp['work_status'] ?? 'Off Duty');
+            $wsBadge = match ($ws) {
+                'Free' => 'ok',
+                'Busy' => 'warn',
+                'Inactive' => 'err',
+                default => 'secondary',
+            };
             ?>
             <tr style="border-bottom: 1px solid var(--color-border, #f3f4f6);">
               <td style="padding: 0.75rem 1rem; font-weight: 600; color: var(--color-text, #111827);">

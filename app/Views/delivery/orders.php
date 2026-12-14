@@ -5,6 +5,15 @@ $q = $searchQuery ?? '';
 $isCourier = !empty($isCourier);
 $todayDate = $todayDate ?? date('Y-m-d');
 $tabCounts = is_array($tabCounts ?? null) ? $tabCounts : [];
+$dpTracker = is_array($dpTracker ?? null) ? $dpTracker : [
+    'today_label' => date('M j, Y'),
+    'total_collected_today' => 0.0,
+    'total_count_today' => 0,
+    'pending_remittance_total' => 0.0,
+    'pending_remittance_count' => 0,
+    'received_total' => 0.0,
+    'received_count' => 0,
+];
 
 $tabs = [
     'queue' => 'Dispatch Queue',
@@ -20,9 +29,10 @@ $buildTabUrl = function (string $t) use ($q): string {
     return '/delivery/orders?' . http_build_query($params);
 };
 ?>
-<div class="page-head" style="margin-bottom: 1.5rem; align-items: center; gap: 1rem; flex-wrap: wrap;">
+<div class="page-head" style="margin-bottom: 1.25rem; align-items: center; gap: 1rem; flex-wrap: wrap;">
   <div>
     <h1>Deliveries</h1>
+    <p class="muted" style="margin: 0.2rem 0 0;">Dispatch, deliver, and track today's COD cash remittances across Pet Store, Veterinary Clinic, and Grooming Salon.</p>
   </div>
   <div class="row" style="gap: 0.75rem; align-items: center; flex-wrap: wrap;">
     <?php if (!$isCourier): ?>
@@ -52,6 +62,34 @@ $buildTabUrl = function (string $t) use ($q): string {
     </form>
   </div>
 </div>
+
+<!-- DP Daily Remittance Tracker (Today in Asia/Manila — DP-Confirmed COD Deliveries Only) -->
+<section class="card" style="margin-bottom: 1.5rem; padding: 1.15rem 1.35rem;" aria-label="Daily COD Remittance Tracker">
+  <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.85rem;">
+    <div>
+      <h2 style="margin: 0; font-size: 1.05rem;">Daily COD Remittance Tracker</h2>
+      <p class="caption muted" style="margin: 0.15rem 0 0;">Counts only DP-confirmed (Delivered) COD orders from today (Asia/Manila).</p>
+    </div>
+    <span class="meta-label"><?= e((string)($dpTracker['today_label'] ?? date('M j, Y'))) ?> · PHT</span>
+  </div>
+  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.85rem;">
+    <div style="padding: 0.85rem 1rem; border-radius: 8px; border: 1px solid var(--line, #e2e8f0); background: var(--surface-subtle, #f8fafc);">
+      <div class="caption muted" style="font-weight: 600;">Total COD Collected Today</div>
+      <div class="tabular" style="font-size: 1.45rem; font-weight: 800; color: var(--ink-strong, #0f172a); margin-top: 0.25rem;" data-async-stat="dp_tracker_collected">₱<?= number_format((float)($dpTracker['total_collected_today'] ?? 0), 2) ?></div>
+      <div class="caption muted tabular" data-async-stat="dp_tracker_collected_cnt"><?= (int)($dpTracker['total_count_today'] ?? 0) ?> order(s)</div>
+    </div>
+    <div style="padding: 0.85rem 1rem; border-radius: 8px; border: 1px solid #fde68a; background: #fffbeb;">
+      <div class="caption" style="font-weight: 600; color: #92400e;">Pending Remittance</div>
+      <div class="tabular" style="font-size: 1.45rem; font-weight: 800; color: #b45309; margin-top: 0.25rem;" data-async-stat="dp_tracker_pending">₱<?= number_format((float)($dpTracker['pending_remittance_total'] ?? 0), 2) ?></div>
+      <div class="caption tabular" style="color: #92400e;" data-async-stat="dp_tracker_pending_cnt"><?= (int)($dpTracker['pending_remittance_count'] ?? 0) ?> order(s)</div>
+    </div>
+    <div style="padding: 0.85rem 1rem; border-radius: 8px; border: 1px solid #bbf7d0; background: #f0fdf4;">
+      <div class="caption" style="font-weight: 600; color: #166534;">Received</div>
+      <div class="tabular" style="font-size: 1.45rem; font-weight: 800; color: #15803d; margin-top: 0.25rem;" data-async-stat="dp_tracker_received">₱<?= number_format((float)($dpTracker['received_total'] ?? 0), 2) ?></div>
+      <div class="caption tabular" style="color: #166534;" data-async-stat="dp_tracker_received_cnt"><?= (int)($dpTracker['received_count'] ?? 0) ?> order(s)</div>
+    </div>
+  </div>
+</section>
 
 <nav class="tabs" style="margin-bottom: 1.5rem;" role="tablist" aria-label="Delivery queue selector">
   <?php foreach ($tabs as $tabKey => $tabLabel): ?>

@@ -194,7 +194,7 @@ final class UnitPaymentConfigService
 
         $gcashEnabled = $row !== null && (int)($row['gcash_enabled'] ?? 0) === 1;
         $mayaEnabled = $row !== null && (int)($row['maya_enabled'] ?? 0) === 1;
-        $codEnabled = $isPetStore && ($row === null ? true : (int)($row['cod_enabled'] ?? 0) === 1);
+        $codEnabled = ($row === null ? true : (int)($row['cod_enabled'] ?? 0) === 1);
 
         $enabledWallets = [];
         if ($gcashEnabled) {
@@ -206,7 +206,7 @@ final class UnitPaymentConfigService
 
         return [
             'business_unit_id' => $businessUnitId,
-            'cod_supported' => $isPetStore,
+            'cod_supported' => true,
             'cod_enabled' => $codEnabled,
             'delivery_fee' => ($row !== null && $row['delivery_fee'] !== null) ? round((float)$row['delivery_fee'], 2) : null,
             'gcash_enabled' => $gcashEnabled,
@@ -398,11 +398,11 @@ final class UnitPaymentConfigService
         int $actorUserId,
         ?string $unitName = null
     ): array {
-        if ($businessUnitId !== Units::petStoreId()) {
+        if ($businessUnitId <= 0 || !Units::find($businessUnitId)) {
             return [
                 'ok' => false,
-                'status' => 403,
-                'error' => 'Cash on Delivery configuration is only available for Pet Store.',
+                'status' => 404,
+                'error' => 'Selected business unit was not found.',
             ];
         }
 

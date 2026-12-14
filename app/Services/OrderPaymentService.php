@@ -535,11 +535,8 @@ final class OrderPaymentService
         if ($allocationId <= 0) {
             throw new RuntimeException('Allocation ID must be a positive integer.', self::ERR_UNPROCESSABLE);
         }
-        if ($businessUnitId !== self::PET_STORE_UNIT_ID) {
-            throw new RuntimeException(
-                'COD remittance receipt acknowledgments are restricted to Pet Store (business unit #1).',
-                self::ERR_FORBIDDEN
-            );
+        if ($businessUnitId <= 0) {
+            throw new RuntimeException('A valid business unit is required for COD remittance receipt acknowledgments.', self::ERR_FORBIDDEN);
         }
         if ($actorUserId <= 0) {
             throw new RuntimeException('A valid authenticated user account is required.', self::ERR_FORBIDDEN);
@@ -1088,11 +1085,8 @@ final class OrderPaymentService
         if ($actorUserId <= 0) {
             throw new RuntimeException('A valid authenticated user account is required.', self::ERR_FORBIDDEN);
         }
-        if ($businessUnitId !== self::PET_STORE_UNIT_ID) {
-            throw new RuntimeException(
-                'COD remittance lifecycle operations are restricted to Pet Store (business unit #1).',
-                self::ERR_FORBIDDEN
-            );
+        if ($businessUnitId <= 0) {
+            throw new RuntimeException('A valid business unit is required for COD remittance lifecycle operations.', self::ERR_FORBIDDEN);
         }
 
         $acctStmt = $this->db->prepare(
@@ -1329,7 +1323,18 @@ final class OrderPaymentService
         );
 
         $autoRemittance = null;
-        if ($collectionChannel === 'courier_cod' && $businessUnitId === self::PET_STORE_UNIT_ID) {
+        if ($collectionChannel === 'courier_cod') {
+            $updOrderRemit = $this->db->prepare(
+                "UPDATE customer_order
+                 SET cod_remittance_stage = 'AWAITING_RECEPTIONIST',
+                     cod_collected_at = UTC_TIMESTAMP(),
+                     delivery_employee_id = COALESCE(delivery_employee_id, ?),
+                     updated_at = NOW()
+                 WHERE order_id = ?
+                   AND business_unit_id = ?"
+            );
+            $updOrderRemit->execute([$collectorEmployeeId, $orderId, $businessUnitId]);
+
             $autoRemittance = $this->createAutoCourierCodRemittanceInTransaction(
                 $order,
                 $paymentId,
@@ -1497,15 +1502,23 @@ final class OrderPaymentService
         }
 
         if ($collectionChannel === 'courier_cod') {
-            if ($empBuId !== $businessUnitId) {
-                throw new RuntimeException("Employee #{$employeeId} does not belong to business unit #{$businessUnitId}.", self::ERR_FORBIDDEN);
-            }
-            if ((string)($emp['business_unit_status'] ?? '') !== 'active') {
+            if (!$this->isBusinessUnitActive($businessUnitId)) {
                 throw new RuntimeException("Business unit #{$businessUnitId} is inactive.", self::ERR_FORBIDDEN);
             }
-            if (!$this->userHasUnitRole($actorUserId, $businessUnitId, 'DELIVERY_PERSONNEL')) {
+            $dpRoleStmt = $this->db->prepare(
+                "SELECT 1
+                 FROM account_role ar
+                 JOIN role r ON r.role_id = ar.role_id
+                 JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id
+                 WHERE ar.user_account_id = ?
+                   AND r.role_name = 'DELIVERY_PERSONNEL'
+                   AND bu.business_unit_status = 'active'
+                 LIMIT 1"
+            );
+            $dpRoleStmt->execute([$actorUserId]);
+            if ($dpRoleStmt->fetchColumn() === false) {
                 throw new RuntimeException(
-                    "Operational courier COD collection requires an active Delivery Personnel role assignment in business unit #{$businessUnitId}.",
+                    'Operational courier COD collection requires an active Delivery Personnel role assignment.',
                     self::ERR_FORBIDDEN
                 );
             }
@@ -2033,11 +2046,8 @@ final class OrderPaymentService
         if ($orderId <= 0) {
             throw new RuntimeException('Order ID must be a positive integer.', self::ERR_UNPROCESSABLE);
         }
-        if ($businessUnitId !== self::PET_STORE_UNIT_ID) {
-            throw new RuntimeException(
-                'Online order remittance receipt acknowledgments are restricted to Pet Store (business unit #1).',
-                self::ERR_FORBIDDEN
-            );
+        if ($businessUnitId <= 0) {
+            throw new RuntimeException('A valid business unit is required for online order remittance receipt acknowledgments.', self::ERR_FORBIDDEN);
         }
         if ($actorUserId <= 0) {
             throw new RuntimeException('A valid authenticated user account is required.', self::ERR_FORBIDDEN);

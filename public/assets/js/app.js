@@ -1111,6 +1111,70 @@
     var totalEl = summaryBox ? summaryBox.querySelector('[data-checkout-total]') : null;
     var radios = checkoutForm.querySelectorAll('input[name="fulfillment_method"]');
     var paymentRadios = checkoutForm.querySelectorAll('input[name="payment_method"]');
+    var barangaySelect = checkoutForm.querySelector('[data-barangay-select]');
+    var barangaySearch = checkoutForm.querySelector('#barangay_search_filter');
+    var pickupRadio = checkoutForm.querySelector('#fulfillment-pickup-radio');
+    var deliveryRadio = checkoutForm.querySelector('#fulfillment-delivery-radio');
+    var deliveryLabel = checkoutForm.querySelector('#fulfillment-delivery-label');
+    var deliveryUnavailablePill = checkoutForm.querySelector('#delivery-unavailable-pill');
+    var deliveryRadioCaption = checkoutForm.querySelector('#delivery-radio-caption');
+    var outsideNotice = checkoutForm.querySelector('#outside-barangay-notice');
+    var quoteBanner = checkoutForm.querySelector('#barangay-quote-banner');
+    var quoteBrgyEl = quoteBanner ? quoteBanner.querySelector('[data-quote-brgy]') : null;
+    var quoteKmEl = quoteBanner ? quoteBanner.querySelector('[data-quote-km]') : null;
+    var quoteFeeEl = quoteBanner ? quoteBanner.querySelector('[data-quote-fee]') : null;
+
+    var formatPhpMoney = function (num) {
+      var val = Number(num || 0);
+      return '₱' + val.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    };
+
+    // Keep an original snapshot of barangay options for instant search filtering
+    var originalBarangayGroups = [];
+    if (barangaySelect) {
+      Array.prototype.forEach.call(barangaySelect.children, function (node) {
+        if (node.tagName === 'OPTGROUP') {
+          var opts = [];
+          Array.prototype.forEach.call(node.children, function (opt) {
+            opts.push(opt.cloneNode(true));
+          });
+          originalBarangayGroups.push({ type: 'group', label: node.label, options: opts });
+        } else if (node.tagName === 'OPTION') {
+          originalBarangayGroups.push({ type: 'option', option: node.cloneNode(true) });
+        }
+      });
+    }
+
+    if (barangaySearch && barangaySelect) {
+      barangaySearch.addEventListener('input', function () {
+        var term = (barangaySearch.value || '').trim().toLowerCase();
+        var currentVal = barangaySelect.value;
+        barangaySelect.innerHTML = '';
+        originalBarangayGroups.forEach(function (entry) {
+          if (entry.type === 'option') {
+            var optClone = entry.option.cloneNode(true);
+            if (optClone.value === currentVal) optClone.selected = true;
+            barangaySelect.appendChild(optClone);
+          } else {
+            var matched = entry.options.filter(function (opt) {
+              var txt = (opt.textContent || '').toLowerCase();
+              var name = (opt.getAttribute('data-name') || '').toLowerCase();
+              return term === '' || txt.indexOf(term) !== -1 || name.indexOf(term) !== -1 || opt.value === currentVal;
+            });
+            if (matched.length > 0) {
+              var grp = document.createElement('optgroup');
+              grp.label = entry.label;
+              matched.forEach(function (opt) {
+                var c = opt.cloneNode(true);
+                if (c.value === currentVal) c.selected = true;
+                grp.appendChild(c);
+              });
+              barangaySelect.appendChild(grp);
+            }
+          }
+        });
+      });
+    }
 
     var updatePaymentButtonLabel = function () {
       if (!submitBtn) return;
@@ -1126,25 +1190,71 @@
     };
 
     var updateFulfillment = function () {
-      var selected = checkoutForm.querySelector('input[name="fulfillment_method"]:checked');
-      var isDelivery = selected && selected.value === 'delivery';
-      var subtotalFmt = checkoutForm.getAttribute('data-subtotal-formatted') || '';
-      var pickupFeeFmt = checkoutForm.getAttribute('data-pickup-fee-formatted') || '';
+      var unitDeliveryEnabled = checkoutForm.getAttribute('data-delivery-unit-enabled') === '1';
+      var subtotalRaw = parseFloat(checkoutForm.getAttribute('data-subtotal-raw') || '0') || 0;
+      var subtotalFmt = checkoutForm.getAttribute('data-subtotal-formatted') || formatPhpMoney(subtotalRaw);
+      var pickupFeeFmt = checkoutForm.getAttribute('data-pickup-fee-formatted') || formatPhpMoney(0);
       var pickupTotalFmt = checkoutForm.getAttribute('data-pickup-total-formatted') || subtotalFmt;
-      var deliveryFeeFmt = checkoutForm.getAttribute('data-delivery-fee-formatted') || '';
-      var deliveryTotalFmt = checkoutForm.getAttribute('data-delivery-total-formatted') || '';
-      var feeConfigured = checkoutForm.getAttribute('data-delivery-fee-configured') === '1' && deliveryFeeFmt !== '' && deliveryTotalFmt !== '';
+      var originName = checkoutForm.getAttribute('data-origin-barangay') || 'Tetuan';
       var noPayment = checkoutForm.getAttribute('data-no-payment-available') === '1';
 
+      var selOpt = barangaySelect && barangaySelect.selectedIndex >= 0
+        ? barangaySelect.options[barangaySelect.selectedIndex]
+        : null;
+      var isOutside = Boolean(selOpt && (selOpt.getAttribute('data-outside') === '1' || selOpt.value === 'OUTSIDE'));
+      var hasSupportedBarangay = Boolean(selOpt && selOpt.value !== '' && !isOutside && selOpt.getAttribute('data-fee') !== null);
+
+      if (deliveryRadio) {
+        var disableDelivery = !unitDeliveryEnabled || isOutside;
+        deliveryRadio.disabled = disableDelivery;
+        if (deliveryLabel) {
+          deliveryLabel.style.opacity = disableDelivery ? '0.6' : '';
+          deliveryLabel.style.cursor = disableDelivery ? 'not-allowed' : '';
+        }
+        if (deliveryUnavailablePill) {
+          deliveryUnavailablePill.hidden = !disableDelivery;
+        }
+        if (disableDelivery && deliveryRadio.checked && pickupRadio) {
+          pickupRadio.checked = true;
+        }
+      }
+      if (outsideNotice) {
+        outsideNotice.hidden = !isOutside;
+      }
+
+      var selected = checkoutForm.querySelector('input[name="fulfillment_method"]:checked');
+      var isDelivery = Boolean(selected && selected.value === 'delivery');
+
+      if (quoteBanner) {
+        if (hasSupportedBarangay) {
+          var bName = selOpt.getAttribute('data-name') || '';
+          var bKm = parseFloat(selOpt.getAttribute('data-km') || '0') || 0;
+          var bFee = parseFloat(selOpt.getAttribute('data-fee') || '0') || 0;
+          var isSame = selOpt.getAttribute('data-same') === '1';
+          if (quoteBrgyEl) quoteBrgyEl.textContent = bName;
+          if (quoteKmEl) quoteKmEl.textContent = isSame ? 'Same Barangay · ~0.00 km' : ('~' + bKm.toFixed(2) + ' km');
+          if (quoteFeeEl) quoteFeeEl.textContent = formatPhpMoney(bFee);
+          quoteBanner.hidden = false;
+          if (deliveryRadioCaption) {
+            deliveryRadioCaption.textContent = bName + ' (' + (isSame ? 'Same Barangay' : '~' + bKm.toFixed(2) + ' km') + ') · ' + formatPhpMoney(bFee) + ' fee';
+          }
+        } else {
+          quoteBanner.hidden = true;
+          if (deliveryRadioCaption && isOutside) {
+            deliveryRadioCaption.textContent = 'Unavailable outside our 35 supported Zamboanga City barangays (Store Pickup only)';
+          }
+        }
+      }
+
       if (deliveryWrap) {
-        deliveryWrap.classList.toggle('is-dimmed', !isDelivery);
+        deliveryWrap.classList.toggle('is-dimmed', !isDelivery && !isOutside);
       }
       if (deliveryHint) {
         animateTextSwap(
           deliveryHint,
           isDelivery
-            ? 'Required for delivery: enter the street address, city, and postal code.'
-            : 'Optional for branch pickup — only required when Delivery is selected.'
+            ? 'Required for delivery: choose a supported Zamboanga City barangay and enter your street address.'
+            : 'Store Pickup selected (no delivery fee). Choose a supported barangay if you prefer delivery.'
         );
       }
       if (subtotalEl && subtotalFmt !== '') {
@@ -1152,26 +1262,34 @@
       }
       if (feeEl && totalEl) {
         if (!isDelivery) {
-          if (pickupFeeFmt !== '') feeEl.textContent = pickupFeeFmt;
-          if (pickupTotalFmt !== '') totalEl.textContent = pickupTotalFmt;
+          feeEl.textContent = pickupFeeFmt;
+          totalEl.textContent = pickupTotalFmt;
           if (feeNoteEl) feeNoteEl.textContent = '(Pickup — no delivery fee)';
-        } else if (feeConfigured) {
-          feeEl.textContent = deliveryFeeFmt;
-          totalEl.textContent = deliveryTotalFmt;
-          if (feeNoteEl) feeNoteEl.textContent = '(Configured delivery fee)';
+        } else if (hasSupportedBarangay) {
+          var feeVal = parseFloat(selOpt.getAttribute('data-fee') || '0') || 0;
+          var kmVal = parseFloat(selOpt.getAttribute('data-km') || '0') || 0;
+          var brgyLabel = selOpt.getAttribute('data-name') || '';
+          feeEl.textContent = formatPhpMoney(feeVal);
+          totalEl.textContent = formatPhpMoney(subtotalRaw + feeVal);
+          if (feeNoteEl) {
+            feeNoteEl.textContent = '(' + brgyLabel + ' · ~' + kmVal.toFixed(2) + ' km from ' + originName + ')';
+          }
         } else {
-          feeEl.textContent = 'Unavailable';
-          totalEl.textContent = 'Unavailable';
-          if (feeNoteEl) feeNoteEl.textContent = '(Delivery unavailable — fee not configured)';
+          feeEl.textContent = 'Select barangay';
+          totalEl.textContent = subtotalFmt;
+          if (feeNoteEl) feeNoteEl.textContent = '(Select a supported Zamboanga City barangay)';
         }
       }
       if (submitBtn) {
-        submitBtn.disabled = noPayment || (isDelivery && !feeConfigured);
+        submitBtn.disabled = noPayment || (isDelivery && (!unitDeliveryEnabled || !hasSupportedBarangay));
       }
     };
     radios.forEach(function (r) {
       r.addEventListener('change', updateFulfillment);
     });
+    if (barangaySelect) {
+      barangaySelect.addEventListener('change', updateFulfillment);
+    }
     paymentRadios.forEach(function (r) {
       r.addEventListener('change', updatePaymentButtonLabel);
     });

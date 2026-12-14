@@ -131,6 +131,7 @@ $resolveDeliveryMeta = static function (array $row): array {
       <thead>
         <tr>
           <th>Order</th>
+          <th>Business Unit</th>
           <th>Customer</th>
           <th>Destination</th>
           <th>Payment</th>
@@ -142,6 +143,18 @@ $resolveDeliveryMeta = static function (array $row): array {
         <?php foreach ($orders as $o):
           $ordId = (int)$o['order_id'];
           $m = $resolveDeliveryMeta($o);
+          $unitLabel = (string)($o['unit_badge_label'] ?? 'Pet Store');
+          $unitIdRow = (int)($o['business_unit_id'] ?? 1);
+          $unitBadgeClass = match ($unitIdRow) {
+              2 => 'info',
+              3 => 'warn',
+              default => 'neutral',
+          };
+          $dpRemitMeta = is_array($o['dp_remit_meta'] ?? null) ? $o['dp_remit_meta'] : ['label' => '', 'badge' => 'neutral'];
+          $destBrgy = trim((string)($o['delivery_barangay_name'] ?? ''));
+          $destKm = isset($o['estimated_delivery_km']) && $o['estimated_delivery_km'] !== null
+              ? number_format((float)$o['estimated_delivery_km'], 2) . ' km'
+              : '';
         ?>
           <tr class="clickable-row order-table-row"
               data-modal-open="delivery-modal-<?= $ordId ?>"
@@ -151,10 +164,16 @@ $resolveDeliveryMeta = static function (array $row): array {
               <div class="dlv-cell-primary">#ORD-<?= $ordId ?></div>
             </td>
             <td>
+              <span class="status <?= e($unitBadgeClass) ?>"><?= e($unitLabel) ?></span>
+            </td>
+            <td>
               <div class="dlv-cell-primary"><?= e((string)$o['customer_name']) ?></div>
             </td>
             <td>
               <div class="dlv-dest-primary"><?= e((string)($o['delivery_address_line1'] ?? '')) ?></div>
+              <?php if ($destBrgy !== ''): ?>
+                <div class="caption muted">Brgy. <?= e($destBrgy) ?><?= $destKm !== '' ? ' · ~' . e($destKm) : '' ?></div>
+              <?php endif; ?>
             </td>
             <td>
               <span class="status <?= e($m['payBadgeClass']) ?>"><?= e($m['payBadgeText']) ?></span>
@@ -163,7 +182,14 @@ $resolveDeliveryMeta = static function (array $row): array {
               ₱<?= number_format((float)$o['total_amount'], 2) ?>
             </td>
             <td>
-              <span class="status <?= e($m['badgeClass']) ?>"><?= e($m['statusLabel']) ?></span>
+              <div class="dlv-status-cell">
+                <span class="status <?= e($m['badgeClass']) ?>"><?= e($m['statusLabel']) ?></span>
+                <?php if (!empty($dpRemitMeta['label'])): ?>
+                  <div style="margin-top: 0.25rem;">
+                    <span class="status <?= e($dpRemitMeta['badge']) ?>"><?= e($dpRemitMeta['label']) ?></span>
+                  </div>
+                <?php endif; ?>
+              </div>
             </td>
           </tr>
         <?php endforeach; ?>

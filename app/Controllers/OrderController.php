@@ -9,6 +9,7 @@ use App\Core\Session;
 use App\Models\Cart;
 use App\Models\Units;
 use App\Services\CheckoutHoldService;
+use App\Services\DeliveryFeeCalculatorService;
 use App\Services\OrderCancellationService;
 use App\Services\Payment\SimulatedEWalletGateway;
 use App\Services\Payment\SimulatedOrderPaymentService;
@@ -31,7 +32,15 @@ final class OrderController extends Controller
         $c->execute([$cid]);
         $checkoutService = new CheckoutHoldService($this->db);
         $paymentSettings = $this->resolveCheckoutPaymentSettings($checkoutService, $bu);
+        $deliveryConfig = DeliveryFeeCalculatorService::getUnitDeliveryConfig($this->db, $bu);
+        $supportedBarangays = DeliveryFeeCalculatorService::listBarangaysForUnit($this->db, $bu, true);
         $subtotal = Cart::total($items);
+        $addrRow = $c->fetch() ?: [];
+        $addrRow['city'] = DeliveryFeeCalculatorService::DEFAULT_CITY;
+        $addrRow['province'] = DeliveryFeeCalculatorService::DEFAULT_PROVINCE;
+        if (empty($addrRow['postal_code'])) {
+            $addrRow['postal_code'] = '7000';
+        }
 
         $this->render('shop/checkout', [
             'title' => 'Checkout',
@@ -40,7 +49,9 @@ final class OrderController extends Controller
             'subtotal' => $subtotal,
             'total' => $subtotal,
             'amounts' => $checkoutService->calculateOrderAmounts($subtotal, 'pickup', $bu),
-            'addr' => $c->fetch() ?: [],
+            'addr' => $addrRow,
+            'deliveryConfig' => $deliveryConfig,
+            'supportedBarangays' => $supportedBarangays,
             'errors' => [],
             'paymentSettings' => $paymentSettings,
             'activeHold' => $checkoutService->getActiveHoldForCustomerUnit($cid, $bu),
@@ -82,9 +93,19 @@ final class OrderController extends Controller
         $paymentMethod = strtolower($this->post('payment_method'));
         $checkoutToken = $this->post('checkout_token');
         $addr = [];
-        foreach (['address_line1', 'address_line2', 'city', 'province', 'postal_code'] as $k) {
+        foreach (['address_line1', 'address_line2', 'postal_code'] as $k) {
             $addr[$k] = $this->post($k);
         }
+        $addr['city'] = DeliveryFeeCalculatorService::DEFAULT_CITY;
+        $addr['province'] = DeliveryFeeCalculatorService::DEFAULT_PROVINCE;
+        if ($addr['postal_code'] === '') {
+            $addr['postal_code'] = '7000';
+        }
+        $rawBarangaySel = trim((string)$this->post('delivery_barangay_id'));
+        $selectedBarangayId = ($rawBarangaySel !== '' && ctype_digit($rawBarangaySel) && (int)$rawBarangaySel > 0)
+            ? (int)$rawBarangaySel
+            : null;
+        $addr['delivery_barangay_id'] = $selectedBarangayId;
         $notes = $this->post('notes');
 
         $errors = [];
@@ -109,10 +130,16 @@ final class OrderController extends Controller
             $errors[] = 'Choose a valid enabled payment method.';
         }
         if ($method === 'delivery') {
-            if ($addr['address_line1'] === '' || mb_strlen($addr['address_line1']) > 255) $errors[] = 'Enter a delivery address.';
-            if ($addr['city'] === '' || mb_strlen($addr['city']) > 100) $errors[] = 'Enter a delivery city.';
-            if ($addr['postal_code'] === '' || mb_strlen($addr['postal_code']) > 20) $errors[] = 'Enter a postal code.';
-            if (mb_strlen($addr['address_line2']) > 255 || mb_strlen($addr['province']) > 100) $errors[] = 'An address field is too long.';
+            if ($rawBarangaySel === DeliveryFeeCalculatorService::OUTSIDE_BARANGAY_VALUE || $selectedBarangayId === null) {
+                $errors[] = 'Delivery is only available within our 35 supported Zamboanga City barangays. Please select a supported barangay or choose Store Pickup.';
+            } else {
+                $quoteCheck = DeliveryFeeCalculatorService::quoteForUnitAndBarangay($this->db, $bu, $selectedBarangayId);
+                if (!$quoteCheck['deliverable']) {
+                    $errors[] = (string)($quoteCheck['error'] ?? 'Delivery is not available for the selected barangay. Please select Store Pickup.');
+                }
+            }
+            if ($addr['address_line1'] === '' || mb_strlen($addr['address_line1']) > 255) $errors[] = 'Enter a delivery street address.';
+            if (mb_strlen($addr['address_line2']) > 255 || mb_strlen($addr['postal_code']) > 20) $errors[] = 'An address field is too long.';
         }
         if (mb_strlen($notes) > 1000) {
             $errors[] = 'Notes are too long.';
@@ -231,7 +258,9 @@ final class OrderController extends Controller
         $items = Cart::items(Cart::id($cid, $bu));
         $subtotal = Cart::total($items);
         $previewMethod = in_array($method, ['pickup', 'delivery'], true) ? $method : 'pickup';
-        $amounts = $checkoutService->calculateOrderAmounts($subtotal, $previewMethod, $bu);
+        $amounts = $checkoutService->calculateOrderAmounts($subtotal, $previewMethod, $bu, $selectedBarangayId);
+        $deliveryConfig = DeliveryFeeCalculatorService::getUnitDeliveryConfig($this->db, $bu);
+        $supportedBarangays = DeliveryFeeCalculatorService::listBarangaysForUnit($this->db, $bu, true);
 
         $this->render('shop/checkout', [
             'title' => 'Checkout',
@@ -241,6 +270,8 @@ final class OrderController extends Controller
             'total' => $amounts['total_amount'],
             'amounts' => $amounts,
             'addr' => $addr,
+            'deliveryConfig' => $deliveryConfig,
+            'supportedBarangays' => $supportedBarangays,
             'errors' => $errors,
             'paymentSettings' => $paymentSettings,
             'activeHold' => $checkoutService->getActiveHoldForCustomerUnit($cid, $bu),
@@ -250,6 +281,7 @@ final class OrderController extends Controller
             'old' => [
                 'fulfillment_method' => $method,
                 'payment_method' => $paymentMethod,
+                'delivery_barangay_id' => $rawBarangaySel,
                 'notes' => $notes,
             ],
         ]);

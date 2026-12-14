@@ -10,6 +10,7 @@ use App\Core\Session;
 use App\Models\Audit;
 use App\Models\EmployeeDirectory;
 use App\Models\Units;
+use App\Services\CodRemittanceService;
 use App\Services\DeliveryAttemptService;
 use App\Services\OrderCancellationService;
 use App\Services\OrderPaymentService;
@@ -515,18 +516,116 @@ final class PetStoreReceptionistController extends Controller
      * - Sorted newest first
      * - Detailed view for each order
      */
+    /**
+     * Resolve active unit ID, display name, and base orders URL from the request path so
+     * Pet Store (Unit 1), Veterinary Clinic (Unit 2), and Grooming Salon (Unit 3) Receptionists
+     * share one strictly unit-isolated order & 3-tier COD remittance workflow.
+     *
+     * @return array{unit_id:int, unit_name:string, base_url:string, label:string}
+     */
+    private function resolveOrdersRouteContext(): array
+    {
+        $path = rtrim((string)parse_url($_SERVER['REQUEST_URI'] ?? '/petstore/receptionist/orders', PHP_URL_PATH), '/');
+        if (str_starts_with($path, '/vetclinic/receptionist')) {
+            return [
+                'unit_id' => Units::vetClinicId(),
+                'unit_name' => Units::VET_CLINIC,
+                'base_url' => '/vetclinic/receptionist/orders',
+                'label' => 'Veterinary Clinic Receptionist',
+            ];
+        }
+        if (str_starts_with($path, '/grooming/receptionist')) {
+            return [
+                'unit_id' => Units::groomingId(),
+                'unit_name' => Units::GROOMING,
+                'base_url' => '/grooming/receptionist/orders',
+                'label' => 'Grooming Salon Receptionist',
+            ];
+        }
+        return [
+            'unit_id' => self::PET_STORE_UNIT_ID,
+            'unit_name' => Units::PET_STORE,
+            'base_url' => '/petstore/receptionist/orders',
+            'label' => 'Pet Store Receptionist',
+        ];
+    }
+
+    /**
+     * Unit-scoped Receptionist authorization guard for Orders & COD Remittance actions across Units 1–3.
+     *
+     * @return array{0:int, 1:int, 2:int, 3:string, 4:bool, 5:string}
+     */
+    private function checkUnitReceptionistForOrders(): array
+    {
+        $ctx = $this->resolveOrdersRouteContext();
+        $unitId = $ctx['unit_id'];
+        $unitName = $ctx['unit_name'];
+        $baseUrl = $ctx['base_url'];
+
+        $uid = Session::get('user_id');
+        if (!$uid) {
+            $this->redirectUnauthenticated($baseUrl);
+        }
+
+        $baseContext = Session::get('base_context', Session::get('employee_id') ? 'employee' : 'customer');
+        $activeContext = Session::get('active_context', $baseContext);
+        $authMethod = Session::get('auth_method', 'email');
+
+        if ($baseContext !== 'employee' || $activeContext === 'customer' || $authMethod === 'username') {
+            $this->forbidden("An email-authenticated {$ctx['label']} session is required.");
+        }
+
+        $this->requireInvitationAcceptedForSession(
+            (int)$uid,
+            'Your employee account must complete invitation activation before accessing receptionist workspaces.'
+        );
+
+        if ($this->isSuperAdmin()) {
+            $empId = $this->resolveOrProvisionSystemAdminEmployeeId((int)$uid, $unitId);
+            return [(int)$uid, $empId, $unitId, $unitName, true, $baseUrl];
+        }
+
+        $stmt = $this->db->prepare(
+            "SELECT e.employee_id, bu.business_unit_id, bu.business_unit_name
+             FROM user_account ua
+             JOIN employee e ON e.user_account_id = ua.user_account_id AND e.employee_status = 'active'
+             JOIN account_role ar ON ar.user_account_id = ua.user_account_id
+             JOIN role r ON r.role_id = ar.role_id AND r.role_name = 'RECEPTIONIST'
+             JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id AND bu.business_unit_status = 'active'
+             WHERE ua.user_account_id = ? AND ar.business_unit_id = ? AND ua.account_status = 'active'
+             LIMIT 1"
+        );
+        $stmt->execute([(int)$uid, $unitId]);
+        $row = $stmt->fetch();
+
+        if (!$row) {
+            $this->forbidden("Access denied: {$ctx['label']} privileges are required.");
+        }
+
+        return [(int)$uid, (int)$row['employee_id'], $unitId, $unitName, false, $baseUrl];
+    }
+
     public function orders(): void
     {
-        [$uid, $empId, $unitId, $unitName, $isSuper] = $this->checkPetStoreReceptionist();
+        [$uid, $empId, $unitId, $unitName, $isSuper, $baseUrl] = $this->checkUnitReceptionistForOrders();
         $partialTarget = $this->requestedAsyncRegion(['receptionist-orders-results']);
-        $viewData = $this->loadOrdersData($uid, $unitId, $unitName, $isSuper, $_GET);
+        $viewData = $this->loadOrdersData($uid, $unitId, $unitName, $isSuper, $_GET, $baseUrl);
 
         $tabCounts = $viewData['tabCounts'] ?? ['all' => 0, 'delivery' => 0, 'pickup' => 0, 'void' => 0];
+        $tracker = $viewData['unitTracker'] ?? [];
         $asyncStats = [
             'tab_count_all' => '(' . (int)($tabCounts['all'] ?? 0) . ')',
             'tab_count_delivery' => '(' . (int)($tabCounts['delivery'] ?? 0) . ')',
             'tab_count_pickup' => '(' . (int)($tabCounts['pickup'] ?? 0) . ')',
             'tab_count_void' => '(' . (int)($tabCounts['void'] ?? 0) . ')',
+            'rec_tracker_delivered' => '₱' . number_format((float)($tracker['total_delivered_today'] ?? 0), 2),
+            'rec_tracker_delivered_cnt' => (int)($tracker['total_count_today'] ?? 0) . ' order(s)',
+            'rec_tracker_waiting' => '₱' . number_format((float)($tracker['waiting_handover_total'] ?? 0), 2),
+            'rec_tracker_waiting_cnt' => (int)($tracker['waiting_handover_count'] ?? 0) . ' order(s)',
+            'rec_tracker_pending' => '₱' . number_format((float)($tracker['pending_remittance_total'] ?? 0), 2),
+            'rec_tracker_pending_cnt' => (int)($tracker['pending_remittance_count'] ?? 0) . ' order(s)',
+            'rec_tracker_received' => '₱' . number_format((float)($tracker['received_total'] ?? 0), 2),
+            'rec_tracker_received_cnt' => (int)($tracker['received_count'] ?? 0) . ' order(s)',
         ];
 
         if ($partialTarget === 'receptionist-orders-results') {
@@ -543,12 +642,12 @@ final class PetStoreReceptionistController extends Controller
     }
 
     /**
-     * Load Pet Store Receptionist Orders dataset for document, partial GET, or post-mutation JSON refresh.
+     * Load Receptionist Orders dataset for Units 1–3 with DP-gated 3-tier COD remittance filters & tracker.
      *
      * @param array<string, mixed> $querySource
      * @return array<string, mixed>
      */
-    private function loadOrdersData(int $uid, int $unitId, string $unitName, bool $isSuper, array $querySource): array
+    private function loadOrdersData(int $uid, int $unitId, string $unitName, bool $isSuper, array $querySource, string $ordersBaseUrl = '/petstore/receptionist/orders'): array
     {
         $tab = strtolower(trim((string)($querySource['tab'] ?? 'all')));
         if (!in_array($tab, ['all', 'delivery', 'pickup', 'void'], true)) {
@@ -562,14 +661,23 @@ final class PetStoreReceptionistController extends Controller
             $statusFilter = 'all';
         }
 
+        $remitFilter = strtolower(trim((string)($querySource['remit_stage'] ?? 'all')));
+        if (!in_array($remitFilter, ['all', 'waiting_handover', 'pending_remittance', 'received'], true)) {
+            $remitFilter = 'all';
+        }
+        $riderFilter = isset($querySource['rider_id']) && ctype_digit((string)$querySource['rider_id'])
+            ? (int)$querySource['rider_id']
+            : 0;
+
         $viewOrderId = isset($querySource['view']) && ctype_digit((string)$querySource['view']) ? (int)$querySource['view'] : null;
 
         // Use Asia/Manila calendar-day bounds (converted to UTC DATETIME) instead of UTC CURDATE().
         $phBounds = DeliveryAttemptService::philippineDayUtcBounds();
         $todayPh = $phBounds['today'];
-        $dayStartUtc = $phBounds['start_utc'];
-        $dayEndUtc = $phBounds['end_utc'];
         $attemptService = new DeliveryAttemptService($this->db);
+        $codRemitService = new CodRemittanceService($this->db);
+        $unitTracker = $codRemitService->getUnitDailyTracker($unitId);
+        $codRiders = $codRemitService->listUnitCodRiders($unitId);
 
         $sql = "SELECT co.*, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
                        c.phone AS customer_phone, ua.email AS customer_email,
@@ -605,6 +713,19 @@ final class PetStoreReceptionistController extends Controller
                 $sql .= " AND co.order_status = ?";
                 $params[] = $statusFilter;
             }
+        }
+
+        if ($remitFilter === 'waiting_handover') {
+            $sql .= " AND co.fulfillment_method = 'delivery' AND co.order_status = 'completed' AND co.cod_remittance_stage = 'AWAITING_RECEPTIONIST'";
+        } elseif ($remitFilter === 'pending_remittance') {
+            $sql .= " AND co.fulfillment_method = 'delivery' AND co.order_status = 'completed' AND co.cod_remittance_stage = 'AWAITING_BM'";
+        } elseif ($remitFilter === 'received') {
+            $sql .= " AND co.fulfillment_method = 'delivery' AND co.order_status = 'completed' AND co.cod_remittance_stage = 'RECEIVED_BY_BM'";
+        }
+
+        if ($riderFilter > 0) {
+            $sql .= " AND co.delivery_employee_id = ?";
+            $params[] = $riderFilter;
         }
 
         if ($q !== '') {
@@ -726,6 +847,8 @@ final class PetStoreReceptionistController extends Controller
         foreach ($orders as &$o) {
             $oid = (int)$o['order_id'];
             $o['items'] = $itemsByOrder[$oid] ?? [];
+            $o['recep_remit_meta'] = CodRemittanceService::resolveRoleDisplay($o['cod_remittance_stage'] ?? null, 'receptionist');
+            $o['remittable_amount'] = CodRemittanceService::resolveRemittableAmount($o);
             if (($o['fulfillment_method'] ?? '') === 'delivery') {
                 $o = array_merge($o, DeliveryAttemptService::summarizeAttemptState($o, $attemptsByOrder[$oid] ?? []));
             }
@@ -824,13 +947,18 @@ final class PetStoreReceptionistController extends Controller
         }
 
         return [
-            'title' => 'Orders · Pet Store Receptionist',
+            'title' => "Orders · {$unitName} Receptionist",
             'unitId' => $unitId,
             'unitName' => $unitName,
+            'ordersBaseUrl' => $ordersBaseUrl,
             'isSuper' => $isSuper,
             'orders' => $orders,
             'totalOrdersCount' => $totalOrdersCount,
             'tabCounts' => $tabCounts,
+            'unitTracker' => $unitTracker,
+            'codRiders' => $codRiders,
+            'remitFilter' => $remitFilter,
+            'riderFilter' => $riderFilter,
             'currentPage' => $currentPage,
             'totalPages' => $totalPages,
             'perPage' => $perPage,
@@ -849,11 +977,12 @@ final class PetStoreReceptionistController extends Controller
     private function respondOrdersMutationSuccess(string $message, string $fallbackRedirect): void
     {
         if ($this->isAsyncJsonRequest()) {
-            [$uid, , $unitId, $unitName, $isSuper] = $this->checkPetStoreReceptionist();
-            $queryParams = AsyncContext::currentQueryParams('/petstore/receptionist/orders');
+            [$uid, , $unitId, $unitName, $isSuper, $baseUrl] = $this->checkUnitReceptionistForOrders();
+            $queryParams = AsyncContext::currentQueryParams($baseUrl);
             unset($queryParams['view']);
-            $viewData = $this->loadOrdersData($uid, $unitId, $unitName, $isSuper, $queryParams);
+            $viewData = $this->loadOrdersData($uid, $unitId, $unitName, $isSuper, $queryParams, $baseUrl);
             $tabCounts = $viewData['tabCounts'] ?? ['all' => 0, 'delivery' => 0, 'pickup' => 0, 'void' => 0];
+            $tracker = $viewData['unitTracker'] ?? [];
             $regionHtml = $this->renderPartialToString('petstore_receptionist/_orders_results', $viewData);
             $this->respondJsonPayload([
                 'ok' => true,
@@ -865,6 +994,14 @@ final class PetStoreReceptionistController extends Controller
                     'tab_count_delivery' => '(' . (int)($tabCounts['delivery'] ?? 0) . ')',
                     'tab_count_pickup' => '(' . (int)($tabCounts['pickup'] ?? 0) . ')',
                     'tab_count_void' => '(' . (int)($tabCounts['void'] ?? 0) . ')',
+                    'rec_tracker_delivered' => '₱' . number_format((float)($tracker['total_delivered_today'] ?? 0), 2),
+                    'rec_tracker_delivered_cnt' => (int)($tracker['total_count_today'] ?? 0) . ' order(s)',
+                    'rec_tracker_waiting' => '₱' . number_format((float)($tracker['waiting_handover_total'] ?? 0), 2),
+                    'rec_tracker_waiting_cnt' => (int)($tracker['waiting_handover_count'] ?? 0) . ' order(s)',
+                    'rec_tracker_pending' => '₱' . number_format((float)($tracker['pending_remittance_total'] ?? 0), 2),
+                    'rec_tracker_pending_cnt' => (int)($tracker['pending_remittance_count'] ?? 0) . ' order(s)',
+                    'rec_tracker_received' => '₱' . number_format((float)($tracker['received_total'] ?? 0), 2),
+                    'rec_tracker_received_cnt' => (int)($tracker['received_count'] ?? 0) . ' order(s)',
                 ],
             ], 200);
         }
@@ -873,11 +1010,79 @@ final class PetStoreReceptionistController extends Controller
     }
 
     /**
+     * Stage 2: Receptionist single-order COD remittance confirmation (AWAITING_RECEPTIONIST -> AWAITING_BM).
+     */
+    public function confirmRemittance(int $orderId): void
+    {
+        [$uid, $empId, $unitId, , $isSuper, $baseUrl] = $this->checkUnitReceptionistForOrders();
+        CSRF::check();
+        if (!$isSuper) {
+            $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
+        }
+
+        $this->runOrderTransitionAction(function () use ($orderId, $unitId, $uid, $empId): string {
+            $svc = new CodRemittanceService($this->db);
+            $res = $svc->confirmReceptionistHandover([$orderId], $unitId, $uid, $empId);
+            return sprintf(
+                'Confirmed COD remittance handover of ₱%s for Order #ORD-%d (now Pending Remittance for Business Manager).',
+                number_format((float)$res['total_amount'], 2),
+                $orderId
+            );
+        }, 'delivery', $orderId);
+    }
+
+    /**
+     * Stage 2: Receptionist Bulk Confirm Remittance (strictly DP-confirmed AWAITING_RECEPTIONIST orders).
+     */
+    public function bulkConfirmRemittance(): void
+    {
+        [$uid, $empId, $unitId, , $isSuper, $baseUrl] = $this->checkUnitReceptionistForOrders();
+        CSRF::check();
+        if (!$isSuper) {
+            $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
+        }
+
+        $orderIds = $_POST['order_ids'] ?? [];
+        if (!is_array($orderIds)) {
+            $orderIds = [];
+        }
+
+        try {
+            $svc = new CodRemittanceService($this->db);
+            $res = $svc->confirmReceptionistHandover($orderIds, $unitId, $uid, $empId);
+            $cnt = (int)$res['confirmed_count'];
+            $amt = number_format((float)$res['total_amount'], 2);
+            $this->respondOrdersMutationSuccess(
+                "Bulk confirmed COD remittance for {$cnt} order(s) totaling ₱{$amt}. Orders are now Pending Remittance for Business Manager.",
+                $baseUrl . '?remit_stage=pending_remittance'
+            );
+        } catch (RuntimeException $e) {
+            $code = $e->getCode();
+            if ($code === CodRemittanceService::ERR_NOT_FOUND) {
+                $this->notFound();
+            }
+            if ($code === CodRemittanceService::ERR_FORBIDDEN) {
+                $this->forbidden($e->getMessage());
+            }
+            $httpStatus = $code === CodRemittanceService::ERR_CONFLICT ? 409 : 422;
+            if ($this->isAsyncJsonRequest()) {
+                $this->respondJsonPayload([
+                    'ok' => false,
+                    'code' => $httpStatus === 409 ? 'conflict' : 'validation_error',
+                    'error' => $e->getMessage(),
+                ], $httpStatus);
+            }
+            $this->flash('error', $e->getMessage());
+            $this->redirect($baseUrl);
+        }
+    }
+
+    /**
      * JSON / Modal endpoint to view an order's details.
      */
     public function showOrder(int $orderId): void
     {
-        [$uid, , $unitId] = $this->checkPetStoreReceptionist();
+        [$uid, , $unitId, , , $baseUrl] = $this->checkUnitReceptionistForOrders();
 
         $stmt = $this->db->prepare(
             "SELECT co.*, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
@@ -932,17 +1137,12 @@ final class PetStoreReceptionistController extends Controller
         }
 
         $tab = $order['fulfillment_method'] === 'delivery' ? 'delivery' : 'pickup';
-        $this->redirect("/petstore/receptionist/orders?tab={$tab}&view={$orderId}");
+        $this->redirect("{$baseUrl}?tab={$tab}&view={$orderId}");
     }
 
-    /**
-     * Pickup Order status transitions:
-     * Pending → Confirmed → Ready for Pickup → Completed
-     * Strictly restricted to pickup orders.
-     */
     public function updatePickupStatus(int $orderId): void
     {
-        [$uid, $empId, $unitId, , $isSuper] = $this->checkPetStoreReceptionist();
+        [$uid, $empId, $unitId, , $isSuper] = $this->checkUnitReceptionistForOrders();
         CSRF::check();
         $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
@@ -992,7 +1192,7 @@ final class PetStoreReceptionistController extends Controller
      */
     public function collectPickupCod(int $orderId): void
     {
-        [$uid, $empId, $unitId, , $isSuper] = $this->checkPetStoreReceptionist();
+        [$uid, $empId, $unitId, , $isSuper] = $this->checkUnitReceptionistForOrders();
         CSRF::check();
         $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
@@ -1028,7 +1228,7 @@ final class PetStoreReceptionistController extends Controller
      */
     public function updateDeliveryStatus(int $orderId): void
     {
-        [$uid, $empId, $unitId] = $this->checkPetStoreReceptionist();
+        [$uid, $empId, $unitId] = $this->checkUnitReceptionistForOrders();
         CSRF::check();
         $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
@@ -1067,9 +1267,10 @@ final class PetStoreReceptionistController extends Controller
      */
     private function runOrderTransitionAction(callable $action, string $tab, int $orderId): void
     {
+        $baseUrl = $this->resolveOrdersRouteContext()['base_url'];
         try {
             $successMessage = (string)$action();
-            $this->respondOrdersMutationSuccess($successMessage, "/petstore/receptionist/orders?tab={$tab}&view=" . $orderId);
+            $this->respondOrdersMutationSuccess($successMessage, "{$baseUrl}?tab={$tab}&view=" . $orderId);
         } catch (RuntimeException $e) {
             $code = $e->getCode();
             if ($code === OrderReservationService::ERR_NOT_FOUND) {
@@ -1088,7 +1289,7 @@ final class PetStoreReceptionistController extends Controller
                 ], $httpStatus);
             }
             $this->flash('error', $e->getMessage());
-            $this->redirect("/petstore/receptionist/orders?tab={$tab}&view=" . $orderId);
+            $this->redirect("{$baseUrl}?tab={$tab}&view=" . $orderId);
         }
     }
 
@@ -1125,21 +1326,14 @@ final class PetStoreReceptionistController extends Controller
                 'error' => $errMsg,
             ], 422);
         }
+        $baseUrl = $this->resolveOrdersRouteContext()['base_url'];
         $this->flash('error', $errMsg);
-        $this->redirect("/petstore/receptionist/orders?tab={$redirectTab}&view=" . $orderId);
+        $this->redirect("{$baseUrl}?tab={$redirectTab}&view=" . $orderId);
     }
 
-    /**
-     * Coordinate delivery rescheduling:
-     * - Order must be a Pet Store delivery order
-     * - Current status must be Delivery Failed
-     * - Maximum rescheduling period is two calendar days from today
-     * - Order status remains Delivery Failed until Delivery Personnel dispatches it
-     * - Receptionist cannot dispatch or retry delivery
-     */
     public function rescheduleDelivery(int $orderId): void
     {
-        [$uid, $empId, $unitId] = $this->checkPetStoreReceptionist();
+        [$uid, $empId, $unitId, , , $baseUrl] = $this->checkUnitReceptionistForOrders();
         CSRF::check();
         $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
@@ -1163,7 +1357,7 @@ final class PetStoreReceptionistController extends Controller
             $label = $targetDate ? $targetDate->format('M j, Y') : $result['rescheduled_date'];
             $this->respondOrdersMutationSuccess(
                 "Order #ORD-{$orderId} delivery rescheduled to {$label} (Asia/Manila). Order status remains Delivery Failed until re-dispatched by Delivery Personnel.",
-                '/petstore/receptionist/orders?tab=delivery&view=' . $orderId
+                $baseUrl . '?tab=delivery&view=' . $orderId
             );
         } catch (RuntimeException $e) {
             $code = $e->getCode();
@@ -1182,9 +1376,9 @@ final class PetStoreReceptionistController extends Controller
             }
             $this->flash('error', $e->getMessage());
             if (stripos($e->getMessage(), 'void') !== false) {
-                $this->redirect('/petstore/receptionist/orders?tab=delivery');
+                $this->redirect($baseUrl . '?tab=delivery');
             }
-            $this->redirect('/petstore/receptionist/orders?tab=delivery&view=' . $orderId);
+            $this->redirect($baseUrl . '?tab=delivery&view=' . $orderId);
         }
     }
 
@@ -1204,7 +1398,7 @@ final class PetStoreReceptionistController extends Controller
      */
     public function removeVoidedOrder(int $orderId): void
     {
-        [$uid, $empId, $unitId] = $this->checkPetStoreReceptionist();
+        [$uid, $empId, $unitId] = $this->checkUnitReceptionistForOrders();
         CSRF::check();
         $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
@@ -1268,7 +1462,7 @@ final class PetStoreReceptionistController extends Controller
      */
     public function cancelOrder(int $orderId): void
     {
-        [$uid, $empId, $unitId] = $this->checkPetStoreReceptionist();
+        [$uid, $empId, $unitId] = $this->checkUnitReceptionistForOrders();
         CSRF::check();
         $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
@@ -1289,7 +1483,7 @@ final class PetStoreReceptionistController extends Controller
      */
     public function requestPaidOrderCancellation(int $orderId): void
     {
-        [$uid, $empId, $unitId] = $this->checkPetStoreReceptionist();
+        [$uid, $empId, $unitId] = $this->checkUnitReceptionistForOrders();
         CSRF::check();
         $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
@@ -1450,23 +1644,13 @@ final class PetStoreReceptionistController extends Controller
      * Displays courier-submitted COD remittance batches and their active per-order allocations
      * (using remittable purchase subtotal excluding delivery fees) for independent receipt acknowledgment.
      */
+    /**
+     * Legacy /petstore/receptionist/remittances route redirects (302) to unified Orders page.
+     */
     public function remittances(): void
     {
-        $auth = $this->requireReceptionistRemittanceViewer();
-        $partialTarget = $this->requestedAsyncRegion(['receptionist-remittances-results']);
-        $viewData = $this->loadRemittancesData($auth, $_GET);
-
-        if ($partialTarget === 'receptionist-remittances-results') {
-            $tc = $viewData['tabCounts'] ?? ['all' => 0, 'received' => 0, 'not_received' => 0];
-            $this->renderPartialView('receptionist-remittances-results', 'petstore_receptionist/_remittances_results', $viewData, 200, [
-                'card_heading' => (string)($viewData['cardHeading'] ?? 'All Remittances'),
-                'tab_count_all' => '(' . (int)($tc['all'] ?? 0) . ')',
-                'tab_count_received' => '(' . (int)($tc['received'] ?? 0) . ')',
-                'tab_count_not_received' => '(' . (int)($tc['not_received'] ?? 0) . ')',
-            ]);
-        }
-
-        $this->render('petstore_receptionist/remittances', $viewData);
+        $this->checkUnitReceptionistForOrders();
+        $this->redirect('/petstore/receptionist/orders');
     }
 
     /**

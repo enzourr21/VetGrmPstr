@@ -435,7 +435,9 @@ final class VetClinicalWorkflowController extends Controller
         $staff = $this->requireUnit2Staff();
         CSRF::check();
 
-        $fallbackUrl = '/vet/clinical/check-in' . (!empty($_POST['appointment_id']) ? '?appointment_id=' . (int)$_POST['appointment_id'] : '');
+        $fallbackUrl = !empty($_POST['appointment_id'])
+            ? '/vetclinic/vet/appointments/' . (int)$_POST['appointment_id']
+            : '/vetclinic/vet/appointments';
         $payload = $_POST;
         if (empty($payload['attending_employee_id']) && (!empty($staff['is_vet']) || !empty($staff['is_nurse'])) && !empty($staff['employee_id'])) {
             $payload['attending_employee_id'] = (int)$staff['employee_id'];

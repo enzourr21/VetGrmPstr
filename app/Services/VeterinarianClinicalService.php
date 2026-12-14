@@ -540,7 +540,7 @@ final class VeterinarianClinicalService
                     'record_number' => (string)($ta['record_number'] ?? ''),
                     'url' => $recId > 0
                         ? '/vet/clinical/consultations/' . $recId
-                        : '/vet/clinical/check-in?appointment_id=' . (int)$ta['appointment_id'],
+                        : '/vetclinic/vet/appointments/' . (int)$ta['appointment_id'],
                     'action_label' => $recId > 0 ? 'Continue chart' : 'Open consultation',
                 ];
             }

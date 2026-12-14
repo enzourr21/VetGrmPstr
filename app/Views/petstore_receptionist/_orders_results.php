@@ -1,6 +1,9 @@
 <?php
+$ordersBaseUrl = $ordersBaseUrl ?? '/petstore/receptionist/orders';
 $activeTab = $activeTab ?? 'all';
 $statusFilter = $statusFilter ?? 'all';
+$remitFilter = $remitFilter ?? 'all';
+$riderFilter = (int)($riderFilter ?? 0);
 $q = $searchQuery ?? '';
 $orders = $orders ?? [];
 $totalOrdersCount = (int)($totalOrdersCount ?? count($orders));
@@ -90,75 +93,154 @@ $resolveOrderMeta = static function (array $row): array {
       No orders found in <strong><?= e($tabs[$activeTab] ?? 'Orders') ?></strong> matching the specified criteria.
     </p>
   </div>
-<?php else: ?>
-  <div class="table-wrap dlv-table-wrap">
-    <table class="dlv-table">
-      <thead>
-        <tr>
-          <th>Order ID</th>
-          <th>Customer</th>
-          <th>Date &amp; Time</th>
-          <th>Type</th>
-          <th class="right">Total</th>
-          <th>Status</th>
-        </tr>
-      </thead>
-      <tbody>
-        <?php foreach ($orders as $o):
-          $ordId = (int)$o['order_id'];
-          $m = $resolveOrderMeta($o);
-          $orderDateTs = strtotime((string)$o['order_date']);
-        ?>
-          <tr data-modal-open="order-modal-<?= $ordId ?>"
-              class="order-table-row clickable-row"
-              tabindex="0"
-              role="button"
-              aria-label="Open details for Order #ORD-<?= $ordId ?>">
-            <td class="tabular">
-              <div class="dlv-cell-primary">#ORD-<?= $ordId ?></div>
-            </td>
-            <td>
-              <div class="dlv-cell-primary"><?= e((string)$o['customer_name']) ?></div>
-              <div class="caption muted"><?= e($o['customer_phone'] ?: $o['customer_email'] ?: 'No contact recorded') ?></div>
-            </td>
-            <td class="tabular" style="white-space: nowrap;">
-              <div><?= $orderDateTs !== false ? date('M j, Y', $orderDateTs) : e((string)$o['order_date']) ?></div>
-              <?php if ($orderDateTs !== false): ?>
-                <span class="caption muted"><?= date('g:i A', $orderDateTs) ?></span>
+<?php else:
+  $hasEligibleRemitRows = false;
+  foreach ($orders as $chkOrd) {
+      if (!empty($chkOrd['recep_remit_meta']['can_confirm'])) {
+          $hasEligibleRemitRows = true;
+          break;
+      }
+  }
+?>
+  <div data-bulk-remit-scope>
+    <?php if ($hasEligibleRemitRows): ?>
+      <form method="post"
+            action="<?= e($ordersBaseUrl) ?>/bulk-confirm-remittance"
+            class="bulk-remit-bar"
+            data-bulk-remit-bar
+            data-async-mutate
+            data-async-target="receptionist-orders-results"
+            data-async-pending="Confirming remittances..."
+            hidden>
+        <?= \App\Core\CSRF::field() ?>
+        <div class="async-form-errors" data-async-form-errors hidden></div>
+        <div data-bulk-remit-inputs></div>
+        <div style="font-weight: 700; color: #115e59;" data-bulk-remit-summary>0 orders selected · Total: ₱0.00</div>
+        <button type="submit" class="btn primary btn-sm">Bulk Confirm Remittance</button>
+      </form>
+    <?php endif; ?>
+
+    <div class="table-wrap dlv-table-wrap">
+      <table class="dlv-table">
+        <thead>
+          <tr>
+            <th style="width: 36px; text-align: center;">
+              <?php if ($hasEligibleRemitRows): ?>
+                <input type="checkbox" data-bulk-remit-all aria-label="Select all Waiting Handover orders" title="Select all eligible Waiting Handover orders">
               <?php endif; ?>
-            </td>
-            <td>
-              <span class="meta-label"><?= $m['isDelivery'] ? 'Delivery' : 'Pickup' ?></span>
-            </td>
-            <td class="right price tabular">
-              ₱<?= number_format((float)$o['total_amount'], 2) ?>
-            </td>
-            <td>
-              <div class="dlv-status-cell">
-                <span class="status <?= e($m['badgeClass']) ?>"><?= e($m['statusLabel']) ?></span>
-                <?php if ($m['attemptText'] !== ''): ?>
-                  <div class="caption muted tabular dlv-attempt-meta"><?= e($m['attemptText']) ?></div>
-                <?php endif; ?>
-              </div>
-            </td>
+            </th>
+            <th>Order ID</th>
+            <th>Customer</th>
+            <th>Date &amp; Time</th>
+            <th>Type</th>
+            <th class="right">Total</th>
+            <th>Status</th>
+            <th>COD Remittance</th>
           </tr>
-        <?php endforeach; ?>
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          <?php foreach ($orders as $o):
+            $ordId = (int)$o['order_id'];
+            $m = $resolveOrderMeta($o);
+            $orderDateTs = strtotime((string)$o['order_date']);
+            $remitMeta = is_array($o['recep_remit_meta'] ?? null) ? $o['recep_remit_meta'] : ['label' => '', 'badge' => 'neutral', 'can_confirm' => false];
+            $canConfirmRemit = !empty($remitMeta['can_confirm']);
+            $remittableAmt = (float)($o['remittable_amount'] ?? \App\Services\CodRemittanceService::resolveRemittableAmount($o));
+            $riderName = trim((string)($o['delivery_employee_name'] ?? ''));
+          ?>
+            <tr data-modal-open="order-modal-<?= $ordId ?>"
+                class="order-table-row clickable-row"
+                tabindex="0"
+                role="button"
+                aria-label="Open details for Order #ORD-<?= $ordId ?>">
+              <td style="text-align: center;" onclick="event.stopPropagation();">
+                <?php if ($canConfirmRemit): ?>
+                  <input type="checkbox"
+                         value="<?= $ordId ?>"
+                         data-bulk-remit-item
+                         data-remit-amount="<?= e(number_format($remittableAmt, 2, '.', '')) ?>"
+                         aria-label="Select Order #ORD-<?= $ordId ?> for bulk remittance confirmation">
+                <?php endif; ?>
+              </td>
+              <td class="tabular">
+                <div class="dlv-cell-primary">#ORD-<?= $ordId ?></div>
+              </td>
+              <td>
+                <div class="dlv-cell-primary"><?= e((string)$o['customer_name']) ?></div>
+                <div class="caption muted"><?= e($o['customer_phone'] ?: $o['customer_email'] ?: 'No contact recorded') ?></div>
+              </td>
+              <td class="tabular" style="white-space: nowrap;">
+                <div><?= $orderDateTs !== false ? date('M j, Y', $orderDateTs) : e((string)$o['order_date']) ?></div>
+                <?php if ($orderDateTs !== false): ?>
+                  <span class="caption muted"><?= date('g:i A', $orderDateTs) ?></span>
+                <?php endif; ?>
+              </td>
+              <td>
+                <span class="meta-label"><?= $m['isDelivery'] ? 'Delivery' : 'Pickup' ?></span>
+                <?php if ($m['isDelivery'] && $riderName !== ''): ?>
+                  <div class="caption muted" style="margin-top: 0.15rem;">DP: <?= e($riderName) ?></div>
+                <?php endif; ?>
+              </td>
+              <td class="right price tabular">
+                ₱<?= number_format((float)$o['total_amount'], 2) ?>
+                <?php if (!empty($remitMeta['label'])): ?>
+                  <div class="caption muted tabular">Remit: ₱<?= number_format($remittableAmt, 2) ?></div>
+                <?php endif; ?>
+              </td>
+              <td>
+                <div class="dlv-status-cell">
+                  <span class="status <?= e($m['badgeClass']) ?>"><?= e($m['statusLabel']) ?></span>
+                  <?php if ($m['attemptText'] !== ''): ?>
+                    <div class="caption muted tabular dlv-attempt-meta"><?= e($m['attemptText']) ?></div>
+                  <?php endif; ?>
+                </div>
+              </td>
+              <td onclick="event.stopPropagation();">
+                <?php if (!empty($remitMeta['label'])): ?>
+                  <div style="display: flex; flex-direction: column; gap: 0.35rem; align-items: flex-start;">
+                    <span class="status <?= e($remitMeta['badge']) ?>"><?= e($remitMeta['label']) ?></span>
+                    <?php if ($canConfirmRemit): ?>
+                      <form method="post"
+                            action="<?= e($ordersBaseUrl) ?>/<?= $ordId ?>/confirm-remittance"
+                            data-async-mutate
+                            data-async-target="receptionist-orders-results"
+                            data-async-pending="Confirming..."
+                            style="margin: 0;">
+                        <?= \App\Core\CSRF::field() ?>
+                        <div class="async-form-errors" data-async-form-errors hidden></div>
+                        <button type="submit" class="btn primary btn-sm" style="padding: 0.25rem 0.6rem; font-size: 0.78rem;">Confirm Remittance</button>
+                      </form>
+                    <?php endif; ?>
+                  </div>
+                <?php else: ?>
+                  <span class="caption muted">—</span>
+                <?php endif; ?>
+              </td>
+            </tr>
+          <?php endforeach; ?>
+        </tbody>
+      </table>
+    </div>
   </div>
 
   <?php if ($totalOrdersCount > 0): ?>
     <?php
-    $buildOrdersPageUrl = static function (int $pageNum) use ($activeTab, $statusFilter, $q): string {
+    $buildOrdersPageUrl = static function (int $pageNum) use ($ordersBaseUrl, $activeTab, $statusFilter, $remitFilter, $riderFilter, $q): string {
         $params = ['tab' => $activeTab];
         if ($statusFilter !== 'all' && $statusFilter !== '') {
             $params['status'] = $statusFilter;
+        }
+        if ($remitFilter !== 'all' && $remitFilter !== '') {
+            $params['remit_stage'] = $remitFilter;
+        }
+        if ($riderFilter > 0) {
+            $params['rider_id'] = $riderFilter;
         }
         if ($q !== '') {
             $params['q'] = $q;
         }
         $params['page'] = $pageNum;
-        return '/petstore/receptionist/orders?' . http_build_query($params);
+        return $ordersBaseUrl . '?' . http_build_query($params);
     };
     ?>
     <div class="pagination-bar" style="display: flex; justify-content: space-between; align-items: center; padding: 0.85rem 0.25rem 0.25rem; border-top: 1px solid var(--color-border, #e5e7eb); margin-top: 0.75rem; flex-wrap: wrap; gap: 0.75rem;">
@@ -617,21 +699,21 @@ if (!empty($selectedOrder)) {
 
         <?php if ($isPickup): ?>
           <?php if ($st === 'pending'): ?>
-            <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Confirming..." style="margin: 0;">
+            <form method="post" action="<?= e($ordersBaseUrl) ?>/<?= $ordId ?>/status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Confirming..." style="margin: 0;">
               <div class="async-form-errors" data-async-form-errors hidden></div>
               <?= \App\Core\CSRF::field() ?>
               <input type="hidden" name="status" value="confirmed">
               <button type="submit" class="btn primary btn-sm">Confirm Order</button>
             </form>
           <?php elseif ($st === 'confirmed'): ?>
-            <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Updating..." style="margin: 0;">
+            <form method="post" action="<?= e($ordersBaseUrl) ?>/<?= $ordId ?>/status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Updating..." style="margin: 0;">
               <div class="async-form-errors" data-async-form-errors hidden></div>
               <?= \App\Core\CSRF::field() ?>
               <input type="hidden" name="status" value="ready_for_pickup">
               <button type="submit" class="btn primary btn-sm">Mark Awaiting Customer</button>
             </form>
           <?php elseif ($st === 'ready_for_pickup'): ?>
-            <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Completing..." class="dlv-complete-form" style="margin: 0; display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+            <form method="post" action="<?= e($ordersBaseUrl) ?>/<?= $ordId ?>/status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Completing..." class="dlv-complete-form" style="margin: 0; display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
               <div class="async-form-errors" data-async-form-errors hidden></div>
               <?= \App\Core\CSRF::field() ?>
               <input type="hidden" name="status" value="completed">
@@ -644,14 +726,14 @@ if (!empty($selectedOrder)) {
               <button type="submit" class="btn primary btn-sm">Complete In-Store Pickup</button>
             </form>
           <?php elseif ($st === 'completed' && $isPickupPendingCod): ?>
-            <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/collect-cod" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Confirming..." style="margin: 0;">
+            <form method="post" action="<?= e($ordersBaseUrl) ?>/<?= $ordId ?>/collect-cod" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Confirming..." style="margin: 0;">
               <div class="async-form-errors" data-async-form-errors hidden></div>
               <?= \App\Core\CSRF::field() ?>
               <button type="submit" class="btn primary btn-sm">Confirm In-Store COD Collected (₱<?= number_format((float)$orderModal['total_amount'], 2) ?>)</button>
             </form>
           <?php elseif ($st === 'void'): ?>
             <form method="post"
-                  action="/petstore/receptionist/orders/<?= $ordId ?>/remove-void"
+                  action="<?= e($ordersBaseUrl) ?>/<?= $ordId ?>/remove-void"
                   data-async-mutate
                   data-async-target="receptionist-orders-results"
                   data-async-pending="Removing..."
@@ -664,14 +746,14 @@ if (!empty($selectedOrder)) {
           <?php endif; ?>
         <?php else: ?>
           <?php if ($st === 'pending'): ?>
-            <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/delivery-status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Confirming..." style="margin: 0;">
+            <form method="post" action="<?= e($ordersBaseUrl) ?>/<?= $ordId ?>/delivery-status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Confirming..." style="margin: 0;">
               <div class="async-form-errors" data-async-form-errors hidden></div>
               <?= \App\Core\CSRF::field() ?>
               <input type="hidden" name="status" value="confirmed">
               <button type="submit" class="btn primary btn-sm">Confirm Order</button>
             </form>
           <?php elseif ($st === 'confirmed'): ?>
-            <form method="post" action="/petstore/receptionist/orders/<?= $ordId ?>/delivery-status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Updating..." style="margin: 0;">
+            <form method="post" action="<?= e($ordersBaseUrl) ?>/<?= $ordId ?>/delivery-status" data-async-mutate data-async-target="receptionist-orders-results" data-async-pending="Updating..." style="margin: 0;">
               <div class="async-form-errors" data-async-form-errors hidden></div>
               <?= \App\Core\CSRF::field() ?>
               <input type="hidden" name="status" value="out_for_delivery">
@@ -679,7 +761,7 @@ if (!empty($selectedOrder)) {
             </form>
           <?php elseif ($st === 'void'): ?>
             <form method="post"
-                  action="/petstore/receptionist/orders/<?= $ordId ?>/remove-void"
+                  action="<?= e($ordersBaseUrl) ?>/<?= $ordId ?>/remove-void"
                   data-async-mutate
                   data-async-target="receptionist-orders-results"
                   data-async-pending="Removing..."
@@ -706,7 +788,7 @@ if (!empty($selectedOrder)) {
           Please provide a reason for cancelling this order. Reserved inventory (if any) will be released automatically.
         </p>
         <form method="post"
-              action="/petstore/receptionist/orders/<?= $ordId ?>/cancel"
+              action="<?= e($ordersBaseUrl) ?>/<?= $ordId ?>/cancel"
               data-async-mutate
               data-async-target="receptionist-orders-results"
               data-async-pending="Cancelling..."
@@ -735,7 +817,7 @@ if (!empty($selectedOrder)) {
           This order is already paid. Provide a required reason to submit a cancellation and refund request for Business Manager review.
         </p>
         <form method="post"
-              action="/petstore/receptionist/orders/<?= $ordId ?>/cancel-refund-request"
+              action="<?= e($ordersBaseUrl) ?>/<?= $ordId ?>/cancel-refund-request"
               data-async-mutate
               data-async-target="receptionist-orders-results"
               data-async-pending="Submitting..."

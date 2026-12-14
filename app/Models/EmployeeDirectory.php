@@ -3,14 +3,92 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Services\EmployeeAttendanceService;
 use PDO;
 
 /**
  * Shared read-only employee directory queries scoped to a single business unit.
- * Reused across Pet Store Receptionist and Delivery Personnel workspaces.
+ * Reused across Pet Store Receptionist, Delivery Personnel, and Manager/Clinical workspaces.
  */
 final class EmployeeDirectory
 {
+    public static function todayManilaDate(): string
+    {
+        return (new \DateTimeImmutable('now', new \DateTimeZone('Asia/Manila')))->format('Y-m-d');
+    }
+
+    /**
+     * Left-join clause for today's active (unchecked-out) attendance record.
+     * Caller must bind `todayManilaDate()` for the single `?` placeholder.
+     */
+    public static function attendanceJoinSql(string $empAlias = 'e', string $attAlias = 'ea_today'): string
+    {
+        return "LEFT JOIN employee_attendance {$attAlias}
+                  ON {$attAlias}.employee_id = {$empAlias}.employee_id
+                 AND {$attAlias}.business_unit_id = {$empAlias}.business_unit_id
+                 AND {$attAlias}.attendance_date = ?
+                 AND {$attAlias}.check_out_time IS NULL";
+    }
+
+    /**
+     * Canonical attendance-backed work status SQL expression:
+     * - Inactive account/employee -> 'Inactive'
+     * - Not checked in today (or checked out) -> 'Off Duty'
+     * - Checked in & occupied / active clinical, grooming, or delivery task -> 'Busy'
+     * - Checked in & available -> 'Free'
+     */
+    public static function workStatusSql(
+        string $empAlias = 'e',
+        ?string $uaAlias = 'ua',
+        string $attAlias = 'ea_today'
+    ): string {
+        $inactiveCond = $uaAlias !== null
+            ? "{$empAlias}.employee_status <> 'active' OR {$uaAlias}.account_status <> 'active'"
+            : "{$empAlias}.employee_status <> 'active'";
+
+        return "CASE
+            WHEN {$inactiveCond} THEN 'Inactive'
+            WHEN {$attAlias}.attendance_id IS NULL THEN 'Off Duty'
+            WHEN {$attAlias}.attendance_status = 'occupied_on_duty'
+                 OR ({$empAlias}.business_unit_id = 2 AND EXISTS (
+                     SELECT 1 FROM medical_record mr_b
+                     WHERE mr_b.business_unit_id = 2
+                       AND mr_b.attending_employee_id = {$empAlias}.employee_id
+                       AND mr_b.record_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')
+                 ))
+                 OR ({$empAlias}.business_unit_id = 3 AND EXISTS (
+                     SELECT 1 FROM appointment_grooming_participant agp_b
+                     JOIN appointment a_b ON a_b.appointment_id = agp_b.appointment_id
+                     JOIN appointment_status st_b ON st_b.appointment_status_id = a_b.appointment_status_id
+                     WHERE agp_b.employee_id = {$empAlias}.employee_id
+                       AND a_b.business_unit_id = 3
+                       AND st_b.status_name = 'In Progress'
+                 ))
+                 OR EXISTS (
+                     SELECT 1 FROM delivery_attempt da_b
+                     WHERE da_b.courier_employee_id = {$empAlias}.employee_id
+                       AND da_b.outcome = 'in_progress'
+                 )
+            THEN 'Busy'
+            ELSE 'Free'
+        END";
+    }
+
+    /**
+     * Normalize legacy work-status filter strings (e.g., 'Not Present' -> 'Off Duty').
+     */
+    public static function normalizeStatusFilter(string $wsFilter): string
+    {
+        $trimmed = trim($wsFilter);
+        if ($trimmed === 'Not Present') {
+            return 'Off Duty';
+        }
+        if ($trimmed === 'On Duty') {
+            return 'Busy';
+        }
+        return $trimmed;
+    }
+
     /**
      * List employees for a business unit with optional search, position, and work status filters.
      *
@@ -23,14 +101,20 @@ final class EmployeeDirectory
         string $posFilter = '',
         string $wsFilter = ''
     ): array {
+        EmployeeAttendanceService::reconcileExpiredShifts($db);
+        $todayManila = self::todayManilaDate();
+        $attJoin = self::attendanceJoinSql('e', 'ea_today');
+        $workStatusExpr = self::workStatusSql('e', 'ua', 'ea_today');
+        $wsFilter = self::normalizeStatusFilter($wsFilter);
+
         $sql = "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.phone, e.employee_status, e.created_at,
                        ua.email,
-                       COALESCE(ews.work_status, 'Free') AS work_status
+                       {$workStatusExpr} AS work_status
                 FROM employee e
                 JOIN user_account ua ON ua.user_account_id = e.user_account_id
-                LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
+                {$attJoin}
                 WHERE e.business_unit_id = ?";
-        $params = [$unitId];
+        $params = [$todayManila, $unitId];
 
         [$searchClause, $searchParams] = self::buildSearchCondition($q);
         if ($searchClause !== '') {
@@ -42,7 +126,7 @@ final class EmployeeDirectory
             $params[] = $posFilter;
         }
         if ($wsFilter !== '') {
-            $sql .= " AND COALESCE(ews.work_status, 'Free') = ?";
+            $sql .= " AND ({$workStatusExpr}) = ?";
             $params[] = $wsFilter;
         }
 
@@ -59,8 +143,13 @@ final class EmployeeDirectory
      */
     public static function suggestByUnit(PDO $db, int $unitId, string $q = '', int $limit = 8): array
     {
+        EmployeeAttendanceService::reconcileExpiredShifts($db);
+        $todayManila = self::todayManilaDate();
+        $attJoin = self::attendanceJoinSql('e', 'ea_today');
+        $workStatusExpr = self::workStatusSql('e', 'ua', 'ea_today');
+
         $whereSql = 'WHERE e.business_unit_id = ?';
-        $params = [$unitId];
+        $params = [$todayManila, $unitId];
 
         [$searchClause, $searchParams] = self::buildSearchCondition($q);
         if ($searchClause !== '') {
@@ -71,10 +160,10 @@ final class EmployeeDirectory
         $safeLimit = max(1, min(50, $limit));
         $stmt = $db->prepare(
             "SELECT e.employee_id, e.first_name, e.last_name, e.position, ua.email,
-                    COALESCE(ews.work_status, 'Free') AS work_status
+                    {$workStatusExpr} AS work_status
              FROM employee e
              JOIN user_account ua ON ua.user_account_id = e.user_account_id
-             LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
+             {$attJoin}
              {$whereSql}
              ORDER BY e.last_name ASC, e.first_name ASC, e.employee_id ASC
              LIMIT {$safeLimit}"

@@ -140,7 +140,7 @@ $canWrite = empty($vet['is_oversight']) && !$isAssistant;
                 <td class="vet-td-actions">
                   <a href="/vetclinic/vet/patients/<?= $pid ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Profile</a>
                   <?php if ($canWrite): ?>
-                    <a href="/vet/clinical/check-in?pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</a>
+                    <a href="/vetclinic/vet/appointments" class="vet-btn vet-btn-primary vet-btn-sm">Appointments</a>
                   <?php endif; ?>
                 </td>
               </tr>

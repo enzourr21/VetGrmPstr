@@ -39,12 +39,26 @@ $isAssistant = !empty($vet['is_assistant']);
         </p>
       </div>
     </div>
-    <?php if (empty($vet['is_oversight']) && !$isAssistant): ?>
+    <?php if (empty($vet['is_oversight']) && !$isAssistant):
+      $activePatientRecordId = 0;
+      foreach ($records as $recRow) {
+        if (in_array((string)($recRow['record_status'] ?? ''), ['IN_PROGRESS', 'AWAITING_TEST_RESULTS'], true)) {
+          $activePatientRecordId = (int)($recRow['medical_record_id'] ?? 0);
+          break;
+        }
+      }
+    ?>
       <div class="vet-page-actions">
-        <a href="/vet/clinical/check-in?pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-          <span>Start Consultation</span>
-        </a>
+        <?php if ($activePatientRecordId > 0): ?>
+          <a href="/vet/clinical/consultations/<?= $activePatientRecordId ?>" class="vet-btn vet-btn-primary">
+            <span>Open Active Consultation</span>
+          </a>
+        <?php else: ?>
+          <a href="/vetclinic/vet/appointments" class="vet-btn vet-btn-primary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            <span>Go to Appointments</span>
+          </a>
+        <?php endif; ?>
       </div>
     <?php endif; ?>
   </section>
@@ -67,7 +81,7 @@ $isAssistant = !empty($vet['is_assistant']);
             <p class="vet-empty-title">No medical records recorded yet</p>
             <p class="vet-empty-body">Start this patient's first clinical chart to record measurements, SOAP findings, diagnostics, and prescriptions.</p>
             <div class="vet-empty-actions">
-              <a href="/vet/clinical/check-in?pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary vet-btn-sm">Start First Consultation</a>
+              <a href="/vetclinic/vet/appointments" class="vet-btn vet-btn-primary vet-btn-sm">Go to Appointments</a>
             </div>
           </div>
         <?php else: ?>

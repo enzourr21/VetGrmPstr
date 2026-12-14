@@ -666,18 +666,23 @@ final class ManagerController extends Controller
      */
     private function fetchVetEmployeesOnDuty(int $unitId): array
     {
+        \App\Services\EmployeeAttendanceService::reconcileExpiredShifts($this->db);
+        $todayManila = \App\Models\EmployeeDirectory::todayManilaDate();
+        $attJoin = \App\Models\EmployeeDirectory::attendanceJoinSql('e', 'ea_today');
+        $workStatusExpr = \App\Models\EmployeeDirectory::workStatusSql('e', 'ua', 'ea_today');
+
         $empStmt = $this->db->prepare(
             "SELECT e.employee_id, e.first_name, e.last_name, e.position,
-                    COALESCE(ews.work_status, 'Free') AS work_status
+                    {$workStatusExpr} AS work_status
              FROM employee e
              JOIN user_account ua ON ua.user_account_id = e.user_account_id
-             LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
+             {$attJoin}
              WHERE e.business_unit_id = ?
                AND e.employee_status = 'active'
                AND ua.account_status = 'active'
                AND ua.is_super_admin = 0"
         );
-        $empStmt->execute([$unitId]);
+        $empStmt->execute([$todayManila, $unitId]);
         $employees = $empStmt->fetchAll();
 
         $positionPriority = [
@@ -714,13 +719,13 @@ final class ManagerController extends Controller
 
             $posRank = $positionPriority[$rawPos];
             $ws = (string)$emp['work_status'];
-            // If employee is marked 'Not Present', skip them from On Duty card
-            if ($ws === 'Not Present') {
+            // Only checked-in staff (Free / Busy) appear on the On Duty card
+            if ($ws === 'Off Duty' || $ws === 'Inactive') {
                 continue;
             }
 
-            // Scheduling / duty rank: On Duty comes first
-            $dutyRank = ($ws === 'On Duty') ? 1 : 2;
+            // Scheduling / duty rank: Free / Busy checked-in staff
+            $dutyRank = ($ws === 'Busy') ? 1 : 2;
 
             $emp['pos_rank'] = $posRank;
             $emp['duty_rank'] = $dutyRank;
@@ -775,7 +780,7 @@ final class ManagerController extends Controller
         }
 
         // 3. Bottom Section: Employees Present (up to 3 employees, excluding Delivery Personnel,
-        //    ordered by established position & scheduling precedence, with individual status Free / Occupied / Not Present)
+        //    ordered by established position & scheduling precedence, with individual status Free / Busy / Off Duty)
         $employeesPresent = $this->fetchGroomingEmployeesPresent($unitId);
 
         $this->render('manager/grooming_overview', [
@@ -835,16 +840,21 @@ final class ManagerController extends Controller
 
     /**
      * Fetch up to 3 Grooming Services employees ordered by position & scheduling precedence,
-     * excluding Delivery Personnel, with individual status: Free, Occupied, or Not Present.
+     * excluding Delivery Personnel, with individual status: Free, Busy, or Off Duty.
      */
     private function fetchGroomingEmployeesPresent(int $unitId): array
     {
+        \App\Services\EmployeeAttendanceService::reconcileExpiredShifts($this->db);
+        $todayManila = \App\Models\EmployeeDirectory::todayManilaDate();
+        $attJoin = \App\Models\EmployeeDirectory::attendanceJoinSql('e', 'ea_today');
+        $workStatusExpr = \App\Models\EmployeeDirectory::workStatusSql('e', 'ua', 'ea_today');
+
         $empStmt = $this->db->prepare(
             "SELECT e.employee_id, e.first_name, e.last_name, e.position,
-                    COALESCE(ews.work_status, 'Free') AS work_status
+                    {$workStatusExpr} AS work_status
              FROM employee e
              JOIN user_account ua ON ua.user_account_id = e.user_account_id
-             LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
+             {$attJoin}
              WHERE e.business_unit_id = ?
                AND e.employee_status = 'active'
                AND ua.account_status = 'active'
@@ -852,7 +862,7 @@ final class ManagerController extends Controller
                AND e.position <> 'Delivery Personnel'
                AND e.position NOT LIKE '%Delivery%'"
         );
-        $empStmt->execute([$unitId]);
+        $empStmt->execute([$todayManila, $unitId]);
         $employees = $empStmt->fetchAll();
 
         // Corrected Grooming Services role names:
@@ -876,16 +886,16 @@ final class ManagerController extends Controller
             'System Administrator' => 7,
         ];
 
-        // Preserve manual employee work_status only (On Duty / Free before Not Present; no assignment-based Occupied)
+        // Attendance-driven status precedence: checked-in (Busy / Free) before Off Duty
         $statusRank = [
-            'On Duty' => 1,
+            'Busy' => 1,
             'Free' => 2,
-            'Not Present' => 3,
+            'Off Duty' => 3,
         ];
 
         foreach ($employees as &$emp) {
             $ws = (string)$emp['work_status'];
-            $indStatus = in_array($ws, ['On Duty', 'Free', 'Not Present'], true) ? $ws : 'Free';
+            $indStatus = in_array($ws, ['Busy', 'Free', 'Off Duty'], true) ? $ws : 'Off Duty';
 
             $rawPos = (string)$emp['position'];
             $dispPos = $roleNameMap[$rawPos] ?? $rawPos;
@@ -900,9 +910,9 @@ final class ManagerController extends Controller
         unset($emp);
 
         usort($employees, static function (array $a, array $b): int {
-            // Present employees (On Duty / Free) take precedence over Not Present
-            $aAbsent = $a['individual_status'] === 'Not Present' ? 1 : 0;
-            $bAbsent = $b['individual_status'] === 'Not Present' ? 1 : 0;
+            // Checked-in employees (Busy / Free) take precedence over Off Duty
+            $aAbsent = $a['individual_status'] === 'Off Duty' ? 1 : 0;
+            $bAbsent = $b['individual_status'] === 'Off Duty' ? 1 : 0;
             if ($aAbsent !== $bAbsent) {
                 return $aAbsent <=> $bAbsent;
             }
@@ -5205,58 +5215,7 @@ final class ManagerController extends Controller
         [, , $unitId] = $this->checkBusinessManager($routeUnitId);
         $q = trim((string)($_GET['q'] ?? ''));
 
-        $whereSql = 'WHERE e.business_unit_id = ?';
-        $params = [$unitId];
-
-        if ($q !== '') {
-            $cleanQ = strtoupper(ltrim($q, '#'));
-            if (str_starts_with($cleanQ, 'EMP-')) {
-                $cleanQ = ltrim(substr($cleanQ, 4), '0');
-            }
-            $numId = ($cleanQ !== '' && ctype_digit($cleanQ)) ? (int)$cleanQ : 0;
-            $likeQ = "%{$q}%";
-            $clauses = [
-                'e.first_name LIKE ?',
-                'e.last_name LIKE ?',
-                "CONCAT(e.first_name, ' ', e.last_name) LIKE ?",
-                'ua.email LIKE ?',
-                'e.position LIKE ?',
-                "CONCAT('EMP-', LPAD(e.employee_id, 4, '0')) LIKE ?",
-            ];
-            array_push($params, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ, $likeQ);
-            if ($numId > 0) {
-                $clauses[] = 'e.employee_id = ?';
-                $params[] = $numId;
-            }
-            $whereSql .= ' AND (' . implode(' OR ', $clauses) . ')';
-        }
-
-        $stmt = $this->db->prepare(
-            "SELECT e.employee_id, e.first_name, e.last_name, e.position, ua.email,
-                    COALESCE(ews.work_status, 'Free') AS work_status
-             FROM employee e
-             JOIN user_account ua ON ua.user_account_id = e.user_account_id
-             LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
-             {$whereSql}
-             ORDER BY e.last_name ASC, e.first_name ASC, e.employee_id ASC
-             LIMIT 8"
-        );
-        $stmt->execute($params);
-        $rows = $stmt->fetchAll();
-
-        $suggestions = [];
-        foreach ($rows as $row) {
-            $fullName = trim((string)$row['first_name'] . ' ' . (string)$row['last_name']);
-            $code = 'EMP-' . str_pad((string)$row['employee_id'], 4, '0', STR_PAD_LEFT);
-            $suggestions[] = [
-                'employee_id' => (int)$row['employee_id'],
-                'code' => $code,
-                'label' => $fullName,
-                'value' => $fullName,
-                'sub' => trim((string)$row['position']) . ' · ' . trim((string)$row['email']),
-                'work_status' => (string)$row['work_status'],
-            ];
-        }
+        $suggestions = \App\Models\EmployeeDirectory::suggestByUnit($this->db, $unitId, $q, 8);
 
         $this->respondJsonPayload([
             'ok' => true,
@@ -5307,41 +5266,11 @@ final class ManagerController extends Controller
         $requestedPage = Pagination::parsePage($_GET['page'] ?? 1);
         $perPage = 6;
 
-        $workStatusExpr = "CASE
-            WHEN e.employee_status <> 'active' OR ua.account_status <> 'active' THEN 'Inactive'
-            WHEN ea_today.attendance_id IS NULL THEN 'Off Duty'
-            WHEN ea_today.attendance_status = 'occupied_on_duty'
-                 OR (e.business_unit_id = 2 AND EXISTS (
-                     SELECT 1 FROM medical_record mr_b
-                     WHERE mr_b.business_unit_id = 2
-                       AND mr_b.attending_employee_id = e.employee_id
-                       AND mr_b.record_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')
-                 ))
-                 OR (e.business_unit_id = 3 AND EXISTS (
-                     SELECT 1 FROM appointment_grooming_participant agp_b
-                     JOIN appointment a_b ON a_b.appointment_id = agp_b.appointment_id
-                     JOIN appointment_status st_b ON st_b.appointment_status_id = a_b.appointment_status_id
-                     WHERE agp_b.employee_id = e.employee_id
-                       AND a_b.business_unit_id = 3
-                       AND st_b.status_name = 'In Progress'
-                 ))
-                 OR (e.business_unit_id = 1 AND EXISTS (
-                     SELECT 1 FROM delivery_attempt da_b
-                     WHERE da_b.business_unit_id = 1
-                       AND da_b.courier_employee_id = e.employee_id
-                       AND da_b.outcome = 'in_progress'
-                 ))
-            THEN 'Busy'
-            ELSE 'Free'
-        END";
+        $workStatusExpr = \App\Models\EmployeeDirectory::workStatusSql('e', 'ua', 'ea_today');
 
         $fromJoins = "FROM employee e
                 JOIN user_account ua ON ua.user_account_id = e.user_account_id
-                LEFT JOIN employee_attendance ea_today
-                  ON ea_today.employee_id = e.employee_id
-                 AND ea_today.business_unit_id = e.business_unit_id
-                 AND ea_today.attendance_date = ?
-                 AND ea_today.check_out_time IS NULL";
+                " . \App\Models\EmployeeDirectory::attendanceJoinSql('e', 'ea_today');
         $whereSql = "WHERE e.business_unit_id = ?";
         $params = [$todayManila, $unitId];
 
@@ -5889,16 +5818,12 @@ final class ManagerController extends Controller
     }
 
     // ==========================================
-    // 5B. ORDERS PAGE (READ-ONLY MONITORING FOR BUSINESS MANAGER)
+    // 5B. ORDERS & 3-TIER COD REMITTANCE PAGE (ALL BUSINESS UNITS)
     // ==========================================
     public function orders(?int $routeUnitId = null): void
     {
         [$uid, $employeeId, $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
         $isInventoryManagerOnly = false;
-
-        if ((int)$unitId !== 1) {
-            $this->forbidden('The orders monitoring page is available for Pet Store only.');
-        }
 
         $typeFilter = strtolower(trim((string)($_GET['type'] ?? 'all')));
         if (!in_array($typeFilter, ['all', 'pickup', 'delivery'], true)) {
@@ -5911,20 +5836,30 @@ final class ManagerController extends Controller
             $statusFilter = 'all';
         }
 
+        $remitFilter = strtolower(trim((string)($_GET['remit_stage'] ?? 'all')));
+        if (!in_array($remitFilter, ['all', 'waiting_handover', 'pending_remittance', 'received'], true)) {
+            $remitFilter = 'all';
+        }
+
         $dateFrom = trim((string)($_GET['date_from'] ?? ''));
         $dateTo = trim((string)($_GET['date_to'] ?? ''));
         $q = trim((string)($_GET['q'] ?? ''));
+
+        $codRemitService = new \App\Services\CodRemittanceService($this->db);
+        $unitTracker = $codRemitService->getUnitDailyTracker((int)$unitId);
 
         $sql = "SELECT co.*, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
                        ua.email AS customer_email, c.phone AS customer_phone,
                        p.payment_method,
                        CASE WHEN COALESCE(ps.has_refunded, 0) = 1 THEN 'refunded' ELSE p.payment_status END AS payment_status,
-                       CONCAT(deliv_emp.first_name, ' ', deliv_emp.last_name) AS delivery_employee_name
+                       CONCAT(deliv_emp.first_name, ' ', deliv_emp.last_name) AS delivery_employee_name,
+                       CONCAT(rec_emp.first_name, ' ', rec_emp.last_name) AS receptionist_confirmed_by_name
                 FROM customer_order co
                 JOIN customer c ON c.customer_id = co.customer_id
                 LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
                 {$this->paymentSummaryJoinSql('order_id', 'co')}
                 LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
+                LEFT JOIN employee rec_emp ON rec_emp.employee_id = co.receptionist_confirmed_by_employee_id
                 WHERE co.business_unit_id = ?
                   AND co.order_status <> 'void'";
         $params = [$unitId];
@@ -5937,6 +5872,14 @@ final class ManagerController extends Controller
         if ($statusFilter !== 'all') {
             $sql .= " AND co.order_status = ?";
             $params[] = $statusFilter;
+        }
+
+        if ($remitFilter === 'waiting_handover') {
+            $sql .= " AND co.fulfillment_method = 'delivery' AND co.order_status = 'completed' AND co.cod_remittance_stage = 'AWAITING_RECEPTIONIST'";
+        } elseif ($remitFilter === 'pending_remittance') {
+            $sql .= " AND co.fulfillment_method = 'delivery' AND co.order_status = 'completed' AND co.cod_remittance_stage = 'AWAITING_BM'";
+        } elseif ($remitFilter === 'received') {
+            $sql .= " AND co.fulfillment_method = 'delivery' AND co.order_status = 'completed' AND co.cod_remittance_stage = 'RECEIVED_BY_BM'";
         }
 
         if ($dateFrom !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) {
@@ -5991,6 +5934,8 @@ final class ManagerController extends Controller
             $order['items'] = $itStmt->fetchAll();
 
             $ordAttempts = $attemptsByOrder[$oid] ?? [];
+            $order['bm_remit_meta'] = \App\Services\CodRemittanceService::resolveRoleDisplay($order['cod_remittance_stage'] ?? null, 'bm');
+            $order['remittable_amount'] = \App\Services\CodRemittanceService::resolveRemittableAmount($order);
             if (($order['fulfillment_method'] ?? '') === 'delivery') {
                 $order = array_merge($order, DeliveryAttemptService::summarizeAttemptState($order, $ordAttempts));
             }
@@ -5999,11 +5944,9 @@ final class ManagerController extends Controller
 
         $orders = (new OrderCancellationService($this->db))->hydrateOrders($orders, (int)$unitId);
 
-        // Authorized Pet Store Business Managers and System Administrators may view and remove
-        // unremoved voided deliveries.
-        $canViewVoidedOrders = (int)$unitId === Units::petStoreId();
-        $canRemoveVoidedOrders = $canViewVoidedOrders
-            && ($isSuper || $attemptService->userHasBusinessManagerRole((int)$uid, Units::petStoreId()));
+        // Authorized Business Managers and System Administrators may view and remove unremoved voided deliveries for their unit.
+        $canViewVoidedOrders = true;
+        $canRemoveVoidedOrders = $isSuper || $attemptService->userHasBusinessManagerRole((int)$uid, (int)$unitId);
         $voidedOrders = [];
         if ($canViewVoidedOrders) {
             $voidStmt = $this->db->prepare(
@@ -6049,13 +5992,15 @@ final class ManagerController extends Controller
         }
 
         $this->render('manager/orders', [
-            'title' => 'Orders · Pet Store',
+            'title' => "Orders · $unitName",
             'activeTab' => 'orders',
             'unitId' => $unitId,
             'unitName' => $unitName,
             'isSuper' => $isSuper,
             'isInventoryManagerOnly' => $isInventoryManagerOnly,
             'orders' => $orders,
+            'unitTracker' => $unitTracker,
+            'remitFilter' => $remitFilter,
             'canViewVoidedOrders' => $canViewVoidedOrders,
             'canRemoveVoidedOrders' => $canRemoveVoidedOrders,
             'canManageVoidedOrders' => $canRemoveVoidedOrders,
@@ -6178,6 +6123,9 @@ final class ManagerController extends Controller
             Session::forget('settings_error_section');
         }
 
+        $deliveryConfig = \App\Services\DeliveryFeeCalculatorService::getUnitDeliveryConfig($this->db, (int)$unitId);
+        $deliveryBarangays = \App\Services\DeliveryFeeCalculatorService::listBarangaysForUnit($this->db, (int)$unitId, false);
+
         $this->render('manager/settings', [
             'title' => "Business Settings · $unitName",
             'activeTab' => 'settings',
@@ -6187,6 +6135,8 @@ final class ManagerController extends Controller
             'allUnits' => $isSuper ? Units::all() : [],
             'settings' => $settings,
             'paymentConfig' => $paymentConfig,
+            'deliveryConfig' => $deliveryConfig,
+            'deliveryBarangays' => $deliveryBarangays,
             'operatingHours' => $operatingHours,
             'expandedSettingsSection' => $expandedSettingsSection,
         ]);
@@ -6499,9 +6449,6 @@ final class ManagerController extends Controller
         }
 
         if ($service === 'cod') {
-            if ((int)$unitId !== Units::petStoreId()) {
-                $this->forbidden('Cash on Delivery configuration is only available for Pet Store.');
-            }
             $rawCod = $_POST['cod_enabled'] ?? '0';
             if (!is_string($rawCod) && !is_int($rawCod)) {
                 $this->respondSettingsError('Invalid Cash on Delivery toggle value.', $redirectUrl, 422);
@@ -6514,7 +6461,7 @@ final class ManagerController extends Controller
             $res = $paymentConfigService->updateCodEnabled((int)$unitId, $codEnabled, (int)$uid, $unitName);
             if (!$res['ok']) {
                 if (($res['status'] ?? 422) === 403) {
-                    $this->forbidden((string)($res['error'] ?? 'Cash on Delivery configuration is only available for Pet Store.'));
+                    $this->forbidden((string)($res['error'] ?? 'Could not update Cash on Delivery configuration.'));
                 }
                 $this->respondSettingsError((string)($res['error'] ?? 'Could not update Cash on Delivery configuration.'), $redirectUrl, 422);
             }
@@ -6572,6 +6519,41 @@ final class ManagerController extends Controller
         }
 
         $this->respondSettingsError('Invalid payment configuration request.', $redirectUrl, 422, [], 'transaction-settings-section');
+    }
+
+    public function updateDeliverySettings(?int $routeUnitId = null): void
+    {
+        [$uid, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
+        CSRF::check();
+
+        if ($routeUnitId !== null) {
+            $redirectUrl = "/manager/units/{$routeUnitId}/settings";
+        } elseif ($isSuper || isset($_GET['unit_id'])) {
+            $redirectUrl = '/manager/settings?unit_id=' . (int)$unitId;
+        } else {
+            $redirectUrl = '/manager/settings';
+        }
+
+        $paymentConfigService = new UnitPaymentConfigService($this->db);
+        $paymentConfigService->ensureUnitSettingsRow((int)$unitId, $unitName);
+
+        $res = \App\Services\DeliveryFeeCalculatorService::updateUnitDeliverySettings(
+            $this->db,
+            (int)$unitId,
+            $_POST,
+            (int)$uid
+        );
+        if (empty($res['ok'])) {
+            $this->respondSettingsError(
+                (string)($res['error'] ?? 'Could not save delivery settings.'),
+                $redirectUrl,
+                422,
+                [],
+                'delivery-coverage-settings-section'
+            );
+        }
+
+        $this->respondSettingsSuccess('Zamboanga City delivery coverage and tariff settings updated.', $redirectUrl);
     }
 
     public function updateOverlapSettings(?int $routeUnitId = null): void
@@ -6767,116 +6749,107 @@ final class ManagerController extends Controller
         return $auth;
     }
 
+    /**
+     * Stage 3: Business Manager single-order COD remittance confirmation (AWAITING_BM -> RECEIVED_BY_BM).
+     */
+    public function confirmOrderRemittance(int $orderId, ?int $routeUnitId = null): void
+    {
+        [$uid, $employeeId, $unitId, , $isSuper] = $this->checkBusinessManager($routeUnitId);
+        CSRF::check();
+        $redirectBase = $routeUnitId !== null
+            ? "/manager/units/{$routeUnitId}/orders"
+            : ('/manager/orders' . ($isSuper ? '?unit_id=' . (int)$unitId : ''));
+
+        $actorEmpId = (int)$employeeId;
+        if ($actorEmpId <= 0 && $isSuper) {
+            $actorEmpId = $this->resolveOrProvisionSystemAdminEmployeeId((int)$uid, (int)$unitId);
+        }
+
+        try {
+            $svc = new \App\Services\CodRemittanceService($this->db);
+            $res = $svc->confirmBmHandover([$orderId], (int)$unitId, (int)$uid, $actorEmpId);
+            $this->flash(
+                'success',
+                sprintf(
+                    'Confirmed Business Manager receipt of ₱%s for Order #ORD-%d (Remittance Received).',
+                    number_format((float)$res['total_amount'], 2),
+                    $orderId
+                )
+            );
+        } catch (RuntimeException $e) {
+            if ($e->getCode() === \App\Services\CodRemittanceService::ERR_FORBIDDEN) {
+                $this->forbidden($e->getMessage());
+            }
+            if ($e->getCode() === \App\Services\CodRemittanceService::ERR_NOT_FOUND) {
+                $this->notFound();
+            }
+            $this->flash('error', $e->getMessage());
+        }
+
+        $this->redirect($redirectBase);
+    }
+
+    public function confirmOrderRemittanceUnit(int $unitId, int $orderId): void
+    {
+        $this->confirmOrderRemittance($orderId, $unitId);
+    }
+
+    /**
+     * Stage 3: Business Manager Bulk Confirm Remittance (strictly Receptionist-confirmed AWAITING_BM orders).
+     */
+    public function bulkConfirmOrderRemittance(?int $routeUnitId = null): void
+    {
+        [$uid, $employeeId, $unitId, , $isSuper] = $this->checkBusinessManager($routeUnitId);
+        CSRF::check();
+        $redirectBase = $routeUnitId !== null
+            ? "/manager/units/{$routeUnitId}/orders"
+            : ('/manager/orders' . ($isSuper ? '?unit_id=' . (int)$unitId : ''));
+
+        $actorEmpId = (int)$employeeId;
+        if ($actorEmpId <= 0 && $isSuper) {
+            $actorEmpId = $this->resolveOrProvisionSystemAdminEmployeeId((int)$uid, (int)$unitId);
+        }
+
+        $orderIds = $_POST['order_ids'] ?? [];
+        if (!is_array($orderIds)) {
+            $orderIds = [];
+        }
+
+        try {
+            $svc = new \App\Services\CodRemittanceService($this->db);
+            $res = $svc->confirmBmHandover($orderIds, (int)$unitId, (int)$uid, $actorEmpId);
+            $cnt = (int)$res['confirmed_count'];
+            $amt = number_format((float)$res['total_amount'], 2);
+            $this->flash('success', "Bulk confirmed Business Manager receipt for {$cnt} COD order(s) totaling ₱{$amt}.");
+        } catch (RuntimeException $e) {
+            if ($e->getCode() === \App\Services\CodRemittanceService::ERR_FORBIDDEN) {
+                $this->forbidden($e->getMessage());
+            }
+            if ($e->getCode() === \App\Services\CodRemittanceService::ERR_NOT_FOUND) {
+                $this->notFound();
+            }
+            $this->flash('error', $e->getMessage());
+        }
+
+        $this->redirect($redirectBase);
+    }
+
+    public function bulkConfirmOrderRemittanceUnit(int $unitId): void
+    {
+        $this->bulkConfirmOrderRemittance($unitId);
+    }
+
+    /**
+     * Legacy /manager/remittances route redirects (302) to unified /manager/orders page.
+     */
     public function remittances(?int $routeUnitId = null): void
     {
-        $auth = $this->requireManagerRemittanceViewer($routeUnitId);
-        $partialTarget = $this->requestedAsyncRegion(['manager-remittances-results']);
-        $unitId = $auth['unit_id'];
-        $unitName = $auth['unit_name'];
-        $isSuper = $auth['is_super'];
-
-        $q = trim((string)($_GET['q'] ?? ''));
-        $rawTab = strtolower(trim((string)($_GET['tab'] ?? $_GET['status'] ?? 'all')));
-        $remitTab = in_array($rawTab, ['all', 'received', 'not_received'], true) ? $rawTab : 'all';
-
-        $paymentService = new OrderPaymentService($this->db);
-        $batches = $paymentService->fetchRemittanceBatches($unitId, $q, null, 'all');
-        $onlineOrderRows = $paymentService->fetchOnlineOrderRemittances($unitId, $q, null);
-
-        $candidateRows = [];
-        foreach ($batches as $batch) {
-            foreach (($batch['allocations'] ?? []) as $alloc) {
-                $candidateRows[] = [
-                    'row_type' => 'cod_allocation',
-                    'alloc' => $alloc,
-                    'courier_name' => (string)($batch['courier_name'] ?? ''),
-                    'courier_employee_id' => (int)($batch['courier_employee_id'] ?? 0),
-                    'courier_user_account_id' => (int)($batch['courier_user_account_id'] ?? 0),
-                    'submitted_at' => (string)($batch['submitted_at'] ?? ''),
-                ];
-            }
+        [, , $unitId, , $isSuper] = $this->checkBusinessManager($routeUnitId);
+        if ($routeUnitId !== null) {
+            $this->redirect("/manager/units/{$routeUnitId}/orders");
         }
-        foreach ($onlineOrderRows as $oRow) {
-            $candidateRows[] = $oRow;
-        }
-
-        $rows = [];
-        $tabCounts = ['all' => 0, 'received' => 0, 'not_received' => 0];
-        foreach ($candidateRows as $row) {
-            $alloc = $row['alloc'];
-            $isMgrReceived = !empty($alloc['manager_received']);
-            $isHistClosed = !empty($alloc['is_historically_closed']);
-            $tabCounts['all']++;
-            if (!$isHistClosed) {
-                if ($isMgrReceived) {
-                    $tabCounts['received']++;
-                } else {
-                    $tabCounts['not_received']++;
-                }
-            }
-            if ($remitTab === 'received' && (!$isMgrReceived || $isHistClosed)) {
-                continue;
-            }
-            if ($remitTab === 'not_received' && ($isMgrReceived || $isHistClosed)) {
-                continue;
-            }
-            $rows[] = $row;
-        }
-
-        usort($rows, static function (array $a, array $b): int {
-            $aClosed = !empty($a['alloc']['is_historically_closed']) ? 2 : (!empty($a['alloc']['manager_received']) ? 1 : 0);
-            $bClosed = !empty($b['alloc']['is_historically_closed']) ? 2 : (!empty($b['alloc']['manager_received']) ? 1 : 0);
-            if ($aClosed !== $bClosed) {
-                return $aClosed <=> $bClosed;
-            }
-            $cmpDate = strcmp((string)($b['submitted_at'] ?? ''), (string)($a['submitted_at'] ?? ''));
-            if ($cmpDate !== 0) {
-                return $cmpDate;
-            }
-            return (int)($b['alloc']['order_id'] ?? 0) <=> (int)($a['alloc']['order_id'] ?? 0);
-        });
-
-        $tabLabels = [
-            'all' => 'All',
-            'received' => 'Received',
-            'not_received' => 'Not Received',
-        ];
-        $cardHeadings = [
-            'all' => 'All Remittances',
-            'received' => 'Received Remittances',
-            'not_received' => 'Not Received Remittances',
-        ];
-        $cardHeading = $cardHeadings[$remitTab] ?? 'All Remittances';
-
-        $viewData = [
-            'title' => "Remittances · $unitName",
-            'activeTab' => 'remittances',
-            'unitId' => $unitId,
-            'unitName' => $unitName,
-            'isSuper' => $isSuper,
-            'isManagerOperator' => $auth['is_manager_operator'],
-            'actorUserId' => $auth['uid'],
-            'empId' => $auth['emp_id'],
-            'remittanceBatches' => $batches,
-            'remittanceRows' => $rows,
-            'remitTab' => $remitTab,
-            'tabLabels' => $tabLabels,
-            'tabCounts' => $tabCounts,
-            'cardHeading' => $cardHeading,
-            'searchQuery' => $q,
-            'statusFilter' => $remitTab,
-        ];
-
-        if ($partialTarget === 'manager-remittances-results') {
-            $this->renderPartialView('manager-remittances-results', 'manager/_remittances_results', $viewData, 200, [
-                'card_heading' => $cardHeading,
-                'tab_count_all' => '(' . (int)$tabCounts['all'] . ')',
-                'tab_count_received' => '(' . (int)$tabCounts['received'] . ')',
-                'tab_count_not_received' => '(' . (int)$tabCounts['not_received'] . ')',
-            ]);
-        }
-
-        $this->render('manager/remittances', $viewData);
+        $suffix = ($isSuper || isset($_GET['unit_id'])) ? '?unit_id=' . (int)$unitId : '';
+        $this->redirect('/manager/orders' . $suffix);
     }
 
     public function receiveRemittanceAllocation(int $allocationId): void

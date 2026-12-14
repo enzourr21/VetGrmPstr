@@ -56,9 +56,9 @@ $showDirectoryIntro = $showDirectoryIntro ?? true;
       <?php endif; ?>
       <select id="emp-ws" name="work_status" data-default-value="" aria-label="Work Status" style="width: 100%;">
         <option value="">All Statuses</option>
-        <option value="On Duty" <?= $wsFilter === 'On Duty' ? 'selected' : '' ?>>On Duty</option>
         <option value="Free" <?= $wsFilter === 'Free' ? 'selected' : '' ?>>Free</option>
-        <option value="Not Present" <?= $wsFilter === 'Not Present' ? 'selected' : '' ?>>Not Present</option>
+        <option value="Busy" <?= $wsFilter === 'Busy' ? 'selected' : '' ?>>Busy</option>
+        <option value="Off Duty" <?= $wsFilter === 'Off Duty' ? 'selected' : '' ?>>Off Duty</option>
       </select>
     </div>
   </form>

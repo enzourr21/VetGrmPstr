@@ -868,20 +868,22 @@ final class VeterinarianController extends Controller
             $params['pet_id'] = $petId;
         }
 
-        $target = '/vet/clinical/check-in' . ($params !== [] ? '?' . http_build_query($params) : '');
+        $target = $appointmentId > 0
+            ? '/vetclinic/vet/appointments/' . $appointmentId
+            : '/vetclinic/vet/appointments';
         $this->redirect($target);
     }
 
     private function respondRetiredSoapEndpoint(): never
     {
-        $msg = 'The legacy SOAP medical record form has been retired. Please use the 6-section clinical workflow at /vet/clinical/check-in.';
+        $msg = 'The legacy SOAP medical record form has been retired. Please start or open consultations from the Appointments workspace (/vetclinic/vet/appointments).';
         $accept = strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? ''));
         if ($this->isAsyncJsonRequest() || str_contains($accept, 'application/json')) {
             $this->respondJsonPayload([
                 'ok' => false,
                 'code' => 410,
                 'error' => $msg,
-                'redirect_url' => '/vet/clinical/check-in',
+                'redirect_url' => '/vetclinic/vet/appointments',
             ], 410);
         }
         http_response_code(410);
@@ -1112,18 +1114,23 @@ final class VeterinarianController extends Controller
         $ctx = $this->requireUnit2ClinicalWorkspace(['vet']);
         $partialTarget = $this->requestedAsyncRegion(['vet-employees-results']);
 
+        \App\Services\EmployeeAttendanceService::reconcileExpiredShifts($this->db);
+        $todayManila = \App\Models\EmployeeDirectory::todayManilaDate();
+        $attJoin = \App\Models\EmployeeDirectory::attendanceJoinSql('e', 'ea_today');
+        $workStatusExpr = \App\Models\EmployeeDirectory::workStatusSql('e', 'ua', 'ea_today');
+
         $q = $this->get('q');
-        $wsFilter = $this->get('work_status');
+        $wsFilter = \App\Models\EmployeeDirectory::normalizeStatusFilter($this->get('work_status'));
         $requestedPage = Pagination::parsePage($_GET['page'] ?? 1);
         $perPage = 7;
 
         $fromWhereSql = "FROM employee e
                 JOIN user_account ua ON ua.user_account_id = e.user_account_id
-                LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
+                {$attJoin}
                 WHERE e.business_unit_id = ?
                   AND ua.is_super_admin = 0";
 
-        $params = [self::UNIT_ID];
+        $params = [$todayManila, self::UNIT_ID];
 
         if ($q !== '') {
             $fromWhereSql .= " AND (e.first_name LIKE ? OR e.last_name LIKE ? OR CONCAT(e.first_name, ' ', e.last_name) LIKE ? OR ua.email LIKE ?)";
@@ -1132,7 +1139,7 @@ final class VeterinarianController extends Controller
         }
 
         if ($wsFilter !== '') {
-            $fromWhereSql .= " AND COALESCE(ews.work_status, 'Free') = ?";
+            $fromWhereSql .= " AND ({$workStatusExpr}) = ?";
             $params[] = $wsFilter;
         }
 
@@ -1143,7 +1150,7 @@ final class VeterinarianController extends Controller
 
         $sql = "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.phone, e.employee_status,
                        ua.email, ua.account_status,
-                       COALESCE(ews.work_status, 'Free') AS work_status,
+                       {$workStatusExpr} AS work_status,
                        (SELECT COUNT(DISTINCT ap.appointment_id)
                         FROM performed_service ps
                         JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
@@ -1152,7 +1159,7 @@ final class VeterinarianController extends Controller
                           AND a.preferred_date = CURDATE()
                           AND a.appointment_status_id NOT IN (4, 5)) AS today_assignments
                 {$fromWhereSql}
-                ORDER BY CASE WHEN COALESCE(ews.work_status, 'Free') = 'On Duty' THEN 1 ELSE 2 END, e.employee_id ASC
+                ORDER BY CASE WHEN ({$workStatusExpr}) IN ('Busy', 'Free') THEN 1 ELSE 2 END, e.employee_id ASC
                 LIMIT " . (int)$pagination['per_page'] . ' OFFSET ' . (int)$pagination['offset'];
 
         $stmt = $this->db->prepare($sql);

@@ -3,21 +3,105 @@ require __DIR__ . '/_nav.php';
 $q = $searchQuery ?? '';
 $type = $typeFilter ?? 'all';
 $status = $statusFilter ?? 'all';
+$remitFilter = $remitFilter ?? 'all';
 $dateFromVal = $dateFrom ?? '';
 $dateToVal = $dateTo ?? '';
 $ordersList = $orders ?? [];
 $totalOrders = count($ordersList);
+$tracker = is_array($unitTracker ?? null) ? $unitTracker : [
+    'today_label' => date('M j, Y'),
+    'total_delivered_today' => 0.0,
+    'total_count_today' => 0,
+    'waiting_handover_total' => 0.0,
+    'waiting_handover_count' => 0,
+    'pending_remittance_total' => 0.0,
+    'pending_remittance_count' => 0,
+    'received_total' => 0.0,
+    'received_count' => 0,
+];
+$remitChips = [
+    'all' => 'All Remittance',
+    'waiting_handover' => 'Waiting Handover',
+    'pending_remittance' => 'Pending Remittance',
+    'received' => 'Received',
+];
+$buildMgrOrdersUrl = static function (array $overrides = []) use ($isSuper, $unitId, $type, $status, $remitFilter, $dateFromVal, $dateToVal, $q): string {
+    $params = [];
+    if (!empty($isSuper)) {
+        $params['unit_id'] = (int)$unitId;
+    }
+    $t = $overrides['type'] ?? $type;
+    if ($t !== 'all') $params['type'] = $t;
+    $st = $overrides['status'] ?? $status;
+    if ($st !== 'all') $params['status'] = $st;
+    $rf = $overrides['remit_stage'] ?? $remitFilter;
+    if ($rf !== 'all') $params['remit_stage'] = $rf;
+    if ($dateFromVal !== '') $params['date_from'] = $dateFromVal;
+    if ($dateToVal !== '') $params['date_to'] = $dateToVal;
+    if ($q !== '') $params['q'] = $q;
+    return '/manager/orders' . ($params !== [] ? '?' . http_build_query($params) : '');
+};
+$bmRemitBase = (!empty($isSuper) && str_contains((string)($_SERVER['REQUEST_URI'] ?? ''), '/manager/units/'))
+    ? '/manager/units/' . (int)$unitId . '/orders'
+    : '/manager/orders';
 ?>
 
 <div class="page-head" style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 1rem;">
   <div>
-    <p class="eyebrow"><?= e($unitName) ?> Order Monitoring</p>
+    <p class="eyebrow"><?= e($unitName) ?> Orders &amp; COD Remittances</p>
     <h1>Orders</h1>
-    <p class="muted">Read-only monitoring of customer online pickup and delivery orders for <?= e($unitName) ?>.</p>
+    <p class="muted">Monitor online pickup/delivery orders and confirm Receptionist-verified COD cash remittances for <?= e($unitName) ?>.</p>
   </div>
+  <?php if ((int)$unitId === 1): ?>
   <div>
     <a href="/manager/sales<?= $unitQuery ?>" class="btn secondary btn-sm">Sales &rarr;</a>
   </div>
+  <?php endif; ?>
+</div>
+
+<!-- BM Daily Remittance Tracker (Today in Asia/Manila — DP-Confirmed COD Deliveries Only) -->
+<section class="card" style="margin-bottom: 1.5rem; padding: 1.15rem 1.35rem;" aria-label="Daily COD Remittance Tracker">
+  <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.85rem;">
+    <div>
+      <h2 style="margin: 0; font-size: 1.05rem;">Daily COD Remittance Tracker</h2>
+      <p class="caption muted" style="margin: 0.15rem 0 0;">Tracks only DP-confirmed (Delivered) COD orders for <?= e($unitName) ?> today (Asia/Manila).</p>
+    </div>
+    <span class="meta-label"><?= e((string)($tracker['today_label'] ?? date('M j, Y'))) ?> · PHT</span>
+  </div>
+  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 0.85rem;">
+    <div style="padding: 0.85rem 1rem; border-radius: 8px; border: 1px solid var(--line, #e2e8f0); background: var(--surface-subtle, #f8fafc);">
+      <div class="caption muted" style="font-weight: 600;">Total COD Delivered Today</div>
+      <div class="tabular" style="font-size: 1.35rem; font-weight: 800; color: var(--ink-strong, #0f172a); margin-top: 0.2rem;">₱<?= number_format((float)($tracker['total_delivered_today'] ?? 0), 2) ?></div>
+      <div class="caption muted tabular"><?= (int)($tracker['total_count_today'] ?? 0) ?> order(s)</div>
+    </div>
+    <div style="padding: 0.85rem 1rem; border-radius: 8px; border: 1px solid var(--line, #e2e8f0); background: var(--surface-subtle, #f1f5f9);">
+      <div class="caption muted" style="font-weight: 600;">Waiting Handover (With DP)</div>
+      <div class="tabular" style="font-size: 1.35rem; font-weight: 800; color: #475569; margin-top: 0.2rem;">₱<?= number_format((float)($tracker['waiting_handover_total'] ?? 0), 2) ?></div>
+      <div class="caption muted tabular"><?= (int)($tracker['waiting_handover_count'] ?? 0) ?> order(s)</div>
+    </div>
+    <div style="padding: 0.85rem 1rem; border-radius: 8px; border: 1px solid #fde68a; background: #fffbeb;">
+      <div class="caption" style="font-weight: 600; color: #92400e;">Pending Remittance (Awaiting BM)</div>
+      <div class="tabular" style="font-size: 1.35rem; font-weight: 800; color: #b45309; margin-top: 0.2rem;">₱<?= number_format((float)($tracker['pending_remittance_total'] ?? 0), 2) ?></div>
+      <div class="caption tabular" style="color: #92400e;"><?= (int)($tracker['pending_remittance_count'] ?? 0) ?> order(s)</div>
+    </div>
+    <div style="padding: 0.85rem 1rem; border-radius: 8px; border: 1px solid #bbf7d0; background: #f0fdf4;">
+      <div class="caption" style="font-weight: 600; color: #166534;">Received</div>
+      <div class="tabular" style="font-size: 1.35rem; font-weight: 800; color: #15803d; margin-top: 0.2rem;">₱<?= number_format((float)($tracker['received_total'] ?? 0), 2) ?></div>
+      <div class="caption tabular" style="color: #166534;"><?= (int)($tracker['received_count'] ?? 0) ?> order(s)</div>
+    </div>
+  </div>
+</section>
+
+<!-- Quick COD Remittance Filter Chips -->
+<div class="row" style="gap: 0.5rem; margin-bottom: 1.25rem; flex-wrap: wrap; align-items: center;">
+  <span class="caption muted" style="font-weight: 600;">COD Remittance:</span>
+  <?php foreach ($remitChips as $chipKey => $chipLabel): ?>
+    <a href="<?= e($buildMgrOrdersUrl(['remit_stage' => $chipKey])) ?>"
+       class="btn btn-sm <?= $remitFilter === $chipKey ? 'primary' : 'ghost' ?>"
+       style="border-radius: 999px;">
+      <?= e($chipLabel) ?>
+    </a>
+  <?php endforeach; ?>
 </div>
 
 <!-- Filtering & Search Bar -->
@@ -26,6 +110,7 @@ $totalOrders = count($ordersList);
     <?php if (!empty($isSuper)): ?>
       <input type="hidden" name="unit_id" value="<?= (int)$unitId ?>">
     <?php endif; ?>
+    <input type="hidden" name="remit_stage" value="<?= e($remitFilter) ?>">
 
     <div class="field" style="margin: 0; min-width: 220px; flex: 1;">
       <label for="order-search" class="caption" style="display: block; margin-bottom: 0.25rem;">Search Order # or Customer</label>
@@ -91,86 +176,208 @@ $totalOrders = count($ordersList);
 
   <?php if (empty($ordersList)): ?>
     <div class="empty">No online orders found matching the selected criteria.</div>
-  <?php else: ?>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Order Number</th>
-            <th>Date &amp; Time</th>
-            <th>Customer</th>
-            <th>Order Type</th>
-            <th>Total Amount</th>
-            <th>Payment</th>
-            <th>Order Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          <?php foreach ($ordersList as $o): ?>
-            <tr class="clickable-row"
-                tabindex="0"
-                role="button"
-                data-modal-open="order-modal-<?= (int)$o['order_id'] ?>"
-                aria-label="View details for Order #ORD-<?= (int)$o['order_id'] ?>"
-                style="cursor: pointer;">
-              <td>
-                <strong>#ORD-<?= (int)$o['order_id'] ?></strong>
-                <div class="caption">ID #<?= (int)$o['order_id'] ?></div>
-              </td>
-              <td>
-                <?= e(date('M j, Y', strtotime((string)$o['order_date']))) ?>
-                <div class="caption"><?= e(date('g:i A', strtotime((string)$o['order_date']))) ?></div>
-              </td>
-              <td>
-                <strong><?= e($o['customer_name']) ?></strong>
-                <?php if (!empty($o['customer_phone'])): ?>
-                  <div class="caption"><?= e($o['customer_phone']) ?></div>
-                <?php elseif (!empty($o['customer_email'])): ?>
-                  <div class="caption"><?= e($o['customer_email']) ?></div>
+  <?php else:
+    $hasBmEligibleRows = false;
+    foreach ($ordersList as $chkRow) {
+        if (!empty($chkRow['bm_remit_meta']['can_confirm'])) {
+            $hasBmEligibleRows = true;
+            break;
+        }
+    }
+  ?>
+    <div data-bm-bulk-scope>
+      <?php if ($hasBmEligibleRows): ?>
+        <form method="post"
+              action="<?= e($bmRemitBase) ?>/bulk-confirm-remittance<?= ($bmRemitBase === '/manager/orders' ? $unitQuery : '') ?>"
+              class="bm-bulk-remit-bar"
+              data-bm-bulk-bar
+              hidden>
+          <?= \App\Core\CSRF::field() ?>
+          <div data-bm-bulk-inputs></div>
+          <div style="font-weight: 700; color: #115e59;" data-bm-bulk-summary>0 orders selected · Total: ₱0.00</div>
+          <button type="submit" class="btn primary btn-sm">Bulk Confirm Remittance</button>
+        </form>
+      <?php endif; ?>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 36px; text-align: center;">
+                <?php if ($hasBmEligibleRows): ?>
+                  <input type="checkbox" data-bm-bulk-all aria-label="Select all Pending Remittance orders" title="Select all Receptionist-confirmed orders awaiting BM">
                 <?php endif; ?>
-              </td>
-              <td>
-                <span class="meta-label"><?= e(ucfirst((string)$o['fulfillment_method'])) ?></span>
-              </td>
-              <td><strong><?= peso((float)$o['total_amount']) ?></strong></td>
-              <td>
-                <span class="meta-label"><?= e($o['payment_method'] ?? 'COD') ?></span>
-                <div class="caption"><?= e(ucfirst((string)($o['payment_status'] ?? 'Completed'))) ?></div>
-                <?php if (!empty($o['refund_request_status'])): ?>
-                  <?php $rfSt = (string)$o['refund_request_status']; ?>
-                  <div class="caption" style="margin-top: 0.2rem;">
-                    Refund: <span class="status <?= $rfSt === 'approved' ? 'ok' : ($rfSt === 'rejected' ? 'err' : 'warn') ?>"><?= e(ucfirst($rfSt)) ?></span>
-                  </div>
-                <?php endif; ?>
-              </td>
-              <td>
-                <?php
-                $st = (string)$o['order_status'];
-                $badgeClass = 'neutral';
-                if (in_array($st, ['completed', 'confirmed'], true)) {
-                    $badgeClass = 'ok';
-                } elseif (in_array($st, ['ready_for_pickup', 'out_for_delivery', 'processing'], true)) {
-                    $badgeClass = 'info';
-                } elseif ($st === 'pending') {
-                    $badgeClass = 'warn';
-                } elseif (in_array($st, ['cancelled', 'delivery_failed'], true)) {
-                    $badgeClass = 'err';
-                }
-                ?>
-                <span class="status <?= $badgeClass ?>">
-                  <?= e(ucwords(str_replace('_', ' ', $st))) ?>
-                </span>
-                <?php if (($o['fulfillment_method'] ?? '') === 'delivery' && !empty($o['display_attempt_number'])): ?>
-                  <div class="caption" style="margin-top: 0.2rem;">
-                    Attempt <?= (int)$o['display_attempt_number'] ?> of <?= (int)($o['max_attempts'] ?? 4) ?>
-                  </div>
-                <?php endif; ?>
-              </td>
+              </th>
+              <th>Order Number</th>
+              <th>Date &amp; Time</th>
+              <th>Customer</th>
+              <th>Order Type</th>
+              <th>Total Amount</th>
+              <th>Payment</th>
+              <th>Order Status</th>
+              <th>COD Remittance</th>
             </tr>
-          <?php endforeach; ?>
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            <?php foreach ($ordersList as $o):
+              $oid = (int)$o['order_id'];
+              $bmMeta = is_array($o['bm_remit_meta'] ?? null) ? $o['bm_remit_meta'] : ['label' => '', 'badge' => 'neutral', 'can_confirm' => false];
+              $canBmConfirm = !empty($bmMeta['can_confirm']);
+              $remittableAmt = (float)($o['remittable_amount'] ?? \App\Services\CodRemittanceService::resolveRemittableAmount($o));
+            ?>
+              <tr class="clickable-row"
+                  tabindex="0"
+                  role="button"
+                  data-modal-open="order-modal-<?= $oid ?>"
+                  aria-label="View details for Order #ORD-<?= $oid ?>"
+                  style="cursor: pointer;">
+                <td style="text-align: center;" onclick="event.stopPropagation();">
+                  <?php if ($canBmConfirm): ?>
+                    <input type="checkbox"
+                           value="<?= $oid ?>"
+                           data-bm-bulk-item
+                           data-remit-amount="<?= e(number_format($remittableAmt, 2, '.', '')) ?>"
+                           aria-label="Select Order #ORD-<?= $oid ?> for bulk BM confirmation">
+                  <?php endif; ?>
+                </td>
+                <td>
+                  <strong>#ORD-<?= $oid ?></strong>
+                  <div class="caption">ID #<?= $oid ?></div>
+                </td>
+                <td>
+                  <?= e(date('M j, Y', strtotime((string)$o['order_date']))) ?>
+                  <div class="caption"><?= e(date('g:i A', strtotime((string)$o['order_date']))) ?></div>
+                </td>
+                <td>
+                  <strong><?= e($o['customer_name']) ?></strong>
+                  <?php if (!empty($o['customer_phone'])): ?>
+                    <div class="caption"><?= e($o['customer_phone']) ?></div>
+                  <?php elseif (!empty($o['customer_email'])): ?>
+                    <div class="caption"><?= e($o['customer_email']) ?></div>
+                  <?php endif; ?>
+                </td>
+                <td>
+                  <span class="meta-label"><?= e(ucfirst((string)$o['fulfillment_method'])) ?></span>
+                  <?php if (!empty($o['delivery_barangay_name'])): ?>
+                    <div class="caption muted">Brgy. <?= e((string)$o['delivery_barangay_name']) ?></div>
+                  <?php endif; ?>
+                </td>
+                <td>
+                  <strong><?= peso((float)$o['total_amount']) ?></strong>
+                  <?php if (!empty($bmMeta['label'])): ?>
+                    <div class="caption muted tabular">Remit: ₱<?= number_format($remittableAmt, 2) ?></div>
+                  <?php endif; ?>
+                </td>
+                <td>
+                  <span class="meta-label"><?= e($o['payment_method'] ?? 'COD') ?></span>
+                  <div class="caption"><?= e(ucfirst((string)($o['payment_status'] ?? 'Completed'))) ?></div>
+                  <?php if (!empty($o['refund_request_status'])): ?>
+                    <?php $rfSt = (string)$o['refund_request_status']; ?>
+                    <div class="caption" style="margin-top: 0.2rem;">
+                      Refund: <span class="status <?= $rfSt === 'approved' ? 'ok' : ($rfSt === 'rejected' ? 'err' : 'warn') ?>"><?= e(ucfirst($rfSt)) ?></span>
+                    </div>
+                  <?php endif; ?>
+                </td>
+                <td>
+                  <?php
+                  $st = (string)$o['order_status'];
+                  $badgeClass = 'neutral';
+                  if (in_array($st, ['completed', 'confirmed'], true)) {
+                      $badgeClass = 'ok';
+                  } elseif (in_array($st, ['ready_for_pickup', 'out_for_delivery', 'processing'], true)) {
+                      $badgeClass = 'info';
+                  } elseif ($st === 'pending') {
+                      $badgeClass = 'warn';
+                  } elseif (in_array($st, ['cancelled', 'delivery_failed'], true)) {
+                      $badgeClass = 'err';
+                  }
+                  ?>
+                  <span class="status <?= $badgeClass ?>">
+                    <?= e(ucwords(str_replace('_', ' ', $st))) ?>
+                  </span>
+                  <?php if (($o['fulfillment_method'] ?? '') === 'delivery' && !empty($o['display_attempt_number'])): ?>
+                    <div class="caption" style="margin-top: 0.2rem;">
+                      Attempt <?= (int)$o['display_attempt_number'] ?> of <?= (int)($o['max_attempts'] ?? 4) ?>
+                    </div>
+                  <?php endif; ?>
+                </td>
+                <td onclick="event.stopPropagation();">
+                  <?php if (!empty($bmMeta['label'])): ?>
+                    <div style="display: flex; flex-direction: column; gap: 0.35rem; align-items: flex-start;">
+                      <span class="status <?= e($bmMeta['badge']) ?>"><?= e($bmMeta['label']) ?></span>
+                      <?php if ($canBmConfirm): ?>
+                        <form method="post"
+                              action="<?= e($bmRemitBase) ?>/<?= $oid ?>/confirm-remittance<?= ($bmRemitBase === '/manager/orders' ? $unitQuery : '') ?>"
+                              style="margin: 0;">
+                          <?= \App\Core\CSRF::field() ?>
+                          <button type="submit" class="btn primary btn-sm" style="padding: 0.25rem 0.6rem; font-size: 0.78rem;">Confirm Remittance</button>
+                        </form>
+                      <?php endif; ?>
+                    </div>
+                  <?php else: ?>
+                    <span class="caption muted">—</span>
+                  <?php endif; ?>
+                </td>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      </div>
     </div>
+    <style>
+      .bm-bulk-remit-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 0.75rem;
+        padding: 0.75rem 1rem;
+        margin-bottom: 1rem;
+        border-radius: 8px;
+        border: 1px solid #99f6e4;
+        background: #f0fdfa;
+      }
+      .bm-bulk-remit-bar[hidden] { display: none; }
+    </style>
+    <script>
+      (function () {
+        var fmt = function (v) { return '₱' + Number(v || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+        var scope = document.querySelector('[data-bm-bulk-scope]');
+        if (!scope) return;
+        var bar = scope.querySelector('[data-bm-bulk-bar]');
+        var selAll = scope.querySelector('[data-bm-bulk-all]');
+        var sumEl = scope.querySelector('[data-bm-bulk-summary]');
+        var inputsEl = scope.querySelector('[data-bm-bulk-inputs]');
+        var sync = function () {
+          if (!bar || !inputsEl) return;
+          var boxes = Array.prototype.slice.call(scope.querySelectorAll('[data-bm-bulk-item]'));
+          var checked = boxes.filter(function (b) { return b.checked; });
+          var total = checked.reduce(function (a, b) { return a + (parseFloat(b.getAttribute('data-remit-amount') || '0') || 0); }, 0);
+          inputsEl.innerHTML = '';
+          checked.forEach(function (b) {
+            var i = document.createElement('input');
+            i.type = 'hidden';
+            i.name = 'order_ids[]';
+            i.value = b.value;
+            inputsEl.appendChild(i);
+          });
+          if (sumEl) sumEl.textContent = checked.length + ' order' + (checked.length === 1 ? '' : 's') + ' selected · Total: ' + fmt(total);
+          bar.hidden = checked.length === 0;
+          if (selAll) {
+            selAll.checked = boxes.length > 0 && checked.length === boxes.length;
+            selAll.indeterminate = checked.length > 0 && checked.length < boxes.length;
+          }
+        };
+        scope.addEventListener('change', function (ev) {
+          if (ev.target && ev.target.matches('[data-bm-bulk-all]')) {
+            scope.querySelectorAll('[data-bm-bulk-item]').forEach(function (b) { b.checked = ev.target.checked; });
+            sync();
+          } else if (ev.target && ev.target.matches('[data-bm-bulk-item]')) {
+            sync();
+          }
+        });
+      })();
+    </script>
   <?php endif; ?>
 </section>
 

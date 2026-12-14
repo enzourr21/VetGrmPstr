@@ -44,9 +44,9 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
 
     <?php if (!$isOversight && !$isAssistant): ?>
       <div class="vet-ov-actions" style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-        <a href="/vet/clinical/check-in" class="vet-btn vet-btn-primary">
+        <a href="/vetclinic/vet/appointments" class="vet-btn vet-btn-primary">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-          <span>Start Consultation</span>
+          <span>Appointments</span>
         </a>
         <a href="/vetclinic/vet/appointments?view=walkins" class="vet-btn vet-btn-secondary">Walk-in Queue (<?= count($walkInList) ?>)</a>
       </div>
@@ -214,7 +214,7 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
                     <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</button>
                   </form>
                 <?php elseif ($firstPetId > 0): ?>
-                  <a href="/vet/clinical/check-in?appointment_id=<?= (int)$appt['appointment_id'] ?><?= $apptPetCount === 1 ? '&amp;pet_id=' . $firstPetId : '' ?>" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</a>
+                  <a href="/vetclinic/vet/appointments/<?= (int)$appt['appointment_id'] ?>" class="vet-btn vet-btn-primary vet-btn-sm">Open Appointment</a>
                 <?php else: ?>
                   <a href="/vetclinic/vet/appointments/<?= (int)$appt['appointment_id'] ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Inspect</a>
                 <?php endif; ?>

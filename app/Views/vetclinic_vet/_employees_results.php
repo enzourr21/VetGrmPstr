@@ -30,11 +30,12 @@ $totalEmployees = (int)($totalEmployees ?? count($allEmployees));
       </thead>
       <tbody>
         <?php foreach ($allEmployees as $emp):
-          $ws = (string)($emp['work_status'] ?? 'Free');
+          $ws = (string)($emp['work_status'] ?? 'Off Duty');
           $wsClass = match ($ws) {
-              'On Duty' => 'vet-status-appt-in-progress',
-              'Not Present' => 'vet-status-appt-cancelled',
-              default => 'vet-status-appt-confirmed',
+              'Free' => 'vet-status-finalized',
+              'Busy' => 'vet-status-appt-in-progress',
+              'Inactive' => 'vet-status-appt-cancelled',
+              default => 'vet-status-rx-completed',
           };
         ?>
           <tr>

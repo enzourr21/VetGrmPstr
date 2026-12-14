@@ -110,8 +110,13 @@ $unitQuery = !empty($isSuper) ? '?unit_id=' . (int)$unitId : '';
     <div class="vet-employees-duty-grid">
       <?php foreach ($employeesOnDuty as $emp):
         $initials = strtoupper(substr((string)$emp['first_name'], 0, 1) . substr((string)$emp['last_name'], 0, 1));
-        $ws = (string)$emp['work_status'];
-        $badgeClass = $ws === 'On Duty' ? 'ok' : 'secondary';
+        $ws = (string)($emp['work_status'] ?? 'Off Duty');
+        $badgeClass = match ($ws) {
+            'Free' => 'ok',
+            'Busy' => 'warn',
+            'Inactive' => 'err',
+            default => 'secondary',
+        };
       ?>
         <div class="vet-employee-duty-card">
           <div style="width: 44px; height: 44px; border-radius: 50%; background: #e0f2fe; color: #0369a1; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 1rem; flex-shrink: 0;" aria-hidden="true">

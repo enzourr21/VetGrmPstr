@@ -57,7 +57,7 @@ $canViewGroomingAppts = $viewingGroomingUnit && (
     <a href="/staff/attendance" class="btn secondary btn-sm">My Attendance &rarr;</a>
     <?php if ($canOpenVetWalkInQueue): ?>
       <a href="/vet/clinical/walk-ins" class="btn primary btn-sm">Walk-in Queue &rarr;</a>
-      <a href="/vet/clinical/check-in" class="btn secondary btn-sm">Clinical Check-In &rarr;</a>
+      <a href="/vetclinic/vet/appointments" class="btn secondary btn-sm">Appointments &rarr;</a>
     <?php endif; ?>
     <?php if ($canViewGroomingAppts): ?>
       <a href="/staff/appointments" class="btn primary btn-sm">Grooming Appointments &rarr;</a>

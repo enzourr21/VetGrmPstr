@@ -153,6 +153,10 @@ $r->post('/manager/remittances/orders/{id}/receive', 'ManagerController', 'recei
 $r->post('/manager/units/{unit_id}/remittances/orders/{id}/receive', 'ManagerController', 'receiveOnlineOrderRemittanceUnit');
 $r->get('/manager/orders', 'ManagerController', 'orders');
 $r->get('/manager/units/{id}/orders', 'ManagerController', 'orders');
+$r->post('/manager/orders/bulk-confirm-remittance', 'ManagerController', 'bulkConfirmOrderRemittance');
+$r->post('/manager/units/{id}/orders/bulk-confirm-remittance', 'ManagerController', 'bulkConfirmOrderRemittanceUnit');
+$r->post('/manager/orders/{id}/confirm-remittance', 'ManagerController', 'confirmOrderRemittance');
+$r->post('/manager/units/{unit_id}/orders/{id}/confirm-remittance', 'ManagerController', 'confirmOrderRemittanceUnit');
 $r->post('/manager/orders/{id}/remove-void', 'ManagerController', 'removeVoidedOrder');
 $r->post('/manager/units/{unit_id}/orders/{id}/remove-void', 'ManagerController', 'removeVoidedOrderUnit');
 $r->post('/manager/refunds/{id}/approve', 'ManagerController', 'approveRefund');
@@ -235,6 +239,8 @@ $r->post('/manager/settings/verify-otp', 'ManagerController', 'verifyOtp');
 $r->post('/manager/units/{id}/settings/verify-otp', 'ManagerController', 'verifyOtp');
 $r->post('/manager/settings/payment', 'ManagerController', 'updatePaymentSettings');
 $r->post('/manager/units/{id}/settings/payment', 'ManagerController', 'updatePaymentSettings');
+$r->post('/manager/settings/delivery', 'ManagerController', 'updateDeliverySettings');
+$r->post('/manager/units/{id}/settings/delivery', 'ManagerController', 'updateDeliverySettings');
 $r->post('/manager/settings/overlap', 'ManagerController', 'updateOverlapSettings');
 $r->post('/manager/units/{id}/settings/overlap', 'ManagerController', 'updateOverlapSettings');
 
@@ -247,11 +253,13 @@ $r->post('/petstore/receptionist/sales', 'PetStoreReceptionistController', 'crea
 $r->get('/petstore/receptionist/customers/search', 'PetStoreReceptionistController', 'searchCustomers');
 $r->get('/petstore/receptionist/products/search', 'PetStoreReceptionistController', 'searchProducts');
 $r->get('/petstore/receptionist/orders', 'PetStoreReceptionistController', 'orders');
+$r->post('/petstore/receptionist/orders/bulk-confirm-remittance', 'PetStoreReceptionistController', 'bulkConfirmRemittance');
 $r->get('/petstore/receptionist/orders/{id}', 'PetStoreReceptionistController', 'showOrder');
 $r->post('/petstore/receptionist/orders/{id}/status', 'PetStoreReceptionistController', 'updatePickupStatus');
 $r->post('/petstore/receptionist/orders/{id}/collect-cod', 'PetStoreReceptionistController', 'collectPickupCod');
 $r->post('/petstore/receptionist/orders/{id}/delivery-status', 'PetStoreReceptionistController', 'updateDeliveryStatus');
 $r->post('/petstore/receptionist/orders/{id}/reschedule', 'PetStoreReceptionistController', 'rescheduleDelivery');
+$r->post('/petstore/receptionist/orders/{id}/confirm-remittance', 'PetStoreReceptionistController', 'confirmRemittance');
 $r->post('/petstore/receptionist/orders/{id}/remove-void', 'PetStoreReceptionistController', 'removeVoidedOrder');
 $r->post('/petstore/receptionist/orders/{id}/cancel', 'PetStoreReceptionistController', 'cancelOrder');
 $r->post('/petstore/receptionist/orders/{id}/cancel-refund-request', 'PetStoreReceptionistController', 'requestPaidOrderCancellation');
@@ -291,6 +299,17 @@ $r->get('/grooming/receptionist/billing/appointments/{id}/invoice', 'GroomingRec
 $r->post('/grooming/receptionist/billing/settle', 'GroomingReceptionistController', 'settleBilling');
 $r->get('/grooming/receptionist/records', 'GroomingReceptionistController', 'records');
 $r->get('/grooming/receptionist/records/{id}', 'GroomingReceptionistController', 'recordDetails');
+$r->get('/grooming/receptionist/orders', 'PetStoreReceptionistController', 'orders');
+$r->post('/grooming/receptionist/orders/bulk-confirm-remittance', 'PetStoreReceptionistController', 'bulkConfirmRemittance');
+$r->get('/grooming/receptionist/orders/{id}', 'PetStoreReceptionistController', 'showOrder');
+$r->post('/grooming/receptionist/orders/{id}/status', 'PetStoreReceptionistController', 'updatePickupStatus');
+$r->post('/grooming/receptionist/orders/{id}/collect-cod', 'PetStoreReceptionistController', 'collectPickupCod');
+$r->post('/grooming/receptionist/orders/{id}/delivery-status', 'PetStoreReceptionistController', 'updateDeliveryStatus');
+$r->post('/grooming/receptionist/orders/{id}/reschedule', 'PetStoreReceptionistController', 'rescheduleDelivery');
+$r->post('/grooming/receptionist/orders/{id}/confirm-remittance', 'PetStoreReceptionistController', 'confirmRemittance');
+$r->post('/grooming/receptionist/orders/{id}/remove-void', 'PetStoreReceptionistController', 'removeVoidedOrder');
+$r->post('/grooming/receptionist/orders/{id}/cancel', 'PetStoreReceptionistController', 'cancelOrder');
+$r->post('/grooming/receptionist/orders/{id}/cancel-refund-request', 'PetStoreReceptionistController', 'requestPaidOrderCancellation');
 $r->get('/grooming/receptionist/employees', 'GroomingReceptionistController', 'employees');
 
 // Veterinary Clinic Receptionist Interface
@@ -312,6 +331,17 @@ $r->get('/vetclinic/receptionist/billing/appointments/{id}/receipt', 'VetClinicR
 $r->post('/vetclinic/receptionist/billing/settle', 'VetClinicReceptionistController', 'settleBilling');
 $r->get('/vetclinic/receptionist/records', 'VetClinicReceptionistController', 'records');
 $r->get('/vetclinic/receptionist/records/{id}', 'VetClinicReceptionistController', 'recordDetails');
+$r->get('/vetclinic/receptionist/orders', 'PetStoreReceptionistController', 'orders');
+$r->post('/vetclinic/receptionist/orders/bulk-confirm-remittance', 'PetStoreReceptionistController', 'bulkConfirmRemittance');
+$r->get('/vetclinic/receptionist/orders/{id}', 'PetStoreReceptionistController', 'showOrder');
+$r->post('/vetclinic/receptionist/orders/{id}/status', 'PetStoreReceptionistController', 'updatePickupStatus');
+$r->post('/vetclinic/receptionist/orders/{id}/collect-cod', 'PetStoreReceptionistController', 'collectPickupCod');
+$r->post('/vetclinic/receptionist/orders/{id}/delivery-status', 'PetStoreReceptionistController', 'updateDeliveryStatus');
+$r->post('/vetclinic/receptionist/orders/{id}/reschedule', 'PetStoreReceptionistController', 'rescheduleDelivery');
+$r->post('/vetclinic/receptionist/orders/{id}/confirm-remittance', 'PetStoreReceptionistController', 'confirmRemittance');
+$r->post('/vetclinic/receptionist/orders/{id}/remove-void', 'PetStoreReceptionistController', 'removeVoidedOrder');
+$r->post('/vetclinic/receptionist/orders/{id}/cancel', 'PetStoreReceptionistController', 'cancelOrder');
+$r->post('/vetclinic/receptionist/orders/{id}/cancel-refund-request', 'PetStoreReceptionistController', 'requestPaidOrderCancellation');
 $r->get('/vetclinic/receptionist/employees', 'VetClinicReceptionistController', 'employees');
 
 // Veterinary Clinic Veterinarian Workspace (shared identically by Lead Vet & Associate Vet)

@@ -167,16 +167,22 @@ final class GroomingReceptionistController extends Controller
         $completedStmt->execute([$unitId, $todayLocal, $todayBounds['start_utc'], $todayBounds['end_utc']]);
         $completedCount = (int)$completedStmt->fetchColumn();
 
-        // D. Employees Present (Grooming unit employees on duty; preserves manual work_status only)
+        // D. Employees Present (Grooming unit employees — attendance-backed Off Duty / Busy / Free)
+        \App\Services\EmployeeAttendanceService::reconcileExpiredShifts($this->db);
+        $todayManilaEmp = \App\Models\EmployeeDirectory::todayManilaDate();
+        $attJoinEmp = \App\Models\EmployeeDirectory::attendanceJoinSql('e', 'ea_today');
+        $wsExprEmp = \App\Models\EmployeeDirectory::workStatusSql('e', 'ua', 'ea_today');
+
         $empStmt = $this->db->prepare(
             "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.phone,
-                    COALESCE(ews.work_status, 'Free') AS work_status
+                    {$wsExprEmp} AS work_status
              FROM employee e
-             LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
+             JOIN user_account ua ON ua.user_account_id = e.user_account_id
+             {$attJoinEmp}
              WHERE e.business_unit_id = ? AND e.employee_status = 'active'
-             ORDER BY CASE WHEN COALESCE(ews.work_status, 'Free') = 'On Duty' THEN 1 ELSE 2 END, e.employee_id ASC"
+             ORDER BY CASE WHEN ({$wsExprEmp}) IN ('Busy', 'Free') THEN 1 ELSE 2 END, e.employee_id ASC"
         );
-        $empStmt->execute([$unitId]);
+        $empStmt->execute([$todayManilaEmp, $unitId]);
         $employeesPresent = $empStmt->fetchAll();
 
         $this->render('grooming_receptionist/overview', [
@@ -270,16 +276,22 @@ final class GroomingReceptionistController extends Controller
         );
         $groomingServices = $svcListStmt->fetchAll();
 
-        // Fetch Grooming staff for availability display
+        // Fetch Grooming staff for availability display (attendance-backed Off Duty / Busy / Free)
+        \App\Services\EmployeeAttendanceService::reconcileExpiredShifts($this->db);
+        $todayManilaGr = \App\Models\EmployeeDirectory::todayManilaDate();
+        $attJoinGr = \App\Models\EmployeeDirectory::attendanceJoinSql('e', 'ea_today');
+        $wsExprGr = \App\Models\EmployeeDirectory::workStatusSql('e', 'ua', 'ea_today');
+
         $groomersStmt = $this->db->prepare(
             "SELECT e.employee_id, e.first_name, e.last_name, e.position,
-                    COALESCE(ews.work_status, 'Free') AS work_status
+                    {$wsExprGr} AS work_status
              FROM employee e
-             LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
+             JOIN user_account ua ON ua.user_account_id = e.user_account_id
+             {$attJoinGr}
              WHERE e.business_unit_id = ? AND e.employee_status = 'active'
              ORDER BY e.first_name ASC"
         );
-        $groomersStmt->execute([$unitId]);
+        $groomersStmt->execute([$todayManilaGr, $unitId]);
         $groomers = $groomersStmt->fetchAll();
 
         $selectedApptId = isset($_GET['select']) && ctype_digit((string)$_GET['select'])
@@ -1635,18 +1647,23 @@ final class GroomingReceptionistController extends Controller
     {
         [$uid, , $unitId] = $this->checkGroomingReceptionist();
 
+        \App\Services\EmployeeAttendanceService::reconcileExpiredShifts($this->db);
+        $todayManila = \App\Models\EmployeeDirectory::todayManilaDate();
+        $attJoin = \App\Models\EmployeeDirectory::attendanceJoinSql('e', 'ea_today');
+        $workStatusExpr = \App\Models\EmployeeDirectory::workStatusSql('e', 'ua', 'ea_today');
+
         $q = trim((string)$this->get('q'));
-        $wsFilter = trim((string)$this->get('work_status'));
+        $wsFilter = \App\Models\EmployeeDirectory::normalizeStatusFilter((string)$this->get('work_status'));
 
         $sql = "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.phone, e.employee_status,
-                       COALESCE(ews.work_status, 'Free') AS work_status,
+                       {$workStatusExpr} AS work_status,
                        ua.email
                 FROM employee e
                 JOIN user_account ua ON ua.user_account_id = e.user_account_id
-                LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
+                {$attJoin}
                 WHERE e.business_unit_id = ? AND e.employee_status = 'active'";
 
-        $params = [$unitId];
+        $params = [$todayManila, $unitId];
 
         if ($q !== '') {
             $sql .= " AND (e.first_name LIKE ? OR e.last_name LIKE ? OR CONCAT(e.first_name, ' ', e.last_name) LIKE ? OR ua.email LIKE ? OR e.phone LIKE ?)";
@@ -1659,7 +1676,7 @@ final class GroomingReceptionistController extends Controller
         }
 
         if ($wsFilter !== '') {
-            $sql .= " AND COALESCE(ews.work_status, 'Free') = ?";
+            $sql .= " AND ({$workStatusExpr}) = ?";
             $params[] = $wsFilter;
         }
 

@@ -26,9 +26,9 @@ $totalEmployees = count($allEmployees);
       <label for="emp-ws" class="caption" style="display: block; margin-bottom: 0.25rem;">Work Presence</label>
       <select id="emp-ws" name="work_status" style="width: 100%;" onchange="this.form.submit()">
         <option value="">All Statuses</option>
-        <option value="On Duty" <?= $wsFilter === 'On Duty' ? 'selected' : '' ?>>On Duty</option>
         <option value="Free" <?= $wsFilter === 'Free' ? 'selected' : '' ?>>Free</option>
-        <option value="Not Present" <?= $wsFilter === 'Not Present' ? 'selected' : '' ?>>Not Present</option>
+        <option value="Busy" <?= $wsFilter === 'Busy' ? 'selected' : '' ?>>Busy</option>
+        <option value="Off Duty" <?= $wsFilter === 'Off Duty' ? 'selected' : '' ?>>Off Duty</option>
       </select>
     </div>
 
@@ -70,15 +70,13 @@ $totalEmployees = count($allEmployees);
         <tbody>
           <?php foreach ($allEmployees as $emp): ?>
             <?php
-            $ws = (string)($emp['work_status'] ?? 'Free');
-            $wsBadge = 'neutral';
-            if ($ws === 'On Duty') {
-                $wsBadge = 'ok';
-            } elseif ($ws === 'Free') {
-                $wsBadge = 'info';
-            } elseif ($ws === 'Not Present') {
-                $wsBadge = 'err';
-            }
+            $ws = (string)($emp['work_status'] ?? 'Off Duty');
+            $wsBadge = match ($ws) {
+                'Free' => 'ok',
+                'Busy' => 'warn',
+                'Inactive' => 'err',
+                default => 'secondary',
+            };
             ?>
             <tr style="border-bottom: 1px solid var(--color-border, #f3f4f6);">
               <td style="padding: 0.875rem 1rem;">

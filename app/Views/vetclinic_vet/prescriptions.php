@@ -25,7 +25,7 @@ $q = (string)($filters['q'] ?? '');
             <span>Issue Prescription</span>
           </button>
         <?php else: ?>
-          <a href="/vet/clinical/check-in" class="vet-btn vet-btn-primary">Start Consultation to Prescribe</a>
+          <a href="/vetclinic/vet/appointments" class="vet-btn vet-btn-primary">Go to Appointments</a>
         <?php endif; ?>
       </div>
     <?php endif; ?>

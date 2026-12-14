@@ -298,7 +298,7 @@ $renderChevron = static function (): string {
        role="region"
        aria-labelledby="settings-trigger-transaction"
        <?= $txOpen ? '' : 'hidden' ?>>
-    <div class="settings-gateways-grid<?= !$isPetStoreUnit ? ' is-two-col' : '' ?>">
+    <div class="settings-gateways-grid">
       <!-- GCASH ONLINE PAYMENT (SIMULATED) -->
       <div class="settings-gateway-card" id="gcash-settings-card">
         <div class="settings-gateway-card-inner">
@@ -442,8 +442,7 @@ $renderChevron = static function (): string {
         </div>
       </div>
 
-      <?php if ($isPetStoreUnit): ?>
-      <!-- CASH ON DELIVERY (COD — PET STORE ONLY) -->
+      <!-- CASH ON DELIVERY (COD — ALL BUSINESS UNITS) -->
       <div class="settings-gateway-card" id="cod-settings-card">
         <div class="settings-gateway-card-inner">
           <div class="settings-gateway-head">
@@ -471,8 +470,121 @@ $renderChevron = static function (): string {
           </form>
         </div>
       </div>
-      <?php endif; ?>
     </div>
+  </div>
+</section>
+
+<!-- ZAMBOANGA CITY DELIVERY COVERAGE & MAXIM TIERED TARIFF -->
+<?php
+  $delivOpen = $isExpanded('delivery-coverage-settings-section');
+  $delivCfg = is_array($deliveryConfig ?? null) ? $deliveryConfig : [];
+  $delivBarangays = is_array($deliveryBarangays ?? null) ? $deliveryBarangays : [];
+  $deliverySettingAction = (!empty($isSuper) && !empty($_SERVER['REQUEST_URI']) && str_contains((string)$_SERVER['REQUEST_URI'], '/manager/units/'))
+      ? '/manager/units/' . (int)$unitId . '/settings/delivery'
+      : '/manager/settings/delivery' . $unitQuery;
+  $delivByDistrict = ['District I' => [], 'District II' => []];
+  foreach ($delivBarangays as $dbItem) {
+      $delivByDistrict[(string)$dbItem['district']][] = $dbItem;
+  }
+?>
+<section class="card settings-section-card" id="delivery-coverage-settings-section" data-settings-accordion>
+  <div class="settings-card-head">
+    <button type="button"
+            class="settings-accordion-trigger"
+            id="settings-trigger-delivery"
+            aria-expanded="<?= $delivOpen ? 'true' : 'false' ?>"
+            aria-controls="settings-panel-delivery"
+            data-settings-accordion-trigger>
+      <span class="settings-accordion-heading">
+        <?= $renderChevron() ?>
+        <h2 class="settings-card-title">Zamboanga City Delivery Coverage &amp; Tariff</h2>
+      </span>
+    </button>
+  </div>
+
+  <div class="settings-accordion-body"
+       id="settings-panel-delivery"
+       role="region"
+       aria-labelledby="settings-trigger-delivery"
+       <?= $delivOpen ? '' : 'hidden' ?>>
+    <form method="post" action="<?= e($deliverySettingAction) ?>" id="delivery-coverage-form" data-async-mutate data-async-pending="Saving...">
+      <?= \App\Core\CSRF::field() ?>
+      <div class="async-form-errors" data-async-form-errors hidden></div>
+      <input type="hidden" name="manage_barangay_toggles" value="1">
+
+      <div class="settings-profile-grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));">
+        <div class="field" style="margin: 0;">
+          <label for="origin-barangay-id" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Branch Origin Barangay *</label>
+          <select id="origin-barangay-id" name="origin_barangay_id" required style="width: 100%; height: 40px;">
+            <?php foreach (['District I', 'District II'] as $dLabel): ?>
+              <optgroup label="<?= e($dLabel) ?>">
+                <?php foreach ($delivByDistrict[$dLabel] as $b): ?>
+                  <option value="<?= (int)$b['barangay_id'] ?>" <?= ((int)($delivCfg['origin_barangay_id'] ?? 0) === (int)$b['barangay_id']) ? 'selected' : '' ?>>
+                    <?= e($b['barangay_name']) ?>
+                  </option>
+                <?php endforeach; ?>
+              </optgroup>
+            <?php endforeach; ?>
+          </select>
+        </div>
+
+        <div class="field" style="margin: 0;">
+          <label for="road-detour-factor" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Road Detour Factor *</label>
+          <input id="road-detour-factor" name="road_detour_factor" type="number" step="0.01" min="1.00" max="3.00" required value="<?= e(number_format((float)($delivCfg['road_detour_factor'] ?? 1.25), 2, '.', '')) ?>" style="width: 100%; height: 40px;">
+        </div>
+
+        <div class="field" style="margin: 0;">
+          <label for="same-barangay-fee" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Same-Barangay Flat Fee (₱) *</label>
+          <input id="same-barangay-fee" name="same_barangay_delivery_fee" type="number" step="0.01" min="0" required value="<?= e(number_format((float)($delivCfg['same_barangay_delivery_fee'] ?? 25.00), 2, '.', '')) ?>" style="width: 100%; height: 40px;">
+        </div>
+
+        <div class="field" style="margin: 0;">
+          <label for="delivery-base-fee" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Base Fee (₱) *</label>
+          <input id="delivery-base-fee" name="delivery_base_fee" type="number" step="0.01" min="0" required value="<?= e(number_format((float)($delivCfg['delivery_base_fee'] ?? 10.00), 2, '.', '')) ?>" style="width: 100%; height: 40px;">
+        </div>
+
+        <div class="field" style="margin: 0;">
+          <label for="delivery-base-dist" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Base Distance (km) *</label>
+          <input id="delivery-base-dist" name="delivery_base_distance_km" type="number" step="0.01" min="0" max="1.00" required value="<?= e(number_format((float)($delivCfg['delivery_base_distance_km'] ?? 0.13), 2, '.', '')) ?>" style="width: 100%; height: 40px;">
+        </div>
+
+        <div class="field" style="margin: 0;">
+          <label for="delivery-tier1" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Tier 1 Rate (&gt;Base–1 km, ₱/km) *</label>
+          <input id="delivery-tier1" name="delivery_rate_tier1_per_km" type="number" step="0.01" min="0" required value="<?= e(number_format((float)($delivCfg['delivery_rate_tier1_per_km'] ?? 30.00), 2, '.', '')) ?>" style="width: 100%; height: 40px;">
+        </div>
+
+        <div class="field" style="margin: 0;">
+          <label for="delivery-tier2" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Tier 2 Rate (&gt;1–5 km, ₱/km) *</label>
+          <input id="delivery-tier2" name="delivery_rate_tier2_per_km" type="number" step="0.01" min="0" required value="<?= e(number_format((float)($delivCfg['delivery_rate_tier2_per_km'] ?? 9.00), 2, '.', '')) ?>" style="width: 100%; height: 40px;">
+        </div>
+
+        <div class="field" style="margin: 0;">
+          <label for="delivery-tier3" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Tier 3 Rate (&gt;5 km, ₱/km) *</label>
+          <input id="delivery-tier3" name="delivery_rate_tier3_per_km" type="number" step="0.01" min="0" required value="<?= e(number_format((float)($delivCfg['delivery_rate_tier3_per_km'] ?? 14.00), 2, '.', '')) ?>" style="width: 100%; height: 40px;">
+        </div>
+      </div>
+
+      <details style="margin-top: 1.15rem; border: 1px solid var(--line, #e2e8f0); border-radius: 8px; padding: 0.75rem 1rem;">
+        <summary style="cursor: pointer; font-weight: 600; font-size: 0.88rem;">
+          Supported Zamboanga City Barangays (<?= count(array_filter($delivBarangays, static fn($x) => !empty($x['is_active']))) ?> / <?= count($delivBarangays) ?> enabled)
+        </summary>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.5rem; margin-top: 0.85rem;">
+          <?php foreach ($delivBarangays as $b): ?>
+            <label style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.4rem 0.6rem; border: 1px solid var(--line, #e5e7eb); border-radius: 6px; font-size: 0.84rem; cursor: pointer;">
+              <span style="display: inline-flex; align-items: center; gap: 0.45rem;">
+                <input type="checkbox" name="enabled_barangay_ids[]" value="<?= (int)$b['barangay_id'] ?>" <?= !empty($b['is_active']) ? 'checked' : '' ?> style="width: 15px; height: 15px; accent-color: var(--brand-emerald, #10b981);">
+                <span><strong><?= e($b['barangay_name']) ?></strong> <span class="caption muted">(<?= e($b['district']) ?>)</span></span>
+              </span>
+              <span class="caption tabular muted">₱<?= number_format((float)$b['delivery_fee'], 2) ?></span>
+            </label>
+          <?php endforeach; ?>
+        </div>
+      </details>
+
+      <div style="margin-top: 1.25rem; display: flex; justify-content: flex-end;">
+        <button type="submit" class="btn primary" style="height: 40px; padding: 0 1.25rem; font-weight: 600;">Save Delivery Settings</button>
+      </div>
+    </form>
   </div>
 </section>
 

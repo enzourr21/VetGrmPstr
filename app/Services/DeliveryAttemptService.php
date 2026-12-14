@@ -1205,7 +1205,7 @@ final class DeliveryAttemptService
      * @param array<int,int|string> $orderIds
      * @return array<int,list<array<string,mixed>>>
      */
-    public function fetchAttemptsByOrderIds(array $orderIds, int $businessUnitId): array
+    public function fetchAttemptsByOrderIds(array $orderIds, ?int $businessUnitId = null): array
     {
         $cleanIds = [];
         foreach ($orderIds as $id) {
@@ -1220,6 +1220,7 @@ final class DeliveryAttemptService
 
         $idList = array_values($cleanIds);
         $placeholders = implode(',', array_fill(0, count($idList), '?'));
+        $unitWhere = $businessUnitId !== null ? 'da.business_unit_id = ? AND ' : '';
         $sql = "SELECT da.attempt_id, da.order_id, da.business_unit_id, da.attempt_number,
                        da.courier_employee_id, da.dispatched_by_user_id, da.dispatched_at,
                        da.outcome, da.failure_reason, da.failed_at, da.completed_at,
@@ -1232,12 +1233,12 @@ final class DeliveryAttemptService
                 FROM delivery_attempt da
                 LEFT JOIN employee ce ON ce.employee_id = da.courier_employee_id
                 LEFT JOIN employee cfe ON cfe.employee_id = da.confirmed_by_employee_id
-                WHERE da.business_unit_id = ?
-                  AND da.order_id IN ({$placeholders})
+                WHERE {$unitWhere}da.order_id IN ({$placeholders})
                 ORDER BY da.order_id ASC, da.attempt_number ASC";
 
         $stmt = $this->db->prepare($sql);
-        $stmt->execute(array_merge([$businessUnitId], $idList));
+        $params = $businessUnitId !== null ? array_merge([$businessUnitId], $idList) : $idList;
+        $stmt->execute($params);
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         $grouped = [];
@@ -1393,10 +1394,8 @@ final class DeliveryAttemptService
              FROM user_account ua
              JOIN employee e ON e.user_account_id = ua.user_account_id
                               AND e.employee_id = ?
-                              AND e.business_unit_id = ?
                               AND e.employee_status = 'active'
              JOIN account_role ar ON ar.user_account_id = ua.user_account_id
-                                  AND ar.business_unit_id = ?
              JOIN role r ON r.role_id = ar.role_id
                          AND r.role_name = 'DELIVERY_PERSONNEL'
              JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id
@@ -1405,29 +1404,28 @@ final class DeliveryAttemptService
                AND ua.account_status = 'active'
              LIMIT 1"
         );
-        $stmt->execute([$courierEmployeeId, $businessUnitId, $businessUnitId, $actorUserId]);
+        $stmt->execute([$courierEmployeeId, $actorUserId]);
         if ($stmt->fetchColumn() === false) {
             throw new RuntimeException(
-                'Operational courier actions require an active Delivery Personnel role assignment for this business unit.',
+                'Operational courier actions require an active Delivery Personnel role assignment.',
                 self::ERR_FORBIDDEN
             );
         }
     }
 
     /**
-     * Verify server-side that `$actorUserId` is an active Pet Store BUSINESS_MANAGER
-     * (`business_unit_id = PET_STORE_UNIT_ID`). Super Admin status alone never grants
-     * permission to remove voided orders.
+     * Verify server-side that `$actorUserId` is an active BUSINESS_MANAGER for `$businessUnitId`
+     * (or an active Super Administrator).
      *
-     * @return int Removing employee_id of the authorized Pet Store Business Manager.
+     * @return int Removing employee_id of the authorized Business Manager.
      */
     private function assertAuthorizedVoidRemoverInTransaction(
         int $actorUserId,
         int $businessUnitId
     ): int {
-        if ($actorUserId <= 0 || $businessUnitId !== self::PET_STORE_UNIT_ID) {
+        if ($actorUserId <= 0 || $businessUnitId <= 0) {
             throw new RuntimeException(
-                'Only an authorized Pet Store Business Manager may remove a voided order from the interface.',
+                'Only an authorized Business Manager may remove a voided order from the interface.',
                 self::ERR_FORBIDDEN
             );
         }
@@ -1460,14 +1458,14 @@ final class DeliveryAttemptService
                AND (e.business_unit_id IS NULL OR e.business_unit_id = ?)
              LIMIT 1"
         );
-        $stmt->execute([self::PET_STORE_UNIT_ID, $actorUserId, self::PET_STORE_UNIT_ID]);
+        $stmt->execute([$businessUnitId, $actorUserId, $businessUnitId]);
         $empId = $stmt->fetchColumn();
         if ($empId !== false && (int)$empId > 0) {
             return (int)$empId;
         }
 
         throw new RuntimeException(
-            'Only an authorized Pet Store Business Manager may remove a voided order from the interface.',
+            'Only an authorized Business Manager for this business unit may remove a voided order from the interface.',
             self::ERR_FORBIDDEN
         );
     }

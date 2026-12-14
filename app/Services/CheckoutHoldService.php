@@ -81,13 +81,17 @@ final class CheckoutHoldService
     {
         $gw = $gateway ?? $this->defaultGateway;
         $stmt = $this->db->prepare(
-            'SELECT cod_enabled, delivery_fee FROM business_settings WHERE business_unit_id = ? LIMIT 1'
+            'SELECT cod_enabled, delivery_fee, origin_barangay_id, same_barangay_delivery_fee FROM business_settings WHERE business_unit_id = ? LIMIT 1'
         );
         $stmt->execute([$businessUnitId]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
 
-        $feeRaw = null;
-        if ($row && array_key_exists('delivery_fee', $row) && $row['delivery_fee'] !== null && is_numeric($row['delivery_fee'])) {
+        $deliveryConfig = DeliveryFeeCalculatorService::getUnitDeliveryConfig($this->db, $businessUnitId);
+        $hasActiveBarangays = !empty(DeliveryFeeCalculatorService::listBarangaysForUnit($this->db, $businessUnitId, true));
+        $feeConfigured = $deliveryConfig['configured'] && $hasActiveBarangays;
+
+        $feeRaw = $feeConfigured ? $deliveryConfig['same_barangay_delivery_fee'] : null;
+        if ($feeRaw === null && $row && array_key_exists('delivery_fee', $row) && $row['delivery_fee'] !== null && is_numeric($row['delivery_fee'])) {
             $parsedFee = round((float)$row['delivery_fee'], 2);
             if ($parsedFee >= 0.0) {
                 $feeRaw = $parsedFee;
@@ -98,20 +102,32 @@ final class CheckoutHoldService
             'cod_enabled' => $row ? !empty($row['cod_enabled']) : true,
             'online_enabled' => $gw->isConfigured(),
             'delivery_fee' => $feeRaw,
-            'delivery_fee_configured' => $feeRaw !== null,
+            'delivery_fee_configured' => $feeConfigured,
         ];
     }
 
     /**
      * Calculate separated product subtotal, delivery fee, and final total.
-     * Pickup orders strictly have zero delivery fee. For delivery orders, requires a valid
-     * non-negative configured business_settings.delivery_fee; never silently substitutes 0.00
-     * when missing (returns null fee/total with delivery_fee_configured=false).
+     * Pickup orders strictly have zero delivery fee. For delivery orders, computes the exact
+     * server-side fee from the Zamboanga City 35-barangay centroid & Maxim tiered tariff engine.
      *
-     * @return array{subtotal_amount:float, delivery_fee:?float, total_amount:?float, delivery_fee_configured:bool}
+     * @return array{
+     *   subtotal_amount:float,
+     *   delivery_fee:?float,
+     *   total_amount:?float,
+     *   delivery_fee_configured:bool,
+     *   delivery_barangay_id:?int,
+     *   delivery_barangay_name:?string,
+     *   estimated_delivery_km:?float,
+     *   error?:?string
+     * }
      */
-    public function calculateOrderAmounts(float $productSubtotal, string $fulfillmentMethod, int $businessUnitId): array
-    {
+    public function calculateOrderAmounts(
+        float $productSubtotal,
+        string $fulfillmentMethod,
+        int $businessUnitId,
+        ?int $deliveryBarangayId = null
+    ): array {
         $subtotal = round(max(0.0, $productSubtotal), 2);
         if ($fulfillmentMethod === 'pickup') {
             return [
@@ -119,26 +135,36 @@ final class CheckoutHoldService
                 'delivery_fee' => 0.00,
                 'total_amount' => $subtotal,
                 'delivery_fee_configured' => true,
+                'delivery_barangay_id' => null,
+                'delivery_barangay_name' => null,
+                'estimated_delivery_km' => null,
             ];
         }
 
-        $settings = $this->getUnitPaymentSettings($businessUnitId);
-        if (!$settings['delivery_fee_configured'] || $settings['delivery_fee'] === null || $settings['delivery_fee'] < 0.0) {
+        $quote = DeliveryFeeCalculatorService::quoteForUnitAndBarangay($this->db, $businessUnitId, $deliveryBarangayId);
+        if (!$quote['deliverable'] || $quote['delivery_fee'] === null) {
             return [
                 'subtotal_amount' => $subtotal,
                 'delivery_fee' => null,
                 'total_amount' => null,
                 'delivery_fee_configured' => false,
+                'delivery_barangay_id' => null,
+                'delivery_barangay_name' => null,
+                'estimated_delivery_km' => null,
+                'error' => $quote['error'],
             ];
         }
 
-        $fee = round((float)$settings['delivery_fee'], 2);
+        $fee = round((float)$quote['delivery_fee'], 2);
 
         return [
             'subtotal_amount' => $subtotal,
             'delivery_fee' => $fee,
             'total_amount' => round($subtotal + $fee, 2),
             'delivery_fee_configured' => true,
+            'delivery_barangay_id' => $quote['barangay_id'],
+            'delivery_barangay_name' => $quote['barangay_name'],
+            'estimated_delivery_km' => $quote['estimated_km'],
         ];
     }
 
@@ -410,16 +436,23 @@ final class CheckoutHoldService
                 }
 
                 $attemptToken = bin2hex(random_bytes(32));
-                $amounts = $this->calculateOrderAmounts((float)$snapshot['subtotal_amount'], $fulfillmentMethod, $businessUnitId);
+                $rawBarangayId = $deliveryAddress['delivery_barangay_id'] ?? null;
+                $barangayId = ($rawBarangayId !== null && $rawBarangayId !== '' && is_numeric($rawBarangayId) && (int)$rawBarangayId > 0)
+                    ? (int)$rawBarangayId
+                    : null;
+                $amounts = $this->calculateOrderAmounts((float)$snapshot['subtotal_amount'], $fulfillmentMethod, $businessUnitId, $barangayId);
                 if (empty($amounts['delivery_fee_configured']) || $amounts['delivery_fee'] === null || $amounts['total_amount'] === null) {
                     throw new RuntimeException(
-                        'Delivery checkout is unavailable because no valid delivery fee is configured for this shop. Please select branch pickup.',
+                        (string)($amounts['error'] ?? 'Delivery is only available within our 35 supported Zamboanga City barangays. Please select Store Pickup.'),
                         self::ERR_UNPROCESSABLE
                     );
                 }
                 $subtotalAmount = $amounts['subtotal_amount'];
                 $deliveryFee = $amounts['delivery_fee'];
                 $totalAmount = $amounts['total_amount'];
+                $resolvedBarangayId = $amounts['delivery_barangay_id'];
+                $resolvedBarangayName = $amounts['delivery_barangay_name'];
+                $estimatedDeliveryKm = $amounts['estimated_delivery_km'];
                 $nowUtc = $this->dbUtcNow();
 
                 $attStmt = $this->db->prepare(
@@ -427,11 +460,14 @@ final class CheckoutHoldService
                         attempt_token, idempotency_key, customer_id, business_unit_id, branch_id, cart_id,
                         payment_channel, fulfillment_method,
                         delivery_address_line1, delivery_address_line2, delivery_city, delivery_province, delivery_postal_code,
+                        delivery_barangay_id, delivery_barangay_name, estimated_delivery_km,
                         notes, subtotal_amount, delivery_fee, expected_amount, attempt_status, created_at, updated_at, completed_at
-                     ) VALUES (?, ?, ?, ?, ?, ?, 'cod', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?)"
+                     ) VALUES (?, ?, ?, ?, ?, ?, 'cod', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?)"
                 );
                 $isDelivery = $fulfillmentMethod === 'delivery';
                 $nullIfEmpty = static fn(string $v): ?string => $v === '' ? null : $v;
+                $lockedCity = DeliveryFeeCalculatorService::DEFAULT_CITY;
+                $lockedProvince = DeliveryFeeCalculatorService::DEFAULT_PROVINCE;
                 $attStmt->execute([
                     $attemptToken,
                     $cleanKey,
@@ -440,11 +476,14 @@ final class CheckoutHoldService
                     $branchId,
                     $cartId,
                     $fulfillmentMethod,
-                    $isDelivery ? $deliveryAddress['address_line1'] : null,
-                    $isDelivery ? $nullIfEmpty((string)($deliveryAddress['address_line2'] ?? '')) : null,
-                    $isDelivery ? $deliveryAddress['city'] : null,
-                    $isDelivery ? $nullIfEmpty((string)($deliveryAddress['province'] ?? '')) : null,
-                    $isDelivery ? $deliveryAddress['postal_code'] : null,
+                    $isDelivery ? trim((string)$deliveryAddress['address_line1']) : null,
+                    $isDelivery ? $nullIfEmpty(trim((string)($deliveryAddress['address_line2'] ?? ''))) : null,
+                    $isDelivery ? $lockedCity : null,
+                    $isDelivery ? $lockedProvince : null,
+                    $isDelivery ? $nullIfEmpty(trim((string)($deliveryAddress['postal_code'] ?? '7000'))) : null,
+                    $isDelivery ? $resolvedBarangayId : null,
+                    $isDelivery ? $resolvedBarangayName : null,
+                    $isDelivery ? $estimatedDeliveryKm : null,
                     $nullIfEmpty($notes),
                     $subtotalAmount,
                     $deliveryFee,
@@ -459,8 +498,9 @@ final class CheckoutHoldService
                     "INSERT INTO customer_order (
                         customer_id, business_unit_id, branch_id, fulfillment_method, order_status,
                         total_amount, subtotal_amount, delivery_fee,
-                        delivery_address_line1, delivery_address_line2, delivery_city, delivery_province, delivery_postal_code, notes
-                     ) VALUES (?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                        delivery_address_line1, delivery_address_line2, delivery_city, delivery_province, delivery_postal_code,
+                        delivery_barangay_id, delivery_barangay_name, estimated_delivery_km, notes
+                     ) VALUES (?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 );
                 $ordStmt->execute([
                     $customerId,
@@ -470,11 +510,14 @@ final class CheckoutHoldService
                     $totalAmount,
                     $subtotalAmount,
                     $deliveryFee,
-                    $isDelivery ? $deliveryAddress['address_line1'] : null,
-                    $isDelivery ? $nullIfEmpty((string)($deliveryAddress['address_line2'] ?? '')) : null,
-                    $isDelivery ? $deliveryAddress['city'] : null,
-                    $isDelivery ? $nullIfEmpty((string)($deliveryAddress['province'] ?? '')) : null,
-                    $isDelivery ? $deliveryAddress['postal_code'] : null,
+                    $isDelivery ? trim((string)$deliveryAddress['address_line1']) : null,
+                    $isDelivery ? $nullIfEmpty(trim((string)($deliveryAddress['address_line2'] ?? ''))) : null,
+                    $isDelivery ? $lockedCity : null,
+                    $isDelivery ? $lockedProvince : null,
+                    $isDelivery ? $nullIfEmpty(trim((string)($deliveryAddress['postal_code'] ?? '7000'))) : null,
+                    $isDelivery ? $resolvedBarangayId : null,
+                    $isDelivery ? $resolvedBarangayName : null,
+                    $isDelivery ? $estimatedDeliveryKm : null,
                     $nullIfEmpty($notes),
                 ]);
                 $orderId = (int)$this->db->lastInsertId();
@@ -608,16 +651,23 @@ final class CheckoutHoldService
                 }
 
                 $attemptToken = bin2hex(random_bytes(32));
-                $amounts = $this->calculateOrderAmounts((float)$snapshot['subtotal_amount'], $fulfillmentMethod, $businessUnitId);
+                $rawBarangayId = $deliveryAddress['delivery_barangay_id'] ?? null;
+                $barangayId = ($rawBarangayId !== null && $rawBarangayId !== '' && is_numeric($rawBarangayId) && (int)$rawBarangayId > 0)
+                    ? (int)$rawBarangayId
+                    : null;
+                $amounts = $this->calculateOrderAmounts((float)$snapshot['subtotal_amount'], $fulfillmentMethod, $businessUnitId, $barangayId);
                 if (empty($amounts['delivery_fee_configured']) || $amounts['delivery_fee'] === null || $amounts['total_amount'] === null) {
                     throw new RuntimeException(
-                        'Delivery checkout is unavailable because no valid delivery fee is configured for this shop. Please select branch pickup.',
+                        (string)($amounts['error'] ?? 'Delivery is only available within our 35 supported Zamboanga City barangays. Please select Store Pickup.'),
                         self::ERR_UNPROCESSABLE
                     );
                 }
                 $subtotalAmount = $amounts['subtotal_amount'];
                 $deliveryFee = $amounts['delivery_fee'];
                 $totalAmount = $amounts['total_amount'];
+                $resolvedBarangayId = $amounts['delivery_barangay_id'];
+                $resolvedBarangayName = $amounts['delivery_barangay_name'];
+                $estimatedDeliveryKm = $amounts['estimated_delivery_km'];
 
                 // Compute exact UTC creation & +180s expiration from a single DB UTC_TIMESTAMP() instant.
                 $tsRow = $this->db->query(
@@ -631,11 +681,14 @@ final class CheckoutHoldService
                         attempt_token, idempotency_key, customer_id, business_unit_id, branch_id, cart_id,
                         payment_channel, fulfillment_method,
                         delivery_address_line1, delivery_address_line2, delivery_city, delivery_province, delivery_postal_code,
+                        delivery_barangay_id, delivery_barangay_name, estimated_delivery_km,
                         notes, subtotal_amount, delivery_fee, expected_amount, attempt_status, provider_name, created_at, updated_at
-                     ) VALUES (?, ?, ?, ?, ?, ?, 'online', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_payment', ?, ?, ?)"
+                     ) VALUES (?, ?, ?, ?, ?, ?, 'online', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_payment', ?, ?, ?)"
                 );
                 $isDelivery = $fulfillmentMethod === 'delivery';
                 $nullIfEmpty = static fn(string $v): ?string => $v === '' ? null : $v;
+                $lockedCity = DeliveryFeeCalculatorService::DEFAULT_CITY;
+                $lockedProvince = DeliveryFeeCalculatorService::DEFAULT_PROVINCE;
                 $attStmt->execute([
                     $attemptToken,
                     $cleanKey,
@@ -644,11 +697,14 @@ final class CheckoutHoldService
                     $branchId,
                     $cartId,
                     $fulfillmentMethod,
-                    $isDelivery ? $deliveryAddress['address_line1'] : null,
-                    $isDelivery ? $nullIfEmpty((string)($deliveryAddress['address_line2'] ?? '')) : null,
-                    $isDelivery ? $deliveryAddress['city'] : null,
-                    $isDelivery ? $nullIfEmpty((string)($deliveryAddress['province'] ?? '')) : null,
-                    $isDelivery ? $deliveryAddress['postal_code'] : null,
+                    $isDelivery ? trim((string)$deliveryAddress['address_line1']) : null,
+                    $isDelivery ? $nullIfEmpty(trim((string)($deliveryAddress['address_line2'] ?? ''))) : null,
+                    $isDelivery ? $lockedCity : null,
+                    $isDelivery ? $lockedProvince : null,
+                    $isDelivery ? $nullIfEmpty(trim((string)($deliveryAddress['postal_code'] ?? '7000'))) : null,
+                    $isDelivery ? $resolvedBarangayId : null,
+                    $isDelivery ? $resolvedBarangayName : null,
+                    $isDelivery ? $estimatedDeliveryKm : null,
                     $nullIfEmpty($notes),
                     $subtotalAmount,
                     $deliveryFee,
@@ -1072,8 +1128,9 @@ final class CheckoutHoldService
                 "INSERT INTO customer_order (
                     customer_id, business_unit_id, branch_id, fulfillment_method, order_status,
                     total_amount, subtotal_amount, delivery_fee,
-                    delivery_address_line1, delivery_address_line2, delivery_city, delivery_province, delivery_postal_code, notes
-                 ) VALUES (?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    delivery_address_line1, delivery_address_line2, delivery_city, delivery_province, delivery_postal_code,
+                    delivery_barangay_id, delivery_barangay_name, estimated_delivery_km, notes
+                 ) VALUES (?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             );
             $ordStmt->execute([
                 $customerId,
@@ -1088,6 +1145,9 @@ final class CheckoutHoldService
                 $attempt['delivery_city'],
                 $attempt['delivery_province'],
                 $attempt['delivery_postal_code'],
+                $attempt['delivery_barangay_id'] ?? null,
+                $attempt['delivery_barangay_name'] ?? null,
+                $attempt['estimated_delivery_km'] ?? null,
                 $attempt['notes'],
             ]);
             $orderId = (int)$this->db->lastInsertId();
@@ -2132,29 +2192,28 @@ final class CheckoutHoldService
             throw new RuntimeException('Choose pickup or delivery.', self::ERR_UNPROCESSABLE);
         }
         if ($fulfillmentMethod === 'delivery') {
-            $settings = $this->getUnitPaymentSettings($businessUnitId);
-            if (!$settings['delivery_fee_configured'] || $settings['delivery_fee'] === null || $settings['delivery_fee'] < 0.0) {
+            $rawBarangayId = $addr['delivery_barangay_id'] ?? null;
+            $barangayId = ($rawBarangayId !== null && $rawBarangayId !== '' && is_numeric($rawBarangayId) && (int)$rawBarangayId > 0)
+                ? (int)$rawBarangayId
+                : null;
+            $quote = DeliveryFeeCalculatorService::quoteForUnitAndBarangay($this->db, $businessUnitId, $barangayId);
+            if (!$quote['deliverable'] || $quote['delivery_fee'] === null) {
                 throw new RuntimeException(
-                    'Delivery checkout is unavailable because no valid delivery fee is configured for this shop. Please select branch pickup.',
+                    (string)($quote['error'] ?? 'Delivery is only available within our 35 supported Zamboanga City barangays. Please select Store Pickup.'),
                     self::ERR_UNPROCESSABLE
                 );
             }
             $a1 = trim((string)($addr['address_line1'] ?? ''));
             $a2 = trim((string)($addr['address_line2'] ?? ''));
-            $city = trim((string)($addr['city'] ?? ''));
-            $prov = trim((string)($addr['province'] ?? ''));
-            $zip = trim((string)($addr['postal_code'] ?? ''));
+            $zip = trim((string)($addr['postal_code'] ?? '7000'));
             if ($a1 === '' || mb_strlen($a1) > 255) {
-                throw new RuntimeException('Enter a delivery address.', self::ERR_UNPROCESSABLE);
+                throw new RuntimeException('Enter a delivery street address.', self::ERR_UNPROCESSABLE);
             }
-            if ($city === '' || mb_strlen($city) > 100) {
-                throw new RuntimeException('Enter a delivery city.', self::ERR_UNPROCESSABLE);
+            if ($zip !== '' && mb_strlen($zip) > 20) {
+                throw new RuntimeException('Postal code is too long.', self::ERR_UNPROCESSABLE);
             }
-            if ($zip === '' || mb_strlen($zip) > 20) {
-                throw new RuntimeException('Enter a postal code.', self::ERR_UNPROCESSABLE);
-            }
-            if (mb_strlen($a2) > 255 || mb_strlen($prov) > 100) {
-                throw new RuntimeException('An address field is too long.', self::ERR_UNPROCESSABLE);
+            if (mb_strlen($a2) > 255) {
+                throw new RuntimeException('Address line 2 is too long.', self::ERR_UNPROCESSABLE);
             }
         }
         if (mb_strlen($notes) > 1000) {

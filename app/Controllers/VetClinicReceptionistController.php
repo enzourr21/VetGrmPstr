@@ -238,17 +238,23 @@ final class VetClinicReceptionistController extends Controller
         );
         $medicalServices = $svcListStmt->fetchAll();
 
-        // Fetch Veterinary Clinic clinicians for display
+        // Fetch Veterinary Clinic clinicians for display (attendance-backed Off Duty / Busy / Free)
+        \App\Services\EmployeeAttendanceService::reconcileExpiredShifts($this->db);
+        $todayManilaClin = \App\Models\EmployeeDirectory::todayManilaDate();
+        $attJoinClin = \App\Models\EmployeeDirectory::attendanceJoinSql('e', 'ea_today');
+        $wsExprClin = \App\Models\EmployeeDirectory::workStatusSql('e', 'ua', 'ea_today');
+
         $cliniciansStmt = $this->db->prepare(
             "SELECT e.employee_id, e.first_name, e.last_name, e.position,
-                    COALESCE(ews.work_status, 'Free') AS work_status
+                    {$wsExprClin} AS work_status
              FROM employee e
-             LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
+             JOIN user_account ua ON ua.user_account_id = e.user_account_id
+             {$attJoinClin}
              WHERE e.business_unit_id = ? AND e.employee_status = 'active'
                AND e.position IN ('Lead Veterinarian', 'Lead Vet', 'Associate Veterinarian', 'Associate Vet', 'Veterinary Nurse', 'Vet Nurse', 'Veterinary Assistant', 'Vet Assistant', 'Receptionist')
              ORDER BY e.first_name ASC"
         );
-        $cliniciansStmt->execute([$unitId]);
+        $cliniciansStmt->execute([$todayManilaClin, $unitId]);
         $clinicians = $cliniciansStmt->fetchAll();
 
         $selectedApptId = isset($_GET['select']) && ctype_digit((string)$_GET['select'])
@@ -1316,18 +1322,23 @@ final class VetClinicReceptionistController extends Controller
         [$uid, , $unitId] = $this->checkVetReceptionist();
         $partialTarget = $this->requestedAsyncRegion(['vetclinic-receptionist-employees-results']);
 
+        \App\Services\EmployeeAttendanceService::reconcileExpiredShifts($this->db);
+        $todayManila = \App\Models\EmployeeDirectory::todayManilaDate();
+        $attJoin = \App\Models\EmployeeDirectory::attendanceJoinSql('e', 'ea_today');
+        $workStatusExpr = \App\Models\EmployeeDirectory::workStatusSql('e', 'ua', 'ea_today');
+
         $q = trim((string)$this->get('q'));
-        $wsFilter = trim((string)$this->get('work_status'));
+        $wsFilter = \App\Models\EmployeeDirectory::normalizeStatusFilter((string)$this->get('work_status'));
         $requestedPage = Pagination::parsePage($_GET['page'] ?? 1);
         $perPage = 7;
 
         $fromWhereSql = "FROM employee e
                 JOIN user_account ua ON ua.user_account_id = e.user_account_id
-                LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
+                {$attJoin}
                 WHERE e.business_unit_id = ?
                   AND ua.is_super_admin = 0";
 
-        $params = [$unitId];
+        $params = [$todayManila, $unitId];
 
         if ($q !== '') {
             $fromWhereSql .= " AND (e.first_name LIKE ? OR e.last_name LIKE ? OR CONCAT(e.first_name, ' ', e.last_name) LIKE ? OR ua.email LIKE ?)";
@@ -1339,7 +1350,7 @@ final class VetClinicReceptionistController extends Controller
         }
 
         if ($wsFilter !== '') {
-            $fromWhereSql .= " AND COALESCE(ews.work_status, 'Free') = ?";
+            $fromWhereSql .= " AND ({$workStatusExpr}) = ?";
             $params[] = $wsFilter;
         }
 
@@ -1350,7 +1361,7 @@ final class VetClinicReceptionistController extends Controller
 
         $sql = "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.phone, e.employee_status,
                        ua.email, ua.account_status,
-                       COALESCE(ews.work_status, 'Free') AS work_status,
+                       {$workStatusExpr} AS work_status,
                        (SELECT COUNT(DISTINCT ap.appointment_id)
                         FROM performed_service ps
                         JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
@@ -1359,7 +1370,7 @@ final class VetClinicReceptionistController extends Controller
                           AND a.preferred_date = CURDATE()
                           AND a.appointment_status_id NOT IN (4, 5)) AS today_assignments
                 {$fromWhereSql}
-                ORDER BY CASE WHEN COALESCE(ews.work_status, 'Free') = 'On Duty' THEN 1 ELSE 2 END, e.employee_id ASC
+                ORDER BY CASE WHEN ({$workStatusExpr}) IN ('Busy', 'Free') THEN 1 ELSE 2 END, e.employee_id ASC
                 LIMIT " . (int)$pagination['per_page'] . ' OFFSET ' . (int)$pagination['offset'];
 
         $stmt = $this->db->prepare($sql);
@@ -1457,9 +1468,14 @@ final class VetClinicReceptionistController extends Controller
      */
     private function fetchEmployeesPresent(int $unitId): array
     {
+        \App\Services\EmployeeAttendanceService::reconcileExpiredShifts($this->db);
+        $todayManila = \App\Models\EmployeeDirectory::todayManilaDate();
+        $attJoin = \App\Models\EmployeeDirectory::attendanceJoinSql('e', 'ea_today');
+        $workStatusExpr = \App\Models\EmployeeDirectory::workStatusSql('e', 'ua', 'ea_today');
+
         $empStmt = $this->db->prepare(
             "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.phone,
-                    COALESCE(ews.work_status, 'Free') AS work_status,
+                    {$workStatusExpr} AS work_status,
                     (SELECT COUNT(DISTINCT ap.appointment_id)
                      FROM performed_service ps
                      JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
@@ -1469,14 +1485,14 @@ final class VetClinicReceptionistController extends Controller
                        AND a.appointment_status_id NOT IN (4, 5)) AS active_assignments
              FROM employee e
              JOIN user_account ua ON ua.user_account_id = e.user_account_id
-             LEFT JOIN employee_work_status ews ON ews.employee_id = e.employee_id
+             {$attJoin}
              WHERE e.business_unit_id = ? AND e.employee_status = 'active'
                AND ua.is_super_admin = 0
-             ORDER BY CASE WHEN COALESCE(ews.work_status, 'Free') = 'On Duty' THEN 1 ELSE 2 END,
+             ORDER BY CASE WHEN ({$workStatusExpr}) IN ('Busy', 'Free') THEN 1 ELSE 2 END,
                       FIELD(e.position, 'Lead Veterinarian', 'Lead Vet', 'Associate Veterinarian', 'Associate Vet', 'Veterinary Nurse', 'Vet Nurse', 'Veterinary Assistant', 'Vet Assistant', 'Receptionist', 'Veterinary Receptionist'),
                       e.employee_id ASC"
         );
-        $empStmt->execute([$unitId]);
+        $empStmt->execute([$todayManila, $unitId]);
         return $empStmt->fetchAll();
     }
 

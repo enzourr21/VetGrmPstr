@@ -35,9 +35,9 @@ $totalEmployees = (int)($totalEmployees ?? count($allEmployees));
       </div>
       <select name="work_status" data-default-value="" aria-label="Filter by work presence" class="vet-select">
         <option value="">All Work Statuses</option>
-        <option value="On Duty" <?= $wsFilter === 'On Duty' ? 'selected' : '' ?>>On Duty</option>
         <option value="Free" <?= $wsFilter === 'Free' ? 'selected' : '' ?>>Free</option>
-        <option value="Not Present" <?= $wsFilter === 'Not Present' ? 'selected' : '' ?>>Not Present</option>
+        <option value="Busy" <?= $wsFilter === 'Busy' ? 'selected' : '' ?>>Busy</option>
+        <option value="Off Duty" <?= $wsFilter === 'Off Duty' ? 'selected' : '' ?>>Off Duty</option>
       </select>
     </form>
 

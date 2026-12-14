@@ -160,10 +160,13 @@
     <div class="grooming-employees-present-grid">
       <?php foreach ($employeesPresent as $emp): ?>
         <?php
-          $indStatus = (string)$emp['individual_status'];
-          $indBadgeClass = $indStatus === 'On Duty'
-            ? 'ok'
-            : ($indStatus === 'Free' ? 'info' : 'err');
+          $indStatus = (string)($emp['individual_status'] ?? 'Off Duty');
+          $indBadgeClass = match ($indStatus) {
+              'Free' => 'ok',
+              'Busy' => 'warn',
+              'Inactive' => 'err',
+              default => 'secondary',
+          };
           $initials = strtoupper(substr((string)$emp['first_name'], 0, 1) . substr((string)$emp['last_name'], 0, 1));
         ?>
         <div class="grooming-employee-present-row" style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.85rem 1rem; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-subtle);">

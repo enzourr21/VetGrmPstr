@@ -30,15 +30,13 @@ $totalEmployees = count($allEmployees);
       <tbody>
         <?php foreach ($allEmployees as $emp): ?>
           <?php
-          $ws = (string)($emp['work_status'] ?? 'Free');
-          $wsBadge = 'neutral';
-          if ($ws === 'On Duty') {
-              $wsBadge = 'ok';
-          } elseif ($ws === 'Free') {
-              $wsBadge = 'info';
-          } elseif ($ws === 'Not Present') {
-              $wsBadge = 'err';
-          }
+          $ws = (string)($emp['work_status'] ?? 'Off Duty');
+          $wsBadge = match ($ws) {
+              'Free' => 'ok',
+              'Busy' => 'warn',
+              'Inactive' => 'err',
+              default => 'secondary',
+          };
           $fullName = trim((string)$emp['first_name'] . ' ' . (string)$emp['last_name']);
           $empCode = 'EMP-' . str_pad((string)$emp['employee_id'], 4, '0', STR_PAD_LEFT);
           ?>
@@ -77,8 +75,13 @@ $totalEmployees = count($allEmployees);
 <!-- Employee Profile Modals -->
 <?php foreach ($allEmployees as $emp):
   $initials = strtoupper(substr((string)$emp['first_name'], 0, 1) . substr((string)$emp['last_name'], 0, 1));
-  $ws = (string)($emp['work_status'] ?? 'Free');
-  $wsBadge = $ws === 'On Duty' ? 'ok' : ($ws === 'Free' ? 'info' : 'err');
+  $ws = (string)($emp['work_status'] ?? 'Off Duty');
+  $wsBadge = match ($ws) {
+      'Free' => 'ok',
+      'Busy' => 'warn',
+      'Inactive' => 'err',
+      default => 'secondary',
+  };
   $fullName = trim((string)$emp['first_name'] . ' ' . (string)$emp['last_name']);
   $empCode = 'EMP-' . str_pad((string)$emp['employee_id'], 4, '0', STR_PAD_LEFT);
 ?>

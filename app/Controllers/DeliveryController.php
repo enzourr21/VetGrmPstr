@@ -10,6 +10,7 @@ use App\Core\Session;
 use App\Models\Audit;
 use App\Models\EmployeeDirectory;
 use App\Models\Units;
+use App\Services\CodRemittanceService;
 use App\Services\DeliveryAttemptService;
 use App\Services\OrderPaymentService;
 use App\Services\OrderReservationService;
@@ -17,7 +18,28 @@ use RuntimeException;
 
 final class DeliveryController extends Controller
 {
-    private const PET_STORE_UNIT_ID = 1;
+    private const DEFAULT_UNIT_ID = 1;
+
+    private static function unitBadgeLabel(int $unitId, string $unitName = ''): string
+    {
+        return match ($unitId) {
+            1 => 'Pet Store',
+            2 => 'Veterinary Clinic',
+            3 => 'Grooming Salon',
+            default => $unitName !== '' ? $unitName : 'Business Unit #' . $unitId,
+        };
+    }
+
+    private function resolveOrderUnitId(int $orderId): int
+    {
+        $stmt = $this->db->prepare('SELECT business_unit_id FROM customer_order WHERE order_id = ? LIMIT 1');
+        $stmt->execute([$orderId]);
+        $unitId = $stmt->fetchColumn();
+        if ($unitId === false || (int)$unitId <= 0) {
+            $this->notFound();
+        }
+        return (int)$unitId;
+    }
 
     private function flash(string $type, string $message): void
     {
@@ -62,44 +84,43 @@ final class DeliveryController extends Controller
         $isSuper = $this->isSuperAdmin();
 
         $stmt = $this->db->prepare(
-            "SELECT e.employee_id
+            "SELECT e.employee_id, e.business_unit_id
              FROM user_account ua
              JOIN employee e ON e.user_account_id = ua.user_account_id
                               AND e.employee_status = 'active'
-                              AND e.business_unit_id = ?
              JOIN account_role ar ON ar.user_account_id = ua.user_account_id
-                                  AND ar.business_unit_id = e.business_unit_id
              JOIN role r ON r.role_id = ar.role_id AND r.role_name = 'DELIVERY_PERSONNEL'
              JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id AND bu.business_unit_status = 'active'
              WHERE ua.user_account_id = ? AND ua.account_status = 'active'
+             ORDER BY e.business_unit_id ASC, e.employee_id ASC
              LIMIT 1"
         );
-        $stmt->execute([self::PET_STORE_UNIT_ID, (int)$uid]);
-        $empId = $stmt->fetchColumn();
+        $stmt->execute([(int)$uid]);
+        $empRow = $stmt->fetch();
 
-        if ($empId !== false && (int)$empId > 0) {
+        if ($empRow && (int)$empRow['employee_id'] > 0) {
             return [
                 'uid' => (int)$uid,
-                'emp_id' => (int)$empId,
-                'unit_id' => self::PET_STORE_UNIT_ID,
+                'emp_id' => (int)$empRow['employee_id'],
+                'unit_id' => (int)($empRow['business_unit_id'] ?: self::DEFAULT_UNIT_ID),
                 'is_courier' => true,
                 'is_super' => $isSuper,
             ];
         }
 
         if ($isSuper) {
-            $superEmpId = $this->resolveOrProvisionSystemAdminEmployeeId((int)$uid, self::PET_STORE_UNIT_ID);
+            $superEmpId = $this->resolveOrProvisionSystemAdminEmployeeId((int)$uid, self::DEFAULT_UNIT_ID);
 
             return [
                 'uid' => (int)$uid,
                 'emp_id' => $superEmpId,
-                'unit_id' => self::PET_STORE_UNIT_ID,
+                'unit_id' => self::DEFAULT_UNIT_ID,
                 'is_courier' => true,
                 'is_super' => true,
             ];
         }
 
-        $this->forbidden('Access denied: Pet Store Delivery Personnel privileges are required.');
+        $this->forbidden('Access denied: Delivery Personnel privileges are required.');
     }
 
     /**
@@ -224,6 +245,7 @@ final class DeliveryController extends Controller
             'history' => 'Delivery History',
         ];
         $cardHeading = $tabLabels[$viewData['activeTab']] ?? 'Deliveries';
+        $dpTracker = $viewData['dpTracker'] ?? [];
         if ($partialTarget === 'delivery-orders-results') {
             $this->renderPartialView(
                 'delivery-orders-results',
@@ -235,6 +257,12 @@ final class DeliveryController extends Controller
                     'tab_count_queue' => '(' . (int)($tabCounts['queue'] ?? 0) . ')',
                     'tab_count_active' => '(' . (int)($tabCounts['active'] ?? 0) . ')',
                     'tab_count_history' => '(' . (int)($tabCounts['history'] ?? 0) . ')',
+                    'dp_tracker_collected' => '₱' . number_format((float)($dpTracker['total_collected_today'] ?? 0), 2),
+                    'dp_tracker_collected_cnt' => (int)($dpTracker['total_count_today'] ?? 0) . ' order(s)',
+                    'dp_tracker_pending' => '₱' . number_format((float)($dpTracker['pending_remittance_total'] ?? 0), 2),
+                    'dp_tracker_pending_cnt' => (int)($dpTracker['pending_remittance_count'] ?? 0) . ' order(s)',
+                    'dp_tracker_received' => '₱' . number_format((float)($dpTracker['received_total'] ?? 0), 2),
+                    'dp_tracker_received_cnt' => (int)($dpTracker['received_count'] ?? 0) . ' order(s)',
                 ]
             );
         }
@@ -243,138 +271,32 @@ final class DeliveryController extends Controller
     }
 
     /**
-     * Strictly read-only COD Remittances view for the logged-in Delivery Personnel courier.
-     * Shows only the logged-in courier's submitted COD remittance records and statuses.
+     * Legacy /delivery/remittances route redirects (302) to unified /delivery/orders page.
      */
     public function remittances(): void
     {
-        $auth = $this->requireDeliveryViewer('/delivery/remittances');
-        $partialTarget = $this->requestedAsyncRegion(['delivery-remittances-results']);
-        $q = trim((string)($_GET['q'] ?? ''));
-        $remitTab = strtolower(trim((string)($_GET['tab'] ?? 'all')));
-        if (!in_array($remitTab, ['all', 'received', 'not_received'], true)) {
-            $remitTab = 'all';
-        }
-
-        $empId = (int)$auth['emp_id'];
-        $paymentService = new OrderPaymentService($this->db);
-        $remittanceBatches = !empty($auth['is_super'])
-            ? $paymentService->fetchRemittanceBatches(self::PET_STORE_UNIT_ID, $q, null)
-            : ($empId > 0 ? $paymentService->fetchRemittanceBatches(self::PET_STORE_UNIT_ID, $q, $empId) : []);
-        $onlineOrderRows = !empty($auth['is_super'])
-            ? $paymentService->fetchOnlineOrderRemittances(self::PET_STORE_UNIT_ID, $q, null)
-            : ($empId > 0 ? $paymentService->fetchOnlineOrderRemittances(self::PET_STORE_UNIT_ID, $q, $empId) : []);
-
-        // Flatten to 1:1 per-order rows, compute tab counts, and filter by Receptionist receipt status exclusively
-        $candidateRows = [];
-        foreach ($remittanceBatches as $batch) {
-            foreach (($batch['allocations'] ?? []) as $alloc) {
-                $candidateRows[] = [
-                    'row_type' => 'cod_allocation',
-                    'alloc' => $alloc,
-                    'courier_name' => (string)($batch['courier_name'] ?? ''),
-                    'submitted_at' => (string)($batch['submitted_at'] ?? ''),
-                ];
-            }
-        }
-        foreach ($onlineOrderRows as $oRow) {
-            $candidateRows[] = $oRow;
-        }
-
-        $rows = [];
-        $tabCounts = ['all' => 0, 'received' => 0, 'not_received' => 0];
-        foreach ($candidateRows as $row) {
-            $alloc = $row['alloc'];
-            $isRecReceived = !empty($alloc['receptionist_received']);
-            $isHistClosed = !empty($alloc['is_historically_closed']);
-            $tabCounts['all']++;
-            if (!$isHistClosed) {
-                if ($isRecReceived) {
-                    $tabCounts['received']++;
-                } else {
-                    $tabCounts['not_received']++;
-                }
-            }
-            if ($remitTab === 'received' && (!$isRecReceived || $isHistClosed)) {
-                continue;
-            }
-            if ($remitTab === 'not_received' && ($isRecReceived || $isHistClosed)) {
-                continue;
-            }
-            $rows[] = $row;
-        }
-
-        usort($rows, static function (array $a, array $b): int {
-            $aRank = !empty($a['alloc']['is_historically_closed']) ? 2 : (!empty($a['alloc']['receptionist_received']) ? 1 : 0);
-            $bRank = !empty($b['alloc']['is_historically_closed']) ? 2 : (!empty($b['alloc']['receptionist_received']) ? 1 : 0);
-            if ($aRank !== $bRank) {
-                return $aRank <=> $bRank;
-            }
-            $cmpDate = strcmp((string)($b['submitted_at'] ?? ''), (string)($a['submitted_at'] ?? ''));
-            if ($cmpDate !== 0) {
-                return $cmpDate;
-            }
-            return (int)($b['alloc']['order_id'] ?? 0) <=> (int)($a['alloc']['order_id'] ?? 0);
-        });
-
-        $tabLabels = [
-            'all' => 'All',
-            'received' => 'Received',
-            'not_received' => 'Not Received',
-        ];
-        $cardHeadings = [
-            'all' => 'All Remittances',
-            'received' => 'Received Remittances',
-            'not_received' => 'Not Received Remittances',
-        ];
-        $cardHeading = $cardHeadings[$remitTab] ?? 'All Remittances';
-
-        $viewData = [
-            'title' => 'Remittances · Pet Store Delivery',
-            'unitId' => self::PET_STORE_UNIT_ID,
-            'unitName' => Units::PET_STORE,
-            'isCourier' => $auth['is_courier'],
-            'isSuper' => $auth['is_super'],
-            'empId' => $empId,
-            'remittanceBatches' => $remittanceBatches,
-            'remittanceRows' => $rows,
-            'remitTab' => $remitTab,
-            'tabLabels' => $tabLabels,
-            'tabCounts' => $tabCounts,
-            'cardHeading' => $cardHeading,
-            'searchQuery' => $q,
-            'readOnlyMode' => true,
-        ];
-
-        if ($partialTarget === 'delivery-remittances-results') {
-            $this->renderPartialView('delivery-remittances-results', 'delivery/_remittances_results', $viewData, 200, [
-                'card_heading' => $cardHeading,
-                'tab_count_all' => '(' . (int)$tabCounts['all'] . ')',
-                'tab_count_received' => '(' . (int)$tabCounts['received'] . ')',
-                'tab_count_not_received' => '(' . (int)$tabCounts['not_received'] . ')',
-            ]);
-        }
-
-        $this->render('delivery/remittances', $viewData);
+        $this->requireDeliveryViewer('/delivery/orders');
+        $this->redirect('/delivery/orders');
     }
 
     /**
-     * Read-only Pet Store Employees directory for Delivery Personnel, reusing the shared directory view.
+     * Read-only Employees directory for Delivery Personnel, reusing the shared directory view.
      */
     public function employees(): void
     {
         $auth = $this->requireDeliveryViewer('/delivery/employees');
         $partialTarget = $this->requestedAsyncRegion(['delivery-employees-results']);
+        $viewerUnitId = (int)$auth['unit_id'];
 
         $q = trim((string)($_GET['q'] ?? ''));
         $posFilter = trim((string)($_GET['position'] ?? ''));
         $wsFilter = trim((string)($_GET['work_status'] ?? ''));
-        $employees = EmployeeDirectory::listByUnit($this->db, self::PET_STORE_UNIT_ID, $q, $posFilter, $wsFilter);
+        $employees = EmployeeDirectory::listByUnit($this->db, $viewerUnitId, $q, $posFilter, $wsFilter);
 
         $viewData = [
-            'title' => 'Employees · Pet Store Delivery',
-            'unitId' => self::PET_STORE_UNIT_ID,
-            'unitName' => Units::PET_STORE,
+            'title' => 'Employees · Delivery Portal',
+            'unitId' => $viewerUnitId,
+            'unitName' => self::unitBadgeLabel($viewerUnitId),
             'isSuper' => $auth['is_super'],
             'employees' => $employees,
             'searchQuery' => $q,
@@ -390,7 +312,7 @@ final class DeliveryController extends Controller
             $this->renderPartialView('delivery-employees-results', 'petstore_receptionist/_employees_results', $viewData);
         }
 
-        $viewData['positions'] = EmployeeDirectory::distinctPositionsByUnit($this->db, self::PET_STORE_UNIT_ID);
+        $viewData['positions'] = EmployeeDirectory::distinctPositionsByUnit($this->db, $viewerUnitId);
 
         $this->render('petstore_receptionist/employees', $viewData);
     }
@@ -400,12 +322,13 @@ final class DeliveryController extends Controller
      */
     public function employeeSuggestions(): void
     {
-        $this->requireDeliveryViewer('/delivery/employees');
+        $auth = $this->requireDeliveryViewer('/delivery/employees');
         $q = trim((string)($_GET['q'] ?? ''));
+        $viewerUnitId = (int)$auth['unit_id'];
 
         $this->respondJsonPayload([
             'ok' => true,
-            'suggestions' => EmployeeDirectory::suggestByUnit($this->db, self::PET_STORE_UNIT_ID, $q),
+            'suggestions' => EmployeeDirectory::suggestByUnit($this->db, $viewerUnitId, $q),
         ], 200);
     }
 
@@ -453,8 +376,10 @@ final class DeliveryController extends Controller
                            WHERE pr.order_id = co.order_id
                              AND ((pr.payment_type = 'refund' AND pr.payment_status = 'completed') OR pr.payment_status = 'refunded')
                        ) AS is_refunded,
-                       CONCAT(deliv_emp.first_name, ' ', deliv_emp.last_name) AS delivery_employee_name
+                       CONCAT(deliv_emp.first_name, ' ', deliv_emp.last_name) AS delivery_employee_name,
+                       bu.business_unit_name
                 FROM customer_order co
+                JOIN business_unit bu ON bu.business_unit_id = co.business_unit_id
                 JOIN customer c ON c.customer_id = co.customer_id
                 LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
                 LEFT JOIN payment p ON p.payment_id = (
@@ -467,10 +392,10 @@ final class DeliveryController extends Controller
                 LEFT JOIN courier_cod_remittance_allocation active_alloc ON active_alloc.active_payment_id = p.payment_id
                 LEFT JOIN courier_cod_remittance active_rmt ON active_rmt.remittance_id = active_alloc.remittance_id
                 LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
-                WHERE co.business_unit_id = ?
+                WHERE co.business_unit_id IN (1, 2, 3)
                   AND co.fulfillment_method = 'delivery'
                   AND co.order_status <> 'void'";
-        $params = [self::PET_STORE_UNIT_ID];
+        $params = [];
 
         if ($isCourier && !$isSuper) {
             if ($tab === 'queue') {
@@ -563,7 +488,7 @@ final class DeliveryController extends Controller
 
         $attemptsByOrder = $attemptService->fetchAttemptsByOrderIds(
             array_column($orders, 'order_id'),
-            self::PET_STORE_UNIT_ID
+            null
         );
 
         // Batch hydrate order_item rows for all visible orders (eliminating N+1)
@@ -612,9 +537,12 @@ final class DeliveryController extends Controller
 
             $attempts = $preloadedAttempts;
             if ($attempts === null) {
-                $fetched = $attemptService->fetchAttemptsByOrderIds([$ordId], self::PET_STORE_UNIT_ID);
+                $fetched = $attemptService->fetchAttemptsByOrderIds([$ordId], null);
                 $attempts = $fetched[$ordId] ?? [];
             }
+            $o['unit_badge_label'] = self::unitBadgeLabel((int)($o['business_unit_id'] ?? 1), (string)($o['business_unit_name'] ?? ''));
+            $o['dp_remit_meta'] = CodRemittanceService::resolveRoleDisplay($o['cod_remittance_stage'] ?? null, 'dp');
+            $o['remittable_amount'] = CodRemittanceService::resolveRemittableAmount($o);
             $o = array_merge($o, DeliveryAttemptService::summarizeAttemptState($o, $attempts));
             return $o;
         };
@@ -654,8 +582,10 @@ final class DeliveryController extends Controller
                                 WHERE pr.order_id = co.order_id
                                   AND ((pr.payment_type = 'refund' AND pr.payment_status = 'completed') OR pr.payment_status = 'refunded')
                             ) AS is_refunded,
-                            CONCAT(deliv_emp.first_name, ' ', deliv_emp.last_name) AS delivery_employee_name
+                            CONCAT(deliv_emp.first_name, ' ', deliv_emp.last_name) AS delivery_employee_name,
+                            bu.business_unit_name
                      FROM customer_order co
+                     JOIN business_unit bu ON bu.business_unit_id = co.business_unit_id
                      JOIN customer c ON c.customer_id = co.customer_id
                      LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
                      LEFT JOIN payment p ON p.payment_id = (
@@ -669,17 +599,17 @@ final class DeliveryController extends Controller
                      LEFT JOIN courier_cod_remittance active_rmt ON active_rmt.remittance_id = active_alloc.remittance_id
                      LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
                      WHERE co.order_id = ?
-                       AND co.business_unit_id = ?
+                       AND co.business_unit_id IN (1, 2, 3)
                        AND co.fulfillment_method = 'delivery'
                        AND co.order_status <> 'void'
                      LIMIT 1"
                 );
-                $sOrd->execute([$viewOrderId, self::PET_STORE_UNIT_ID]);
+                $sOrd->execute([$viewOrderId]);
                 $candidate = $sOrd->fetch();
                 if ($candidate) {
                     $candEmp = $candidate['delivery_employee_id'] !== null ? (int)$candidate['delivery_employee_id'] : null;
                     $candStatus = (string)$candidate['order_status'];
-                    $candAttemptsMap = $attemptService->fetchAttemptsByOrderIds([(int)$candidate['order_id']], self::PET_STORE_UNIT_ID);
+                    $candAttemptsMap = $attemptService->fetchAttemptsByOrderIds([(int)$candidate['order_id']], null);
                     $candAttempts = $candAttemptsMap[(int)$candidate['order_id']] ?? [];
                     $courierParticipated = false;
                     foreach ($candAttempts as $ca) {
@@ -704,10 +634,12 @@ final class DeliveryController extends Controller
             ? $this->loadCourierCodRemittanceState($empId)
             : ['unremitted' => [], 'batches' => []];
 
-        // Compute live tab counts (Dispatch Queue, My Deliveries, Delivery History)
+        $dpTracker = (new CodRemittanceService($this->db))->getDpDailyTracker($empId, !empty($auth['is_super']));
+
+        // Compute live tab counts (Dispatch Queue, My Deliveries, Delivery History) across Units 1–3
         $maxAtt = DeliveryAttemptService::MAX_ATTEMPTS;
-        $cntWhere = "WHERE co.business_unit_id = ? AND co.fulfillment_method = 'delivery' AND co.order_status <> 'void'";
-        $cntParams = [self::PET_STORE_UNIT_ID];
+        $cntWhere = "WHERE co.business_unit_id IN (1, 2, 3) AND co.fulfillment_method = 'delivery' AND co.order_status <> 'void'";
+        $cntParams = [];
         if ($q !== '') {
             $cleanQ = ltrim($q, '#');
             if (str_starts_with(strtoupper($cleanQ), 'ORD-')) {
@@ -754,15 +686,16 @@ final class DeliveryController extends Controller
         ];
 
         return [
-            'title' => 'Deliveries · Pet Store',
-            'unitId' => self::PET_STORE_UNIT_ID,
-            'unitName' => Units::PET_STORE,
+            'title' => 'Deliveries · Multi-Unit Portal',
+            'unitId' => (int)$auth['unit_id'],
+            'unitName' => 'All Business Units',
             'isCourier' => $isCourier,
             'isSuper' => $auth['is_super'],
             'empId' => $empId,
             'orders' => $orders,
             'activeTab' => $tab,
             'tabCounts' => $tabCounts,
+            'dpTracker' => $dpTracker,
             'searchQuery' => $q,
             'selectedOrder' => $selectedOrder,
             'todayDate' => $todayDate,
@@ -783,6 +716,7 @@ final class DeliveryController extends Controller
             unset($queryParams['view']);
             $viewData = $this->loadDeliveryOrdersData($auth, $queryParams);
             $tabCounts = $viewData['tabCounts'] ?? ['queue' => 0, 'active' => 0, 'history' => 0];
+            $dpTracker = $viewData['dpTracker'] ?? [];
             $tabLabels = [
                 'queue' => 'Dispatch Queue',
                 'active' => 'My Deliveries',
@@ -800,6 +734,12 @@ final class DeliveryController extends Controller
                     'tab_count_queue' => '(' . (int)($tabCounts['queue'] ?? 0) . ')',
                     'tab_count_active' => '(' . (int)($tabCounts['active'] ?? 0) . ')',
                     'tab_count_history' => '(' . (int)($tabCounts['history'] ?? 0) . ')',
+                    'dp_tracker_collected' => '₱' . number_format((float)($dpTracker['total_collected_today'] ?? 0), 2),
+                    'dp_tracker_collected_cnt' => (int)($dpTracker['total_count_today'] ?? 0) . ' order(s)',
+                    'dp_tracker_pending' => '₱' . number_format((float)($dpTracker['pending_remittance_total'] ?? 0), 2),
+                    'dp_tracker_pending_cnt' => (int)($dpTracker['pending_remittance_count'] ?? 0) . ' order(s)',
+                    'dp_tracker_received' => '₱' . number_format((float)($dpTracker['received_total'] ?? 0), 2),
+                    'dp_tracker_received_cnt' => (int)($dpTracker['received_count'] ?? 0) . ' order(s)',
                 ],
             ], 200);
         }
@@ -813,12 +753,13 @@ final class DeliveryController extends Controller
         $auth = $this->requireCourierOperator();
         $uid = $auth['uid'];
         $empId = $auth['emp_id'];
+        $orderUnitId = $this->resolveOrderUnitId($orderId);
 
         try {
             $reservationService = new OrderReservationService($this->db);
             $reservationService->dispatchDeliveryOrder(
                 $orderId,
-                self::PET_STORE_UNIT_ID,
+                $orderUnitId,
                 $empId,
                 $uid,
                 function () use ($orderId): void {
@@ -848,18 +789,13 @@ final class DeliveryController extends Controller
         }
     }
 
-    /**
-     * Re-dispatch a rescheduled failed delivery order (Attempts #2-#4).
-     * Requires active Pet Store DELIVERY_PERSONNEL role (any active courier may claim a retry),
-     * valid CSRF token, mandatory receptionist reschedule date <= today (Asia/Manila),
-     * and all three server-validated order-accuracy confirmations.
-     */
     public function redispatch(int $orderId): void
     {
         CSRF::check();
         $auth = $this->requireCourierOperator();
         $uid = $auth['uid'];
         $empId = $auth['emp_id'];
+        $orderUnitId = $this->resolveOrderUnitId($orderId);
 
         $confirmations = DeliveryAttemptService::parseAccuracyConfirmations($_POST);
 
@@ -867,7 +803,7 @@ final class DeliveryController extends Controller
             $attemptService = new DeliveryAttemptService($this->db);
             $result = $attemptService->redispatchFailedDeliveryOrder(
                 $orderId,
-                self::PET_STORE_UNIT_ID,
+                $orderUnitId,
                 $empId,
                 $uid,
                 $confirmations,
@@ -905,23 +841,24 @@ final class DeliveryController extends Controller
         $auth = $this->requireCourierOperator();
         $uid = $auth['uid'];
         $empId = $auth['emp_id'];
+        $orderUnitId = $this->resolveOrderUnitId($orderId);
         $confirmCodCollected = !empty($_POST['confirm_cod_collected']);
 
         try {
             $reservationService = new OrderReservationService($this->db);
             $paymentService = new OrderPaymentService($this->db);
-            $onCompleted = static function () use ($paymentService, $orderId, $empId, $uid, $confirmCodCollected): void {
+            $onCompleted = static function () use ($paymentService, $orderId, $orderUnitId, $empId, $uid, $confirmCodCollected): void {
                 if ($confirmCodCollected) {
-                    $paymentService->collectDeliveryCodInTransaction($orderId, self::PET_STORE_UNIT_ID, $empId, $uid);
+                    $paymentService->collectDeliveryCodInTransaction($orderId, $orderUnitId, $empId, $uid);
                 } else {
                     $paymentService->assertNoPendingDeliveryCodInTransaction($orderId);
                 }
             };
-            $reservationService->completeDeliveryOrder($orderId, self::PET_STORE_UNIT_ID, $empId, $uid, $onCompleted);
+            $reservationService->completeDeliveryOrder($orderId, $orderUnitId, $empId, $uid, $onCompleted);
 
             $msg = $confirmCodCollected
-                ? "Order #ORD-{$orderId} marked as Completed, COD cash collected, and remittance created for receptionist handover."
-                : "Order #ORD-{$orderId} marked as Completed.";
+                ? "Order #ORD-{$orderId} marked as Delivered, COD cash collected, and added to Pending Remittance for Receptionist handover."
+                : "Order #ORD-{$orderId} marked as Delivered.";
             $this->respondDeliveryMutationSuccess($auth, $msg, '/delivery/orders?tab=history&view=' . $orderId);
         } catch (RuntimeException $e) {
             $this->handleServiceException($e, '/delivery/orders?tab=active&view=' . $orderId);
@@ -934,13 +871,14 @@ final class DeliveryController extends Controller
         $auth = $this->requireCourierOperator();
         $uid = $auth['uid'];
         $empId = $auth['emp_id'];
+        $orderUnitId = $this->resolveOrderUnitId($orderId);
 
         try {
             $paymentService = new OrderPaymentService($this->db);
-            $result = $paymentService->confirmDeliveryCodCollection($orderId, self::PET_STORE_UNIT_ID, $empId, $uid);
+            $result = $paymentService->confirmDeliveryCodCollection($orderId, $orderUnitId, $empId, $uid);
             $this->respondDeliveryMutationSuccess(
                 $auth,
-                "Confirmed COD cash collection (₱" . number_format((float)$result['amount'], 2) . ") for Order #ORD-{$orderId} and created remittance for receptionist handover.",
+                "Confirmed COD cash collection (₱" . number_format((float)$result['amount'], 2) . ") for Order #ORD-{$orderId} and added to Pending Remittance.",
                 '/delivery/orders?tab=history&view=' . $orderId
             );
         } catch (RuntimeException $e) {
@@ -997,12 +935,12 @@ final class DeliveryController extends Controller
                     COUNT(a.allocation_id) AS payment_count
              FROM courier_cod_remittance r
              LEFT JOIN courier_cod_remittance_allocation a ON a.remittance_id = r.remittance_id AND a.allocation_status = 'active'
-             WHERE r.business_unit_id = ? AND r.courier_employee_id = ?
+             WHERE r.business_unit_id IN (1, 2, 3) AND r.courier_employee_id = ?
              GROUP BY r.remittance_id
              ORDER BY r.submitted_at DESC, r.remittance_id DESC
              LIMIT 20"
         );
-        $batchStmt->execute([self::PET_STORE_UNIT_ID, $empId]);
+        $batchStmt->execute([$empId]);
         $batches = $batchStmt->fetchAll() ?: [];
 
         return ['unremitted' => [], 'batches' => $batches];
@@ -1014,6 +952,7 @@ final class DeliveryController extends Controller
         $auth = $this->requireCourierOperator();
         $uid = $auth['uid'];
         $empId = $auth['emp_id'];
+        $orderUnitId = $this->resolveOrderUnitId($orderId);
 
         $reason = (string)($_POST['delivery_failure_reason'] ?? '');
 
@@ -1021,7 +960,7 @@ final class DeliveryController extends Controller
             $attemptService = new DeliveryAttemptService($this->db);
             $result = $attemptService->failDeliveryAttempt(
                 $orderId,
-                self::PET_STORE_UNIT_ID,
+                $orderUnitId,
                 $empId,
                 $uid,
                 $reason

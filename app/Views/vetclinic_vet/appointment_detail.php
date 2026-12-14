@@ -103,8 +103,8 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
                         <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</button>
                       </form>
                     <?php else: ?>
-                      <a href="/vet/clinical/check-in?appointment_id=<?= (int)$a['appointment_id'] ?>&amp;pet_id=<?= $pid ?>" class="vet-btn vet-btn-primary vet-btn-sm">
-                        Start Consultation
+                      <a href="/vetclinic/vet/appointments" class="vet-btn vet-btn-secondary vet-btn-sm">
+                        View Appointments
                       </a>
                     <?php endif; ?>
                   <?php endif; ?>
