@@ -26,18 +26,25 @@ $unitInvitations = $unitInvitations ?? [];
   </div>
 </div>
 
+<?php
+$pendingUnitInvitations = array_values(array_filter(
+    is_array($unitInvitations ?? null) ? $unitInvitations : [],
+    static function (array $inv): bool {
+        $state = (string)($inv['action_state'] ?? (((string)($inv['invitation_state'] ?? '') === 'pending') ? 'pending_invitation' : 'expired_invitation'));
+        return $state === 'pending_invitation';
+    }
+));
+?>
+<?php if (!empty($pendingUnitInvitations)): ?>
 <section class="card roster-card" style="margin-bottom: 1.5rem;">
   <div class="row" style="justify-content: space-between; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">
     <div>
-      <h2 style="margin: 0 0 0.25rem;">Pending &amp; Expired Invitations (<?= count($unitInvitations) ?>)</h2>
+      <h2 style="margin: 0 0 0.25rem;">Pending Invitations (<?= count($pendingUnitInvitations) ?>)</h2>
     </div>
   </div>
 
-  <?php if (!$unitInvitations): ?>
-    <div class="empty">No pending or expired invitations for <?= e($unitName) ?>.</div>
-  <?php else: ?>
-    <div class="roster-list">
-      <?php foreach ($unitInvitations as $inv):
+  <div class="roster-list">
+    <?php foreach ($pendingUnitInvitations as $inv):
         $invId = (int)$inv['invitation_id'];
         $invFullName = trim((string)$inv['first_name'] . ' ' . (string)$inv['last_name']);
         $invActionState = (string)($inv['action_state'] ?? (((string)($inv['invitation_state'] ?? '') === 'pending') ? 'pending_invitation' : 'expired_invitation'));
@@ -96,8 +103,8 @@ $unitInvitations = $unitInvitations ?? [];
         </article>
       <?php endforeach; ?>
     </div>
-  <?php endif; ?>
 </section>
+<?php endif; ?>
 
 <section class="card roster-card">
   <div class="row" style="justify-content: space-between; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">

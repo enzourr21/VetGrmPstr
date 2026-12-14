@@ -5,6 +5,25 @@ $actionBase = !empty($isSuper) && !empty($unitId) ? '/manager/units/' . (int)$un
 $unitQuery = !empty($isSuper) && !empty($unitId) ? '?unit_id=' . (int)$unitId : '';
 $q = $searchQuery ?? '';
 $stFilter = $statusFilter ?? '';
+
+$allRecords = is_array($records ?? null) ? $records : [];
+$perPage = 8;
+$requestedPage = \App\Core\Pagination::parsePage($_GET['page'] ?? 1);
+$pagination = \App\Core\Pagination::resolve(count($allRecords), $requestedPage, $perPage);
+$pageRecords = array_slice($allRecords, (int)$pagination['offset'], (int)$pagination['per_page']);
+
+$paginationBasePath = $actionBase;
+$paginationQuery = [];
+if (!empty($isSuper) && !empty($unitId) && !str_contains($actionBase, '/units/')) {
+    $paginationQuery['unit_id'] = (int)$unitId;
+}
+if ($q !== '') {
+    $paginationQuery['q'] = $q;
+}
+if ($stFilter !== '') {
+    $paginationQuery['status'] = $stFilter;
+}
+$paginationAriaLabel = 'Medical records pagination';
 ?>
 
 <div class="page-head">
@@ -15,28 +34,32 @@ $stFilter = $statusFilter ?? '';
 
 <!-- MEDICAL RECORDS TABLE CARD -->
 <section class="card" style="margin-bottom: 1.5rem;">
-  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.85rem;">
+  <div style="margin-bottom: 1rem;">
     <h2 style="margin: 0; font-size: 1.15rem;">
-      Clinical Patient Records (<?= count($records) ?><?= ($stFilter !== '' || $q !== '') ? ' filtered' : '' ?>)
+      Clinical Patient Records (<?= count($allRecords) ?><?= ($stFilter !== '' || $q !== '') ? ' filtered' : '' ?>)
     </h2>
+  </div>
 
-    <!-- Filter & Search Controls -->
-    <form method="get" action="<?= $actionBase ?>" style="display: flex; gap: 0.75rem; align-items: center; margin: 0; flex-wrap: wrap;" id="records-filter-form">
-      <?php if (!empty($isSuper)): ?>
+  <!-- Filter & Search Controls -->
+  <div style="margin-bottom: 1.25rem;">
+    <form method="get" action="<?= e($actionBase) ?>" style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; margin: 0;" id="records-filter-form">
+      <?php if (!empty($isSuper) && !str_contains($actionBase, '/units/')): ?>
         <input type="hidden" name="unit_id" value="<?= (int)$unitId ?>">
       <?php endif; ?>
 
-      <div class="search-input-wrap" style="width: 240px;">
-        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="11" cy="11" r="8"></circle>
-          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-        </svg>
-        <input type="search" name="q" value="<?= e($q) ?>" placeholder="Search patient, client, notes..." class="search-input" style="height: 36px;">
+      <div class="field" style="margin: 0; min-width: 240px; flex: 1; max-width: 420px;">
+        <div class="search-input-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input type="search" name="q" value="<?= e($q) ?>" aria-label="Search patient, client, or notes" placeholder="Search patient, client, notes..." class="search-input">
+        </div>
       </div>
 
-      <div style="display: inline-flex; align-items: center; gap: 0.35rem;">
+      <div style="display: inline-flex; align-items: center; gap: 0.5rem;">
         <label for="filter-record-status" style="font-size: 0.88rem; font-weight: 600; color: var(--ink); margin: 0; white-space: nowrap;">Status:</label>
-        <select id="filter-record-status" name="status" onchange="this.form.submit()" style="padding: 0.35rem 0.65rem; font-size: 0.88rem; border-radius: var(--radius-sm, 6px); border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink);">
+        <select id="filter-record-status" name="status" onchange="this.form.submit()" style="padding: 0.42rem 0.75rem; font-size: 0.88rem; border-radius: var(--radius-sm, 6px); border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink);">
           <option value="" <?= $stFilter === '' ? 'selected' : '' ?>>All Statuses (<?= (int)($statusCounts['total'] ?? 0) ?>)</option>
           <option value="IN_PROGRESS" <?= $stFilter === 'IN_PROGRESS' ? 'selected' : '' ?>>IN_PROGRESS (<?= (int)($statusCounts['IN_PROGRESS'] ?? 0) ?>)</option>
           <option value="AWAITING_TEST_RESULTS" <?= $stFilter === 'AWAITING_TEST_RESULTS' ? 'selected' : '' ?>>AWAITING_TEST_RESULTS (<?= (int)($statusCounts['AWAITING_TEST_RESULTS'] ?? 0) ?>)</option>
@@ -47,7 +70,7 @@ $stFilter = $statusFilter ?? '';
     </form>
   </div>
 
-  <?php if (empty($records)): ?>
+  <?php if (empty($pageRecords)): ?>
     <div class="empty" style="text-align: center; padding: 2.5rem 1rem;">
       <p style="margin: 0 0 0.5rem 0; font-size: 1.05rem; font-weight: 600;">No medical records found</p>
       <p class="muted" style="margin: 0 0 1rem 0;">No veterinary clinical encounter records match the selected criteria.</p>
@@ -69,7 +92,7 @@ $stFilter = $statusFilter ?? '';
           </tr>
         </thead>
         <tbody>
-          <?php foreach ($records as $rec): ?>
+          <?php foreach ($pageRecords as $rec): ?>
             <?php
               $recId = (int)$rec['appointment_id'];
               $recStatus = (string)$rec['record_status'];
@@ -109,11 +132,12 @@ $stFilter = $statusFilter ?? '';
         </tbody>
       </table>
     </div>
+    <?php require APP_ROOT . '/app/Views/partials/pagination.php'; ?>
   <?php endif; ?>
 </section>
 
 <!-- READ-ONLY CLINICAL RECORD MODALS -->
-<?php foreach ($records as $rec): ?>
+<?php foreach ($pageRecords as $rec): ?>
   <?php
     $recId = (int)$rec['appointment_id'];
     $recStatus = (string)$rec['record_status'];

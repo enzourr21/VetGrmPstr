@@ -403,11 +403,7 @@ final class ManagerController extends Controller
      */
     private function fetchSingleCurrentOrUpcomingVetAppointment(int $unitId): ?array
     {
-        $row = \App\Services\VetClinicAppointmentQueryService::getCurrentOrUpcomingAppointment($this->db, $unitId);
-        if (!$row) {
-            return null;
-        }
-        return $this->hydrateVetAppointmentDetails($row);
+        return (new VetClinicReceptionistController())->fetchCurrentOrUpcomingAppointment();
     }
 
     /**

@@ -1437,7 +1437,7 @@ final class VetClinicReceptionistController extends Controller
      * - 2. Otherwise, check for next upcoming Confirmed/Pending appointment scheduled for today.
      * - Only considers today's appointments.
      */
-    private function fetchCurrentOrUpcomingAppointment(): ?array
+    public function fetchCurrentOrUpcomingAppointment(): ?array
     {
         $row = \App\Services\VetClinicAppointmentQueryService::getCurrentOrUpcomingAppointment($this->db, self::UNIT_ID);
         if (!$row) {

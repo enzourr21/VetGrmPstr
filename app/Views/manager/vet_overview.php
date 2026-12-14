@@ -9,67 +9,13 @@ $unitQuery = !empty($isSuper) ? '?unit_id=' . (int)$unitId : '';
   </div>
 </div>
 
-<!-- 1. TOP SECTION: Full-Width Current / Upcoming Appointment Card -->
-<section class="card" id="vet-overview-appointment-card" style="margin-bottom: 1.5rem; padding: 1.35rem 1.5rem;">
-  <div class="row" style="justify-content: space-between; align-items: center; margin-bottom: 1rem;">
-    <h2 style="margin: 0; font-size: 1.15rem;">Current / Upcoming Appointment</h2>
-    <?php if (!empty($currentAppointment)): ?>
-      <span class="status <?= e($currentAppointment['badge_class']) ?>">
-        <?= e($currentAppointment['status_name']) ?>
-      </span>
-    <?php endif; ?>
-  </div>
-
-  <?php if (!empty($currentAppointment)): ?>
-    <div style="background: var(--surface-subtle, #f8fafc); border: 1px solid var(--line); border-radius: var(--radius-md); padding: 1.15rem 1.35rem;">
-      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1.25rem;">
-        <div>
-          <span class="caption" style="display: block; color: var(--muted); margin-bottom: 0.2rem;">Appointment #</span>
-          <strong style="font-size: 1.1rem; color: var(--ink);">#<?= (int)$currentAppointment['appointment_id'] ?></strong>
-        </div>
-
-        <div>
-          <span class="caption" style="display: block; color: var(--muted); margin-bottom: 0.2rem;">Scheduled Time</span>
-          <strong style="font-size: 1.05rem;"><?= e($currentAppointment['formatted_date']) ?> · <?= e($currentAppointment['formatted_time']) ?></strong>
-        </div>
-
-        <div>
-          <span class="caption" style="display: block; color: var(--muted); margin-bottom: 0.2rem;">Customer (Owner)</span>
-          <strong><?= e($currentAppointment['customer_name']) ?></strong>
-          <?php if (!empty($currentAppointment['customer_phone'])): ?>
-            <div class="caption"><?= e($currentAppointment['customer_phone']) ?></div>
-          <?php endif; ?>
-        </div>
-
-        <div>
-          <span class="caption" style="display: block; color: var(--muted); margin-bottom: 0.2rem;">Patient (Pet)</span>
-          <strong><?= e($currentAppointment['pet_summary']) ?></strong>
-        </div>
-
-        <div>
-          <span class="caption" style="display: block; color: var(--muted); margin-bottom: 0.2rem;">Medical Services</span>
-          <span><?= e($currentAppointment['services_summary'] ?: 'General Examination') ?></span>
-        </div>
-
-        <div>
-          <span class="caption" style="display: block; color: var(--muted); margin-bottom: 0.2rem;">Assigned Clinician</span>
-          <strong><?= e($currentAppointment['assigned_employee'] ?: 'Pending Assignment') ?></strong>
-        </div>
-      </div>
-
-      <?php if (!empty($currentAppointment['notes'])): ?>
-        <div style="margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid var(--line);">
-          <span class="caption" style="font-weight: 600; display: block; margin-bottom: 0.2rem;">Clinical Intake Notes:</span>
-          <p class="caption" style="margin: 0; white-space: pre-line; color: var(--ink);"><?= e($currentAppointment['notes']) ?></p>
-        </div>
-      <?php endif; ?>
-    </div>
-  <?php else: ?>
-    <div class="empty" style="padding: 2rem 1rem; text-align: center;">
-      <p style="margin: 0; color: var(--muted);">No in-progress or upcoming medical appointments currently scheduled for <?= e($unitName) ?>.</p>
-    </div>
-  <?php endif; ?>
-</section>
+<!-- 1. TOP SECTION: Full-Width Current / Upcoming Appointment Card (Shared with Receptionist 2) -->
+<?php
+$curAppt = $currentAppointment ?? null;
+$vetCalendarUrl = '/manager/appointments' . ($unitQuery !== '' ? ($unitQuery . '&tab=calendar') : '?tab=calendar');
+$isBmOverview = true;
+require APP_ROOT . '/app/Views/partials/vet_current_appointment_card.php';
+?>
 
 <!-- 2. MIDDLE SECTION: Daily Clinic Activity -->
 <section class="card" id="vet-overview-daily-activity-card" style="margin-bottom: 1.5rem; padding: 1.35rem 1.5rem;">
