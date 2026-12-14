@@ -228,43 +228,61 @@ $submitBlocked = $noPaymentAvailable || ($selectedFulfillment === 'delivery' && 
       <span class="caption" data-delivery-hint>Select your Zamboanga City barangay to calculate the exact delivery fee</span>
     </div>
 
-    <div class="form-grid-2" style="margin-bottom: 0.85rem;">
-      <div class="field" style="margin: 0;">
-        <div class="field-label-row">
-          <label for="barangay_search_filter" style="margin:0">Search Barangay</label>
-          <span class="label-optional">Quick Filter</span>
-        </div>
-        <input id="barangay_search_filter" type="search" placeholder="Type barangay name (e.g. Tetuan, Tumaga, Ayala)…" autocomplete="off">
+    <?php
+      $selectedBarangayDisplay = $isOutsideSelected
+          ? 'Outside Supported Barangays'
+          : ($selectedBarangayObj !== null ? (string)$selectedBarangayObj['barangay_name'] : '');
+    ?>
+    <div class="field" style="margin-bottom: 0.85rem;">
+      <div class="field-label-row">
+        <label for="checkout-barangay-input" style="margin:0">Zamboanga City Barangay *</label>
       </div>
-      <div class="field" style="margin: 0;">
-        <div class="field-label-row">
-          <label for="delivery_barangay_id" style="margin:0">Zamboanga City Barangay</label>
+      <div class="brgy-combo-wrap" data-brgy-combo data-checkout-barangay-combo>
+        <input type="hidden" id="delivery_barangay_id" name="delivery_barangay_id" value="<?= e($selectedBarangayVal) ?>" data-brgy-hidden data-barangay-select>
+        <div class="brgy-combo-input-wrap">
+          <input id="checkout-barangay-input"
+                 type="text"
+                 class="brgy-combo-input"
+                 value="<?= e($selectedBarangayDisplay) ?>"
+                 placeholder="Search Zamboanga City barangay (e.g. Tetuan, Tumaga, Ayala)…"
+                 autocomplete="off"
+                 role="combobox"
+                 aria-autocomplete="list"
+                 aria-expanded="false"
+                 aria-controls="checkout-barangay-list"
+                 data-brgy-input>
+          <svg class="brgy-combo-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
         </div>
-        <select id="delivery_barangay_id" name="delivery_barangay_id" data-barangay-select>
-          <option value="">-- Select Barangay --</option>
+        <div class="brgy-combo-dropdown" id="checkout-barangay-list" role="listbox" aria-label="Zamboanga City barangays" data-brgy-dropdown>
           <?php foreach (['District I', 'District II'] as $distName): ?>
             <?php if (!empty($barangaysByDistrict[$distName])): ?>
-              <optgroup label="<?= e($distName) ?>">
-                <?php foreach ($barangaysByDistrict[$distName] as $b): ?>
-                  <option value="<?= (int)$b['barangay_id'] ?>"
-                          data-district="<?= e($distName) ?>"
-                          data-name="<?= e($b['barangay_name']) ?>"
-                          data-km="<?= e(number_format((float)$b['estimated_km'], 2, '.', '')) ?>"
-                          data-fee="<?= e(number_format((float)$b['delivery_fee'], 2, '.', '')) ?>"
-                          data-same="<?= !empty($b['is_same_barangay']) ? '1' : '0' ?>"
-                          <?= $selectedBarangayVal === (string)$b['barangay_id'] ? 'selected' : '' ?>>
-                    <?= e($b['barangay_name']) ?> — <?= !empty($b['is_same_barangay']) ? 'Same Barangay' : ('~' . number_format((float)$b['estimated_km'], 2) . ' km') ?> (₱<?= number_format((float)$b['delivery_fee'], 2) ?>)
-                  </option>
-                <?php endforeach; ?>
-              </optgroup>
+              <div class="brgy-combo-group-label" data-brgy-group="<?= e($distName) ?>"><?= e($distName) ?></div>
+              <?php foreach ($barangaysByDistrict[$distName] as $b): ?>
+                <div class="brgy-combo-option <?= $selectedBarangayVal === (string)$b['barangay_id'] ? 'is-selected' : '' ?>"
+                     role="option"
+                     data-brgy-option
+                     data-brgy-value="<?= (int)$b['barangay_id'] ?>"
+                     data-brgy-name="<?= e($b['barangay_name']) ?>"
+                     data-brgy-district="<?= e($distName) ?>"
+                     data-brgy-km="<?= e(number_format((float)$b['estimated_km'], 2, '.', '')) ?>"
+                     data-brgy-fee="<?= e(number_format((float)$b['delivery_fee'], 2, '.', '')) ?>"
+                     data-brgy-same="<?= !empty($b['is_same_barangay']) ? '1' : '0' ?>">
+                  <span><?= e($b['barangay_name']) ?> <span class="caption muted">— <?= !empty($b['is_same_barangay']) ? 'Same Barangay' : ('~' . number_format((float)$b['estimated_km'], 2) . ' km') ?></span></span>
+                  <span class="caption tabular" style="font-weight: 600;">₱<?= number_format((float)$b['delivery_fee'], 2) ?></span>
+                </div>
+              <?php endforeach; ?>
             <?php endif; ?>
           <?php endforeach; ?>
-          <option value="<?= e(DeliveryFeeCalculatorService::OUTSIDE_BARANGAY_VALUE) ?>"
-                  data-outside="1"
-                  <?= $isOutsideSelected ? 'selected' : '' ?>>
-            Outside Supported Barangays (Other Zamboanga City Barangay)
-          </option>
-        </select>
+          <div class="brgy-combo-option brgy-combo-option--outside <?= $isOutsideSelected ? 'is-selected' : '' ?>"
+               role="option"
+               data-brgy-option
+               data-brgy-value="<?= e(DeliveryFeeCalculatorService::OUTSIDE_BARANGAY_VALUE) ?>"
+               data-brgy-name="Outside Supported Barangays"
+               data-outside="1">
+            <span>Outside Supported Barangays (Store Pickup only)</span>
+          </div>
+          <div class="brgy-combo-empty" data-brgy-empty hidden>No matching barangay found.</div>
+        </div>
       </div>
     </div>
 
@@ -284,12 +302,12 @@ $submitBlocked = $noPaymentAvailable || ($selectedFulfillment === 'delivery' && 
 
     <div class="form-grid-2">
       <div class="field">
-        <div class="field-label-row"><label for="address_line1" style="margin:0">Street / House No. / Landmark</label></div>
-        <input id="address_line1" name="address_line1" type="text" value="<?= e($addr['address_line1'] ?? '') ?>" placeholder="House #, Street, Subdivision / Landmark">
+        <div class="field-label-row"><label for="address_line1" style="margin:0">Drive / Street (Dr. / St.) *</label></div>
+        <input id="address_line1" name="address_line1" type="text" value="<?= e($addr['address_line1'] ?? '') ?>" placeholder="e.g. Don Alfaro St. or Santa Maria Dr." maxlength="255">
       </div>
       <div class="field">
-        <div class="field-label-row"><label for="address_line2" style="margin:0">Address line 2</label><span class="label-optional">Optional</span></div>
-        <input id="address_line2" name="address_line2" type="text" value="<?= e($addr['address_line2'] ?? '') ?>" placeholder="Unit, Floor, Building (optional)">
+        <div class="field-label-row"><label for="address_line2" style="margin:0">House No. / Apt No. / Room No.</label><span class="label-optional">Optional</span></div>
+        <input id="address_line2" name="address_line2" type="text" value="<?= e($addr['address_line2'] ?? '') ?>" placeholder="e.g. House #12, Apt 3B, Room 204" maxlength="120">
       </div>
     </div>
 

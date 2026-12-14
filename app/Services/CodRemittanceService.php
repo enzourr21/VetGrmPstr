@@ -273,6 +273,47 @@ final class CodRemittanceService
     }
 
     /**
+     * Unit-scoped actionable COD remittance summary (DP-gated: completed COD deliveries
+     * awaiting Receptionist handover or awaiting Business Manager confirmation).
+     *
+     * @return array{
+     *   waiting_handover_total:float,
+     *   waiting_handover_count:int,
+     *   pending_remittance_total:float,
+     *   pending_remittance_count:int
+     * }
+     */
+    public function getUnitActionableRemittanceSummary(int $businessUnitId): array
+    {
+        $amtExpr = self::remittableAmountSql('co');
+        $sql = "SELECT
+                    COALESCE(SUM(CASE WHEN co.cod_remittance_stage = 'AWAITING_RECEPTIONIST' THEN 1 ELSE 0 END), 0) AS waiting_cnt,
+                    COALESCE(SUM(CASE WHEN co.cod_remittance_stage = 'AWAITING_RECEPTIONIST' THEN {$amtExpr} ELSE 0 END), 0) AS waiting_amt,
+                    COALESCE(SUM(CASE WHEN co.cod_remittance_stage IN ('AWAITING_RECEPTIONIST', 'AWAITING_BM') THEN 1 ELSE 0 END), 0) AS pending_cnt,
+                    COALESCE(SUM(CASE WHEN co.cod_remittance_stage IN ('AWAITING_RECEPTIONIST', 'AWAITING_BM') THEN {$amtExpr} ELSE 0 END), 0) AS pending_amt
+                FROM customer_order co
+                WHERE co.business_unit_id = ?
+                  AND co.fulfillment_method = 'delivery'
+                  AND co.order_status = 'completed'
+                  AND co.cod_remittance_stage IN ('AWAITING_RECEPTIONIST', 'AWAITING_BM')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM payment pr
+                      WHERE pr.order_id = co.order_id
+                        AND ((pr.payment_type = 'refund' AND pr.payment_status = 'completed') OR pr.payment_status = 'refunded')
+                  )";
+        $stmt = $this->db->prepare($sql);
+        $stmt->execute([$businessUnitId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
+
+        return [
+            'waiting_handover_total' => round((float)($row['waiting_amt'] ?? 0), 2),
+            'waiting_handover_count' => (int)($row['waiting_cnt'] ?? 0),
+            'pending_remittance_total' => round((float)($row['pending_amt'] ?? 0), 2),
+            'pending_remittance_count' => (int)($row['pending_cnt'] ?? 0),
+        ];
+    }
+
+    /**
      * List distinct Delivery Personnel riders who have COD delivery orders for a unit (for Receptionist DP filter).
      *
      * @return list<array{employee_id:int, name:string}>

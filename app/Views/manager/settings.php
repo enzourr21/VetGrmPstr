@@ -512,7 +512,7 @@ $renderChevron = static function (): string {
       <div class="async-form-errors" data-async-form-errors hidden></div>
       <input type="hidden" name="manage_barangay_toggles" value="1">
 
-      <div class="settings-profile-grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));">
+      <div class="settings-profile-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
         <div class="field" style="margin: 0;">
           <label for="origin-barangay-id" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Branch Origin Barangay *</label>
           <select id="origin-barangay-id" name="origin_barangay_id" required style="width: 100%; height: 40px;">
@@ -529,57 +529,42 @@ $renderChevron = static function (): string {
         </div>
 
         <div class="field" style="margin: 0;">
-          <label for="road-detour-factor" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Road Detour Factor *</label>
-          <input id="road-detour-factor" name="road_detour_factor" type="number" step="0.01" min="1.00" max="3.00" required value="<?= e(number_format((float)($delivCfg['road_detour_factor'] ?? 1.25), 2, '.', '')) ?>" style="width: 100%; height: 40px;">
-        </div>
-
-        <div class="field" style="margin: 0;">
           <label for="same-barangay-fee" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Same-Barangay Flat Fee (₱) *</label>
           <input id="same-barangay-fee" name="same_barangay_delivery_fee" type="number" step="0.01" min="0" required value="<?= e(number_format((float)($delivCfg['same_barangay_delivery_fee'] ?? 25.00), 2, '.', '')) ?>" style="width: 100%; height: 40px;">
         </div>
-
-        <div class="field" style="margin: 0;">
-          <label for="delivery-base-fee" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Base Fee (₱) *</label>
-          <input id="delivery-base-fee" name="delivery_base_fee" type="number" step="0.01" min="0" required value="<?= e(number_format((float)($delivCfg['delivery_base_fee'] ?? 10.00), 2, '.', '')) ?>" style="width: 100%; height: 40px;">
-        </div>
-
-        <div class="field" style="margin: 0;">
-          <label for="delivery-base-dist" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Base Distance (km) *</label>
-          <input id="delivery-base-dist" name="delivery_base_distance_km" type="number" step="0.01" min="0" max="1.00" required value="<?= e(number_format((float)($delivCfg['delivery_base_distance_km'] ?? 0.13), 2, '.', '')) ?>" style="width: 100%; height: 40px;">
-        </div>
-
-        <div class="field" style="margin: 0;">
-          <label for="delivery-tier1" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Tier 1 Rate (&gt;Base–1 km, ₱/km) *</label>
-          <input id="delivery-tier1" name="delivery_rate_tier1_per_km" type="number" step="0.01" min="0" required value="<?= e(number_format((float)($delivCfg['delivery_rate_tier1_per_km'] ?? 30.00), 2, '.', '')) ?>" style="width: 100%; height: 40px;">
-        </div>
-
-        <div class="field" style="margin: 0;">
-          <label for="delivery-tier2" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Tier 2 Rate (&gt;1–5 km, ₱/km) *</label>
-          <input id="delivery-tier2" name="delivery_rate_tier2_per_km" type="number" step="0.01" min="0" required value="<?= e(number_format((float)($delivCfg['delivery_rate_tier2_per_km'] ?? 9.00), 2, '.', '')) ?>" style="width: 100%; height: 40px;">
-        </div>
-
-        <div class="field" style="margin: 0;">
-          <label for="delivery-tier3" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">Tier 3 Rate (&gt;5 km, ₱/km) *</label>
-          <input id="delivery-tier3" name="delivery_rate_tier3_per_km" type="number" step="0.01" min="0" required value="<?= e(number_format((float)($delivCfg['delivery_rate_tier3_per_km'] ?? 14.00), 2, '.', '')) ?>" style="width: 100%; height: 40px;">
-        </div>
       </div>
 
-      <details style="margin-top: 1.15rem; border: 1px solid var(--line, #e2e8f0); border-radius: 8px; padding: 0.75rem 1rem;">
-        <summary style="cursor: pointer; font-weight: 600; font-size: 0.88rem;">
-          Supported Zamboanga City Barangays (<?= count(array_filter($delivBarangays, static fn($x) => !empty($x['is_active']))) ?> / <?= count($delivBarangays) ?> enabled)
-        </summary>
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.5rem; margin-top: 0.85rem;">
-          <?php foreach ($delivBarangays as $b): ?>
-            <label style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.4rem 0.6rem; border: 1px solid var(--line, #e5e7eb); border-radius: 6px; font-size: 0.84rem; cursor: pointer;">
-              <span style="display: inline-flex; align-items: center; gap: 0.45rem;">
-                <input type="checkbox" name="enabled_barangay_ids[]" value="<?= (int)$b['barangay_id'] ?>" <?= !empty($b['is_active']) ? 'checked' : '' ?> style="width: 15px; height: 15px; accent-color: var(--brand-emerald, #10b981);">
-                <span><strong><?= e($b['barangay_name']) ?></strong> <span class="caption muted">(<?= e($b['district']) ?>)</span></span>
-              </span>
-              <span class="caption tabular muted">₱<?= number_format((float)$b['delivery_fee'], 2) ?></span>
-            </label>
-          <?php endforeach; ?>
+      <p class="caption muted" style="margin: 0.65rem 0 0 0; font-size: 0.82rem;">
+        Inter-barangay fees are auto-calculated from barangay center coordinates using Maxim Zamboanga City rates.
+      </p>
+
+      <?php $enabledBarangayCount = count(array_filter($delivBarangays, static fn($x) => !empty($x['is_active']))); ?>
+      <div class="brgy-accordion" data-brgy-accordion>
+        <button type="button"
+                class="brgy-accordion-trigger"
+                id="brgy-accordion-trigger"
+                aria-expanded="false"
+                aria-controls="brgy-accordion-panel"
+                data-brgy-accordion-trigger>
+          <span>Supported Zamboanga City Barangays (<?= $enabledBarangayCount ?> / <?= count($delivBarangays) ?> enabled)</span>
+          <svg class="brgy-accordion-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+        </button>
+        <div class="brgy-accordion-panel" id="brgy-accordion-panel" role="region" aria-labelledby="brgy-accordion-trigger" data-brgy-accordion-panel>
+          <div class="brgy-accordion-inner">
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.5rem; padding-top: 0.85rem;">
+              <?php foreach ($delivBarangays as $b): ?>
+                <label style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.4rem 0.6rem; border: 1px solid var(--line, #e5e7eb); border-radius: 6px; font-size: 0.84rem; cursor: pointer;">
+                  <span style="display: inline-flex; align-items: center; gap: 0.45rem;">
+                    <input type="checkbox" name="enabled_barangay_ids[]" value="<?= (int)$b['barangay_id'] ?>" <?= !empty($b['is_active']) ? 'checked' : '' ?> style="width: 15px; height: 15px; accent-color: var(--brand-emerald, #10b981);">
+                    <span><strong><?= e($b['barangay_name']) ?></strong> <span class="caption muted">(<?= e($b['district']) ?>)</span></span>
+                  </span>
+                  <span class="caption tabular muted">₱<?= number_format((float)$b['delivery_fee'], 2) ?></span>
+                </label>
+              <?php endforeach; ?>
+            </div>
+          </div>
         </div>
-      </details>
+      </div>
 
       <div style="margin-top: 1.25rem; display: flex; justify-content: flex-end;">
         <button type="submit" class="btn primary" style="height: 40px; padding: 0 1.25rem; font-weight: 600;">Save Delivery Settings</button>
@@ -761,8 +746,65 @@ $renderChevron = static function (): string {
   </div>
 </section>
 
+<style>
+.brgy-accordion {
+  margin-top: 1.15rem;
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 8px;
+  padding: 0.75rem 1rem;
+  background: var(--surface, #fff);
+}
+.brgy-accordion-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.88rem;
+  color: var(--ink, #1e293b);
+  text-align: left;
+}
+.brgy-accordion-chevron {
+  flex-shrink: 0;
+  transition: transform 240ms ease;
+}
+.brgy-accordion-trigger[aria-expanded="true"] .brgy-accordion-chevron {
+  transform: rotate(180deg);
+}
+.brgy-accordion-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 240ms ease, opacity 200ms ease;
+}
+.brgy-accordion-panel.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.brgy-accordion-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+</style>
 <script>
 (function () {
+  var brgyAccs = document.querySelectorAll('[data-brgy-accordion]');
+  brgyAccs.forEach(function (acc) {
+    var trig = acc.querySelector('[data-brgy-accordion-trigger]');
+    var pnl = acc.querySelector('[data-brgy-accordion-panel]');
+    if (!trig || !pnl) return;
+    trig.addEventListener('click', function () {
+      var willOpen = trig.getAttribute('aria-expanded') !== 'true';
+      trig.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      pnl.classList.toggle('is-open', willOpen);
+    });
+  });
+
   var cards = document.querySelectorAll('[data-settings-accordion]');
   if (!cards.length) return;
 

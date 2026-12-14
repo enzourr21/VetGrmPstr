@@ -1,9 +1,8 @@
 <?php
 $ordersBaseUrl = $ordersBaseUrl ?? '/petstore/receptionist/orders';
-$activeTab = $activeTab ?? 'all';
+$activeTab = $activeTab ?? 'queue';
 $statusFilter = $statusFilter ?? 'all';
-$remitFilter = $remitFilter ?? 'all';
-$riderFilter = (int)($riderFilter ?? 0);
+$paymentFilter = $paymentFilter ?? 'all';
 $q = $searchQuery ?? '';
 $orders = $orders ?? [];
 $totalOrdersCount = (int)($totalOrdersCount ?? count($orders));
@@ -13,10 +12,9 @@ $voidedOrders = $voidedOrders ?? [];
 $canViewVoidedOrders = !empty($canViewVoidedOrders);
 $canRemoveVoidedOrders = !empty($canRemoveVoidedOrders);
 $tabs = [
-    'all' => 'All Orders',
+    'queue' => 'Order Queue',
     'delivery' => 'Delivery Orders',
     'pickup' => 'Pickup Orders',
-    'void' => 'Voided Orders',
 ];
 
 $resolveOrderMeta = static function (array $row): array {
@@ -225,16 +223,13 @@ $resolveOrderMeta = static function (array $row): array {
 
   <?php if ($totalOrdersCount > 0): ?>
     <?php
-    $buildOrdersPageUrl = static function (int $pageNum) use ($ordersBaseUrl, $activeTab, $statusFilter, $remitFilter, $riderFilter, $q): string {
+    $buildOrdersPageUrl = static function (int $pageNum) use ($ordersBaseUrl, $activeTab, $statusFilter, $paymentFilter, $q): string {
         $params = ['tab' => $activeTab];
         if ($statusFilter !== 'all' && $statusFilter !== '') {
             $params['status'] = $statusFilter;
         }
-        if ($remitFilter !== 'all' && $remitFilter !== '') {
-            $params['remit_stage'] = $remitFilter;
-        }
-        if ($riderFilter > 0) {
-            $params['rider_id'] = $riderFilter;
+        if ($paymentFilter !== 'all' && $paymentFilter !== '') {
+            $params['payment'] = $paymentFilter;
         }
         if ($q !== '') {
             $params['q'] = $q;
@@ -369,7 +364,7 @@ if (!empty($selectedOrder)) {
       || ($isPickup && $st === 'completed' && $isPickupPendingCod)
       || ($isDelivery && in_array($st, ['pending', 'confirmed', 'void'], true));
 
-  $hasCancelAction = ($st !== 'void' && $st !== 'cancelled')
+  $hasCancelAction = ($st === 'pending')
       && (!empty($orderModal['can_cancel_unpaid'])
           || !empty($orderModal['can_request_paid_cancellation'])
           || ($orderModal['refund_request_status'] ?? '') === 'pending');

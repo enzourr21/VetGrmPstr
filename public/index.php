@@ -91,6 +91,8 @@ $r->post('/checkout/attempts/{id}/resume', 'OrderController', 'resumeSimulatedPa
 $r->post('/checkout/attempts/{id}/cancel', 'OrderController', 'cancelCheckoutHold');
 $r->get('/orders', 'OrderController', 'index');
 $r->get('/orders/{id}', 'OrderController', 'show');
+$r->post('/notifications/mark-all-read', 'NotificationController', 'markAllRead');
+$r->post('/notifications/{id}/read', 'NotificationController', 'markRead');
 $r->get('/payments/simulate/{token}', 'PaymentSimulationController', 'show');
 $r->post('/payments/simulate/{token}/complete', 'PaymentSimulationController', 'complete');
 $r->post('/payments/simulate/{token}/cancel', 'PaymentSimulationController', 'cancel');

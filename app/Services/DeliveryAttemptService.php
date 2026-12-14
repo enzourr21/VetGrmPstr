@@ -857,6 +857,15 @@ final class DeliveryAttemptService
                     'customer_order',
                     $orderId
                 );
+
+                CustomerNotificationService::notifyOrderCancelled(
+                    $this->db,
+                    (int)($order['customer_id'] ?? 0),
+                    $orderId,
+                    $businessUnitId,
+                    $reasonAuditLabel,
+                    CustomerNotificationService::TYPE_ORDER_VOIDED
+                );
             } else {
                 $updOrd = $this->db->prepare(
                     "UPDATE customer_order

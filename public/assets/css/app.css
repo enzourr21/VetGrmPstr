@@ -14865,3 +14865,289 @@ html.theme-transition-to-light::view-transition-old(root) {
 html.theme-transition-to-light::view-transition-new(root) {
   z-index: 2;
 }
+
+
+/* ============================================================================
+   ANIMATED SEARCHABLE BARANGAY COMBOBOX (Profile, Checkout Modal & Checkout Page)
+   ============================================================================ */
+.brgy-combo-wrap {
+  position: relative;
+  width: 100%;
+}
+.brgy-combo-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.brgy-combo-input {
+  width: 100%;
+  padding-right: 2.25rem !important;
+}
+.brgy-combo-chevron {
+  position: absolute;
+  right: 0.7rem;
+  pointer-events: none;
+  color: var(--muted, #64748b);
+  transition: transform 180ms ease;
+}
+.brgy-combo-wrap.is-open .brgy-combo-chevron {
+  transform: rotate(180deg);
+}
+.brgy-combo-dropdown {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 80;
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--line-strong, #cbd5e1);
+  border-radius: 10px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
+  overflow-y: auto;
+  max-height: 0;
+  opacity: 0;
+  transform: translateY(-6px);
+  visibility: hidden;
+  pointer-events: none;
+  transition: max-height 210ms ease, opacity 170ms ease, transform 170ms ease, visibility 170ms ease;
+}
+.brgy-combo-wrap.is-open .brgy-combo-dropdown {
+  max-height: 260px;
+  opacity: 1;
+  transform: translateY(0);
+  visibility: visible;
+  pointer-events: auto;
+}
+.brgy-combo-group-label {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted, #64748b);
+  background: var(--surface-subtle, #f8fafc);
+  border-bottom: 1px solid var(--line, #e2e8f0);
+}
+.brgy-combo-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.8rem;
+  font-size: 0.87rem;
+  color: var(--ink, #1e293b);
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+.brgy-combo-option:hover,
+.brgy-combo-option.is-active {
+  background: var(--surface-subtle, #f1f5f9);
+}
+.brgy-combo-option.is-selected {
+  background: #ecfdf5;
+  color: #065f46;
+  font-weight: 600;
+}
+.brgy-combo-option[hidden],
+.brgy-combo-group-label[hidden] {
+  display: none !important;
+}
+.brgy-combo-option--outside {
+  border-top: 1px solid var(--line, #e2e8f0);
+  color: #b45309;
+  font-weight: 600;
+}
+.brgy-combo-empty {
+  padding: 0.75rem 0.85rem;
+  font-size: 0.84rem;
+  color: var(--muted, #64748b);
+  text-align: center;
+}
+html[data-theme="dark"] .brgy-combo-dropdown {
+  background: var(--surface, #1e293b);
+  border-color: var(--line, #334155);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+}
+html[data-theme="dark"] .brgy-combo-option.is-selected {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+
+/* ============================================================================
+   CUSTOMER NOTIFICATION BELL & DROPDOWN (Top-right beside profile avatar)
+   ============================================================================ */
+.notif-bell-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.notif-bell-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  border: 1px solid var(--line, #e2e8f0);
+  background: var(--surface, #ffffff);
+  color: var(--ink, #1e293b);
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
+}
+.notif-bell-btn:hover {
+  background: var(--surface-subtle, #f8fafc);
+  border-color: var(--line-strong, #cbd5e1);
+}
+.notif-bell-btn:active {
+  transform: scale(0.96);
+}
+.notif-bell-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 0.68rem;
+  font-weight: 800;
+  line-height: 18px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--surface, #ffffff);
+  font-variant-numeric: tabular-nums;
+}
+.notif-bell-badge[hidden] {
+  display: none !important;
+}
+.notif-dropdown {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  width: min(360px, 90vw);
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--line-strong, #cbd5e1);
+  border-radius: 12px;
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.16);
+  z-index: 120;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-6px) scale(0.98);
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 180ms ease, transform 180ms ease, visibility 180ms ease;
+}
+.notif-bell-wrap.is-open .notif-dropdown {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  visibility: visible;
+  pointer-events: auto;
+}
+.notif-dropdown-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--line, #e2e8f0);
+  background: var(--surface-subtle, #f8fafc);
+}
+.notif-dropdown-title {
+  font-weight: 700;
+  font-size: 0.92rem;
+  color: var(--ink-strong, #0f172a);
+}
+.notif-mark-all-btn {
+  background: transparent;
+  border: 0;
+  padding: 0.2rem 0.45rem;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--brand, #0e8a75);
+  cursor: pointer;
+}
+.notif-mark-all-btn:hover {
+  background: rgba(14, 138, 117, 0.08);
+}
+.notif-dropdown-list {
+  max-height: 340px;
+  overflow-y: auto;
+}
+.notif-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--line, #e2e8f0);
+  text-decoration: none;
+  color: inherit;
+  transition: background-color 120ms ease;
+}
+.notif-item:last-child {
+  border-bottom: 0;
+}
+.notif-item:hover {
+  background: var(--surface-subtle, #f8fafc);
+}
+.notif-item.is-unread {
+  background: #fffbeb;
+}
+.notif-item.is-unread:hover {
+  background: #fef3c7;
+}
+.notif-unread-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  margin-top: 0.35rem;
+  border-radius: 999px;
+  background: #dc2626;
+}
+.notif-item:not(.is-unread) .notif-unread-dot {
+  visibility: hidden;
+}
+.notif-item-body {
+  flex: 1;
+  min-width: 0;
+}
+.notif-item-title {
+  font-weight: 700;
+  font-size: 0.85rem;
+  color: var(--ink-strong, #0f172a);
+  line-height: 1.3;
+}
+.notif-item-msg {
+  font-size: 0.8rem;
+  color: var(--muted, #475569);
+  margin-top: 0.2rem;
+  line-height: 1.4;
+  word-break: break-word;
+}
+.notif-item-time {
+  font-size: 0.72rem;
+  color: var(--muted, #64748b);
+  margin-top: 0.3rem;
+}
+.notif-empty {
+  padding: 1.75rem 1rem;
+  text-align: center;
+  font-size: 0.85rem;
+  color: var(--muted, #64748b);
+}
+html[data-theme="dark"] .notif-bell-btn {
+  background: var(--surface, #1e293b);
+  border-color: var(--line, #334155);
+  color: var(--ink, #f1f5f9);
+}
+html[data-theme="dark"] .notif-dropdown {
+  background: var(--surface, #1e293b);
+  border-color: var(--line, #334155);
+}
+html[data-theme="dark"] .notif-item.is-unread {
+  background: rgba(245, 158, 11, 0.12);
+}

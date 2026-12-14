@@ -527,7 +527,8 @@ abstract class Controller
             AsyncContext::sendNoStoreHeaders(true);
             header(AsyncContext::HEADER_PARTIAL . ': ' . $region);
             if ($stats !== []) {
-                $encodedStats = json_encode($stats, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                // Keep header strictly ASCII (\uXXXX escaped) because Fetch API decodes HTTP headers as ISO-8859-1.
+                $encodedStats = json_encode($stats, JSON_UNESCAPED_SLASHES);
                 if ($encodedStats !== false) {
                     header(AsyncContext::HEADER_STATS . ': ' . $encodedStats);
                 }

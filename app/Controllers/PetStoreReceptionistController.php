@@ -611,21 +611,13 @@ final class PetStoreReceptionistController extends Controller
         $partialTarget = $this->requestedAsyncRegion(['receptionist-orders-results']);
         $viewData = $this->loadOrdersData($uid, $unitId, $unitName, $isSuper, $_GET, $baseUrl);
 
-        $tabCounts = $viewData['tabCounts'] ?? ['all' => 0, 'delivery' => 0, 'pickup' => 0, 'void' => 0];
-        $tracker = $viewData['unitTracker'] ?? [];
+        $tabCounts = $viewData['tabCounts'] ?? ['queue' => 0, 'delivery' => 0, 'pickup' => 0];
+        $actionable = $viewData['actionableRemit'] ?? ['waiting_handover_total' => 0.0, 'waiting_handover_count' => 0];
         $asyncStats = [
-            'tab_count_all' => '(' . (int)($tabCounts['all'] ?? 0) . ')',
+            'tab_count_queue' => '(' . (int)($tabCounts['queue'] ?? 0) . ')',
             'tab_count_delivery' => '(' . (int)($tabCounts['delivery'] ?? 0) . ')',
             'tab_count_pickup' => '(' . (int)($tabCounts['pickup'] ?? 0) . ')',
-            'tab_count_void' => '(' . (int)($tabCounts['void'] ?? 0) . ')',
-            'rec_tracker_delivered' => '₱' . number_format((float)($tracker['total_delivered_today'] ?? 0), 2),
-            'rec_tracker_delivered_cnt' => (int)($tracker['total_count_today'] ?? 0) . ' order(s)',
-            'rec_tracker_waiting' => '₱' . number_format((float)($tracker['waiting_handover_total'] ?? 0), 2),
-            'rec_tracker_waiting_cnt' => (int)($tracker['waiting_handover_count'] ?? 0) . ' order(s)',
-            'rec_tracker_pending' => '₱' . number_format((float)($tracker['pending_remittance_total'] ?? 0), 2),
-            'rec_tracker_pending_cnt' => (int)($tracker['pending_remittance_count'] ?? 0) . ' order(s)',
-            'rec_tracker_received' => '₱' . number_format((float)($tracker['received_total'] ?? 0), 2),
-            'rec_tracker_received_cnt' => (int)($tracker['received_count'] ?? 0) . ' order(s)',
+            'rec_waiting_pill' => 'Waiting Handover: ₱' . number_format((float)($actionable['waiting_handover_total'] ?? 0), 2) . ' (' . (int)($actionable['waiting_handover_count'] ?? 0) . ')',
         ];
 
         if ($partialTarget === 'receptionist-orders-results') {
@@ -642,32 +634,35 @@ final class PetStoreReceptionistController extends Controller
     }
 
     /**
-     * Load Receptionist Orders dataset for Units 1–3 with DP-gated 3-tier COD remittance filters & tracker.
+     * Load Receptionist Orders dataset for Units 1–3 with 3-tab queue/delivery/pickup layout
+     * and DP-gated COD remittance confirmation.
      *
      * @param array<string, mixed> $querySource
      * @return array<string, mixed>
      */
     private function loadOrdersData(int $uid, int $unitId, string $unitName, bool $isSuper, array $querySource, string $ordersBaseUrl = '/petstore/receptionist/orders'): array
     {
-        $tab = strtolower(trim((string)($querySource['tab'] ?? 'all')));
-        if (!in_array($tab, ['all', 'delivery', 'pickup', 'void'], true)) {
-            $tab = 'all';
+        $tab = strtolower(trim((string)($querySource['tab'] ?? 'queue')));
+        if (!in_array($tab, ['queue', 'delivery', 'pickup'], true)) {
+            $tab = 'queue';
         }
 
         $q = trim((string)($querySource['q'] ?? ''));
-        $statusFilter = strtolower(trim((string)($querySource['status'] ?? 'all')));
-        $allowedStatuses = ['all', 'pending', 'confirmed', 'ready_for_pickup', 'out_for_delivery', 'delivery_failed', 'completed', 'cancelled', 'void'];
-        if (!in_array($statusFilter, $allowedStatuses, true)) {
-            $statusFilter = 'all';
+
+        $paymentFilter = strtolower(trim((string)($querySource['payment'] ?? 'all')));
+        if (!in_array($paymentFilter, ['all', 'cod', 'online'], true)) {
+            $paymentFilter = 'all';
         }
 
-        $remitFilter = strtolower(trim((string)($querySource['remit_stage'] ?? 'all')));
-        if (!in_array($remitFilter, ['all', 'waiting_handover', 'pending_remittance', 'received'], true)) {
-            $remitFilter = 'all';
+        $statusFilter = strtolower(trim((string)($querySource['status'] ?? 'all')));
+        $allowedByTab = [
+            'queue' => ['all', 'pending', 'cancelled', 'void'],
+            'delivery' => ['all', 'pending', 'ready', 'out_for_delivery', 'delivery_failed', 'waiting_handover', 'completed'],
+            'pickup' => ['all', 'pending', 'ready', 'ready_for_pickup', 'completed'],
+        ];
+        if (!in_array($statusFilter, $allowedByTab[$tab], true)) {
+            $statusFilter = 'all';
         }
-        $riderFilter = isset($querySource['rider_id']) && ctype_digit((string)$querySource['rider_id'])
-            ? (int)$querySource['rider_id']
-            : 0;
 
         $viewOrderId = isset($querySource['view']) && ctype_digit((string)$querySource['view']) ? (int)$querySource['view'] : null;
 
@@ -676,8 +671,7 @@ final class PetStoreReceptionistController extends Controller
         $todayPh = $phBounds['today'];
         $attemptService = new DeliveryAttemptService($this->db);
         $codRemitService = new CodRemittanceService($this->db);
-        $unitTracker = $codRemitService->getUnitDailyTracker($unitId);
-        $codRiders = $codRemitService->listUnitCodRiders($unitId);
+        $actionableRemit = $codRemitService->getUnitActionableRemittanceSummary($unitId);
 
         $sql = "SELECT co.*, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
                        c.phone AS customer_phone, ua.email AS customer_email,
@@ -690,42 +684,42 @@ final class PetStoreReceptionistController extends Controller
                 {$this->paymentSummaryJoinSql('order_id', 'co')}
                 LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
                 WHERE co.business_unit_id = ?";
+        $params = [$unitId];
 
-        if ($tab === 'void' || $statusFilter === 'void') {
-            $sql .= " AND co.order_status = 'void' AND co.void_removed_at IS NULL";
-            $params = [$unitId];
-            if ($tab === 'delivery') {
-                $sql .= " AND co.fulfillment_method = 'delivery'";
-            } elseif ($tab === 'pickup') {
-                $sql .= " AND co.fulfillment_method = 'pickup'";
+        if ($tab === 'queue') {
+            if ($statusFilter === 'pending') {
+                $sql .= " AND co.order_status = 'pending'";
+            } elseif ($statusFilter === 'cancelled') {
+                $sql .= " AND co.order_status = 'cancelled'";
+            } elseif ($statusFilter === 'void') {
+                $sql .= " AND co.order_status = 'void' AND co.void_removed_at IS NULL";
+            } else {
+                $sql .= " AND (co.order_status IN ('pending', 'cancelled') OR (co.order_status = 'void' AND co.void_removed_at IS NULL))";
             }
-        } else {
-            $sql .= " AND co.order_status <> 'void'";
-            $params = [$unitId];
-
-            if ($tab === 'delivery') {
-                $sql .= " AND co.fulfillment_method = 'delivery'";
-            } elseif ($tab === 'pickup') {
-                $sql .= " AND co.fulfillment_method = 'pickup'";
+        } elseif ($tab === 'delivery') {
+            $sql .= " AND co.fulfillment_method = 'delivery' AND co.order_status NOT IN ('cancelled', 'void')";
+            if ($statusFilter === 'ready') {
+                $sql .= " AND co.order_status IN ('confirmed', 'processing')";
+            } elseif ($statusFilter === 'waiting_handover') {
+                $sql .= " AND co.order_status = 'completed' AND co.cod_remittance_stage = 'AWAITING_RECEPTIONIST'";
+            } elseif ($statusFilter !== 'all') {
+                $sql .= " AND co.order_status = ?";
+                $params[] = $statusFilter;
             }
-
-            if ($statusFilter !== 'all') {
+        } else { // pickup
+            $sql .= " AND co.fulfillment_method = 'pickup' AND co.order_status NOT IN ('cancelled', 'void')";
+            if ($statusFilter === 'ready') {
+                $sql .= " AND co.order_status IN ('confirmed', 'processing')";
+            } elseif ($statusFilter !== 'all') {
                 $sql .= " AND co.order_status = ?";
                 $params[] = $statusFilter;
             }
         }
 
-        if ($remitFilter === 'waiting_handover') {
-            $sql .= " AND co.fulfillment_method = 'delivery' AND co.order_status = 'completed' AND co.cod_remittance_stage = 'AWAITING_RECEPTIONIST'";
-        } elseif ($remitFilter === 'pending_remittance') {
-            $sql .= " AND co.fulfillment_method = 'delivery' AND co.order_status = 'completed' AND co.cod_remittance_stage = 'AWAITING_BM'";
-        } elseif ($remitFilter === 'received') {
-            $sql .= " AND co.fulfillment_method = 'delivery' AND co.order_status = 'completed' AND co.cod_remittance_stage = 'RECEIVED_BY_BM'";
-        }
-
-        if ($riderFilter > 0) {
-            $sql .= " AND co.delivery_employee_id = ?";
-            $params[] = $riderFilter;
+        if ($paymentFilter === 'cod') {
+            $sql .= " AND LOWER(COALESCE(p.payment_method, '')) IN ('cod', 'cash')";
+        } elseif ($paymentFilter === 'online') {
+            $sql .= " AND LOWER(COALESCE(p.payment_method, '')) IN ('gcash', 'maya')";
         }
 
         if ($q !== '') {
@@ -743,17 +737,12 @@ final class PetStoreReceptionistController extends Controller
             $params[] = "%$q%";
         }
 
-        if ($tab === 'all') {
+        if ($tab === 'queue') {
             $sql .= " ORDER BY CASE co.order_status
                         WHEN 'pending' THEN 1
-                        WHEN 'ready_for_pickup' THEN 2
-                        WHEN 'out_for_delivery' THEN 2
-                        WHEN 'confirmed' THEN 3
-                        WHEN 'processing' THEN 3
-                        WHEN 'delivery_failed' THEN 3
-                        WHEN 'completed' THEN 4
-                        WHEN 'cancelled' THEN 4
-                        ELSE 5
+                        WHEN 'cancelled' THEN 2
+                        WHEN 'void' THEN 3
+                        ELSE 4
                       END ASC, co.order_date DESC, co.order_id DESC";
         } else {
             $sql .= " ORDER BY co.order_date DESC, co.order_id DESC";
@@ -762,27 +751,21 @@ final class PetStoreReceptionistController extends Controller
         $stmt->execute($params);
         $orders = $stmt->fetchAll();
 
-        $countParams = [];
-        if ($statusFilter === 'void') {
-            $nonVoidCond = "co.order_status = 'void' AND co.void_removed_at IS NULL";
-        } elseif ($statusFilter !== 'all') {
-            $nonVoidCond = "co.order_status <> 'void' AND co.order_status = ?";
-            $countParams[] = $statusFilter;
-            $countParams[] = $statusFilter;
-            $countParams[] = $statusFilter;
-        } else {
-            $nonVoidCond = "co.order_status <> 'void'";
-        }
         $countSql = "SELECT
-                        COALESCE(SUM(CASE WHEN {$nonVoidCond} THEN 1 ELSE 0 END), 0) AS cnt_all,
-                        COALESCE(SUM(CASE WHEN {$nonVoidCond} AND co.fulfillment_method = 'delivery' THEN 1 ELSE 0 END), 0) AS cnt_delivery,
-                        COALESCE(SUM(CASE WHEN {$nonVoidCond} AND co.fulfillment_method = 'pickup' THEN 1 ELSE 0 END), 0) AS cnt_pickup,
-                        COALESCE(SUM(CASE WHEN co.order_status = 'void' AND co.void_removed_at IS NULL THEN 1 ELSE 0 END), 0) AS cnt_void
+                        COALESCE(SUM(CASE WHEN (co.order_status IN ('pending', 'cancelled') OR (co.order_status = 'void' AND co.void_removed_at IS NULL)) THEN 1 ELSE 0 END), 0) AS cnt_queue,
+                        COALESCE(SUM(CASE WHEN co.fulfillment_method = 'delivery' AND co.order_status NOT IN ('cancelled', 'void') THEN 1 ELSE 0 END), 0) AS cnt_delivery,
+                        COALESCE(SUM(CASE WHEN co.fulfillment_method = 'pickup' AND co.order_status NOT IN ('cancelled', 'void') THEN 1 ELSE 0 END), 0) AS cnt_pickup
                      FROM customer_order co
                      JOIN customer c ON c.customer_id = co.customer_id
                      LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
+                     {$this->paymentSummaryJoinSql('order_id', 'co')}
                      WHERE co.business_unit_id = ?";
-        $countParams[] = $unitId;
+        $countParams = [$unitId];
+        if ($paymentFilter === 'cod') {
+            $countSql .= " AND LOWER(COALESCE(p.payment_method, '')) IN ('cod', 'cash')";
+        } elseif ($paymentFilter === 'online') {
+            $countSql .= " AND LOWER(COALESCE(p.payment_method, '')) IN ('gcash', 'maya')";
+        }
         if ($q !== '') {
             $cleanQ = ltrim($q, '#');
             if (str_starts_with(strtoupper($cleanQ), 'ORD-')) {
@@ -801,10 +784,9 @@ final class PetStoreReceptionistController extends Controller
         $cntStmt->execute($countParams);
         $cntRow = $cntStmt->fetch() ?: [];
         $tabCounts = [
-            'all' => (int)($cntRow['cnt_all'] ?? 0),
+            'queue' => (int)($cntRow['cnt_queue'] ?? 0),
             'delivery' => (int)($cntRow['cnt_delivery'] ?? 0),
             'pickup' => (int)($cntRow['cnt_pickup'] ?? 0),
-            'void' => (int)($cntRow['cnt_void'] ?? 0),
         ];
 
         $totalOrdersCount = count($orders);
@@ -955,10 +937,8 @@ final class PetStoreReceptionistController extends Controller
             'orders' => $orders,
             'totalOrdersCount' => $totalOrdersCount,
             'tabCounts' => $tabCounts,
-            'unitTracker' => $unitTracker,
-            'codRiders' => $codRiders,
-            'remitFilter' => $remitFilter,
-            'riderFilter' => $riderFilter,
+            'actionableRemit' => $actionableRemit,
+            'paymentFilter' => $paymentFilter,
             'currentPage' => $currentPage,
             'totalPages' => $totalPages,
             'perPage' => $perPage,
@@ -981,8 +961,8 @@ final class PetStoreReceptionistController extends Controller
             $queryParams = AsyncContext::currentQueryParams($baseUrl);
             unset($queryParams['view']);
             $viewData = $this->loadOrdersData($uid, $unitId, $unitName, $isSuper, $queryParams, $baseUrl);
-            $tabCounts = $viewData['tabCounts'] ?? ['all' => 0, 'delivery' => 0, 'pickup' => 0, 'void' => 0];
-            $tracker = $viewData['unitTracker'] ?? [];
+            $tabCounts = $viewData['tabCounts'] ?? ['queue' => 0, 'delivery' => 0, 'pickup' => 0];
+            $actionable = $viewData['actionableRemit'] ?? ['waiting_handover_total' => 0.0, 'waiting_handover_count' => 0];
             $regionHtml = $this->renderPartialToString('petstore_receptionist/_orders_results', $viewData);
             $this->respondJsonPayload([
                 'ok' => true,
@@ -990,18 +970,10 @@ final class PetStoreReceptionistController extends Controller
                 'toast_type' => 'success',
                 'region_html' => $regionHtml,
                 'stats' => [
-                    'tab_count_all' => '(' . (int)($tabCounts['all'] ?? 0) . ')',
+                    'tab_count_queue' => '(' . (int)($tabCounts['queue'] ?? 0) . ')',
                     'tab_count_delivery' => '(' . (int)($tabCounts['delivery'] ?? 0) . ')',
                     'tab_count_pickup' => '(' . (int)($tabCounts['pickup'] ?? 0) . ')',
-                    'tab_count_void' => '(' . (int)($tabCounts['void'] ?? 0) . ')',
-                    'rec_tracker_delivered' => '₱' . number_format((float)($tracker['total_delivered_today'] ?? 0), 2),
-                    'rec_tracker_delivered_cnt' => (int)($tracker['total_count_today'] ?? 0) . ' order(s)',
-                    'rec_tracker_waiting' => '₱' . number_format((float)($tracker['waiting_handover_total'] ?? 0), 2),
-                    'rec_tracker_waiting_cnt' => (int)($tracker['waiting_handover_count'] ?? 0) . ' order(s)',
-                    'rec_tracker_pending' => '₱' . number_format((float)($tracker['pending_remittance_total'] ?? 0), 2),
-                    'rec_tracker_pending_cnt' => (int)($tracker['pending_remittance_count'] ?? 0) . ' order(s)',
-                    'rec_tracker_received' => '₱' . number_format((float)($tracker['received_total'] ?? 0), 2),
-                    'rec_tracker_received_cnt' => (int)($tracker['received_count'] ?? 0) . ' order(s)',
+                    'rec_waiting_pill' => 'Waiting Handover: ₱' . number_format((float)($actionable['waiting_handover_total'] ?? 0), 2) . ' (' . (int)($actionable['waiting_handover_count'] ?? 0) . ')',
                 ],
             ], 200);
         }

@@ -1098,6 +1098,171 @@
     }
   }
 
+  // ---- Reusable Animated Searchable Barangay Combobox -----------------
+  var initBarangayCombobox = function (wrap) {
+    if (!wrap || wrap._brgyInit) return;
+    wrap._brgyInit = true;
+    var hiddenEl = wrap.querySelector('[data-brgy-hidden]');
+    var inputEl = wrap.querySelector('[data-brgy-input]');
+    var dropdownEl = wrap.querySelector('[data-brgy-dropdown]');
+    var emptyEl = wrap.querySelector('[data-brgy-empty]');
+    if (!hiddenEl || !inputEl || !dropdownEl) return;
+
+    var opts = Array.prototype.slice.call(dropdownEl.querySelectorAll('[data-brgy-option]'));
+    var groupLabels = Array.prototype.slice.call(dropdownEl.querySelectorAll('[data-brgy-group]'));
+    var activeIdx = -1;
+
+    var getVisibleOpts = function () {
+      return opts.filter(function (o) { return !o.hasAttribute('hidden'); });
+    };
+
+    var syncActive = function () {
+      var vis = getVisibleOpts();
+      opts.forEach(function (o) { o.classList.remove('is-active'); });
+      if (activeIdx >= 0 && activeIdx < vis.length) {
+        vis[activeIdx].classList.add('is-active');
+        if (typeof vis[activeIdx].scrollIntoView === 'function') {
+          vis[activeIdx].scrollIntoView({ block: 'nearest' });
+        }
+      }
+    };
+
+    var openList = function () {
+      wrap.classList.add('is-open');
+      inputEl.setAttribute('aria-expanded', 'true');
+    };
+
+    var closeList = function () {
+      wrap.classList.remove('is-open');
+      inputEl.setAttribute('aria-expanded', 'false');
+      activeIdx = -1;
+      opts.forEach(function (o) { o.classList.remove('is-active'); });
+    };
+
+    var filterList = function (shouldOpen) {
+      var q = (inputEl.value || '').trim().toLowerCase().replace(/^brgy\.?\s+|^barangay\s+/i, '');
+      var qAlt = q.replace(/\bsta\.?\b/g, 'santa');
+      var groupHasMatch = {};
+      var shownCount = 0;
+
+      opts.forEach(function (opt) {
+        var name = (opt.getAttribute('data-brgy-name') || opt.textContent || '').toLowerCase();
+        var dist = (opt.getAttribute('data-brgy-district') || '').toLowerCase();
+        var isOutside = opt.getAttribute('data-outside') === '1';
+        var match = q === '' || name.indexOf(q) !== -1 || name.indexOf(qAlt) !== -1 || dist.indexOf(q) !== -1 || (isOutside && 'outside'.indexOf(q) !== -1);
+        if (match) {
+          opt.removeAttribute('hidden');
+          shownCount++;
+          var grp = opt.getAttribute('data-brgy-district');
+          if (grp) groupHasMatch[grp] = true;
+        } else {
+          opt.setAttribute('hidden', '');
+        }
+      });
+
+      groupLabels.forEach(function (lbl) {
+        var grp = lbl.getAttribute('data-brgy-group') || '';
+        if (groupHasMatch[grp]) lbl.removeAttribute('hidden');
+        else lbl.setAttribute('hidden', '');
+      });
+
+      if (emptyEl) {
+        if (shownCount === 0) emptyEl.removeAttribute('hidden');
+        else emptyEl.setAttribute('hidden', '');
+      }
+
+      activeIdx = -1;
+      if (shouldOpen) openList();
+    };
+
+    var selectOption = function (opt) {
+      if (!opt) return;
+      var val = opt.getAttribute('data-brgy-value') || '';
+      var name = opt.getAttribute('data-brgy-name') || opt.textContent || '';
+      hiddenEl.value = val;
+      inputEl.value = name;
+      opts.forEach(function (o) {
+        o.classList.toggle('is-selected', o === opt);
+      });
+      closeList();
+      hiddenEl.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+
+    wrap._getSelectedOption = function () {
+      var cur = (hiddenEl.value || '').trim();
+      if (!cur) return null;
+      for (var i = 0; i < opts.length; i++) {
+        if ((opts[i].getAttribute('data-brgy-value') || '') === cur) {
+          return opts[i];
+        }
+      }
+      return null;
+    };
+
+    inputEl.addEventListener('focus', function () {
+      filterList(true);
+    });
+    inputEl.addEventListener('click', function () {
+      filterList(true);
+    });
+    inputEl.addEventListener('input', function () {
+      var sel = wrap._getSelectedOption();
+      var typed = (inputEl.value || '').trim().toLowerCase();
+      if (!sel || (sel.getAttribute('data-brgy-name') || '').trim().toLowerCase() !== typed) {
+        if (hiddenEl.value !== '') {
+          hiddenEl.value = '';
+          opts.forEach(function (o) { o.classList.remove('is-selected'); });
+          hiddenEl.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+      filterList(true);
+    });
+    inputEl.addEventListener('keydown', function (ev) {
+      var isOpen = wrap.classList.contains('is-open');
+      var vis = getVisibleOpts();
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        if (!isOpen) {
+          filterList(true);
+          vis = getVisibleOpts();
+        }
+        if (vis.length > 0) {
+          activeIdx = (activeIdx + 1) % vis.length;
+          syncActive();
+        }
+      } else if (ev.key === 'ArrowUp' && isOpen && vis.length > 0) {
+        ev.preventDefault();
+        activeIdx = (activeIdx <= 0 ? vis.length : activeIdx) - 1;
+        syncActive();
+      } else if (ev.key === 'Enter' && isOpen) {
+        if (activeIdx >= 0 && activeIdx < vis.length) {
+          ev.preventDefault();
+          selectOption(vis[activeIdx]);
+        } else if (vis.length === 1) {
+          ev.preventDefault();
+          selectOption(vis[0]);
+        }
+      } else if (ev.key === 'Escape' && isOpen) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeList();
+      }
+    });
+    opts.forEach(function (opt) {
+      opt.addEventListener('mousedown', function (ev) {
+        ev.preventDefault();
+        selectOption(opt);
+      });
+    });
+    document.addEventListener('mousedown', function (ev) {
+      if (!wrap.contains(ev.target)) {
+        closeList();
+      }
+    });
+  };
+
+  document.querySelectorAll('[data-brgy-combo]').forEach(initBarangayCombobox);
+
   // ---- Checkout Fulfillment Progressive Feedback ----------------------
   var checkoutForm = document.querySelector('[data-checkout-form]');
   if (checkoutForm) {
@@ -1111,8 +1276,9 @@
     var totalEl = summaryBox ? summaryBox.querySelector('[data-checkout-total]') : null;
     var radios = checkoutForm.querySelectorAll('input[name="fulfillment_method"]');
     var paymentRadios = checkoutForm.querySelectorAll('input[name="payment_method"]');
-    var barangaySelect = checkoutForm.querySelector('[data-barangay-select]');
-    var barangaySearch = checkoutForm.querySelector('#barangay_search_filter');
+    var barangayCombo = checkoutForm.querySelector('[data-checkout-barangay-combo]');
+    var barangayHidden = checkoutForm.querySelector('[data-barangay-select]');
+    var streetInput = checkoutForm.querySelector('#address_line1');
     var pickupRadio = checkoutForm.querySelector('#fulfillment-pickup-radio');
     var deliveryRadio = checkoutForm.querySelector('#fulfillment-delivery-radio');
     var deliveryLabel = checkoutForm.querySelector('#fulfillment-delivery-label');
@@ -1128,53 +1294,6 @@
       var val = Number(num || 0);
       return '₱' + val.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     };
-
-    // Keep an original snapshot of barangay options for instant search filtering
-    var originalBarangayGroups = [];
-    if (barangaySelect) {
-      Array.prototype.forEach.call(barangaySelect.children, function (node) {
-        if (node.tagName === 'OPTGROUP') {
-          var opts = [];
-          Array.prototype.forEach.call(node.children, function (opt) {
-            opts.push(opt.cloneNode(true));
-          });
-          originalBarangayGroups.push({ type: 'group', label: node.label, options: opts });
-        } else if (node.tagName === 'OPTION') {
-          originalBarangayGroups.push({ type: 'option', option: node.cloneNode(true) });
-        }
-      });
-    }
-
-    if (barangaySearch && barangaySelect) {
-      barangaySearch.addEventListener('input', function () {
-        var term = (barangaySearch.value || '').trim().toLowerCase();
-        var currentVal = barangaySelect.value;
-        barangaySelect.innerHTML = '';
-        originalBarangayGroups.forEach(function (entry) {
-          if (entry.type === 'option') {
-            var optClone = entry.option.cloneNode(true);
-            if (optClone.value === currentVal) optClone.selected = true;
-            barangaySelect.appendChild(optClone);
-          } else {
-            var matched = entry.options.filter(function (opt) {
-              var txt = (opt.textContent || '').toLowerCase();
-              var name = (opt.getAttribute('data-name') || '').toLowerCase();
-              return term === '' || txt.indexOf(term) !== -1 || name.indexOf(term) !== -1 || opt.value === currentVal;
-            });
-            if (matched.length > 0) {
-              var grp = document.createElement('optgroup');
-              grp.label = entry.label;
-              matched.forEach(function (opt) {
-                var c = opt.cloneNode(true);
-                if (c.value === currentVal) c.selected = true;
-                grp.appendChild(c);
-              });
-              barangaySelect.appendChild(grp);
-            }
-          }
-        });
-      });
-    }
 
     var updatePaymentButtonLabel = function () {
       if (!submitBtn) return;
@@ -1198,11 +1317,13 @@
       var originName = checkoutForm.getAttribute('data-origin-barangay') || 'Tetuan';
       var noPayment = checkoutForm.getAttribute('data-no-payment-available') === '1';
 
-      var selOpt = barangaySelect && barangaySelect.selectedIndex >= 0
-        ? barangaySelect.options[barangaySelect.selectedIndex]
+      var selOpt = (barangayCombo && typeof barangayCombo._getSelectedOption === 'function')
+        ? barangayCombo._getSelectedOption()
         : null;
-      var isOutside = Boolean(selOpt && (selOpt.getAttribute('data-outside') === '1' || selOpt.value === 'OUTSIDE'));
-      var hasSupportedBarangay = Boolean(selOpt && selOpt.value !== '' && !isOutside && selOpt.getAttribute('data-fee') !== null);
+      var rawVal = barangayHidden ? (barangayHidden.value || '').trim() : '';
+      var isOutside = Boolean((selOpt && selOpt.getAttribute('data-outside') === '1') || rawVal === 'OUTSIDE');
+      var hasSupportedBarangay = Boolean(selOpt && rawVal !== '' && !isOutside && selOpt.getAttribute('data-brgy-fee') !== null);
+      var hasStreet = Boolean(streetInput && streetInput.value.trim() !== '');
 
       if (deliveryRadio) {
         var disableDelivery = !unitDeliveryEnabled || isOutside;
@@ -1227,10 +1348,10 @@
 
       if (quoteBanner) {
         if (hasSupportedBarangay) {
-          var bName = selOpt.getAttribute('data-name') || '';
-          var bKm = parseFloat(selOpt.getAttribute('data-km') || '0') || 0;
-          var bFee = parseFloat(selOpt.getAttribute('data-fee') || '0') || 0;
-          var isSame = selOpt.getAttribute('data-same') === '1';
+          var bName = selOpt.getAttribute('data-brgy-name') || '';
+          var bKm = parseFloat(selOpt.getAttribute('data-brgy-km') || '0') || 0;
+          var bFee = parseFloat(selOpt.getAttribute('data-brgy-fee') || '0') || 0;
+          var isSame = selOpt.getAttribute('data-brgy-same') === '1';
           if (quoteBrgyEl) quoteBrgyEl.textContent = bName;
           if (quoteKmEl) quoteKmEl.textContent = isSame ? 'Same Barangay · ~0.00 km' : ('~' + bKm.toFixed(2) + ' km');
           if (quoteFeeEl) quoteFeeEl.textContent = formatPhpMoney(bFee);
@@ -1253,7 +1374,7 @@
         animateTextSwap(
           deliveryHint,
           isDelivery
-            ? 'Required for delivery: choose a supported Zamboanga City barangay and enter your street address.'
+            ? 'Required for delivery: choose a supported Zamboanga City barangay and enter your Drive / Street.'
             : 'Store Pickup selected (no delivery fee). Choose a supported barangay if you prefer delivery.'
         );
       }
@@ -1266,9 +1387,9 @@
           totalEl.textContent = pickupTotalFmt;
           if (feeNoteEl) feeNoteEl.textContent = '(Pickup — no delivery fee)';
         } else if (hasSupportedBarangay) {
-          var feeVal = parseFloat(selOpt.getAttribute('data-fee') || '0') || 0;
-          var kmVal = parseFloat(selOpt.getAttribute('data-km') || '0') || 0;
-          var brgyLabel = selOpt.getAttribute('data-name') || '';
+          var feeVal = parseFloat(selOpt.getAttribute('data-brgy-fee') || '0') || 0;
+          var kmVal = parseFloat(selOpt.getAttribute('data-brgy-km') || '0') || 0;
+          var brgyLabel = selOpt.getAttribute('data-brgy-name') || '';
           feeEl.textContent = formatPhpMoney(feeVal);
           totalEl.textContent = formatPhpMoney(subtotalRaw + feeVal);
           if (feeNoteEl) {
@@ -1281,14 +1402,17 @@
         }
       }
       if (submitBtn) {
-        submitBtn.disabled = noPayment || (isDelivery && (!unitDeliveryEnabled || !hasSupportedBarangay));
+        submitBtn.disabled = noPayment || (isDelivery && (!unitDeliveryEnabled || !hasSupportedBarangay || !hasStreet));
       }
     };
     radios.forEach(function (r) {
       r.addEventListener('change', updateFulfillment);
     });
-    if (barangaySelect) {
-      barangaySelect.addEventListener('change', updateFulfillment);
+    if (barangayHidden) {
+      barangayHidden.addEventListener('change', updateFulfillment);
+    }
+    if (streetInput) {
+      streetInput.addEventListener('input', updateFulfillment);
     }
     paymentRadios.forEach(function (r) {
       r.addEventListener('change', updatePaymentButtonLabel);
@@ -2360,7 +2484,7 @@
             var href = links[i].getAttribute('href');
             if (!href || href.startsWith('#') || href.startsWith('javascript:')) continue;
             var cleanHref = href.split('?')[0].replace(/\/+$/, '') || '/';
-            if (cleanHref === '/' || cleanHref === '/system-admin' || cleanHref === '/super-admin' || cleanHref === '/sysadmin' || cleanHref === '/workspace') {
+            if (cleanHref === '/' || cleanHref === '/system-admin' || cleanHref === '/super-admin' || cleanHref === '/sysadmin' || cleanHref === '/workspace' || cleanHref === '/manager') {
               continue;
             }
             if ((cleanCurrent === cleanHref || cleanCurrent.startsWith(cleanHref + '/')) && cleanHref.length > bestLen) {
@@ -4367,10 +4491,26 @@
         var coPayOptions = coModal.querySelectorAll('[data-co-pay-option]');
 
         var deliveryFeeConfigured = productsRoot.getAttribute('data-delivery-fee-configured') === '1';
-        var deliveryFeeVal = deliveryFeeConfigured ? (parseFloat(productsRoot.getAttribute('data-delivery-fee') || '0') || 0) : 0;
+        var coBrgyCombo = coModal.querySelector('[data-co-barangay-combo]');
+        var coBrgyHidden = coModal.querySelector('[data-co-field="barangay_id"]');
+        var coStreetEl = coModal.querySelector('[data-co-field="street"]');
+        var coOutsideNotice = coModal.querySelector('[data-co-outside-notice]');
+        var coDeliveryTabBtn = coModal.querySelector('[data-co-tab="delivery"]');
         var coFulfillment = 'pickup';
         var coSelectedPayment = '';
         var coBusy = false;
+
+        function getCoSelectedBarangay() {
+          if (!coBrgyCombo || typeof coBrgyCombo._getSelectedOption !== 'function') {
+            return { opt: null, id: '', isOutside: false, fee: null };
+          }
+          var opt = coBrgyCombo._getSelectedOption();
+          var idVal = coBrgyHidden ? (coBrgyHidden.value || '').trim() : '';
+          var isOutside = Boolean((opt && opt.getAttribute('data-outside') === '1') || idVal === 'OUTSIDE');
+          var feeAttr = opt && !isOutside ? opt.getAttribute('data-brgy-fee') : null;
+          var feeNum = (feeAttr !== null && feeAttr !== '') ? (parseFloat(feeAttr) || 0) : null;
+          return { opt: opt, id: idVal, isOutside: isOutside, fee: feeNum };
+        }
 
         function generateFreshToken() {
           var chars = '0123456789abcdef';
@@ -4394,13 +4534,30 @@
 
         function computeFinalTotal() {
           var sub = Number(unitCartState.total || 0);
-          if (coFulfillment === 'delivery' && deliveryFeeConfigured) {
-            return Math.round((sub + deliveryFeeVal) * 100) / 100;
+          var brgy = getCoSelectedBarangay();
+          if (coFulfillment === 'delivery' && deliveryFeeConfigured && brgy.fee !== null) {
+            return Math.round((sub + brgy.fee) * 100) / 100;
           }
           return Math.round(sub * 100) / 100;
         }
 
         function syncCoTotalsAndTabs() {
+          var brgy = getCoSelectedBarangay();
+          var streetReady = Boolean(coStreetEl && coStreetEl.value.trim() !== '');
+          var brgyReady = Boolean(brgy.opt && brgy.id !== '' && !brgy.isOutside && brgy.fee !== null);
+
+          if (coOutsideNotice) {
+            if (brgy.isOutside) coOutsideNotice.removeAttribute('hidden');
+            else coOutsideNotice.setAttribute('hidden', '');
+          }
+          if (coDeliveryTabBtn) {
+            coDeliveryTabBtn.disabled = !deliveryFeeConfigured || brgy.isOutside;
+          }
+          if (brgy.isOutside && coFulfillment === 'delivery') {
+            coFulfillment = 'pickup';
+            setCoError(coReviewErr, 'Delivery is only available within our 35 supported Zamboanga City barangays. Switched to Pick-up.');
+          }
+
           coTabs.forEach(function (tab) {
             var isSel = tab.getAttribute('data-co-tab') === coFulfillment;
             tab.classList.toggle('is-active', isSel);
@@ -4418,7 +4575,13 @@
             coSubtotalEl.textContent = unitCartState.total_formatted || formatPeso(unitCartState.total);
           }
           if (coFeeEl) {
-            coFeeEl.textContent = deliveryFeeConfigured ? formatPeso(deliveryFeeVal) : 'Unavailable';
+            if (!deliveryFeeConfigured) {
+              coFeeEl.textContent = 'Unavailable';
+            } else if (brgyReady) {
+              coFeeEl.textContent = formatPeso(brgy.fee);
+            } else {
+              coFeeEl.textContent = 'Select barangay';
+            }
           }
           var totalFmt = (coFulfillment === 'delivery' && !deliveryFeeConfigured)
             ? 'Unavailable'
@@ -4431,7 +4594,8 @@
               ' · ' + cnt + ' item' + (cnt === 1 ? '' : 's');
           }
           if (coNextBtn) {
-            var blockNext = (unitCartState.count <= 0) || (coFulfillment === 'delivery' && !deliveryFeeConfigured);
+            var blockNext = (unitCartState.count <= 0)
+              || (coFulfillment === 'delivery' && (!deliveryFeeConfigured || !brgyReady || !streetReady));
             coNextBtn.disabled = blockNext;
           }
         }
@@ -4613,110 +4777,16 @@
           });
         });
 
-        // Suggestive Barangay combobox (Zamboanga City Geographic District barangays)
-        var brgyInputEl = coModal.querySelector('[data-co-field="barangay"]');
-        var brgyListEl = coModal.querySelector('[data-co-barangay-list]');
-        if (brgyInputEl && brgyListEl) {
-          var brgyOpts = Array.prototype.slice.call(brgyListEl.querySelectorAll('[data-co-barangay-opt]'));
-          var brgyActiveIdx = -1;
-
-          function getVisibleBrgyOpts() {
-            return brgyOpts.filter(function (li) { return !li.hasAttribute('hidden'); });
-          }
-
-          function closeBrgyList() {
-            brgyListEl.setAttribute('hidden', '');
-            brgyInputEl.setAttribute('aria-expanded', 'false');
-            brgyActiveIdx = -1;
-            brgyOpts.forEach(function (li) { li.classList.remove('is-active'); });
-          }
-
-          function syncBrgyHighlight() {
-            var vis = getVisibleBrgyOpts();
-            brgyOpts.forEach(function (li) { li.classList.remove('is-active'); });
-            if (brgyActiveIdx >= 0 && brgyActiveIdx < vis.length) {
-              vis[brgyActiveIdx].classList.add('is-active');
-              if (typeof vis[brgyActiveIdx].scrollIntoView === 'function') {
-                vis[brgyActiveIdx].scrollIntoView({ block: 'nearest' });
-              }
-            }
-          }
-
-          function filterBrgyList(openIfMatches) {
-            var q = (brgyInputEl.value || '').trim().toLowerCase().replace(/^brgy\.?\s+|^barangay\s+/i, '');
-            var qAlt = q.replace(/\bsta\.?\b/g, 'santa');
-            var shown = 0;
-            brgyOpts.forEach(function (li) {
-              var val = (li.getAttribute('data-co-barangay-opt') || '').toLowerCase();
-              var match = q === '' || val.indexOf(q) !== -1 || val.indexOf(qAlt) !== -1;
-              if (match) {
-                li.removeAttribute('hidden');
-                shown++;
-              } else {
-                li.setAttribute('hidden', '');
-              }
-            });
-            brgyActiveIdx = -1;
-            if (openIfMatches && shown > 0) {
-              brgyListEl.removeAttribute('hidden');
-              brgyInputEl.setAttribute('aria-expanded', 'true');
-            } else {
-              closeBrgyList();
-            }
-          }
-
-          function pickBrgyOption(li) {
-            if (!li) return;
-            brgyInputEl.value = li.getAttribute('data-co-barangay-opt') || li.textContent || '';
+        if (coBrgyHidden) {
+          coBrgyHidden.addEventListener('change', function () {
             setCoError(coReviewErr, '');
-            closeBrgyList();
-          }
-
-          brgyInputEl.addEventListener('focus', function () {
-            filterBrgyList(true);
+            syncCoTotalsAndTabs();
           });
-          brgyInputEl.addEventListener('click', function () {
-            filterBrgyList(true);
-          });
-          brgyInputEl.addEventListener('input', function () {
+        }
+        if (coStreetEl) {
+          coStreetEl.addEventListener('input', function () {
             setCoError(coReviewErr, '');
-            filterBrgyList(true);
-          });
-          brgyInputEl.addEventListener('blur', function () {
-            setTimeout(closeBrgyList, 120);
-          });
-          brgyInputEl.addEventListener('keydown', function (ev) {
-            var isOpen = !brgyListEl.hasAttribute('hidden');
-            var vis = getVisibleBrgyOpts();
-            if (ev.key === 'ArrowDown') {
-              ev.preventDefault();
-              if (!isOpen) {
-                filterBrgyList(true);
-                vis = getVisibleBrgyOpts();
-              }
-              if (vis.length > 0) {
-                brgyActiveIdx = (brgyActiveIdx + 1) % vis.length;
-                syncBrgyHighlight();
-              }
-            } else if (ev.key === 'ArrowUp' && isOpen && vis.length > 0) {
-              ev.preventDefault();
-              brgyActiveIdx = (brgyActiveIdx <= 0 ? vis.length : brgyActiveIdx) - 1;
-              syncBrgyHighlight();
-            } else if (ev.key === 'Enter' && isOpen && brgyActiveIdx >= 0 && brgyActiveIdx < vis.length) {
-              ev.preventDefault();
-              pickBrgyOption(vis[brgyActiveIdx]);
-            } else if (ev.key === 'Escape' && isOpen) {
-              ev.preventDefault();
-              ev.stopPropagation();
-              closeBrgyList();
-            }
-          });
-
-          brgyOpts.forEach(function (li) {
-            li.addEventListener('mousedown', function (ev) {
-              ev.preventDefault();
-              pickBrgyOption(li);
-            });
+            syncCoTotalsAndTabs();
           });
         }
 
@@ -4774,10 +4844,11 @@
                 setCoError(coReviewErr, 'Delivery is currently unavailable for this store.');
                 return;
               }
+              var brgyCheck = getCoSelectedBarangay();
               var brgyEl = coModal.querySelector('[data-co-field="barangay"]');
               var streetEl = coModal.querySelector('[data-co-field="street"]');
-              if (!brgyEl || !brgyEl.value.trim()) {
-                setCoError(coReviewErr, 'Please enter your Barangay in Zamboanga City.');
+              if (!brgyCheck.opt || !brgyCheck.id || brgyCheck.isOutside) {
+                setCoError(coReviewErr, 'Please select a supported Zamboanga City Barangay.');
                 if (brgyEl) brgyEl.focus();
                 return;
               }
@@ -4834,21 +4905,16 @@
               }
             }
 
-            var brgyRaw = ((coModal.querySelector('[data-co-field="barangay"]') || {}).value || '').trim();
+            var brgySubmit = getCoSelectedBarangay();
             var streetRaw = ((coModal.querySelector('[data-co-field="street"]') || {}).value || '').trim();
             var unitNoRaw = ((coModal.querySelector('[data-co-field="unit_no"]') || {}).value || '').trim();
-            var brgyFormatted = brgyRaw !== ''
-              ? (/^(brgy\.?|barangay)\s+/i.test(brgyRaw) ? brgyRaw : ('Brgy. ' + brgyRaw))
-              : '';
-            var composedAddr1 = coFulfillment === 'delivery'
-              ? (streetRaw + (brgyFormatted ? (', ' + brgyFormatted) : ''))
-              : '';
 
             var params = {
               fulfillment_method: coFulfillment,
               payment_method: coSelectedPayment,
               checkout_token: productsRoot.getAttribute('data-checkout-token') || generateFreshToken(),
-              address_line1: composedAddr1,
+              delivery_barangay_id: coFulfillment === 'delivery' ? brgySubmit.id : '',
+              address_line1: coFulfillment === 'delivery' ? streetRaw : '',
               address_line2: coFulfillment === 'delivery' ? unitNoRaw : '',
               city: coFulfillment === 'delivery' ? 'Zamboanga City' : '',
               province: coFulfillment === 'delivery' ? 'Zamboanga del Sur' : '',
@@ -8992,4 +9058,137 @@
       });
     });
   })();
+})();
+
+
+// ---- Customer Notification Bell Dropdown --------------------------------
+(function () {
+  var wrap = document.querySelector('[data-notif-wrap]');
+  if (!wrap) return;
+  var toggleBtn = wrap.querySelector('[data-notif-toggle]');
+  var badgeEl = wrap.querySelector('[data-notif-badge]');
+  var markAllBtn = wrap.querySelector('[data-notif-mark-all]');
+  var items = wrap.querySelectorAll('[data-notif-item]');
+
+  var setOpen = function (open) {
+    wrap.classList.toggle('is-open', open);
+    if (toggleBtn) {
+      toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+  };
+
+  var updateBadge = function (count) {
+    var n = Math.max(0, parseInt(count, 10) || 0);
+    if (badgeEl) {
+      if (n > 0) {
+        badgeEl.textContent = n > 99 ? '99+' : String(n);
+        badgeEl.removeAttribute('hidden');
+      } else {
+        badgeEl.textContent = '0';
+        badgeEl.setAttribute('hidden', '');
+      }
+    }
+    if (markAllBtn && n === 0) {
+      markAllBtn.setAttribute('hidden', '');
+    }
+    if (toggleBtn) {
+      toggleBtn.setAttribute('aria-label', n > 0 ? ('Notifications (' + n + ' unread)') : 'Notifications');
+    }
+  };
+
+  var getCsrf = function () {
+    return wrap.getAttribute('data-csrf-token') || '';
+  };
+
+  if (toggleBtn) {
+    toggleBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      setOpen(!wrap.classList.contains('is-open'));
+    });
+  }
+
+  document.addEventListener('mousedown', function (ev) {
+    if (!wrap.contains(ev.target)) {
+      setOpen(false);
+    }
+  });
+
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape' && wrap.classList.contains('is-open')) {
+      setOpen(false);
+    }
+  });
+
+  if (markAllBtn) {
+    markAllBtn.addEventListener('click', function () {
+      markAllBtn.disabled = true;
+      var body = new URLSearchParams();
+      body.append('csrf_token', getCsrf());
+      fetch('/notifications/mark-all-read', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'X-Requested-With': 'XMLHttpRequest',
+          'Accept': 'application/json'
+        },
+        body: body.toString(),
+        credentials: 'same-origin'
+      })
+        .then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json();
+        })
+        .then(function (data) {
+          if (data && data.csrf_token) {
+            wrap.setAttribute('data-csrf-token', data.csrf_token);
+          }
+          if (data && data.ok) {
+            items.forEach(function (el) { el.classList.remove('is-unread'); });
+            updateBadge(0);
+          } else {
+            markAllBtn.disabled = false;
+          }
+        })
+        .catch(function () {
+          markAllBtn.disabled = false;
+        });
+    });
+  }
+
+  items.forEach(function (el) {
+    el.addEventListener('click', function (ev) {
+      if (!el.classList.contains('is-unread')) return;
+      var nid = el.getAttribute('data-notif-id');
+      if (!nid) return;
+      var targetHref = el.getAttribute('href') || '/orders';
+      ev.preventDefault();
+      el.classList.remove('is-unread');
+      var body = new URLSearchParams();
+      body.append('csrf_token', getCsrf());
+      fetch('/notifications/' + encodeURIComponent(nid) + '/read', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'X-Requested-With': 'XMLHttpRequest',
+          'Accept': 'application/json'
+        },
+        body: body.toString(),
+        credentials: 'same-origin',
+        keepalive: true
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (data && data.csrf_token) {
+            wrap.setAttribute('data-csrf-token', data.csrf_token);
+          }
+          if (data && typeof data.unread_count !== 'undefined') {
+            updateBadge(data.unread_count);
+          }
+        })
+        .catch(function () {})
+        .finally(function () {
+          window.location.href = targetHref;
+        });
+    });
+  });
 })();

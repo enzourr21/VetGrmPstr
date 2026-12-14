@@ -277,9 +277,11 @@ if (!empty($selectedOrder)) {
 
   $isHistoryTab = ($activeTab === 'history');
 
+  $assignedEmpId = (int)($orderModal['delivery_employee_id'] ?? 0);
+  $isUnclaimedOutForDelivery = ($st === 'out_for_delivery' && $assignedEmpId === 0);
   $canDispatch = $isCourier
       && !$isHistoryTab
-      && $st === 'processing'
+      && ($st === 'processing' || $isUnclaimedOutForDelivery)
       && !empty($orderModal['payment_eligible'])
       && $attemptCount === 0;
   $canRetryDispatch = $isCourier
@@ -287,16 +289,16 @@ if (!empty($selectedOrder)) {
       && $st === 'delivery_failed'
       && !empty($orderModal['can_retry_now'])
       && !empty($orderModal['payment_eligible']);
-  $assignedEmpId = (int)($orderModal['delivery_employee_id'] ?? 0);
   $canCompleteOrFail = $isCourier
       && !$isHistoryTab
       && $st === 'out_for_delivery'
-      && ($assignedEmpId === (int)($empId ?? 0) || $assignedEmpId === 0 || !empty($isSuper));
+      && $assignedEmpId > 0
+      && ($assignedEmpId === (int)($empId ?? 0) || !empty($isSuper));
   $isPendingCod = empty($orderModal['is_refunded'])
       && in_array(strtolower(trim((string)($orderModal['payment_method'] ?? ''))), ['cod', 'cash'], true)
       && (string)($orderModal['payment_status'] ?? '') === 'pending';
   $hasCompletedCodAction = ($st === 'completed') && $isPendingCod;
-  $hasCourierActionCard = ($st === 'processing')
+  $hasCourierActionCard = ($st === 'processing' || $isUnclaimedOutForDelivery)
       || ($st === 'delivery_failed')
       || $canCompleteOrFail
       || $hasCompletedCodAction;
@@ -442,7 +444,7 @@ if (!empty($selectedOrder)) {
           <section class="card dlv-actions-card" aria-label="Courier actions">
             <h4 class="od-section-title" style="margin-bottom: 0.85rem;">Delivery actions</h4>
 
-            <?php if ($st === 'processing'): ?>
+            <?php if ($st === 'processing' || $isUnclaimedOutForDelivery): ?>
               <?php if ($canDispatch): ?>
                 <form method="post" action="/delivery/orders/<?= $ordId ?>/dispatch" data-async-mutate data-async-target="delivery-orders-results" data-async-pending="Dispatching..." style="margin: 0;">
                   <div class="async-form-errors" data-async-form-errors hidden></div>

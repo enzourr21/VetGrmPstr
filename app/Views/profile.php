@@ -131,34 +131,89 @@
     <?php if (isset($errors['phone'])): ?><div class="field-error"><?= e($errors['phone']) ?></div><?php endif; ?>
   </div>
 
+  <?php
+    $zamboangaBarangays = is_array($zamboangaBarangays ?? null) ? $zamboangaBarangays : [];
+    $profileByDistrict = ['District I' => [], 'District II' => []];
+    $profileBrgyMap = [];
+    foreach ($zamboangaBarangays as $zb) {
+        $dist = (string)($zb['district'] ?? 'District I');
+        $profileByDistrict[$dist][] = $zb;
+        $profileBrgyMap[(string)$zb['barangay_id']] = (string)$zb['barangay_name'];
+    }
+    $savedBrgyId = (string)($c['address_barangay_id'] ?? '');
+    $savedBrgyName = trim((string)($c['address_barangay_name'] ?? ''));
+    if ($savedBrgyId !== '' && $savedBrgyId !== 'OUTSIDE' && isset($profileBrgyMap[$savedBrgyId])) {
+        $savedBrgyDisplay = $profileBrgyMap[$savedBrgyId];
+    } elseif ($savedBrgyId === 'OUTSIDE' || strcasecmp($savedBrgyName, 'Outside Supported Barangays') === 0) {
+        $savedBrgyId = 'OUTSIDE';
+        $savedBrgyDisplay = 'Outside Supported Barangays';
+    } else {
+        $savedBrgyDisplay = '';
+    }
+    $savedStreet = (string)($c['address_street'] ?? '');
+    $savedUnit = (string)($c['address_unit'] ?? '');
+  ?>
   <h2>Default delivery address</h2>
-  <div class="form-grid-2">
-    <div class="field">
-      <div class="field-label-row"><label for="address_line1" style="margin:0">Address line 1</label><span class="label-optional">Optional</span></div>
-      <input id="address_line1" name="address_line1" type="text" value="<?= e($c['address_line1'] ?? '') ?>">
-      <?php if (isset($errors['address_line1'])): ?><div class="field-error"><?= e($errors['address_line1']) ?></div><?php endif; ?>
+  <p class="caption muted" style="margin: -0.35rem 0 0.9rem 0;">Zamboanga City (7000) — saved address autofills automatically at Delivery checkout.</p>
+
+  <div class="field">
+    <div class="field-label-row"><label for="profile-barangay-input" style="margin:0">Barangay</label></div>
+    <div class="brgy-combo-wrap" data-brgy-combo>
+      <input type="hidden" name="address_barangay_id" value="<?= e($savedBrgyId) ?>" data-brgy-hidden>
+      <div class="brgy-combo-input-wrap">
+        <input id="profile-barangay-input"
+               type="text"
+               class="brgy-combo-input"
+               value="<?= e($savedBrgyDisplay) ?>"
+               placeholder="Search Zamboanga City barangay (e.g. Tetuan, Tumaga, Ayala)…"
+               autocomplete="off"
+               role="combobox"
+               aria-autocomplete="list"
+               aria-expanded="false"
+               aria-controls="profile-barangay-list"
+               data-brgy-input>
+        <svg class="brgy-combo-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+      </div>
+      <div class="brgy-combo-dropdown" id="profile-barangay-list" role="listbox" aria-label="Zamboanga City barangays" data-brgy-dropdown>
+        <?php foreach (['District I', 'District II'] as $distLabel): ?>
+          <?php if (!empty($profileByDistrict[$distLabel])): ?>
+            <div class="brgy-combo-group-label" data-brgy-group="<?= e($distLabel) ?>"><?= e($distLabel) ?></div>
+            <?php foreach ($profileByDistrict[$distLabel] as $zb): ?>
+              <div class="brgy-combo-option <?= $savedBrgyId === (string)$zb['barangay_id'] ? 'is-selected' : '' ?>"
+                   role="option"
+                   data-brgy-option
+                   data-brgy-value="<?= (int)$zb['barangay_id'] ?>"
+                   data-brgy-name="<?= e($zb['barangay_name']) ?>"
+                   data-brgy-district="<?= e($distLabel) ?>">
+                <span><?= e($zb['barangay_name']) ?></span>
+              </div>
+            <?php endforeach; ?>
+          <?php endif; ?>
+        <?php endforeach; ?>
+        <div class="brgy-combo-option brgy-combo-option--outside <?= $savedBrgyId === 'OUTSIDE' ? 'is-selected' : '' ?>"
+             role="option"
+             data-brgy-option
+             data-brgy-value="OUTSIDE"
+             data-brgy-name="Outside Supported Barangays"
+             data-outside="1">
+          <span>Outside Supported Barangays</span>
+        </div>
+        <div class="brgy-combo-empty" data-brgy-empty hidden>No matching barangay found.</div>
+      </div>
     </div>
-    <div class="field">
-      <div class="field-label-row"><label for="address_line2" style="margin:0">Address line 2</label><span class="label-optional">Optional</span></div>
-      <input id="address_line2" name="address_line2" type="text" value="<?= e($c['address_line2'] ?? '') ?>">
-      <?php if (isset($errors['address_line2'])): ?><div class="field-error"><?= e($errors['address_line2']) ?></div><?php endif; ?>
-    </div>
+    <?php if (isset($errors['address_barangay_id'])): ?><div class="field-error"><?= e($errors['address_barangay_id']) ?></div><?php endif; ?>
   </div>
-  <div class="form-grid-3" style="margin-top:0.85rem">
+
+  <div class="form-grid-2" style="margin-top:0.85rem">
     <div class="field">
-      <div class="field-label-row"><label for="city" style="margin:0">City</label><span class="label-optional">Optional</span></div>
-      <input id="city" name="city" type="text" value="<?= e($c['city'] ?? '') ?>">
-      <?php if (isset($errors['city'])): ?><div class="field-error"><?= e($errors['city']) ?></div><?php endif; ?>
+      <div class="field-label-row"><label for="address_street" style="margin:0">Drive / Street (Dr. / St.)</label><span class="caption muted">Required with Barangay</span></div>
+      <input id="address_street" name="address_street" type="text" maxlength="255" value="<?= e($savedStreet) ?>" placeholder="e.g. Don Alfaro St. or Santa Maria Dr.">
+      <?php if (isset($errors['address_street'])): ?><div class="field-error"><?= e($errors['address_street']) ?></div><?php endif; ?>
     </div>
     <div class="field">
-      <div class="field-label-row"><label for="province" style="margin:0">Province / State</label><span class="label-optional">Optional</span></div>
-      <input id="province" name="province" type="text" value="<?= e($c['province'] ?? '') ?>">
-      <?php if (isset($errors['province'])): ?><div class="field-error"><?= e($errors['province']) ?></div><?php endif; ?>
-    </div>
-    <div class="field">
-      <div class="field-label-row"><label for="postal_code" style="margin:0">Postal code</label><span class="label-optional">Optional</span></div>
-      <input id="postal_code" name="postal_code" type="text" value="<?= e($c['postal_code'] ?? '') ?>">
-      <?php if (isset($errors['postal_code'])): ?><div class="field-error"><?= e($errors['postal_code']) ?></div><?php endif; ?>
+      <div class="field-label-row"><label for="address_unit" style="margin:0">House No. / Apt No. / Room No.</label><span class="label-optional">Optional</span></div>
+      <input id="address_unit" name="address_unit" type="text" maxlength="120" value="<?= e($savedUnit) ?>" placeholder="e.g. House #12, Apt 3B, Room 204">
+      <?php if (isset($errors['address_unit'])): ?><div class="field-error"><?= e($errors['address_unit']) ?></div><?php endif; ?>
     </div>
   </div>
 

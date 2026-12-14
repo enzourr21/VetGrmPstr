@@ -2,144 +2,110 @@
 $unitName = $unitName ?? 'Pet Store';
 $ordersBaseUrl = $ordersBaseUrl ?? '/petstore/receptionist/orders';
 $title = $title ?? "Orders · {$unitName} Receptionist";
-$activeTab = $activeTab ?? 'all';
+$activeTab = $activeTab ?? 'queue';
 $statusFilter = $statusFilter ?? 'all';
-$remitFilter = $remitFilter ?? 'all';
-$riderFilter = (int)($riderFilter ?? 0);
-$codRiders = is_array($codRiders ?? null) ? $codRiders : [];
+$paymentFilter = $paymentFilter ?? 'all';
 $q = $searchQuery ?? '';
 $tabCounts = is_array($tabCounts ?? null) ? $tabCounts : [];
-$tracker = is_array($unitTracker ?? null) ? $unitTracker : [
-    'today_label' => date('M j, Y'),
-    'total_delivered_today' => 0.0,
-    'total_count_today' => 0,
+$actionableRemit = is_array($actionableRemit ?? null) ? $actionableRemit : [
     'waiting_handover_total' => 0.0,
     'waiting_handover_count' => 0,
-    'pending_remittance_total' => 0.0,
-    'pending_remittance_count' => 0,
-    'received_total' => 0.0,
-    'received_count' => 0,
 ];
+$waitingTotal = (float)($actionableRemit['waiting_handover_total'] ?? 0.0);
+$waitingCount = (int)($actionableRemit['waiting_handover_count'] ?? 0);
 
 $tabs = [
-    'all' => 'All Orders',
+    'queue' => 'Order Queue',
     'delivery' => 'Delivery Orders',
     'pickup' => 'Pickup Orders',
-    'void' => 'Voided Orders',
 ];
 
-$remitChips = [
-    'all' => 'All Remittance',
-    'waiting_handover' => 'Waiting Handover',
-    'pending_remittance' => 'Pending Remittance',
-    'received' => 'Received',
+$statusOptionsByTab = [
+    'queue' => [
+        'all' => 'All Queue',
+        'pending' => 'Pending',
+        'cancelled' => 'Cancelled',
+        'void' => 'Void',
+    ],
+    'delivery' => [
+        'all' => 'All Delivery',
+        'pending' => 'Pending',
+        'ready' => 'Ready',
+        'out_for_delivery' => 'Out for Delivery',
+        'delivery_failed' => 'Delivery Failed',
+        'waiting_handover' => 'Waiting Handover',
+        'completed' => 'Completed',
+    ],
+    'pickup' => [
+        'all' => 'All Pickup',
+        'pending' => 'Pending',
+        'ready' => 'Ready',
+        'ready_for_pickup' => 'Awaiting Customer',
+        'completed' => 'Completed',
+    ],
 ];
+$currentStatusOptions = $statusOptionsByTab[$activeTab] ?? $statusOptionsByTab['queue'];
 
-$buildUrl = static function (array $overrides = []) use ($ordersBaseUrl, $activeTab, $statusFilter, $remitFilter, $riderFilter, $q): string {
+$buildUrl = static function (array $overrides = []) use ($ordersBaseUrl, $activeTab, $statusFilter, $paymentFilter, $q): string {
     $params = [
         'tab' => $overrides['tab'] ?? $activeTab,
     ];
-    $st = $overrides['status'] ?? $statusFilter;
+    $st = array_key_exists('status', $overrides) ? $overrides['status'] : $statusFilter;
     if ($st !== 'all' && $st !== '') {
         $params['status'] = $st;
     }
-    $rf = $overrides['remit_stage'] ?? $remitFilter;
-    if ($rf !== 'all' && $rf !== '') {
-        $params['remit_stage'] = $rf;
+    $pm = array_key_exists('payment', $overrides) ? $overrides['payment'] : $paymentFilter;
+    if ($pm !== 'all' && $pm !== '') {
+        $params['payment'] = $pm;
     }
-    $rid = $overrides['rider_id'] ?? $riderFilter;
-    if ((int)$rid > 0) {
-        $params['rider_id'] = (int)$rid;
-    }
-    $search = $overrides['q'] ?? $q;
+    $search = array_key_exists('q', $overrides) ? $overrides['q'] : $q;
     if ($search !== '') {
         $params['q'] = $search;
     }
     return $ordersBaseUrl . '?' . http_build_query($params);
 };
+$waitingPillActive = ($activeTab === 'delivery' && $statusFilter === 'waiting_handover');
 ?>
 
-<div class="page-head" style="margin-bottom: 1.25rem;">
+<div class="page-head" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; margin-bottom: 1.25rem;">
   <div>
     <p class="eyebrow"><?= e($unitName) ?> Receptionist Workspace</p>
-    <h1>Orders &amp; COD Remittances</h1>
+    <h1>Orders</h1>
     <p class="muted" style="margin: 0.2rem 0 0;">Manage retail pickup/delivery orders and confirm DP-delivered COD cash handovers for <?= e($unitName) ?>.</p>
+  </div>
+  <div>
+    <a href="<?= e($buildUrl(['tab' => 'delivery', 'status' => 'waiting_handover', 'payment' => 'all', 'q' => ''])) ?>"
+       class="orders-remit-pill orders-remit-pill--amber <?= $waitingPillActive ? 'is-active' : '' ?>"
+       data-async-stat="rec_waiting_pill"
+       title="View Delivery Orders waiting for DP COD cash handover">
+      Waiting Handover: ₱<?= number_format($waitingTotal, 2) ?> (<?= $waitingCount ?>)
+    </a>
   </div>
 </div>
 
-<!-- Receptionist Daily Remittance Tracker (Today in Asia/Manila — DP-Confirmed COD Deliveries Only) -->
-<section class="card" style="margin-bottom: 1.5rem; padding: 1.15rem 1.35rem;" aria-label="Daily COD Remittance Tracker">
-  <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.85rem;">
-    <div>
-      <h2 style="margin: 0; font-size: 1.05rem;">Daily COD Remittance Tracker</h2>
-      <p class="caption muted" style="margin: 0.15rem 0 0;">Includes only DP-confirmed (Delivered) COD orders for <?= e($unitName) ?> today (Asia/Manila).</p>
-    </div>
-    <span class="meta-label"><?= e((string)($tracker['today_label'] ?? date('M j, Y'))) ?> · PHT</span>
-  </div>
-  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 0.85rem;">
-    <div style="padding: 0.85rem 1rem; border-radius: 8px; border: 1px solid var(--line, #e2e8f0); background: var(--surface-subtle, #f8fafc);">
-      <div class="caption muted" style="font-weight: 600;">Total COD Delivered Today</div>
-      <div class="tabular" style="font-size: 1.35rem; font-weight: 800; color: var(--ink-strong, #0f172a); margin-top: 0.2rem;" data-async-stat="rec_tracker_delivered">₱<?= number_format((float)($tracker['total_delivered_today'] ?? 0), 2) ?></div>
-      <div class="caption muted tabular" data-async-stat="rec_tracker_delivered_cnt"><?= (int)($tracker['total_count_today'] ?? 0) ?> order(s)</div>
-    </div>
-    <div style="padding: 0.85rem 1rem; border-radius: 8px; border: 1px solid #fde68a; background: #fffbeb;">
-      <div class="caption" style="font-weight: 600; color: #92400e;">Waiting Handover (Pending from DP)</div>
-      <div class="tabular" style="font-size: 1.35rem; font-weight: 800; color: #b45309; margin-top: 0.2rem;" data-async-stat="rec_tracker_waiting">₱<?= number_format((float)($tracker['waiting_handover_total'] ?? 0), 2) ?></div>
-      <div class="caption tabular" style="color: #92400e;" data-async-stat="rec_tracker_waiting_cnt"><?= (int)($tracker['waiting_handover_count'] ?? 0) ?> order(s)</div>
-    </div>
-    <div style="padding: 0.85rem 1rem; border-radius: 8px; border: 1px solid #bfdbfe; background: #eff6ff;">
-      <div class="caption" style="font-weight: 600; color: #1e40af;">Pending Remittance (Held for BM)</div>
-      <div class="tabular" style="font-size: 1.35rem; font-weight: 800; color: #1d4ed8; margin-top: 0.2rem;" data-async-stat="rec_tracker_pending">₱<?= number_format((float)($tracker['pending_remittance_total'] ?? 0), 2) ?></div>
-      <div class="caption tabular" style="color: #1e40af;" data-async-stat="rec_tracker_pending_cnt"><?= (int)($tracker['pending_remittance_count'] ?? 0) ?> order(s)</div>
-    </div>
-    <div style="padding: 0.85rem 1rem; border-radius: 8px; border: 1px solid #bbf7d0; background: #f0fdf4;">
-      <div class="caption" style="font-weight: 600; color: #166534;">Received</div>
-      <div class="tabular" style="font-size: 1.35rem; font-weight: 800; color: #15803d; margin-top: 0.2rem;" data-async-stat="rec_tracker_received">₱<?= number_format((float)($tracker['received_total'] ?? 0), 2) ?></div>
-      <div class="caption tabular" style="color: #166534;" data-async-stat="rec_tracker_received_cnt"><?= (int)($tracker['received_count'] ?? 0) ?> order(s)</div>
-    </div>
-  </div>
-</section>
-
-<!-- Four Tabs: All Orders, Delivery Orders, Pickup Orders, Voided Orders -->
-<nav class="tabs" style="margin-bottom: 1rem;" role="tablist" aria-label="Order fulfillment selector">
+<!-- Three Tabs: Order Queue (default), Delivery Orders, Pickup Orders -->
+<nav class="tabs" style="margin-bottom: 1.25rem;" role="tablist" aria-label="Order queue selector">
   <?php foreach ($tabs as $tabKey => $tabLabel): ?>
-    <a href="<?= e($buildUrl(['tab' => $tabKey])) ?>"
+    <a href="<?= e($buildUrl(['tab' => $tabKey, 'status' => 'all'])) ?>"
        class="tab-link <?= $activeTab === $tabKey ? 'is-active' : '' ?>"
        role="tab"
-       aria-selected="<?= $activeTab === $tabKey ? 'true' : 'false' ?>"
-       data-async-link
-       data-async-target="receptionist-orders-results"
-       data-async-tab="<?= e($tabKey) ?>">
+       aria-selected="<?= $activeTab === $tabKey ? 'true' : 'false' ?>">
       <?= e($tabLabel) ?> <span data-async-stat="tab_count_<?= e($tabKey) ?>">(<?= (int)($tabCounts[$tabKey] ?? 0) ?>)</span>
     </a>
   <?php endforeach; ?>
 </nav>
 
-<!-- Quick COD Remittance Stage Filter Chips -->
-<div class="row" style="gap: 0.5rem; margin-bottom: 1.25rem; flex-wrap: wrap; align-items: center;">
-  <span class="caption muted" style="font-weight: 600;">COD Remittance:</span>
-  <?php foreach ($remitChips as $chipKey => $chipLabel): ?>
-    <a href="<?= e($buildUrl(['remit_stage' => $chipKey])) ?>"
-       class="btn btn-sm <?= $remitFilter === $chipKey ? 'primary' : 'ghost' ?>"
-       style="border-radius: 999px;">
-      <?= e($chipLabel) ?>
-    </a>
-  <?php endforeach; ?>
-</div>
-
 <!-- Orders Table & Integrated Filter Bar -->
 <section class="card" style="margin-bottom: 2rem;">
-  <div class="row" style="justify-content: flex-end; align-items: center; gap: 0.75rem; margin-bottom: 1.25rem; flex-wrap: wrap;">
+  <div style="margin-bottom: 1.25rem;">
     <form method="get"
           action="<?= e($ordersBaseUrl) ?>"
-          class="row"
-          style="gap: 0.75rem; align-items: center; flex-wrap: wrap; flex: 1 1 520px; justify-content: flex-end;"
+          style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap;"
           data-async-form
           data-async-target="receptionist-orders-results">
       <input type="hidden" name="tab" value="<?= e($activeTab) ?>" data-async-tab-input>
-      <input type="hidden" name="remit_stage" value="<?= e($remitFilter) ?>">
 
-      <div class="field" style="margin: 0; min-width: 220px; flex: 1; max-width: 320px;">
+      <div class="field" style="margin: 0; min-width: 220px; flex: 1; max-width: 380px;">
         <div class="search-input-wrap">
           <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="11" cy="11" r="8"></circle>
@@ -156,31 +122,22 @@ $buildUrl = static function (array $overrides = []) use ($ordersBaseUrl, $active
         </div>
       </div>
 
-      <?php if (!empty($codRiders)): ?>
-      <div class="field" style="margin: 0; width: 195px;">
-        <select id="rider-filter" name="rider_id" data-default-value="0" aria-label="Filter by Delivery Personnel" style="width: 100%;" onchange="this.form.submit()">
-          <option value="0" <?= $riderFilter === 0 ? 'selected' : '' ?>>All Riders (DP)</option>
-          <?php foreach ($codRiders as $rider): ?>
-            <option value="<?= (int)$rider['employee_id'] ?>" <?= $riderFilter === (int)$rider['employee_id'] ? 'selected' : '' ?>>
-              <?= e($rider['name']) ?>
-            </option>
-          <?php endforeach; ?>
-        </select>
-      </div>
-      <?php endif; ?>
+      <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+        <div class="field" style="margin: 0; width: 160px;">
+          <select id="payment-filter" name="payment" data-default-value="all" aria-label="Filter by Payment Method" style="width: 100%;">
+            <option value="all" <?= $paymentFilter === 'all' ? 'selected' : '' ?>>All Payments</option>
+            <option value="cod" <?= $paymentFilter === 'cod' ? 'selected' : '' ?>>COD</option>
+            <option value="online" <?= $paymentFilter === 'online' ? 'selected' : '' ?>>Online</option>
+          </select>
+        </div>
 
-      <div class="field" style="margin: 0; width: 185px;">
-        <select id="status-filter" name="status" data-default-value="all" aria-label="Filter by Status" style="width: 100%;">
-          <option value="all" <?= $statusFilter === 'all' ? 'selected' : '' ?>>All Statuses</option>
-          <option value="pending" <?= $statusFilter === 'pending' ? 'selected' : '' ?>>Pending</option>
-          <option value="confirmed" <?= $statusFilter === 'confirmed' ? 'selected' : '' ?>>Ready</option>
-          <option value="ready_for_pickup" <?= $statusFilter === 'ready_for_pickup' ? 'selected' : '' ?>>Awaiting Customer</option>
-          <option value="out_for_delivery" <?= $statusFilter === 'out_for_delivery' ? 'selected' : '' ?>>Out for Delivery</option>
-          <option value="delivery_failed" <?= $statusFilter === 'delivery_failed' ? 'selected' : '' ?>>Delivery Failed</option>
-          <option value="completed" <?= $statusFilter === 'completed' ? 'selected' : '' ?>>Completed</option>
-          <option value="cancelled" <?= $statusFilter === 'cancelled' ? 'selected' : '' ?>>Cancelled</option>
-          <option value="void" <?= $statusFilter === 'void' ? 'selected' : '' ?>>Void</option>
-        </select>
+        <div class="field" style="margin: 0; width: 195px;">
+          <select id="status-filter" name="status" data-default-value="all" aria-label="Filter by Status" style="width: 100%;">
+            <?php foreach ($currentStatusOptions as $optVal => $optLabel): ?>
+              <option value="<?= e($optVal) ?>" <?= $statusFilter === $optVal ? 'selected' : '' ?>><?= e($optLabel) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
       </div>
     </form>
   </div>
@@ -191,6 +148,30 @@ $buildUrl = static function (array $overrides = []) use ($ordersBaseUrl, $active
 </section>
 
 <style>
+.orders-remit-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0.95rem;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-decoration: none;
+  transition: transform 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.orders-remit-pill--amber {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #f59e0b;
+}
+.orders-remit-pill--amber:hover,
+.orders-remit-pill--amber.is-active {
+  background: #fde68a;
+  color: #78350f;
+  box-shadow: 0 2px 8px rgba(217, 119, 6, 0.22);
+}
 .order-table-row:hover {
   background: var(--color-bg-subtle, #f9fafb);
 }

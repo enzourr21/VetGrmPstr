@@ -399,10 +399,10 @@ final class DeliveryController extends Controller
 
         if ($isCourier && !$isSuper) {
             if ($tab === 'queue') {
-                // Unclaimed prepared orders + failed deliveries with remaining attempts (< MAX_ATTEMPTS)
-                // available for independent re-dispatch by any active Pet Store DELIVERY_PERSONNEL employee.
+                // Unclaimed prepared/out-for-delivery orders + failed deliveries with remaining attempts (< MAX_ATTEMPTS)
+                // available for independent dispatch by any active Delivery Personnel employee.
                 $sql .= " AND (
-                            (co.order_status = 'processing' AND co.delivery_employee_id IS NULL)
+                            (co.order_status IN ('processing', 'out_for_delivery') AND co.delivery_employee_id IS NULL)
                             OR (
                                 co.order_status = 'delivery_failed'
                                 AND (
@@ -415,7 +415,7 @@ final class DeliveryController extends Controller
                           )";
                 $params[] = DeliveryAttemptService::MAX_ATTEMPTS;
             } elseif ($tab === 'active') {
-                $sql .= " AND co.order_status = 'out_for_delivery' AND (co.delivery_employee_id = ? OR co.delivery_employee_id IS NULL)";
+                $sql .= " AND co.order_status = 'out_for_delivery' AND co.delivery_employee_id = ?";
                 $params[] = $empId;
             } else {
                 // Completed orders handled by this courier (final or earlier attempt) + open failed deliveries (< 4 attempts).
@@ -447,7 +447,7 @@ final class DeliveryController extends Controller
         } else {
             if ($tab === 'queue') {
                 $sql .= " AND (
-                            co.order_status = 'processing'
+                            (co.order_status IN ('processing', 'out_for_delivery') AND co.delivery_employee_id IS NULL)
                             OR (
                                 co.order_status = 'delivery_failed'
                                 AND (
@@ -460,7 +460,7 @@ final class DeliveryController extends Controller
                           )";
                 $params[] = DeliveryAttemptService::MAX_ATTEMPTS;
             } elseif ($tab === 'active') {
-                $sql .= " AND co.order_status = 'out_for_delivery'";
+                $sql .= " AND co.order_status = 'out_for_delivery' AND co.delivery_employee_id IS NOT NULL";
             } else {
                 $sql .= " AND co.order_status IN ('completed','delivery_failed')";
             }
@@ -652,10 +652,10 @@ final class DeliveryController extends Controller
         }
         if ($isCourier && !$isSuper) {
             $cntSql = "SELECT
-                SUM(CASE WHEN (co.order_status = 'processing' AND co.delivery_employee_id IS NULL)
+                SUM(CASE WHEN (co.order_status IN ('processing', 'out_for_delivery') AND co.delivery_employee_id IS NULL)
                     OR (co.order_status = 'delivery_failed' AND (SELECT COALESCE(MAX(da_q.attempt_number), 0) FROM delivery_attempt da_q WHERE da_q.order_id = co.order_id AND da_q.business_unit_id = co.business_unit_id) < {$maxAtt})
                     THEN 1 ELSE 0 END) AS queue_cnt,
-                SUM(CASE WHEN co.order_status = 'out_for_delivery' AND (co.delivery_employee_id = ? OR co.delivery_employee_id IS NULL)
+                SUM(CASE WHEN co.order_status = 'out_for_delivery' AND co.delivery_employee_id = ?
                     THEN 1 ELSE 0 END) AS active_cnt,
                 SUM(CASE WHEN (co.order_status = 'completed' AND (co.delivery_employee_id = ? OR EXISTS (SELECT 1 FROM delivery_attempt da_h WHERE da_h.order_id = co.order_id AND da_h.business_unit_id = co.business_unit_id AND da_h.courier_employee_id = ?)))
                     OR (co.order_status = 'delivery_failed' AND (SELECT COALESCE(MAX(da_f.attempt_number), 0) FROM delivery_attempt da_f WHERE da_f.order_id = co.order_id AND da_f.business_unit_id = co.business_unit_id) < {$maxAtt})
@@ -666,10 +666,10 @@ final class DeliveryController extends Controller
             $cntExecParams = [$empId, $empId, $empId, ...$cntParams];
         } else {
             $cntSql = "SELECT
-                SUM(CASE WHEN co.order_status = 'processing'
+                SUM(CASE WHEN (co.order_status IN ('processing', 'out_for_delivery') AND co.delivery_employee_id IS NULL)
                     OR (co.order_status = 'delivery_failed' AND (SELECT COALESCE(MAX(da_q.attempt_number), 0) FROM delivery_attempt da_q WHERE da_q.order_id = co.order_id AND da_q.business_unit_id = co.business_unit_id) < {$maxAtt})
                     THEN 1 ELSE 0 END) AS queue_cnt,
-                SUM(CASE WHEN co.order_status = 'out_for_delivery' THEN 1 ELSE 0 END) AS active_cnt,
+                SUM(CASE WHEN co.order_status = 'out_for_delivery' AND co.delivery_employee_id IS NOT NULL THEN 1 ELSE 0 END) AS active_cnt,
                 SUM(CASE WHEN co.order_status IN ('completed','delivery_failed') THEN 1 ELSE 0 END) AS history_cnt
                 FROM customer_order co
                 JOIN customer c ON c.customer_id = co.customer_id

@@ -61,32 +61,47 @@
 <?php endif; ?>
 
 <div class="grid grid-2 petstore-overview-middle-grid" style="align-items: stretch; gap: 1.5rem; margin-bottom: 2rem;">
-  <!-- 1. Stocks Running Low -->
-  <section class="card petstore-overview-equal-card" id="petstore-stocks-running-low" style="overflow-x: hidden; display: flex; flex-direction: column; height: 100%;">
+  <!-- 1. Recent Sales (placed in the former Stocks Running Low card slot) -->
+  <section class="card petstore-overview-equal-card" id="petstore-recent-sales" style="overflow-x: hidden; display: flex; flex-direction: column; height: 100%;">
     <div style="margin-bottom: 1rem;">
-      <h2 style="margin: 0;">Stocks Running Low (<?= count($lowStockProducts) ?>)</h2>
+      <h2 style="margin: 0;">Recent Sales</h2>
     </div>
 
-    <?php if (empty($lowStockProducts)): ?>
-      <div class="empty" style="flex: 1 1 auto; display: flex; align-items: center; justify-content: center; padding: 1.5rem 1rem;">No products currently low on stock. All items are sufficiently stocked.</div>
+    <?php if (empty($recentSales)): ?>
+      <div class="empty" style="flex: 1 1 auto; display: flex; align-items: center; justify-content: center; padding: 1.5rem 1rem;">No recent sales or online orders recorded for Pet Store.</div>
     <?php else: ?>
-      <?php $displayedLowStock = array_slice($lowStockProducts, 0, 2); ?>
       <div class="table-wrap" style="flex: 1 1 auto; min-height: 0; max-height: 420px; overflow-y: auto;">
         <table>
           <thead>
             <tr>
-              <th>Product Name</th>
-              <th style="text-align: right; width: 140px;">Available Qty</th>
+              <th>Ref / Channel</th>
+              <th>Customer</th>
+              <th style="text-align: right;">Total</th>
             </tr>
           </thead>
           <tbody>
-            <?php foreach ($displayedLowStock as $prod): ?>
-              <tr>
-                <td><strong><?= e($prod['product_name']) ?></strong></td>
+            <?php foreach (array_slice($recentSales, 0, 4) as $sale):
+              $saleDetailUrl = '/manager/sales' . $unitQuery . (!empty($unitQuery) ? '&' : '?') . 'tab=' . rawurlencode((string)$sale['tab']) . '&view=' . (int)$sale['ref_id'];
+            ?>
+              <tr class="clickable-row"
+                  tabindex="0"
+                  role="button"
+                  onclick="if(!event.target.closest('a,button')){window.location.href=this.dataset.href;}"
+                  onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.location.href=this.dataset.href;}"
+                  data-href="<?= e($saleDetailUrl) ?>"
+                  style="cursor: pointer;">
+                <td>
+                  <a href="<?= e($saleDetailUrl) ?>"><strong><?= e($sale['ref_code']) ?></strong></a>
+                  <div class="caption">
+                    <span class="meta-label"><?= $sale['channel'] === 'Walk-in' ? 'Walk-in' : 'Online Order' ?></span>
+                  </div>
+                </td>
+                <td>
+                  <div><?= e($sale['customer_name']) ?></div>
+                  <div class="caption"><?= (int)$sale['item_count'] ?> item(s) &middot; <?= e(date('M j, g:i A', strtotime((string)$sale['date']))) ?></div>
+                </td>
                 <td class="tabular" style="text-align: right;">
-                  <strong style="<?= (int)$prod['available'] === 0 ? 'color: var(--danger, #dc2626);' : 'color: var(--warn, #b45309);' ?>">
-                    <?= (int)$prod['available'] ?>
-                  </strong>
+                  <strong><?= peso((float)$sale['total_amount']) ?></strong>
                 </td>
               </tr>
             <?php endforeach; ?>
@@ -95,8 +110,8 @@
       </div>
     <?php endif; ?>
     <div style="margin-top: auto; padding-top: 1rem;">
-      <a href="/manager/inventory<?= $unitQuery ?>" class="btn secondary btn-sm" style="width: 100%; text-align: center; justify-content: center;">
-        Open Inventory &rarr;
+      <a href="/manager/sales<?= $unitQuery ?>" class="btn secondary btn-sm" style="width: 100%; text-align: center; justify-content: center;">
+        All Sales &rarr;
       </a>
     </div>
   </section>
@@ -104,7 +119,7 @@
   <!-- 2. Pending Refund Requests -->
   <section class="card petstore-overview-equal-card" style="overflow-x: hidden; display: flex; flex-direction: column; height: 100%;">
     <div style="margin-bottom: 1rem;">
-      <h2 style="margin: 0;">Pending Refund Requests (<?= count($pendingRefunds) ?>)</h2>
+      <h2 style="margin: 0;">Pending Refund Requests</h2>
     </div>
 
     <?php if (empty($pendingRefunds)): ?>
@@ -140,61 +155,44 @@
   </section>
 </div>
 
-<!-- 3. Recent Sales (Unified List with Channel Indicator) -->
-<section class="card" style="margin-bottom: 2rem;">
-  <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1.25rem;">
+<!-- 3. Employees Present (limited to 4 rows) -->
+<?php $employeesPresentList = array_slice(is_array($employeesPresent ?? null) ? $employeesPresent : [], 0, 4); ?>
+<section class="card" id="petstore-employees-present" style="margin-bottom: 2rem;" aria-label="Pet Store Employees Present">
+  <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1.25rem; gap: 0.75rem; flex-wrap: wrap;">
     <div>
-      <h2 style="margin: 0 0 0.25rem 0;">Recent Sales</h2>
+      <h2 style="margin: 0;">Employees Present</h2>
     </div>
-    <a href="/manager/sales<?= $unitQuery ?>" class="btn secondary btn-sm">All Sales &rarr;</a>
+    <a href="/manager/employees<?= $unitQuery ?>" class="btn secondary btn-sm">Employees &rarr;</a>
   </div>
 
-  <?php if (empty($recentSales)): ?>
-    <div class="empty">No recent sales or online orders recorded for Pet Store.</div>
+  <?php if (empty($employeesPresentList)): ?>
+    <div class="empty">No active employees assigned to <?= e($unitName) ?>.</div>
   <?php else: ?>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th style="width: 130px;">Sales Channel</th>
-            <th>Ref / Receipt #</th>
-            <th>Customer</th>
-            <th>Items</th>
-            <th>Total Amount</th>
-            <th>Date &amp; Time</th>
+            <th>Employee</th>
+            <th>Position</th>
+            <th style="text-align: right; width: 140px;">Status</th>
           </tr>
         </thead>
         <tbody>
-          <?php foreach (array_slice($recentSales, 0, 3) as $sale):
-            $saleDetailUrl = '/manager/sales' . $unitQuery . (!empty($unitQuery) ? '&' : '?') . 'tab=' . rawurlencode((string)$sale['tab']) . '&view=' . (int)$sale['ref_id'];
+          <?php foreach ($employeesPresentList as $emp):
+            $indStatus = (string)($emp['individual_status'] ?? 'Off Duty');
+            $indBadgeClass = match ($indStatus) {
+                'Free' => 'ok',
+                'Busy' => 'warn',
+                'Inactive' => 'err',
+                default => 'neutral',
+            };
           ?>
-            <tr class="clickable-row"
-                tabindex="0"
-                role="button"
-                onclick="if(!event.target.closest('a,button')){window.location.href=this.dataset.href;}"
-                onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.location.href=this.dataset.href;}"
-                data-href="<?= e($saleDetailUrl) ?>"
-                style="cursor: pointer;">
-              <td>
-                <?php if ($sale['channel'] === 'Walk-in'): ?>
-                  <span class="meta-label">
-                    Walk-in
-                  </span>
-                <?php else: ?>
-                  <span class="meta-label">
-                    Online Order
-                  </span>
-                <?php endif; ?>
+            <tr>
+              <td><strong><?= e(trim((string)$emp['first_name'] . ' ' . (string)$emp['last_name'])) ?></strong></td>
+              <td class="caption"><?= e((string)($emp['position'] ?? 'Staff')) ?></td>
+              <td style="text-align: right;">
+                <span class="status <?= e($indBadgeClass) ?>"><?= e($indStatus) ?></span>
               </td>
-              <td>
-                <a href="<?= e($saleDetailUrl) ?>">
-                  <strong><?= e($sale['ref_code']) ?></strong>
-                </a>
-              </td>
-              <td><?= e($sale['customer_name']) ?></td>
-              <td><?= (int)$sale['item_count'] ?> item(s)</td>
-              <td><strong><?= peso((float)$sale['total_amount']) ?></strong></td>
-              <td class="caption"><?= e(date('M j, Y g:i A', strtotime((string)$sale['date']))) ?></td>
             </tr>
           <?php endforeach; ?>
         </tbody>

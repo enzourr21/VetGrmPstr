@@ -369,7 +369,12 @@ final class ProfileController extends Controller
         }
 
         [$uid, $cid] = $this->requireCustomer();
-        $this->render('profile', ['title' => 'Profile', 'c' => $this->load($uid, $cid), 'errors' => []]);
+        $this->render('profile', [
+            'title' => 'Profile',
+            'c' => $this->load($uid, $cid),
+            'zamboangaBarangays' => $this->loadZamboangaBarangays(),
+            'errors' => [],
+        ]);
     }
 
     public function update(): void
@@ -406,27 +411,99 @@ final class ProfileController extends Controller
         [$uid, $cid] = $this->requireCustomer();
         CSRF::check();
         $f = [];
-        foreach (['first_name', 'middle_name', 'last_name', 'phone', 'address_line1', 'address_line2', 'city', 'province', 'postal_code'] as $k) {
-            $f[$k] = $this->post($k);
+        foreach (['first_name', 'middle_name', 'last_name', 'phone', 'address_barangay_id', 'address_street', 'address_unit'] as $k) {
+            $f[$k] = trim($this->post($k));
         }
         $errors = [];
         if ($f['first_name'] === '' || mb_strlen($f['first_name']) > 100) $errors['first_name'] = 'Enter your first name.';
         if ($f['middle_name'] !== '' && mb_strlen($f['middle_name']) > 100) $errors['middle_name'] = 'Maximum 100 characters.';
         if ($f['last_name'] === '' || mb_strlen($f['last_name']) > 100) $errors['last_name'] = 'Enter your last name.';
         if ($f['phone'] !== '' && !preg_match('/^[0-9+()\-\s]{6,30}$/', $f['phone'])) $errors['phone'] = 'Enter a valid phone number.';
-        foreach (['address_line1' => 255, 'address_line2' => 255, 'city' => 100, 'province' => 100, 'postal_code' => 20] as $k => $max) {
-            if (mb_strlen($f[$k]) > $max) $errors[$k] = "Maximum $max characters.";
+        if (mb_strlen($f['address_street']) > 255) $errors['address_street'] = 'Maximum 255 characters.';
+        if (mb_strlen($f['address_unit']) > 120) $errors['address_unit'] = 'Maximum 120 characters.';
+
+        $rawBrgy = $f['address_barangay_id'];
+        $hasAnyAddress = ($rawBrgy !== '' || $f['address_street'] !== '' || $f['address_unit'] !== '');
+        $resolvedBrgyId = null;
+        $resolvedBrgyName = null;
+
+        if ($hasAnyAddress) {
+            if ($rawBrgy === \App\Services\DeliveryFeeCalculatorService::OUTSIDE_BARANGAY_VALUE) {
+                $resolvedBrgyId = null;
+                $resolvedBrgyName = 'Outside Supported Barangays';
+            } elseif ($rawBrgy !== '' && ctype_digit($rawBrgy) && (int)$rawBrgy > 0) {
+                $bStmt = $this->db->prepare('SELECT barangay_id, barangay_name FROM zamboanga_barangay WHERE barangay_id = ? LIMIT 1');
+                $bStmt->execute([(int)$rawBrgy]);
+                $bRow = $bStmt->fetch(PDO::FETCH_ASSOC);
+                if (!$bRow) {
+                    $errors['address_barangay_id'] = 'Select a valid Zamboanga City barangay.';
+                } else {
+                    $resolvedBrgyId = (int)$bRow['barangay_id'];
+                    $resolvedBrgyName = (string)$bRow['barangay_name'];
+                }
+            } else {
+                $errors['address_barangay_id'] = 'Select your barangay.';
+            }
+
+            if ($f['address_street'] === '') {
+                $errors['address_street'] = 'Enter your Drive / Street (Dr. / St.).';
+            }
         }
+
         if ($errors) {
             http_response_code(422);
             $c = $this->load($uid, $cid);
-            $this->render('profile', ['title' => 'Profile', 'c' => array_merge($c, $f), 'errors' => $errors]);
+            $merged = array_merge($c, [
+                'first_name' => $f['first_name'],
+                'middle_name' => $f['middle_name'],
+                'last_name' => $f['last_name'],
+                'phone' => $f['phone'],
+                'address_barangay_id' => $rawBrgy,
+                'address_barangay_name' => $resolvedBrgyName ?? $c['address_barangay_name'] ?? '',
+                'address_street' => $f['address_street'],
+                'address_unit' => $f['address_unit'],
+            ]);
+            $this->render('profile', [
+                'title' => 'Profile',
+                'c' => $merged,
+                'zamboangaBarangays' => $this->loadZamboangaBarangays(),
+                'errors' => $errors,
+            ]);
             return;
         }
+
         $n = fn($v) => $v === '' ? null : $v;
+        $legacyAddr1 = $hasAnyAddress
+            ? ($f['address_street'] . ($resolvedBrgyName && $resolvedBrgyId !== null ? ', Brgy. ' . $resolvedBrgyName : ''))
+            : null;
+        $legacyAddr2 = $hasAnyAddress ? $n($f['address_unit']) : null;
+        $legacyCity = $hasAnyAddress ? \App\Services\DeliveryFeeCalculatorService::DEFAULT_CITY : null;
+        $legacyProv = $hasAnyAddress ? \App\Services\DeliveryFeeCalculatorService::DEFAULT_PROVINCE : null;
+        $legacyZip = $hasAnyAddress ? '7000' : null;
+
         // customer_id comes from the session, never from the request
-        $this->db->prepare('UPDATE customer SET first_name=?, middle_name=?, last_name=?, phone=?, address_line1=?, address_line2=?, city=?, province=?, postal_code=? WHERE customer_id=?')
-            ->execute([$f['first_name'], $n($f['middle_name']), $f['last_name'], $n($f['phone']), $n($f['address_line1']), $n($f['address_line2']), $n($f['city']), $n($f['province']), $n($f['postal_code']), $cid]);
+        $this->db->prepare(
+            'UPDATE customer
+             SET first_name=?, middle_name=?, last_name=?, phone=?,
+                 address_barangay_id=?, address_barangay_name=?, address_street=?, address_unit=?,
+                 address_line1=?, address_line2=?, city=?, province=?, postal_code=?
+             WHERE customer_id=?'
+        )->execute([
+            $f['first_name'],
+            $n($f['middle_name']),
+            $f['last_name'],
+            $n($f['phone']),
+            $resolvedBrgyId,
+            $resolvedBrgyName,
+            $hasAnyAddress ? $f['address_street'] : null,
+            $hasAnyAddress ? $n($f['address_unit']) : null,
+            $legacyAddr1,
+            $legacyAddr2,
+            $legacyCity,
+            $legacyProv,
+            $legacyZip,
+            $cid,
+        ]);
         Session::flash('success', 'Profile updated.');
         $this->redirect('/profile');
     }
@@ -476,6 +553,21 @@ final class ProfileController extends Controller
             ->execute([$cleanMobile, $cid]);
         Session::flash('success', "{$label} account ({$cleanMobile}) registered and verified.");
         $this->redirect('/profile');
+    }
+
+    private function loadZamboangaBarangays(): array
+    {
+        try {
+            $stmt = $this->db->query(
+                "SELECT barangay_id, barangay_name, district
+                 FROM zamboanga_barangay
+                 WHERE is_active = 1
+                 ORDER BY district ASC, barangay_name ASC"
+            );
+            return $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+        } catch (\Throwable $e) {
+            return [];
+        }
     }
 
     private function load(int $uid, int $cid): array

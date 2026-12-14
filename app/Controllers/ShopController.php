@@ -8,6 +8,7 @@ use App\Core\Session;
 use App\Models\Cart;
 use App\Models\Units;
 use App\Services\CheckoutHoldService;
+use App\Services\DeliveryFeeCalculatorService;
 use App\Services\Payment\UnitPaymentConfigService;
 
 final class ShopController extends Controller
@@ -138,9 +139,16 @@ final class ShopController extends Controller
         ];
         $walletStatus = $unitPayService->getWalletVerificationStatus($bu, $cid ? (int)$cid : null);
 
+        $deliveryConfig = DeliveryFeeCalculatorService::getUnitDeliveryConfig($this->db, $bu);
+        $supportedBarangays = DeliveryFeeCalculatorService::listBarangaysForUnit($this->db, $bu, true);
+
         $addr = [];
         if ($cid) {
-            $addrStmt = $this->db->prepare('SELECT address_line1, address_line2, city, province, postal_code FROM customer WHERE customer_id = ?');
+            $addrStmt = $this->db->prepare(
+                'SELECT address_barangay_id, address_barangay_name, address_street, address_unit,
+                        address_line1, address_line2, city, province, postal_code
+                 FROM customer WHERE customer_id = ?'
+            );
             $addrStmt->execute([(int)$cid]);
             $addr = $addrStmt->fetch() ?: [];
         }
@@ -156,6 +164,8 @@ final class ShopController extends Controller
             'isUnitSaved' => $isUnitSaved,
             'paymentSettings' => $paymentSettings,
             'walletStatus' => $walletStatus,
+            'deliveryConfig' => $deliveryConfig,
+            'supportedBarangays' => $supportedBarangays,
             'addr' => $addr,
             'checkoutToken' => bin2hex(random_bytes(16)),
         ]);

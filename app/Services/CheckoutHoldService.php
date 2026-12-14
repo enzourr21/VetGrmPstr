@@ -500,7 +500,7 @@ final class CheckoutHoldService
                         total_amount, subtotal_amount, delivery_fee,
                         delivery_address_line1, delivery_address_line2, delivery_city, delivery_province, delivery_postal_code,
                         delivery_barangay_id, delivery_barangay_name, estimated_delivery_km, notes
-                     ) VALUES (?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                     ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 );
                 $ordStmt->execute([
                     $customerId,
@@ -1130,7 +1130,7 @@ final class CheckoutHoldService
                     total_amount, subtotal_amount, delivery_fee,
                     delivery_address_line1, delivery_address_line2, delivery_city, delivery_province, delivery_postal_code,
                     delivery_barangay_id, delivery_barangay_name, estimated_delivery_km, notes
-                 ) VALUES (?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                 ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             );
             $ordStmt->execute([
                 $customerId,

@@ -414,9 +414,12 @@ final class DeliveryFeeCalculatorService
             return ['ok' => false, 'error' => 'Selected origin barangay was not found.'];
         }
 
-        $detour = isset($input['road_detour_factor']) && is_numeric($input['road_detour_factor'])
-            ? round((float)$input['road_detour_factor'], 2)
-            : -1.0;
+        $existingCfg = self::getUnitDeliveryConfig($db, $businessUnitId);
+
+        $hasDetour = array_key_exists('road_detour_factor', $input) && trim((string)$input['road_detour_factor']) !== '';
+        $detour = $hasDetour
+            ? (is_numeric($input['road_detour_factor']) ? round((float)$input['road_detour_factor'], 2) : -1.0)
+            : $existingCfg['road_detour_factor'];
         if ($detour < 1.00 || $detour > 3.00) {
             return ['ok' => false, 'error' => 'Road detour factor must be between 1.00 and 3.00.'];
         }
@@ -424,21 +427,31 @@ final class DeliveryFeeCalculatorService
         $sameFee = isset($input['same_barangay_delivery_fee']) && is_numeric($input['same_barangay_delivery_fee'])
             ? round((float)$input['same_barangay_delivery_fee'], 2)
             : -1.0;
-        $baseFee = isset($input['delivery_base_fee']) && is_numeric($input['delivery_base_fee'])
-            ? round((float)$input['delivery_base_fee'], 2)
-            : -1.0;
-        $baseDist = isset($input['delivery_base_distance_km']) && is_numeric($input['delivery_base_distance_km'])
-            ? round((float)$input['delivery_base_distance_km'], 2)
-            : -1.0;
-        $tier1 = isset($input['delivery_rate_tier1_per_km']) && is_numeric($input['delivery_rate_tier1_per_km'])
-            ? round((float)$input['delivery_rate_tier1_per_km'], 2)
-            : -1.0;
-        $tier2 = isset($input['delivery_rate_tier2_per_km']) && is_numeric($input['delivery_rate_tier2_per_km'])
-            ? round((float)$input['delivery_rate_tier2_per_km'], 2)
-            : -1.0;
-        $tier3 = isset($input['delivery_rate_tier3_per_km']) && is_numeric($input['delivery_rate_tier3_per_km'])
-            ? round((float)$input['delivery_rate_tier3_per_km'], 2)
-            : -1.0;
+
+        $hasBaseFee = array_key_exists('delivery_base_fee', $input) && trim((string)$input['delivery_base_fee']) !== '';
+        $baseFee = $hasBaseFee
+            ? (is_numeric($input['delivery_base_fee']) ? round((float)$input['delivery_base_fee'], 2) : -1.0)
+            : $existingCfg['delivery_base_fee'];
+
+        $hasBaseDist = array_key_exists('delivery_base_distance_km', $input) && trim((string)$input['delivery_base_distance_km']) !== '';
+        $baseDist = $hasBaseDist
+            ? (is_numeric($input['delivery_base_distance_km']) ? round((float)$input['delivery_base_distance_km'], 2) : -1.0)
+            : $existingCfg['delivery_base_distance_km'];
+
+        $hasTier1 = array_key_exists('delivery_rate_tier1_per_km', $input) && trim((string)$input['delivery_rate_tier1_per_km']) !== '';
+        $tier1 = $hasTier1
+            ? (is_numeric($input['delivery_rate_tier1_per_km']) ? round((float)$input['delivery_rate_tier1_per_km'], 2) : -1.0)
+            : $existingCfg['delivery_rate_tier1_per_km'];
+
+        $hasTier2 = array_key_exists('delivery_rate_tier2_per_km', $input) && trim((string)$input['delivery_rate_tier2_per_km']) !== '';
+        $tier2 = $hasTier2
+            ? (is_numeric($input['delivery_rate_tier2_per_km']) ? round((float)$input['delivery_rate_tier2_per_km'], 2) : -1.0)
+            : $existingCfg['delivery_rate_tier2_per_km'];
+
+        $hasTier3 = array_key_exists('delivery_rate_tier3_per_km', $input) && trim((string)$input['delivery_rate_tier3_per_km']) !== '';
+        $tier3 = $hasTier3
+            ? (is_numeric($input['delivery_rate_tier3_per_km']) ? round((float)$input['delivery_rate_tier3_per_km'], 2) : -1.0)
+            : $existingCfg['delivery_rate_tier3_per_km'];
 
         if ($sameFee < 0.0 || $baseFee < 0.0 || $tier1 < 0.0 || $tier2 < 0.0 || $tier3 < 0.0) {
             return ['ok' => false, 'error' => 'Delivery fee and rate fields must be non-negative numbers.'];

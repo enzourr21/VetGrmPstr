@@ -271,7 +271,9 @@ final class OrderReservationService
                     self::ERR_CONFLICT
                 );
             }
-            if ($currentStatus !== 'processing') {
+            $isUnclaimedReadyForDispatch = ($currentStatus === 'processing')
+                || ($currentStatus === 'out_for_delivery' && $assignedEmpId === null);
+            if (!$isUnclaimedReadyForDispatch) {
                 throw new RuntimeException(
                     "Order #ORD-{$orderId} cannot be dispatched from status '{$currentStatus}'.",
                     self::ERR_CONFLICT
@@ -430,7 +432,7 @@ final class OrderReservationService
             $updOrdStmt = $this->db->prepare(
                 "UPDATE customer_order
                  SET order_status = 'out_for_delivery', delivery_employee_id = ?, updated_at = NOW()
-                 WHERE order_id = ? AND order_status = 'processing'"
+                 WHERE order_id = ? AND order_status IN ('processing', 'out_for_delivery') AND delivery_employee_id IS NULL"
             );
             $updOrdStmt->execute([$courierEmployeeId, $orderId]);
             if ($updOrdStmt->rowCount() !== 1) {
@@ -865,20 +867,50 @@ final class OrderReservationService
             sort($sortedInvIds, SORT_NUMERIC);
             $lockedInventory = $this->lockInventories($sortedInvIds);
 
-            // 5. Read active unexpired online-checkout holds (non-locking under READ COMMITTED after inventory FOR UPDATE),
-            //    lock batches (batch_id ASC) then reservations (reservation_id ASC), check duplicate order reservations,
-            //    and persist FEFO reservations + inventory.committed.
-            $activeHeldByInventory = self::activeHeldQuantitiesByInventory($this->db, $sortedInvIds);
-            $resSummary = $this->reserveLockedOrderItems(
-                $orderId,
-                $sortedInvIds,
-                $itemsByInventory,
-                $lockedInventory,
-                $activeHeldByInventory,
-                $oiIds
+            // 5. Check whether checkout already created active FEFO reservations for this pending order.
+            //    If already reserved at checkout, verify complete coverage without double-reserving;
+            //    otherwise reserve FEFO batches and increment inventory.committed now.
+            $existingResPh = implode(',', array_fill(0, count($oiIds), '?'));
+            $existingResStmt = $this->db->prepare(
+                "SELECT order_item_id, COALESCE(SUM(reserved_quantity), 0) AS qty
+                 FROM inventory_reservation
+                 WHERE order_item_id IN ({$existingResPh})
+                   AND reservation_status = 'active'
+                 GROUP BY order_item_id
+                 FOR UPDATE"
             );
-            $reservationsCreated = $resSummary['reservations_created'];
-            $totalReservedQty = $resSummary['total_reserved_quantity'];
+            $existingResStmt->execute($oiIds);
+            $existingByOi = $existingResStmt->fetchAll(PDO::FETCH_KEY_PAIR) ?: [];
+
+            $alreadyFullyReserved = !empty($existingByOi);
+            $existingTotalQty = 0;
+            foreach ($orderItems as $oiRow) {
+                $oiKey = (int)$oiRow['order_item_id'];
+                $needed = (int)$oiRow['quantity'];
+                $got = (int)($existingByOi[$oiKey] ?? 0);
+                if ($got !== $needed) {
+                    $alreadyFullyReserved = false;
+                    break;
+                }
+                $existingTotalQty += $got;
+            }
+
+            if ($alreadyFullyReserved) {
+                $reservationsCreated = 0;
+                $totalReservedQty = $existingTotalQty;
+            } else {
+                $activeHeldByInventory = self::activeHeldQuantitiesByInventory($this->db, $sortedInvIds);
+                $resSummary = $this->reserveLockedOrderItems(
+                    $orderId,
+                    $sortedInvIds,
+                    $itemsByInventory,
+                    $lockedInventory,
+                    $activeHeldByInventory,
+                    $oiIds
+                );
+                $reservationsCreated = $resSummary['reservations_created'];
+                $totalReservedQty = $resSummary['total_reserved_quantity'];
+            }
 
             $updOrdStmt = $this->db->prepare(
                 "UPDATE customer_order

@@ -45,7 +45,7 @@ final class OrderCancellationService
     public const ERR_CONFLICT = 409;
     public const ERR_UNPROCESSABLE = 422;
 
-    private const PRE_DISPATCH_STATUSES = ['pending', 'confirmed', 'processing', 'ready_for_pickup'];
+    private const PRE_DISPATCH_STATUSES = ['pending'];
     private const POST_DISPATCH_RESERVATION_STATUSES = ['in_transit', 'returned_pending_inspection', 'fulfilled'];
 
     private PDO $db;
@@ -118,6 +118,15 @@ final class OrderCancellationService
                 'status:cancelled; courier:none',
                 'customer_order',
                 $orderId
+            );
+
+            CustomerNotificationService::notifyOrderCancelled(
+                $this->db,
+                (int)($order['customer_id'] ?? 0),
+                $orderId,
+                $businessUnitId,
+                $cleanReason,
+                CustomerNotificationService::TYPE_ORDER_CANCELLED
             );
 
             $cancelledAt = (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format('Y-m-d H:i:s');
@@ -332,6 +341,15 @@ final class OrderCancellationService
             "status:cancelled; courier:none; refund:{$refundReference}",
             'customer_order',
             $orderId
+        );
+
+        CustomerNotificationService::notifyOrderCancelled(
+            $this->db,
+            (int)($order['customer_id'] ?? 0),
+            $orderId,
+            $businessUnitId,
+            $cleanReason,
+            CustomerNotificationService::TYPE_ORDER_CANCELLED
         );
 
         return [

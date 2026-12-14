@@ -190,94 +190,118 @@ foreach ($cartItems as $ci) {
         <div class="co-items-list" data-co-items-list></div>
 
         <div class="co-delivery-panel" data-co-delivery-panel hidden>
-          <?php if (!$deliveryFeeConfigured): ?>
-            <div class="flash flash-error" role="alert">
-              Delivery is currently unavailable for <?= e($unitName) ?> because a delivery fee is not configured.
-            </div>
-          <?php else:
-            $prefillStreet = '';
-            $prefillBarangay = '';
-            $prefillUnitNo = trim((string)($addr['address_line2'] ?? ''));
-            $rawAddr1 = trim((string)($addr['address_line1'] ?? ''));
-            $isZamboangaAddr = stripos((string)($addr['city'] ?? ''), 'zamboanga') !== false;
-            if ($isZamboangaAddr && $rawAddr1 !== '') {
-                if (preg_match('/^(.*?),\s*(?:Brgy\.?|Barangay)\s+(.+)$/i', $rawAddr1, $m)) {
-                    $prefillStreet = trim($m[1]);
-                    $prefillBarangay = trim($m[2]);
-                } else {
-                    $prefillStreet = $rawAddr1;
+          <?php
+            $coDeliveryConfig = is_array($deliveryConfig ?? null) ? $deliveryConfig : [];
+            $coSupportedBarangays = is_array($supportedBarangays ?? null) ? $supportedBarangays : [];
+            $coByDistrict = ['District I' => [], 'District II' => []];
+            $coBrgyMap = [];
+            foreach ($coSupportedBarangays as $bItem) {
+                $dLbl = (string)($bItem['district'] ?? 'District I');
+                $coByDistrict[$dLbl][] = $bItem;
+                $coBrgyMap[(string)$bItem['barangay_id']] = $bItem;
+            }
+            $coDeliveryUnitReady = $deliveryFeeConfigured && !empty($coSupportedBarangays);
+            $prefillBarangayId = '';
+            $prefillBarangayName = '';
+            $prefillStreet = trim((string)($addr['address_street'] ?? ''));
+            $prefillUnitNo = trim((string)($addr['address_unit'] ?? ''));
+
+            if (!empty($addr['address_barangay_id']) && isset($coBrgyMap[(string)$addr['address_barangay_id']])) {
+                $prefillBarangayId = (string)$addr['address_barangay_id'];
+                $prefillBarangayName = (string)$coBrgyMap[$prefillBarangayId]['barangay_name'];
+            } elseif (strcasecmp(trim((string)($addr['address_barangay_name'] ?? '')), 'Outside Supported Barangays') === 0) {
+                $prefillBarangayId = \App\Services\DeliveryFeeCalculatorService::OUTSIDE_BARANGAY_VALUE;
+                $prefillBarangayName = 'Outside Supported Barangays';
+            }
+
+            if ($prefillStreet === '') {
+                $rawAddr1 = trim((string)($addr['address_line1'] ?? ''));
+                $isZamboangaAddr = stripos((string)($addr['city'] ?? ''), 'zamboanga') !== false;
+                if ($isZamboangaAddr && $rawAddr1 !== '') {
+                    if (preg_match('/^(.*?),\s*(?:Brgy\.?|Barangay)\s+(.+)$/i', $rawAddr1, $m)) {
+                        $prefillStreet = trim($m[1]);
+                    } else {
+                        $prefillStreet = $rawAddr1;
+                    }
                 }
             }
-            $zamboangaDistrictBarangays = [
-                'Abong-Abong',
-                'Ayala',
-                'Baliwasan',
-                'Boalan',
-                'Calarian',
-                'Canelar',
-                'Curuan',
-                'Divisoria',
-                'Guiwan',
-                'Labuan',
-                'Lunzuran',
-                'Manicahan',
-                'Mercedes',
-                'Pasonanca',
-                'Putik',
-                'San Jose Cawa-Cawa',
-                'San Jose Gusu',
-                'San Ramon',
-                'Santa Barbara',
-                'Santa Maria',
-                'Sinunoc',
-                'Suterville',
-                'Talon-Talon',
-                'Tetuan',
-                'Tugbungan',
-                'Tumaga',
-                'Vitali',
-                'Zambowood',
-            ];
+            if ($prefillUnitNo === '' && trim((string)($addr['address_line2'] ?? '')) !== '') {
+                $prefillUnitNo = trim((string)$addr['address_line2']);
+            }
           ?>
-            <p class="caption co-delivery-scope">Delivery within Zamboanga City (7000)</p>
+          <?php if (!$coDeliveryUnitReady): ?>
+            <div class="flash flash-error" role="alert">
+              Delivery is currently unavailable for <?= e($unitName) ?> because a delivery origin or active barangays are not configured.
+            </div>
+          <?php else: ?>
+            <p class="caption co-delivery-scope">
+              Delivery within <?= count($coSupportedBarangays) ?> supported Zamboanga City barangays (origin: <strong><?= e($coDeliveryConfig['origin_barangay_name'] ?? 'Tetuan') ?></strong>)
+            </p>
+            <div class="flash flash-info" data-co-outside-notice role="status" style="margin-bottom: 0.75rem;" hidden>
+              Delivery is only available within our 35 supported Zamboanga City barangays. Your order has been switched to Pick-up.
+            </div>
             <div class="co-delivery-grid">
               <div class="field co-delivery-span-2">
-                <label for="co-barangay">Barangay</label>
-                <div class="co-suggest-wrap" data-co-barangay-wrap>
-                  <input
-                    id="co-barangay"
-                    type="text"
-                    data-co-field="barangay"
-                    value="<?= e($prefillBarangay) ?>"
-                    placeholder="e.g. Tetuan, Santa Maria, Baliwasan"
-                    maxlength="100"
-                    autocomplete="off"
-                    role="combobox"
-                    aria-autocomplete="list"
-                    aria-expanded="false"
-                    aria-controls="co-barangay-suggestions"
-                  >
-                  <ul
-                    class="co-suggest-list"
-                    id="co-barangay-suggestions"
-                    role="listbox"
-                    aria-label="Zamboanga City barangay suggestions"
-                    data-co-barangay-list
-                    hidden
-                  >
-                    <?php foreach ($zamboangaDistrictBarangays as $brgyOpt): ?>
-                      <li class="co-suggest-item" role="option" data-co-barangay-opt="<?= e($brgyOpt) ?>"><?= e($brgyOpt) ?></li>
+                <label for="co-barangay">Barangay *</label>
+                <div class="brgy-combo-wrap" data-brgy-combo data-co-barangay-combo>
+                  <input type="hidden" value="<?= e($prefillBarangayId) ?>" data-brgy-hidden data-co-field="barangay_id">
+                  <div class="brgy-combo-input-wrap">
+                    <input
+                      id="co-barangay"
+                      type="text"
+                      class="brgy-combo-input"
+                      data-brgy-input
+                      data-co-field="barangay"
+                      value="<?= e($prefillBarangayName) ?>"
+                      placeholder="Search Zamboanga City barangay (e.g. Tetuan, Tumaga, Ayala)…"
+                      maxlength="100"
+                      autocomplete="off"
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-expanded="false"
+                      aria-controls="co-barangay-suggestions"
+                    >
+                    <svg class="brgy-combo-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </div>
+                  <div class="brgy-combo-dropdown" id="co-barangay-suggestions" role="listbox" aria-label="Zamboanga City barangays" data-brgy-dropdown>
+                    <?php foreach (['District I', 'District II'] as $distLabel): ?>
+                      <?php if (!empty($coByDistrict[$distLabel])): ?>
+                        <div class="brgy-combo-group-label" data-brgy-group="<?= e($distLabel) ?>"><?= e($distLabel) ?></div>
+                        <?php foreach ($coByDistrict[$distLabel] as $b): ?>
+                          <div class="brgy-combo-option <?= $prefillBarangayId === (string)$b['barangay_id'] ? 'is-selected' : '' ?>"
+                               role="option"
+                               data-brgy-option
+                               data-brgy-value="<?= (int)$b['barangay_id'] ?>"
+                               data-brgy-name="<?= e($b['barangay_name']) ?>"
+                               data-brgy-district="<?= e($distLabel) ?>"
+                               data-brgy-km="<?= e(number_format((float)$b['estimated_km'], 2, '.', '')) ?>"
+                               data-brgy-fee="<?= e(number_format((float)$b['delivery_fee'], 2, '.', '')) ?>"
+                               data-brgy-same="<?= !empty($b['is_same_barangay']) ? '1' : '0' ?>">
+                            <span><?= e($b['barangay_name']) ?></span>
+                            <span class="caption muted tabular">₱<?= number_format((float)$b['delivery_fee'], 2) ?></span>
+                          </div>
+                        <?php endforeach; ?>
+                      <?php endif; ?>
                     <?php endforeach; ?>
-                  </ul>
+                    <div class="brgy-combo-option brgy-combo-option--outside <?= $prefillBarangayId === \App\Services\DeliveryFeeCalculatorService::OUTSIDE_BARANGAY_VALUE ? 'is-selected' : '' ?>"
+                         role="option"
+                         data-brgy-option
+                         data-brgy-value="<?= e(\App\Services\DeliveryFeeCalculatorService::OUTSIDE_BARANGAY_VALUE) ?>"
+                         data-brgy-name="Outside Supported Barangays"
+                         data-outside="1">
+                      <span>Outside Supported Barangays</span>
+                    </div>
+                    <div class="brgy-combo-empty" data-brgy-empty hidden>No matching barangay found.</div>
+                  </div>
                 </div>
               </div>
               <div class="field co-delivery-span-2">
-                <label for="co-street">Drive / Street (Dr. / St.)</label>
-                <input id="co-street" type="text" data-co-field="street" value="<?= e($prefillStreet) ?>" placeholder="e.g. Don Alfaro St. or Santa Maria Dr." maxlength="140">
+                <label for="co-street">Drive / Street (Dr. / St.) *</label>
+                <input id="co-street" type="text" data-co-field="street" value="<?= e($prefillStreet) ?>" placeholder="e.g. Don Alfaro St. or Santa Maria Dr." maxlength="255">
               </div>
               <div class="field co-delivery-span-2">
                 <label for="co-unit-no">House No. / Apt No. / Room No. <span class="caption">(optional)</span></label>
-                <input id="co-unit-no" type="text" data-co-field="unit_no" value="<?= e($isZamboangaAddr ? $prefillUnitNo : '') ?>" placeholder="e.g. House #12, Apt 3B, Room 204" maxlength="255">
+                <input id="co-unit-no" type="text" data-co-field="unit_no" value="<?= e($prefillUnitNo) ?>" placeholder="e.g. House #12, Apt 3B, Room 204" maxlength="120">
               </div>
             </div>
           <?php endif; ?>

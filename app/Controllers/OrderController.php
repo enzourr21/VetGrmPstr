@@ -28,7 +28,11 @@ final class OrderController extends Controller
             $this->redirect("/shop/$bu");
         }
 
-        $c = $this->db->prepare('SELECT address_line1, address_line2, city, province, postal_code FROM customer WHERE customer_id=?');
+        $c = $this->db->prepare(
+            'SELECT address_barangay_id, address_barangay_name, address_street, address_unit,
+                    address_line1, address_line2, city, province, postal_code
+             FROM customer WHERE customer_id=?'
+        );
         $c->execute([$cid]);
         $checkoutService = new CheckoutHoldService($this->db);
         $paymentSettings = $this->resolveCheckoutPaymentSettings($checkoutService, $bu);
@@ -40,6 +44,17 @@ final class OrderController extends Controller
         $addrRow['province'] = DeliveryFeeCalculatorService::DEFAULT_PROVINCE;
         if (empty($addrRow['postal_code'])) {
             $addrRow['postal_code'] = '7000';
+        }
+        if (!empty($addrRow['address_barangay_id'])) {
+            $addrRow['delivery_barangay_id'] = (string)$addrRow['address_barangay_id'];
+        } elseif (strcasecmp(trim((string)($addrRow['address_barangay_name'] ?? '')), 'Outside Supported Barangays') === 0) {
+            $addrRow['delivery_barangay_id'] = DeliveryFeeCalculatorService::OUTSIDE_BARANGAY_VALUE;
+        }
+        if (trim((string)($addrRow['address_street'] ?? '')) !== '') {
+            $addrRow['address_line1'] = trim((string)$addrRow['address_street']);
+        }
+        if (trim((string)($addrRow['address_unit'] ?? '')) !== '') {
+            $addrRow['address_line2'] = trim((string)$addrRow['address_unit']);
         }
 
         $this->render('shop/checkout', [
@@ -94,7 +109,13 @@ final class OrderController extends Controller
         $checkoutToken = $this->post('checkout_token');
         $addr = [];
         foreach (['address_line1', 'address_line2', 'postal_code'] as $k) {
-            $addr[$k] = $this->post($k);
+            $addr[$k] = trim($this->post($k));
+        }
+        if ($addr['address_line1'] === '') {
+            $altStreet = trim($this->post('delivery_street'));
+            if ($altStreet !== '') {
+                $addr['address_line1'] = $altStreet;
+            }
         }
         $addr['city'] = DeliveryFeeCalculatorService::DEFAULT_CITY;
         $addr['province'] = DeliveryFeeCalculatorService::DEFAULT_PROVINCE;
@@ -106,6 +127,7 @@ final class OrderController extends Controller
             ? (int)$rawBarangaySel
             : null;
         $addr['delivery_barangay_id'] = $selectedBarangayId;
+        $resolvedBarangayName = null;
         $notes = $this->post('notes');
 
         $errors = [];
@@ -136,10 +158,12 @@ final class OrderController extends Controller
                 $quoteCheck = DeliveryFeeCalculatorService::quoteForUnitAndBarangay($this->db, $bu, $selectedBarangayId);
                 if (!$quoteCheck['deliverable']) {
                     $errors[] = (string)($quoteCheck['error'] ?? 'Delivery is not available for the selected barangay. Please select Store Pickup.');
+                } else {
+                    $resolvedBarangayName = (string)($quoteCheck['barangay_name'] ?? '');
                 }
             }
-            if ($addr['address_line1'] === '' || mb_strlen($addr['address_line1']) > 255) $errors[] = 'Enter a delivery street address.';
-            if (mb_strlen($addr['address_line2']) > 255 || mb_strlen($addr['postal_code']) > 20) $errors[] = 'An address field is too long.';
+            if (trim((string)$addr['address_line1']) === '' || mb_strlen((string)$addr['address_line1']) > 255) $errors[] = 'Enter your Drive / Street (Dr. / St.) delivery address.';
+            if (mb_strlen((string)$addr['address_line2']) > 255 || mb_strlen((string)$addr['postal_code']) > 20) $errors[] = 'An address field is too long.';
         }
         if (mb_strlen($notes) > 1000) {
             $errors[] = 'Notes are too long.';
@@ -162,6 +186,9 @@ final class OrderController extends Controller
                         $checkoutToken
                     );
                     $orderId = (int)$result['order_id'];
+                    if ($method === 'delivery' && $selectedBarangayId !== null) {
+                        $this->maybeSaveProfileAddressIfBlank((int)$cid, $selectedBarangayId, $resolvedBarangayName, $addr);
+                    }
                     $msg = "Order #{$orderId} confirmed (Cash on Delivery). Stock has been reserved.";
                     Cart::unmarkUnit($bu);
                     if ($wantsJson) {
@@ -196,6 +223,9 @@ final class OrderController extends Controller
                 );
 
                 $attemptId = (int)($result['attempt_id'] ?? 0);
+                if ($method === 'delivery' && $selectedBarangayId !== null) {
+                    $this->maybeSaveProfileAddressIfBlank((int)$cid, $selectedBarangayId, $resolvedBarangayName, $addr);
+                }
                 $redirectUrl = (string)($result['redirect_url'] ?? "/checkout/attempts/{$attemptId}");
                 if (!empty($result['raw_session_token']) && $attemptId > 0) {
                     $this->rememberSimulatedToken($attemptId, (string)$result['raw_session_token']);
@@ -555,6 +585,52 @@ final class OrderController extends Controller
         if (is_array($tokens) && isset($tokens[$attemptId])) {
             unset($tokens[$attemptId]);
             Session::set('sim_payment_tokens', $tokens);
+        }
+    }
+
+    private function maybeSaveProfileAddressIfBlank(int $customerId, int $barangayId, ?string $barangayName, array $addr): void
+    {
+        try {
+            $chk = $this->db->prepare(
+                'SELECT address_barangay_id, address_street FROM customer WHERE customer_id = ? LIMIT 1'
+            );
+            $chk->execute([$customerId]);
+            $row = $chk->fetch();
+            if (!$row) {
+                return;
+            }
+            $hasBrgy = !empty($row['address_barangay_id']);
+            $hasStreet = trim((string)($row['address_street'] ?? '')) !== '';
+            if ($hasBrgy || $hasStreet) {
+                return;
+            }
+            $street = trim((string)($addr['address_line1'] ?? ''));
+            $unit = trim((string)($addr['address_line2'] ?? ''));
+            if ($street === '') {
+                return;
+            }
+            $cleanBrgyName = $barangayName !== null && trim($barangayName) !== '' ? trim($barangayName) : null;
+            $legacyAddr1 = $street . ($cleanBrgyName !== null ? ', Brgy. ' . $cleanBrgyName : '');
+            $upd = $this->db->prepare(
+                'UPDATE customer
+                 SET address_barangay_id = ?, address_barangay_name = ?, address_street = ?, address_unit = ?,
+                     address_line1 = ?, address_line2 = ?, city = ?, province = ?, postal_code = ?
+                 WHERE customer_id = ? AND address_barangay_id IS NULL'
+            );
+            $upd->execute([
+                $barangayId,
+                $cleanBrgyName,
+                $street,
+                $unit !== '' ? mb_substr($unit, 0, 120) : null,
+                mb_substr($legacyAddr1, 0, 255),
+                $unit !== '' ? mb_substr($unit, 0, 255) : null,
+                DeliveryFeeCalculatorService::DEFAULT_CITY,
+                DeliveryFeeCalculatorService::DEFAULT_PROVINCE,
+                '7000',
+                $customerId,
+            ]);
+        } catch (\Throwable $e) {
+            // Non-fatal: never block order placement if optional profile autofill save fails.
         }
     }
 

@@ -177,15 +177,29 @@ $isCalendarView = str_starts_with($curPath, '/grooming/receptionist/appointments
     || str_starts_with($curPath, '/manager/appointments');
 $unitQuery = ($isSuperAdmin && isset($_GET['unit_id']) && ctype_digit((string)$_GET['unit_id'])) ? '?unit_id=' . (int)$_GET['unit_id'] : '';
 
-// Customer navigation general cart entry point (signed-in customers only; hidden from guests and staff workspaces)
+// Customer navigation general cart & notification bell entry points (signed-in customers only; hidden from guests and staff workspaces)
 $showNavCart = $isSignedIn && !$inStaffWorkspace && !$isIsolatedChrome && !$isAuthSignInOrOut;
 $navCartTotal = 0;
+$showCustomerNotifBell = false;
+$customerNotifData = ['unread_count' => 0, 'items' => []];
 if ($showNavCart) {
     try {
         $navCustId = (int)\App\Core\Session::get('customer_id', 0);
+        if ($navCustId <= 0) {
+            $navUid = (int)\App\Core\Session::get('user_id', 0);
+            if ($navUid > 0) {
+                $ncStmt = \App\Core\Database::pdo()->prepare('SELECT customer_id FROM customer WHERE user_account_id = ? LIMIT 1');
+                $ncStmt->execute([$navUid]);
+                $navCustId = (int)$ncStmt->fetchColumn();
+            }
+        }
         $navCartCounts = \App\Models\Cart::savedGeneralCountsByUnit($navCustId > 0 ? $navCustId : null);
         foreach ($navCartCounts as $cnt) {
             $navCartTotal += max(0, (int)$cnt);
+        }
+        if ($navCustId > 0) {
+            $showCustomerNotifBell = true;
+            $customerNotifData = \App\Services\CustomerNotificationService::listForCustomer(\App\Core\Database::pdo(), $navCustId, 15);
         }
     } catch (\Throwable $e) {
         $navCartTotal = 0;
@@ -388,6 +402,55 @@ if ($isVetWorkspace) {
             <span class="nav-cart-label">Cart</span>
             <span class="nav-cart-badge tabular" data-nav-cart-badge <?= $navCartTotal > 0 ? '' : 'hidden' ?>><?= $navCartTotal ?></span>
           </a>
+        </div>
+      <?php endif; ?>
+      <?php if ($showCustomerNotifBell):
+        $notifUnread = (int)($customerNotifData['unread_count'] ?? 0);
+        $notifItems = is_array($customerNotifData['items'] ?? null) ? $customerNotifData['items'] : [];
+      ?>
+        <div class="notif-bell-wrap" data-notif-wrap data-csrf-token="<?= e(\App\Core\CSRF::token()) ?>">
+          <button type="button"
+                  class="notif-bell-btn"
+                  id="customer-notif-toggle"
+                  aria-expanded="false"
+                  aria-haspopup="true"
+                  aria-controls="customer-notif-dropdown"
+                  aria-label="Notifications<?= $notifUnread > 0 ? " ({$notifUnread} unread)" : '' ?>"
+                  title="Notifications"
+                  data-notif-toggle>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+            </svg>
+            <span class="notif-bell-badge" data-notif-badge <?= $notifUnread > 0 ? '' : 'hidden' ?>><?= $notifUnread > 99 ? '99+' : $notifUnread ?></span>
+          </button>
+          <div class="notif-dropdown" id="customer-notif-dropdown" role="region" aria-label="Notifications" data-notif-dropdown>
+            <div class="notif-dropdown-head">
+              <span class="notif-dropdown-title">Notifications</span>
+              <?php if (!empty($notifItems)): ?>
+                <button type="button" class="notif-mark-all-btn" data-notif-mark-all <?= $notifUnread > 0 ? '' : 'hidden' ?>>Mark all as read</button>
+              <?php endif; ?>
+            </div>
+            <div class="notif-dropdown-list" data-notif-list>
+              <?php if (empty($notifItems)): ?>
+                <div class="notif-empty">No notifications yet</div>
+              <?php else: ?>
+                <?php foreach ($notifItems as $nItem): ?>
+                  <a href="<?= e((string)$nItem['url']) ?>"
+                     class="notif-item <?= empty($nItem['is_read']) ? 'is-unread' : '' ?>"
+                     data-notif-item
+                     data-notif-id="<?= (int)$nItem['notification_id'] ?>">
+                    <span class="notif-unread-dot" aria-hidden="true"></span>
+                    <div class="notif-item-body">
+                      <div class="notif-item-title"><?= e((string)$nItem['title']) ?></div>
+                      <div class="notif-item-msg"><?= e((string)$nItem['message']) ?></div>
+                      <div class="notif-item-time"><?= e((string)$nItem['time_label']) ?></div>
+                    </div>
+                  </a>
+                <?php endforeach; ?>
+              <?php endif; ?>
+            </div>
+          </div>
         </div>
       <?php endif; ?>
       <?php if ($isSignedIn && $baseContext === 'employee'): ?>

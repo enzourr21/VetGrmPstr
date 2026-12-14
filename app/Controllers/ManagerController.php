@@ -325,6 +325,9 @@ final class ManagerController extends Controller
             return strcmp($b['date'], $a['date']);
         });
 
+        // 5. Employees Present (up to 4 rows for Pet Store BM Overview)
+        $employeesPresent = $this->fetchPetStoreEmployeesPresent((int)$unitId, 4);
+
         $this->render('manager/overview', [
             'title' => "$unitName · Business Manager Overview",
             'activeTab' => 'overview',
@@ -338,7 +341,57 @@ final class ManagerController extends Controller
             'recentOnlineOrders' => $recentOnlineOrders,
             'recentSales' => $recentSales,
             'confirmedAppointments' => $confirmedAppointments,
+            'employeesPresent' => $employeesPresent,
         ]);
+    }
+
+    /**
+     * Fetch active Pet Store employees with live attendance status (checked-in first, capped to $limit rows).
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function fetchPetStoreEmployeesPresent(int $unitId, int $limit = 4): array
+    {
+        \App\Services\EmployeeAttendanceService::reconcileExpiredShifts($this->db);
+        $todayManila = \App\Models\EmployeeDirectory::todayManilaDate();
+        $attJoin = \App\Models\EmployeeDirectory::attendanceJoinSql('e', 'ea_today');
+        $workStatusExpr = \App\Models\EmployeeDirectory::workStatusSql('e', 'ua', 'ea_today');
+
+        $empStmt = $this->db->prepare(
+            "SELECT e.employee_id, e.first_name, e.last_name, e.position,
+                    {$workStatusExpr} AS work_status
+             FROM employee e
+             JOIN user_account ua ON ua.user_account_id = e.user_account_id
+             {$attJoin}
+             WHERE e.business_unit_id = ?
+               AND e.employee_status = 'active'
+               AND ua.account_status = 'active'
+               AND ua.is_super_admin = 0"
+        );
+        $empStmt->execute([$todayManila, $unitId]);
+        $employees = $empStmt->fetchAll() ?: [];
+
+        $statusRank = ['Busy' => 1, 'Free' => 2, 'Off Duty' => 3];
+        foreach ($employees as &$emp) {
+            $ws = (string)($emp['work_status'] ?? 'Off Duty');
+            $indStatus = in_array($ws, ['Busy', 'Free', 'Off Duty'], true) ? $ws : 'Off Duty';
+            $emp['individual_status'] = $indStatus;
+            $emp['_status_rank'] = $statusRank[$indStatus] ?? 9;
+        }
+        unset($emp);
+
+        usort($employees, static function (array $a, array $b): int {
+            $cmp = ((int)$a['_status_rank']) <=> ((int)$b['_status_rank']);
+            if ($cmp !== 0) {
+                return $cmp;
+            }
+            return strcasecmp(
+                trim((string)$a['first_name'] . ' ' . (string)$a['last_name']),
+                trim((string)$b['first_name'] . ' ' . (string)$b['last_name'])
+            );
+        });
+
+        return array_slice($employees, 0, max(1, $limit));
     }
 
     /**
@@ -5825,28 +5878,30 @@ final class ManagerController extends Controller
         [$uid, $employeeId, $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
         $isInventoryManagerOnly = false;
 
-        $typeFilter = strtolower(trim((string)($_GET['type'] ?? 'all')));
-        if (!in_array($typeFilter, ['all', 'pickup', 'delivery'], true)) {
-            $typeFilter = 'all';
+        $ordersTab = strtolower(trim((string)($_GET['tab'] ?? 'queue')));
+        if (!in_array($ordersTab, ['queue', 'delivery', 'pickup'], true)) {
+            $ordersTab = 'queue';
+        }
+
+        $paymentFilter = strtolower(trim((string)($_GET['payment'] ?? 'all')));
+        if (!in_array($paymentFilter, ['all', 'cod', 'online'], true)) {
+            $paymentFilter = 'all';
         }
 
         $statusFilter = strtolower(trim((string)($_GET['status'] ?? 'all')));
-        $allowedStatuses = ['all', 'pending', 'confirmed', 'processing', 'ready_for_pickup', 'out_for_delivery', 'completed', 'cancelled', 'delivery_failed'];
-        if (!in_array($statusFilter, $allowedStatuses, true)) {
+        $allowedByTab = [
+            'queue' => ['all', 'pending', 'cancelled', 'void'],
+            'delivery' => ['all', 'pending', 'ready', 'out_for_delivery', 'delivery_failed', 'pending_remittance', 'completed'],
+            'pickup' => ['all', 'pending', 'ready', 'ready_for_pickup', 'completed'],
+        ];
+        if (!in_array($statusFilter, $allowedByTab[$ordersTab], true)) {
             $statusFilter = 'all';
         }
 
-        $remitFilter = strtolower(trim((string)($_GET['remit_stage'] ?? 'all')));
-        if (!in_array($remitFilter, ['all', 'waiting_handover', 'pending_remittance', 'received'], true)) {
-            $remitFilter = 'all';
-        }
-
-        $dateFrom = trim((string)($_GET['date_from'] ?? ''));
-        $dateTo = trim((string)($_GET['date_to'] ?? ''));
         $q = trim((string)($_GET['q'] ?? ''));
 
         $codRemitService = new \App\Services\CodRemittanceService($this->db);
-        $unitTracker = $codRemitService->getUnitDailyTracker((int)$unitId);
+        $actionableRemit = $codRemitService->getUnitActionableRemittanceSummary((int)$unitId);
 
         $sql = "SELECT co.*, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
                        ua.email AS customer_email, c.phone AS customer_phone,
@@ -5860,35 +5915,43 @@ final class ManagerController extends Controller
                 {$this->paymentSummaryJoinSql('order_id', 'co')}
                 LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
                 LEFT JOIN employee rec_emp ON rec_emp.employee_id = co.receptionist_confirmed_by_employee_id
-                WHERE co.business_unit_id = ?
-                  AND co.order_status <> 'void'";
+                WHERE co.business_unit_id = ?";
         $params = [$unitId];
 
-        if ($typeFilter !== 'all') {
-            $sql .= " AND co.fulfillment_method = ?";
-            $params[] = $typeFilter;
+        if ($ordersTab === 'queue') {
+            if ($statusFilter === 'pending') {
+                $sql .= " AND co.order_status = 'pending'";
+            } elseif ($statusFilter === 'cancelled') {
+                $sql .= " AND co.order_status = 'cancelled'";
+            } elseif ($statusFilter === 'void') {
+                $sql .= " AND co.order_status = 'void' AND co.void_removed_at IS NULL";
+            } else {
+                $sql .= " AND (co.order_status IN ('pending', 'cancelled') OR (co.order_status = 'void' AND co.void_removed_at IS NULL))";
+            }
+        } elseif ($ordersTab === 'delivery') {
+            $sql .= " AND co.fulfillment_method = 'delivery' AND co.order_status NOT IN ('cancelled', 'void')";
+            if ($statusFilter === 'ready') {
+                $sql .= " AND co.order_status IN ('confirmed', 'processing')";
+            } elseif ($statusFilter === 'pending_remittance') {
+                $sql .= " AND co.order_status = 'completed' AND co.cod_remittance_stage IN ('AWAITING_RECEPTIONIST', 'AWAITING_BM')";
+            } elseif ($statusFilter !== 'all') {
+                $sql .= " AND co.order_status = ?";
+                $params[] = $statusFilter;
+            }
+        } else { // pickup
+            $sql .= " AND co.fulfillment_method = 'pickup' AND co.order_status NOT IN ('cancelled', 'void')";
+            if ($statusFilter === 'ready') {
+                $sql .= " AND co.order_status IN ('confirmed', 'processing')";
+            } elseif ($statusFilter !== 'all') {
+                $sql .= " AND co.order_status = ?";
+                $params[] = $statusFilter;
+            }
         }
 
-        if ($statusFilter !== 'all') {
-            $sql .= " AND co.order_status = ?";
-            $params[] = $statusFilter;
-        }
-
-        if ($remitFilter === 'waiting_handover') {
-            $sql .= " AND co.fulfillment_method = 'delivery' AND co.order_status = 'completed' AND co.cod_remittance_stage = 'AWAITING_RECEPTIONIST'";
-        } elseif ($remitFilter === 'pending_remittance') {
-            $sql .= " AND co.fulfillment_method = 'delivery' AND co.order_status = 'completed' AND co.cod_remittance_stage = 'AWAITING_BM'";
-        } elseif ($remitFilter === 'received') {
-            $sql .= " AND co.fulfillment_method = 'delivery' AND co.order_status = 'completed' AND co.cod_remittance_stage = 'RECEIVED_BY_BM'";
-        }
-
-        if ($dateFrom !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) {
-            $sql .= " AND DATE(co.order_date) >= ?";
-            $params[] = $dateFrom;
-        }
-        if ($dateTo !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
-            $sql .= " AND DATE(co.order_date) <= ?";
-            $params[] = $dateTo;
+        if ($paymentFilter === 'cod') {
+            $sql .= " AND LOWER(COALESCE(p.payment_method, '')) IN ('cod', 'cash')";
+        } elseif ($paymentFilter === 'online') {
+            $sql .= " AND LOWER(COALESCE(p.payment_method, '')) IN ('gcash', 'maya')";
         }
 
         if ($q !== '') {
@@ -5897,18 +5960,66 @@ final class ManagerController extends Controller
                 $cleanQ = substr($cleanQ, 4);
             }
             $isNum = ctype_digit($cleanQ);
-            $sql .= " AND (co.order_id = ? OR c.first_name LIKE ? OR c.last_name LIKE ? OR ua.email LIKE ? OR c.phone LIKE ?)";
+            $sql .= " AND (co.order_id = ? OR c.first_name LIKE ? OR c.last_name LIKE ? OR CONCAT(c.first_name, ' ', c.last_name) LIKE ? OR ua.email LIKE ? OR c.phone LIKE ?)";
             $params[] = $isNum ? (int)$cleanQ : 0;
+            $params[] = "%$q%";
             $params[] = "%$q%";
             $params[] = "%$q%";
             $params[] = "%$q%";
             $params[] = "%$q%";
         }
 
-        $sql .= " ORDER BY co.order_date DESC, co.order_id DESC";
+        if ($ordersTab === 'queue') {
+            $sql .= " ORDER BY CASE co.order_status
+                        WHEN 'pending' THEN 1
+                        WHEN 'cancelled' THEN 2
+                        WHEN 'void' THEN 3
+                        ELSE 4
+                      END ASC, co.order_date DESC, co.order_id DESC";
+        } else {
+            $sql .= " ORDER BY co.order_date DESC, co.order_id DESC";
+        }
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
         $orders = $stmt->fetchAll();
+
+        $countSql = "SELECT
+                        COALESCE(SUM(CASE WHEN (co.order_status IN ('pending', 'cancelled') OR (co.order_status = 'void' AND co.void_removed_at IS NULL)) THEN 1 ELSE 0 END), 0) AS cnt_queue,
+                        COALESCE(SUM(CASE WHEN co.fulfillment_method = 'delivery' AND co.order_status NOT IN ('cancelled', 'void') THEN 1 ELSE 0 END), 0) AS cnt_delivery,
+                        COALESCE(SUM(CASE WHEN co.fulfillment_method = 'pickup' AND co.order_status NOT IN ('cancelled', 'void') THEN 1 ELSE 0 END), 0) AS cnt_pickup
+                     FROM customer_order co
+                     JOIN customer c ON c.customer_id = co.customer_id
+                     LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
+                     {$this->paymentSummaryJoinSql('order_id', 'co')}
+                     WHERE co.business_unit_id = ?";
+        $countParams = [$unitId];
+        if ($paymentFilter === 'cod') {
+            $countSql .= " AND LOWER(COALESCE(p.payment_method, '')) IN ('cod', 'cash')";
+        } elseif ($paymentFilter === 'online') {
+            $countSql .= " AND LOWER(COALESCE(p.payment_method, '')) IN ('gcash', 'maya')";
+        }
+        if ($q !== '') {
+            $cleanQ = ltrim($q, '#');
+            if (str_starts_with(strtoupper($cleanQ), 'ORD-')) {
+                $cleanQ = substr($cleanQ, 4);
+            }
+            $isNum = ctype_digit($cleanQ);
+            $countSql .= " AND (co.order_id = ? OR c.first_name LIKE ? OR c.last_name LIKE ? OR CONCAT(c.first_name, ' ', c.last_name) LIKE ? OR ua.email LIKE ? OR c.phone LIKE ?)";
+            $countParams[] = $isNum ? (int)$cleanQ : 0;
+            $countParams[] = "%$q%";
+            $countParams[] = "%$q%";
+            $countParams[] = "%$q%";
+            $countParams[] = "%$q%";
+            $countParams[] = "%$q%";
+        }
+        $cntStmt = $this->db->prepare($countSql);
+        $cntStmt->execute($countParams);
+        $cntRow = $cntStmt->fetch() ?: [];
+        $tabCounts = [
+            'queue' => (int)($cntRow['cnt_queue'] ?? 0),
+            'delivery' => (int)($cntRow['cnt_delivery'] ?? 0),
+            'pickup' => (int)($cntRow['cnt_pickup'] ?? 0),
+        ];
 
         $attemptService = new DeliveryAttemptService($this->db);
         $deliveryOrderIds = [];
@@ -5994,21 +6105,20 @@ final class ManagerController extends Controller
         $this->render('manager/orders', [
             'title' => "Orders · $unitName",
             'activeTab' => 'orders',
+            'ordersTab' => $ordersTab,
+            'tabCounts' => $tabCounts,
             'unitId' => $unitId,
             'unitName' => $unitName,
             'isSuper' => $isSuper,
             'isInventoryManagerOnly' => $isInventoryManagerOnly,
             'orders' => $orders,
-            'unitTracker' => $unitTracker,
-            'remitFilter' => $remitFilter,
+            'actionableRemit' => $actionableRemit,
+            'paymentFilter' => $paymentFilter,
             'canViewVoidedOrders' => $canViewVoidedOrders,
             'canRemoveVoidedOrders' => $canRemoveVoidedOrders,
             'canManageVoidedOrders' => $canRemoveVoidedOrders,
             'voidedOrders' => $voidedOrders,
-            'typeFilter' => $typeFilter,
             'statusFilter' => $statusFilter,
-            'dateFrom' => $dateFrom,
-            'dateTo' => $dateTo,
             'searchQuery' => $q,
         ]);
     }
