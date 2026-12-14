@@ -213,16 +213,25 @@ $totalSvcPages = $totalServicePages ?? 1;
   </div>
 </div>
 
-<!-- SECTION D: Employees Present (According to existing employee work-status system) -->
+<!-- SECTION D: Employees Present (Duty Attendance) -->
+<?php
+$totalEmployeesPresent = count($employeesPresent);
+$previewEmployees = array_slice($employeesPresent, 0, 6);
+?>
 <section class="card" style="margin-bottom: 2rem; padding: 1.25rem 1.5rem;">
-  <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
-    <div>
+  <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1rem;">
+    <div style="display: flex; align-items: baseline; gap: 0.6rem; flex-wrap: wrap;">
       <h2 style="margin: 0; font-size: 1.15rem;">Employees Present &amp; Work Status</h2>
+      <?php if ($totalEmployeesPresent > 0): ?>
+        <span class="caption muted">Showing <?= count($previewEmployees) ?> of <?= $totalEmployeesPresent ?></span>
+      <?php endif; ?>
     </div>
-    <span class="caption muted"><?= count($employeesPresent) ?> staff listed</span>
+    <a href="/grooming/receptionist/employees" class="btn ghost btn-sm">
+      All Employees &rarr;
+    </a>
   </div>
 
-  <?php if (empty($employeesPresent)): ?>
+  <?php if (empty($previewEmployees)): ?>
     <div class="empty" style="padding: 1.5rem; text-align: center;">
       <p class="muted" style="margin: 0;">No personnel recorded for Grooming Services.</p>
     </div>
@@ -234,11 +243,12 @@ $totalSvcPages = $totalServicePages ?? 1;
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase;">Staff Name</th>
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase;">Position</th>
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; text-align: center;">Work Presence</th>
+            <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; text-align: center;">Today's Assignments</th>
             <th style="padding: 0.65rem 1rem; font-size: 0.75rem; font-weight: 600; text-transform: uppercase;">Contact Number</th>
           </tr>
         </thead>
         <tbody>
-          <?php foreach ($employeesPresent as $emp): ?>
+          <?php foreach ($previewEmployees as $emp): ?>
             <?php
             $ws = (string)($emp['work_status'] ?? 'Off Duty');
             $wsBadge = match ($ws) {
@@ -251,11 +261,11 @@ $totalSvcPages = $totalServicePages ?? 1;
             <tr style="border-bottom: 1px solid var(--color-border, #f3f4f6);">
               <td style="padding: 0.75rem 1rem; font-weight: 600; color: var(--color-text, #111827);">
                 <?= e($emp['first_name'] . ' ' . $emp['last_name']) ?>
-                <div class="caption muted" style="font-weight: 400;">ID #<?= (int)$emp['employee_id'] ?></div>
+                <span class="caption muted" style="font-weight: normal; font-size: 0.75rem;">(ID #<?= (int)$emp['employee_id'] ?>)</span>
               </td>
               <td style="padding: 0.75rem 1rem;">
                 <span class="meta-label">
-                  <?= e($emp['position'] ?: 'Groomer') ?>
+                  <?= e($emp['position'] ?: 'Staff') ?>
                 </span>
               </td>
               <td style="padding: 0.75rem 1rem; text-align: center;">
@@ -263,7 +273,10 @@ $totalSvcPages = $totalServicePages ?? 1;
                   <?= e($ws) ?>
                 </span>
               </td>
-              <td style="padding: 0.75rem 1rem; color: var(--color-text, #4b5563);">
+              <td style="padding: 0.75rem 1rem; text-align: center; font-weight: 600; color: var(--color-text, #111827);">
+                <?= (int)($emp['active_assignments'] ?? 0) ?>
+              </td>
+              <td style="padding: 0.75rem 1rem; color: var(--color-text, #4b5563); font-size: 0.85rem;">
                 <?= e($emp['phone'] ?: '—') ?>
               </td>
             </tr>

@@ -88,9 +88,9 @@ final class InterfaceSwitcherService
                 "SELECT ar.business_unit_id, bu.business_unit_name, r.role_name
                  FROM account_role ar
                  JOIN role r ON r.role_id = ar.role_id
-                 JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id
-                                      AND bu.business_unit_status = 'active'
+                 LEFT JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id
                  WHERE ar.user_account_id = ?
+                   AND (ar.business_unit_id IS NULL OR bu.business_unit_status = 'active')
                  ORDER BY ar.business_unit_id ASC, r.role_name ASC"
             );
             $roleStmt->execute([$uid]);
@@ -182,14 +182,26 @@ final class InterfaceSwitcherService
         return false;
     }
 
+    public static function hasRoleAnywhere(array $ctx, string $roleName): bool
+    {
+        if (empty($ctx['account_active']) || empty($ctx['employee_active'])) {
+            return false;
+        }
+        foreach (($ctx['role_rows'] ?? []) as $r) {
+            if ((string)($r['role_name'] ?? '') === $roleName) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static function canAccessDelivery(array $ctx): bool
     {
         if (!empty($ctx['is_super_admin'])) {
-            return isset($ctx['active_units'][self::UNIT_PET_STORE]);
+            return true;
         }
         return !empty($ctx['employee_active'])
-            && (int)$ctx['emp_unit_id'] === self::UNIT_PET_STORE
-            && self::hasAnyRoleInUnit($ctx, self::UNIT_PET_STORE, ['DELIVERY_PERSONNEL']);
+            && self::hasRoleAnywhere($ctx, 'DELIVERY_PERSONNEL');
     }
 
     /**
@@ -270,22 +282,24 @@ final class InterfaceSwitcherService
                     ),
                 ];
             }
-            if (self::canAccessDelivery($ctx)) {
-                $petStoreItems[] = [
-                    'id' => self::UNIT_PET_STORE,
-                    'key' => 'petstore-delivery',
-                    'name' => 'Delivery Personnel',
-                    'url' => '/switch-interface?target=delivery',
-                    'active' => $activeContext !== 'customer' && (
-                        str_starts_with($curPath, '/delivery')
-                        || (str_starts_with($curPath, '/staff/attendance') && $activeWorkspaceInterface === 'delivery-personnel')
-                    ),
-                ];
-            }
-
             if ($petStoreItems !== []) {
                 $menu[] = self::buildGroup('petstore', 'Pet Store', $petStoreItems);
             }
+        }
+
+        // Global Delivery Personnel Interface (cross-unit, not tied to Pet Store)
+        if (self::canAccessDelivery($ctx)) {
+            $menu[] = [
+                'id' => 'delivery-personnel',
+                'label' => 'Delivery Personnel',
+                'url' => '/switch-interface?target=delivery',
+                'hasUnits' => false,
+                'units' => [],
+                'active' => $activeContext !== 'customer' && (
+                    str_starts_with($curPath, '/delivery')
+                    || (str_starts_with($curPath, '/staff/attendance') && $activeWorkspaceInterface === 'delivery-personnel')
+                ),
+            ];
         }
 
         // 2. Veterinary Clinic (business_unit_id = 2)

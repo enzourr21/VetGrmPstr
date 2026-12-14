@@ -369,12 +369,30 @@ final class ProfileController extends Controller
         }
 
         [$uid, $cid] = $this->requireCustomer();
+        $isStaffOrAdmin = \App\Services\RiderApplicationService::isUserAlreadyStaffOrAdmin($this->db, (int)$uid);
+        $riderApp = !$isStaffOrAdmin ? \App\Services\RiderApplicationService::getLatestForUser($this->db, (int)$uid) : null;
         $this->render('profile', [
             'title' => 'Profile',
             'c' => $this->load($uid, $cid),
             'zamboangaBarangays' => $this->loadZamboangaBarangays(),
+            'showRiderApplicationSection' => !$isStaffOrAdmin,
+            'riderApplication' => $riderApp,
+            'riderVehicleTypes' => \App\Services\RiderApplicationService::ALLOWED_VEHICLE_TYPES,
             'errors' => [],
         ]);
+    }
+
+    public function submitRiderApplication(): void
+    {
+        [$uid, $cid] = $this->requireCustomer();
+        CSRF::check();
+        try {
+            \App\Services\RiderApplicationService::submit($this->db, (int)$uid, $_POST);
+            Session::flash('success', 'Your Delivery Rider application has been submitted and is now pending Super Admin review.');
+        } catch (\RuntimeException $e) {
+            Session::flash('error', $e->getMessage());
+        }
+        $this->redirect('/profile#rider-application');
     }
 
     public function update(): void

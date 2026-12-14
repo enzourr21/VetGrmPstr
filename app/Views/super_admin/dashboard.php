@@ -82,6 +82,128 @@
   </div>
 </section>
 
+<!-- Delivery Fleet & Rider Applications -->
+<?php
+$pendingApps = is_array($pendingRiderApplications ?? null) ? $pendingRiderApplications : [];
+$activeRiders = is_array($activeDeliveryPersonnel ?? null) ? $activeDeliveryPersonnel : [];
+?>
+<section id="delivery-fleet" style="margin-top: 2.5rem;">
+  <div class="section-header" style="margin-top: 0;">
+    <div>
+      <h2>Delivery Fleet &amp; Rider Applications</h2>
+      <p class="caption muted" style="margin: 0.2rem 0 0;">Review self-service rider applications and manage cross-unit Delivery Personnel.</p>
+    </div>
+    <span class="status <?= count($pendingApps) > 0 ? 'warn' : 'ok' ?>"><?= count($pendingApps) ?> Pending · <?= count($activeRiders) ?> Active Riders</span>
+  </div>
+
+  <!-- Pending Rider Applications -->
+  <div class="card" style="margin-bottom: 1.25rem;">
+    <h3 style="margin: 0 0 0.85rem; font-size: 1rem;">Pending Rider Applications</h3>
+    <?php if (empty($pendingApps)): ?>
+      <p class="muted" style="margin: 0;">No pending rider applications at this time.</p>
+    <?php else: ?>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Applicant</th>
+              <th>License &amp; Vehicle</th>
+              <th>Notes</th>
+              <th>Submitted</th>
+              <th style="text-align: right;">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($pendingApps as $app):
+              $appId = (int)$app['application_id'];
+              $appName = trim((string)($app['first_name'] ?? '') . ' ' . (string)($app['last_name'] ?? ''));
+            ?>
+              <tr>
+                <td>
+                  <strong><?= e($appName !== '' ? $appName : 'User #' . (int)$app['user_id']) ?></strong>
+                  <div class="caption muted"><?= e((string)($app['email'] ?? '')) ?></div>
+                  <?php if (!empty($app['phone'])): ?>
+                    <div class="caption muted"><?= e((string)$app['phone']) ?></div>
+                  <?php endif; ?>
+                </td>
+                <td>
+                  <div><strong><?= e((string)$app['vehicle_type']) ?></strong><?php if (!empty($app['plate_number'])): ?> &middot; <code><?= e((string)$app['plate_number']) ?></code><?php endif; ?></div>
+                  <div class="caption muted">License: <code><?= e((string)$app['license_number']) ?></code></div>
+                </td>
+                <td class="caption"><?= !empty($app['notes']) ? e((string)$app['notes']) : '<span class="muted">—</span>' ?></td>
+                <td class="tabular caption"><?= e((string)$app['created_at']) ?></td>
+                <td style="text-align: right; white-space: nowrap;">
+                  <div style="display: inline-flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; justify-content: flex-end;">
+                    <form method="post" action="/system-admin/rider-applications/<?= $appId ?>/approve" style="display: inline;">
+                      <?= \App\Core\CSRF::field() ?>
+                      <button type="submit" class="btn btn-sm primary">Approve</button>
+                    </form>
+                    <form method="post" action="/system-admin/rider-applications/<?= $appId ?>/reject" style="display: inline-flex; align-items: center; gap: 0.35rem;">
+                      <?= \App\Core\CSRF::field() ?>
+                      <input type="text" name="review_notes" placeholder="Optional reason…" aria-label="Rejection reason" style="width: 140px; padding: 0.3rem 0.5rem; font-size: 0.8rem;">
+                      <button type="submit" class="btn btn-sm danger">Reject</button>
+                    </form>
+                  </div>
+                </td>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+    <?php endif; ?>
+  </div>
+
+  <!-- Active Delivery Personnel -->
+  <div class="card">
+    <h3 style="margin: 0 0 0.85rem; font-size: 1rem;">Active Delivery Personnel</h3>
+    <?php if (empty($activeRiders)): ?>
+      <p class="muted" style="margin: 0;">No active Delivery Personnel accounts found.</p>
+    <?php else: ?>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Employee ID</th>
+              <th>Rider Name</th>
+              <th>Email / Phone</th>
+              <th>Vehicle / Plate</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($activeRiders as $rider):
+              $empCode = 'EMP-' . str_pad((string)$rider['employee_id'], 4, '0', STR_PAD_LEFT);
+              $rName = trim((string)$rider['first_name'] . ' ' . (string)$rider['last_name']);
+            ?>
+              <tr>
+                <td><code><?= e($empCode) ?></code></td>
+                <td><strong><?= e($rName) ?></strong></td>
+                <td>
+                  <div><?= e((string)$rider['email']) ?></div>
+                  <?php if (!empty($rider['phone'])): ?>
+                    <div class="caption muted"><?= e((string)$rider['phone']) ?></div>
+                  <?php endif; ?>
+                </td>
+                <td>
+                  <?php if (!empty($rider['vehicle_type'])): ?>
+                    <?= e((string)$rider['vehicle_type']) ?>
+                    <?php if (!empty($rider['plate_number'])): ?>
+                      &middot; <code><?= e((string)$rider['plate_number']) ?></code>
+                    <?php endif; ?>
+                  <?php else: ?>
+                    <span class="caption muted">Staff-Assigned</span>
+                  <?php endif; ?>
+                </td>
+                <td><span class="status ok">Active</span></td>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+    <?php endif; ?>
+  </div>
+</section>
+
 <!-- Recent System Activity -->
 <section style="margin-top: 2.5rem;">
   <div class="section-header" style="margin-top: 0;">

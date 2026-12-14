@@ -739,7 +739,7 @@ final class OrderReservationService
                     "UPDATE customer_order
                      SET order_status = 'completed',
                          delivery_employee_id = ?,
-                         order_completed_at = COALESCE(order_completed_at, NOW()),
+                         order_completed_at = COALESCE(order_completed_at, UTC_TIMESTAMP()),
                          updated_at = NOW()
                      WHERE order_id = ? AND order_status = 'out_for_delivery'"
                 );
@@ -748,7 +748,7 @@ final class OrderReservationService
                 $updOrdStmt = $this->db->prepare(
                     "UPDATE customer_order
                      SET order_status = 'completed',
-                         order_completed_at = COALESCE(order_completed_at, NOW()),
+                         order_completed_at = COALESCE(order_completed_at, UTC_TIMESTAMP()),
                          updated_at = NOW()
                      WHERE order_id = ? AND order_status = 'out_for_delivery'"
                 );
@@ -782,6 +782,19 @@ final class OrderReservationService
             if ($onCompleted !== null) {
                 $onCompleted();
             }
+
+            // Ensure payment row is marked completed with a paid timestamp for both COD & Online completed deliveries
+            $stampPay = $this->db->prepare(
+                "UPDATE payment
+                 SET payment_status = 'completed',
+                     collected_at = COALESCE(collected_at, UTC_TIMESTAMP()),
+                     updated_at = NOW()
+                 WHERE order_id = ?
+                   AND payment_type = 'payment'
+                   AND payment_status IN ('pending', 'completed')
+                   AND (payment_status <> 'completed' OR collected_at IS NULL)"
+            );
+            $stampPay->execute([$orderId]);
 
             $this->db->commit();
 
@@ -1310,7 +1323,7 @@ final class OrderReservationService
                 $updOrdStmt = $this->db->prepare(
                     "UPDATE customer_order
                      SET order_status = 'completed',
-                         order_completed_at = COALESCE(order_completed_at, NOW()),
+                         order_completed_at = COALESCE(order_completed_at, UTC_TIMESTAMP()),
                          updated_at = NOW()
                      WHERE order_id = ? AND order_status = ?"
                 );
@@ -1335,6 +1348,19 @@ final class OrderReservationService
                 if ($onCompleted !== null) {
                     $onCompleted();
                 }
+
+                // Ensure payment row is marked completed with a paid timestamp for both COD & Online completed pickups
+                $stampPay = $this->db->prepare(
+                    "UPDATE payment
+                     SET payment_status = 'completed',
+                         collected_at = COALESCE(collected_at, UTC_TIMESTAMP()),
+                         updated_at = NOW()
+                     WHERE order_id = ?
+                       AND payment_type = 'payment'
+                       AND payment_status IN ('pending', 'completed')
+                       AND (payment_status <> 'completed' OR collected_at IS NULL)"
+                );
+                $stampPay->execute([$orderId]);
             } else {
                 Audit::record(
                     $this->db,

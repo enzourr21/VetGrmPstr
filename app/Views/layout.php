@@ -206,6 +206,68 @@ if ($showNavCart) {
     }
 }
 
+// Staff top-bar Handover: ₱n pill (Receptionists 1–3 & BMs 1–3) and DP Currency Bar (Pending Remittance + All-Time Earnings)
+$showNavHandover = false;
+$navHandoverAmount = 0.0;
+$navHandoverHref = '';
+$showDpCurrencyBar = false;
+$dpNavPending = 0.0;
+$dpNavEarnings = 0.0;
+if ($inStaffWorkspace && !$isIsolatedChrome && !$isAuthSignInOrOut && !$isTempInv) {
+    $navHandoverEmpId = (int)($switcherCtx['employee_id'] ?? \App\Core\Session::get('employee_id', 0));
+    if (
+        str_starts_with($curPath, '/delivery')
+        || (str_starts_with($curPath, '/staff/attendance') && (
+            $activeWorkspaceInterface === 'delivery-personnel'
+            || ($activeWorkspaceInterface === '' && !$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasRoleAnywhere($switcherCtx, 'DELIVERY_PERSONNEL'))
+        ))
+    ) {
+        $showDpCurrencyBar = true;
+        try {
+            $dpNavMetrics = (new \App\Services\CodRemittanceService(\App\Core\Database::pdo()))->getDpSummaryMetrics($navHandoverEmpId, $isSuperAdmin);
+            $dpNavPending = (float)($dpNavMetrics['pending_remittance_total'] ?? 0.0);
+            $dpNavEarnings = (float)($dpNavMetrics['all_time_earnings_total'] ?? 0.0);
+        } catch (\Throwable $e) {
+            $dpNavPending = 0.0;
+            $dpNavEarnings = 0.0;
+        }
+    } elseif (
+        str_starts_with($curPath, '/petstore/receptionist')
+        || (str_starts_with($curPath, '/staff/attendance') && (
+            $activeWorkspaceInterface === 'petstore-receptionist'
+            || ($activeWorkspaceInterface === '' && !$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_PET_STORE, ['RECEPTIONIST']))
+        ))
+    ) {
+        $showNavHandover = true;
+        $navHandoverHref = '/petstore/receptionist/orders?tab=delivery';
+        $navHandoverAmount = \App\Services\CodRemittanceService::getNavHandoverAmount(\App\Core\Database::pdo(), 'receptionist', 1, $navHandoverEmpId, $isSuperAdmin);
+    } elseif (
+        str_starts_with($curPath, '/vetclinic/receptionist')
+        || (str_starts_with($curPath, '/staff/attendance') && (
+            $activeWorkspaceInterface === 'vetclinic-receptionist'
+            || ($activeWorkspaceInterface === '' && !$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_VET_CLINIC, ['RECEPTIONIST']))
+        ))
+    ) {
+        $showNavHandover = true;
+        $navHandoverHref = '/vetclinic/receptionist/orders?tab=delivery';
+        $navHandoverAmount = \App\Services\CodRemittanceService::getNavHandoverAmount(\App\Core\Database::pdo(), 'receptionist', 2, $navHandoverEmpId, $isSuperAdmin);
+    } elseif (
+        str_starts_with($curPath, '/grooming/receptionist')
+        || (str_starts_with($curPath, '/staff/attendance') && (
+            $activeWorkspaceInterface === 'grooming-receptionist'
+            || ($activeWorkspaceInterface === '' && !$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_GROOMING, ['RECEPTIONIST']))
+        ))
+    ) {
+        $showNavHandover = true;
+        $navHandoverHref = '/grooming/receptionist/orders?tab=delivery';
+        $navHandoverAmount = \App\Services\CodRemittanceService::getNavHandoverAmount(\App\Core\Database::pdo(), 'receptionist', 3, $navHandoverEmpId, $isSuperAdmin);
+    } elseif (str_starts_with($curPath, '/manager')) {
+        $showNavHandover = true;
+        $navHandoverHref = '/manager/orders' . ($unitQuery !== '' ? ($unitQuery . '&tab=delivery') : '?tab=delivery');
+        $navHandoverAmount = \App\Services\CodRemittanceService::getNavHandoverAmount(\App\Core\Database::pdo(), 'bm', (int)$currentUnitId, $navHandoverEmpId, $isSuperAdmin);
+    }
+}
+
 $renderProfileMenu = static function (string $adminInitials, array $authorizedInterfaces, bool $isTempInv, bool $inCustomerInterface = false, string $curPath = '/', bool $showBusinessSettings = false, string $unitQuery = ''): void { ?>
       <div class="profile-menu">
         <button type="button" class="profile-avatar-btn" id="admin-profile-toggle" aria-expanded="false" aria-haspopup="true" aria-label="Employee profile menu">
@@ -452,6 +514,53 @@ if ($isVetWorkspace) {
             </div>
           </div>
         </div>
+      <?php endif; ?>
+      <?php if ($showDpCurrencyBar): ?>
+        <div class="dp-currency-bar" role="group" aria-label="Delivery balance and earnings">
+          <div class="dp-currency-item">
+            <span class="dp-currency-seg dp-currency-pending <?= $dpNavPending > 0 ? 'has-balance' : '' ?>"
+                  tabindex="0"
+                  aria-describedby="dp-currency-pop-pending">
+              <svg class="dp-currency-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 18V5h5a4 4 0 0 1 0 8H5"></path>
+                <line x1="3" y1="7.5" x2="14" y2="7.5"></line>
+                <line x1="3" y1="10.5" x2="14" y2="10.5"></line>
+                <line x1="18" y1="11.5" x2="18" y2="20"></line>
+                <polyline points="15 17 18 20 21 17"></polyline>
+              </svg>
+              <span class="dp-currency-val tabular" data-async-stat="dp_nav_pending"><?= number_format($dpNavPending, 2) ?></span>
+            </span>
+            <div class="dp-currency-popover" id="dp-currency-pop-pending" role="tooltip">
+              <div class="dp-currency-pop-title" style="color: #b45309;">Pending Remittance</div>
+              <p class="dp-currency-pop-desc">Total COD cash collected from your completed deliveries that still needs to be handed over to a Receptionist.</p>
+            </div>
+          </div>
+          <div class="dp-currency-item">
+            <span class="dp-currency-seg dp-currency-earnings"
+                  tabindex="0"
+                  aria-describedby="dp-currency-pop-earnings">
+              <svg class="dp-currency-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 18V5h5a4 4 0 0 1 0 8H5"></path>
+                <line x1="3" y1="7.5" x2="14" y2="7.5"></line>
+                <line x1="3" y1="10.5" x2="14" y2="10.5"></line>
+                <line x1="18" y1="20" x2="18" y2="11.5"></line>
+                <polyline points="15 14.5 18 11.5 21 14.5"></polyline>
+              </svg>
+              <span class="dp-currency-val tabular" data-async-stat="dp_nav_earnings"><?= number_format($dpNavEarnings, 2) ?></span>
+            </span>
+            <div class="dp-currency-popover" id="dp-currency-pop-earnings" role="tooltip">
+              <div class="dp-currency-pop-title" style="color: #15803d;">All-Time Earnings</div>
+              <p class="dp-currency-pop-desc">Total delivery fees you have earned across all completed deliveries.</p>
+            </div>
+          </div>
+        </div>
+      <?php elseif ($showNavHandover): ?>
+        <a href="<?= e($navHandoverHref) ?>"
+           class="nav-handover-pill <?= $navHandoverAmount > 0 ? 'has-balance' : '' ?>"
+           data-async-stat="nav_handover_pill"
+           title="COD cash handover balance">
+          Handover: ₱<?= number_format($navHandoverAmount, 2) ?>
+        </a>
       <?php endif; ?>
       <?php if ($isSignedIn && $baseContext === 'employee'): ?>
         <?php $showBmSettingsInProfile = $inStaffWorkspace && str_starts_with($curPath, '/manager') && !$isTempInv; ?>
@@ -757,16 +866,16 @@ if ($isVetWorkspace) {
       str_starts_with($curPath, '/delivery')
       || (str_starts_with($curPath, '/staff/attendance') && (
           $activeWorkspaceInterface === 'delivery-personnel'
-          || ($activeWorkspaceInterface === '' && !$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, \App\Services\InterfaceSwitcherService::UNIT_PET_STORE, ['DELIVERY_PERSONNEL']))
+          || ($activeWorkspaceInterface === '' && !$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasRoleAnywhere($switcherCtx, 'DELIVERY_PERSONNEL'))
       ))
   ): ?>
       <a href="/delivery/orders" class="has-nav-icon <?= str_starts_with($curPath, '/delivery/orders') ? 'is-current' : '' ?>">
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="3" width="15" height="13"></rect><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon><circle cx="5.5" cy="18.5" r="2.5"></circle><circle cx="18.5" cy="18.5" r="2.5"></circle></svg>
         <span>Deliveries</span>
       </a>
-      <a href="/delivery/employees" class="has-nav-icon <?= str_starts_with($curPath, '/delivery/employees') ? 'is-current' : '' ?>">
-        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
-        <span>Employees</span>
+      <a href="/delivery/history" class="has-nav-icon <?= str_starts_with($curPath, '/delivery/history') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+        <span>History</span>
       </a>
       <a href="/staff/attendance" class="has-nav-icon <?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>

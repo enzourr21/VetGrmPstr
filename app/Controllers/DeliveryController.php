@@ -90,9 +90,11 @@ final class DeliveryController extends Controller
                               AND e.employee_status = 'active'
              JOIN account_role ar ON ar.user_account_id = ua.user_account_id
              JOIN role r ON r.role_id = ar.role_id AND r.role_name = 'DELIVERY_PERSONNEL'
-             JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id AND bu.business_unit_status = 'active'
-             WHERE ua.user_account_id = ? AND ua.account_status = 'active'
-             ORDER BY e.business_unit_id ASC, e.employee_id ASC
+             LEFT JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id
+             WHERE ua.user_account_id = ?
+               AND ua.account_status = 'active'
+               AND (ar.business_unit_id IS NULL OR bu.business_unit_status = 'active')
+             ORDER BY e.employee_id ASC
              LIMIT 1"
         );
         $stmt->execute([(int)$uid]);
@@ -235,18 +237,22 @@ final class DeliveryController extends Controller
     public function orders(): void
     {
         $auth = $this->requireDeliveryViewer();
+        if (strtolower(trim((string)($_GET['tab'] ?? ''))) === 'history') {
+            $q = trim((string)($_GET['q'] ?? ''));
+            $this->redirect('/delivery/history' . ($q !== '' ? '?q=' . urlencode($q) : ''));
+        }
         $partialTarget = $this->requestedAsyncRegion(['delivery-orders-results']);
         $viewData = $this->loadDeliveryOrdersData($auth, $_GET);
 
-        $tabCounts = $viewData['tabCounts'] ?? ['queue' => 0, 'active' => 0, 'history' => 0];
+        $tabCounts = $viewData['tabCounts'] ?? ['queue' => 0, 'active' => 0];
         $tabLabels = [
             'queue' => 'Dispatch Queue',
             'active' => 'My Deliveries',
-            'history' => 'Delivery History',
         ];
         $cardHeading = $tabLabels[$viewData['activeTab']] ?? 'Deliveries';
-        $dpTracker = $viewData['dpTracker'] ?? [];
+        $dpSummary = $viewData['dpSummary'] ?? [];
         if ($partialTarget === 'delivery-orders-results') {
+            $pendingAmt = (float)($dpSummary['pending_remittance_total'] ?? 0);
             $this->renderPartialView(
                 'delivery-orders-results',
                 'delivery/_orders_results',
@@ -256,18 +262,232 @@ final class DeliveryController extends Controller
                     'card_heading' => $cardHeading,
                     'tab_count_queue' => '(' . (int)($tabCounts['queue'] ?? 0) . ')',
                     'tab_count_active' => '(' . (int)($tabCounts['active'] ?? 0) . ')',
-                    'tab_count_history' => '(' . (int)($tabCounts['history'] ?? 0) . ')',
-                    'dp_tracker_collected' => '₱' . number_format((float)($dpTracker['total_collected_today'] ?? 0), 2),
-                    'dp_tracker_collected_cnt' => (int)($dpTracker['total_count_today'] ?? 0) . ' order(s)',
-                    'dp_tracker_pending' => '₱' . number_format((float)($dpTracker['pending_remittance_total'] ?? 0), 2),
-                    'dp_tracker_pending_cnt' => (int)($dpTracker['pending_remittance_count'] ?? 0) . ' order(s)',
-                    'dp_tracker_received' => '₱' . number_format((float)($dpTracker['received_total'] ?? 0), 2),
-                    'dp_tracker_received_cnt' => (int)($dpTracker['received_count'] ?? 0) . ' order(s)',
+                    'dp_nav_pending' => number_format($pendingAmt, 2),
+                    'dp_nav_earnings' => number_format((float)($dpSummary['all_time_earnings_total'] ?? 0), 2),
                 ]
             );
         }
 
         $this->render('delivery/orders', $viewData);
+    }
+
+    /**
+     * 2-Tab History page for Delivery Personnel:
+     * - Tab 1 (default): Delivery History (completed & failed deliveries across Units 1–3)
+     * - Tab 2: Remittance History (chronological log of COD cash handovers across Units 1–3)
+     */
+    public function history(): void
+    {
+        $auth = $this->requireDeliveryViewer('/delivery/history');
+        $partialTarget = $this->requestedAsyncRegion(['delivery-history-results']);
+        $viewData = $this->loadDeliveryHistoryData($auth, $_GET);
+
+        $tabCounts = $viewData['tabCounts'] ?? ['deliveries' => 0, 'remittances' => 0];
+        $tabLabels = [
+            'deliveries' => 'Delivery History',
+            'remittances' => 'Remittance History',
+        ];
+        $cardHeading = $tabLabels[$viewData['activeTab']] ?? 'Delivery History';
+
+        if ($partialTarget === 'delivery-history-results') {
+            $this->renderPartialView(
+                'delivery-history-results',
+                'delivery/_history_results',
+                $viewData,
+                200,
+                [
+                    'card_heading' => $cardHeading,
+                    'tab_count_deliveries' => '(' . (int)($tabCounts['deliveries'] ?? 0) . ')',
+                    'tab_count_remittances' => '(' . (int)($tabCounts['remittances'] ?? 0) . ')',
+                ]
+            );
+        }
+
+        $this->render('delivery/history', $viewData);
+    }
+
+    /**
+     * Load paginated/searchable Delivery History & Remittance History for a DP across Units 1–3.
+     *
+     * @param array{uid:int, emp_id:int, unit_id:int, is_courier:bool, is_super:bool} $auth
+     * @param array<string, mixed> $querySource
+     * @return array<string, mixed>
+     */
+    private function loadDeliveryHistoryData(array $auth, array $querySource): array
+    {
+        $empId = (int)$auth['emp_id'];
+        $isSuper = !empty($auth['is_super']);
+        $tab = strtolower(trim((string)($querySource['tab'] ?? 'deliveries')));
+        if (!in_array($tab, ['deliveries', 'remittances'], true)) {
+            $tab = 'deliveries';
+        }
+        $q = trim((string)($querySource['q'] ?? ''));
+        $amtExpr = CodRemittanceService::remittableAmountSql('co');
+
+        // Search filter helper
+        $searchSql = '';
+        $searchParams = [];
+        if ($q !== '') {
+            $cleanQ = ltrim($q, '#');
+            if (str_starts_with(strtoupper($cleanQ), 'ORD-')) {
+                $cleanQ = substr($cleanQ, 4);
+            }
+            $numId = ctype_digit($cleanQ) ? (int)$cleanQ : 0;
+            $like = "%{$q}%";
+            $searchSql = " AND (co.order_id = ? OR c.first_name LIKE ? OR c.last_name LIKE ? OR CONCAT(c.first_name, ' ', c.last_name) LIKE ? OR COALESCE(co.delivery_barangay_name, '') LIKE ? OR COALESCE(co.delivery_city, '') LIKE ? OR bu.business_unit_name LIKE ?)";
+            $searchParams = [$numId, $like, $like, $like, $like, $like, $like];
+        }
+
+        // Courier ownership filter
+        $dpDeliveryWhere = $isSuper
+            ? "co.order_status IN ('completed', 'delivery_failed', 'void')"
+            : "(
+                    (co.order_status IN ('completed', 'delivery_failed', 'void') AND (
+                        co.delivery_employee_id = ?
+                        OR EXISTS (
+                            SELECT 1 FROM delivery_attempt da_h
+                            WHERE da_h.order_id = co.order_id
+                              AND da_h.business_unit_id = co.business_unit_id
+                              AND da_h.courier_employee_id = ?
+                        )
+                    ))
+               )";
+        $dpDeliveryParams = $isSuper ? [] : [$empId, $empId];
+
+        $dpRemitWhere = $isSuper
+            ? "co.order_status = 'completed' AND co.cod_remittance_stage IS NOT NULL"
+            : "co.order_status = 'completed' AND co.cod_remittance_stage IS NOT NULL AND co.delivery_employee_id = ?";
+        $dpRemitParams = $isSuper ? [] : [$empId];
+
+        // Tab counts
+        $delivCntStmt = $this->db->prepare(
+            "SELECT COUNT(*)
+             FROM customer_order co
+             JOIN business_unit bu ON bu.business_unit_id = co.business_unit_id
+             JOIN customer c ON c.customer_id = co.customer_id
+             WHERE co.business_unit_id IN (1, 2, 3)
+               AND co.fulfillment_method = 'delivery'
+               AND {$dpDeliveryWhere}
+               {$searchSql}"
+        );
+        $delivCntStmt->execute([...$dpDeliveryParams, ...$searchParams]);
+        $deliveriesCount = (int)$delivCntStmt->fetchColumn();
+
+        $remitCntStmt = $this->db->prepare(
+            "SELECT COUNT(*)
+             FROM customer_order co
+             JOIN business_unit bu ON bu.business_unit_id = co.business_unit_id
+             JOIN customer c ON c.customer_id = co.customer_id
+             WHERE co.business_unit_id IN (1, 2, 3)
+               AND co.fulfillment_method = 'delivery'
+               AND {$dpRemitWhere}
+               AND NOT EXISTS (
+                   SELECT 1 FROM payment pr
+                   WHERE pr.order_id = co.order_id
+                     AND ((pr.payment_type = 'refund' AND pr.payment_status = 'completed') OR pr.payment_status = 'refunded')
+               )
+               {$searchSql}"
+        );
+        $remitCntStmt->execute([...$dpRemitParams, ...$searchParams]);
+        $remittancesCount = (int)$remitCntStmt->fetchColumn();
+
+        $deliveryRows = [];
+        $remittanceRows = [];
+
+        if ($tab === 'deliveries') {
+            $stmt = $this->db->prepare(
+                "SELECT co.order_id,
+                        co.business_unit_id,
+                        bu.business_unit_name,
+                        co.order_status,
+                        co.order_date,
+                        co.order_completed_at,
+                        co.updated_at,
+                        co.delivery_fee,
+                        co.subtotal_amount,
+                        co.total_amount,
+                        co.delivery_barangay_name AS delivery_barangay,
+                        co.delivery_city,
+                        co.cod_remittance_stage,
+                        co.cod_collected_at,
+                        CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
+                        p.payment_method,
+                        p.payment_status,
+                        (SELECT MAX(COALESCE(da.completed_at, da.dispatched_at, da.created_at)) FROM delivery_attempt da WHERE da.order_id = co.order_id AND da.business_unit_id = co.business_unit_id) AS last_attempt_at
+                 FROM customer_order co
+                 JOIN business_unit bu ON bu.business_unit_id = co.business_unit_id
+                 JOIN customer c ON c.customer_id = co.customer_id
+                 LEFT JOIN payment p ON p.payment_id = (
+                     SELECT p2.payment_id
+                     FROM payment p2
+                     WHERE p2.order_id = co.order_id AND p2.payment_type = 'payment'
+                     ORDER BY (p2.payment_status = 'completed') DESC, p2.payment_id DESC
+                     LIMIT 1
+                 )
+                 WHERE co.business_unit_id IN (1, 2, 3)
+                   AND co.fulfillment_method = 'delivery'
+                   AND {$dpDeliveryWhere}
+                   {$searchSql}
+                 ORDER BY COALESCE(co.order_completed_at, co.updated_at, co.order_date) DESC, co.order_id DESC"
+            );
+            $stmt->execute([...$dpDeliveryParams, ...$searchParams]);
+            $deliveryRows = $stmt->fetchAll(\PDO::FETCH_ASSOC) ?: [];
+            foreach ($deliveryRows as &$dr) {
+                $dr['unit_badge_label'] = self::unitBadgeLabel((int)$dr['business_unit_id'], (string)($dr['business_unit_name'] ?? ''));
+                $dr['remittable_amount'] = CodRemittanceService::resolveRemittableAmount($dr);
+            }
+            unset($dr);
+        } else {
+            $stmt = $this->db->prepare(
+                "SELECT co.order_id,
+                        co.business_unit_id,
+                        bu.business_unit_name,
+                        co.subtotal_amount,
+                        co.total_amount,
+                        co.delivery_fee,
+                        {$amtExpr} AS remittable_amount,
+                        co.cod_remittance_stage,
+                        co.cod_collected_at,
+                        co.receptionist_confirmed_at,
+                        co.bm_confirmed_at,
+                        CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
+                        CONCAT(rec_emp.first_name, ' ', rec_emp.last_name) AS receptionist_name
+                 FROM customer_order co
+                 JOIN business_unit bu ON bu.business_unit_id = co.business_unit_id
+                 JOIN customer c ON c.customer_id = co.customer_id
+                 LEFT JOIN employee rec_emp ON rec_emp.employee_id = co.receptionist_confirmed_by_employee_id
+                 WHERE co.business_unit_id IN (1, 2, 3)
+                   AND co.fulfillment_method = 'delivery'
+                   AND {$dpRemitWhere}
+                   AND NOT EXISTS (
+                       SELECT 1 FROM payment pr
+                       WHERE pr.order_id = co.order_id
+                         AND ((pr.payment_type = 'refund' AND pr.payment_status = 'completed') OR pr.payment_status = 'refunded')
+                   )
+                   {$searchSql}
+                 ORDER BY COALESCE(co.receptionist_confirmed_at, co.cod_collected_at, co.order_completed_at, co.order_date) DESC, co.order_id DESC"
+            );
+            $stmt->execute([...$dpRemitParams, ...$searchParams]);
+            $remittanceRows = $stmt->fetchAll(\PDO::FETCH_ASSOC) ?: [];
+            foreach ($remittanceRows as &$rr) {
+                $rr['unit_badge_label'] = self::unitBadgeLabel((int)$rr['business_unit_id'], (string)($rr['business_unit_name'] ?? ''));
+                $rr['dp_remit_meta'] = CodRemittanceService::resolveRoleDisplay($rr['cod_remittance_stage'] ?? null, 'dp');
+            }
+            unset($rr);
+        }
+
+        return [
+            'title' => 'History · Delivery Portal',
+            'activeTab' => $tab,
+            'searchQuery' => $q,
+            'tabCounts' => [
+                'deliveries' => $deliveriesCount,
+                'remittances' => $remittancesCount,
+            ],
+            'deliveryRows' => $deliveryRows,
+            'remittanceRows' => $remittanceRows,
+            'isSuper' => $isSuper,
+        ];
     }
 
     /**
@@ -347,7 +567,7 @@ final class DeliveryController extends Controller
         $isSuper = !empty($auth['is_super']);
 
         $tab = strtolower(trim((string)($querySource['tab'] ?? 'queue')));
-        if (!in_array($tab, ['queue', 'active', 'history'], true)) {
+        if (!in_array($tab, ['queue', 'active'], true)) {
             $tab = 'queue';
         }
 
@@ -634,7 +854,8 @@ final class DeliveryController extends Controller
             ? $this->loadCourierCodRemittanceState($empId)
             : ['unremitted' => [], 'batches' => []];
 
-        $dpTracker = (new CodRemittanceService($this->db))->getDpDailyTracker($empId, !empty($auth['is_super']));
+        $codRemitSvc = new CodRemittanceService($this->db);
+        $dpSummary = $codRemitSvc->getDpSummaryMetrics($empId, !empty($auth['is_super']));
 
         // Compute live tab counts (Dispatch Queue, My Deliveries, Delivery History) across Units 1–3
         $maxAtt = DeliveryAttemptService::MAX_ATTEMPTS;
@@ -695,7 +916,7 @@ final class DeliveryController extends Controller
             'orders' => $orders,
             'activeTab' => $tab,
             'tabCounts' => $tabCounts,
-            'dpTracker' => $dpTracker,
+            'dpSummary' => $dpSummary,
             'searchQuery' => $q,
             'selectedOrder' => $selectedOrder,
             'todayDate' => $todayDate,
@@ -715,15 +936,15 @@ final class DeliveryController extends Controller
             $queryParams = AsyncContext::currentQueryParams('/delivery/orders');
             unset($queryParams['view']);
             $viewData = $this->loadDeliveryOrdersData($auth, $queryParams);
-            $tabCounts = $viewData['tabCounts'] ?? ['queue' => 0, 'active' => 0, 'history' => 0];
-            $dpTracker = $viewData['dpTracker'] ?? [];
+            $tabCounts = $viewData['tabCounts'] ?? ['queue' => 0, 'active' => 0];
+            $dpSummary = $viewData['dpSummary'] ?? [];
             $tabLabels = [
                 'queue' => 'Dispatch Queue',
                 'active' => 'My Deliveries',
-                'history' => 'Delivery History',
             ];
             $cardHeading = $tabLabels[$viewData['activeTab']] ?? 'Deliveries';
             $regionHtml = $this->renderPartialToString('delivery/_orders_results', $viewData);
+            $pendingAmt = (float)($dpSummary['pending_remittance_total'] ?? 0);
             $this->respondJsonPayload([
                 'ok' => true,
                 'message' => $message,
@@ -733,13 +954,8 @@ final class DeliveryController extends Controller
                     'card_heading' => $cardHeading,
                     'tab_count_queue' => '(' . (int)($tabCounts['queue'] ?? 0) . ')',
                     'tab_count_active' => '(' . (int)($tabCounts['active'] ?? 0) . ')',
-                    'tab_count_history' => '(' . (int)($tabCounts['history'] ?? 0) . ')',
-                    'dp_tracker_collected' => '₱' . number_format((float)($dpTracker['total_collected_today'] ?? 0), 2),
-                    'dp_tracker_collected_cnt' => (int)($dpTracker['total_count_today'] ?? 0) . ' order(s)',
-                    'dp_tracker_pending' => '₱' . number_format((float)($dpTracker['pending_remittance_total'] ?? 0), 2),
-                    'dp_tracker_pending_cnt' => (int)($dpTracker['pending_remittance_count'] ?? 0) . ' order(s)',
-                    'dp_tracker_received' => '₱' . number_format((float)($dpTracker['received_total'] ?? 0), 2),
-                    'dp_tracker_received_cnt' => (int)($dpTracker['received_count'] ?? 0) . ' order(s)',
+                    'dp_nav_pending' => number_format($pendingAmt, 2),
+                    'dp_nav_earnings' => number_format((float)($dpSummary['all_time_earnings_total'] ?? 0), 2),
                 ],
             ], 200);
         }
@@ -859,7 +1075,7 @@ final class DeliveryController extends Controller
             $msg = $confirmCodCollected
                 ? "Order #ORD-{$orderId} marked as Delivered, COD cash collected, and added to Pending Remittance for Receptionist handover."
                 : "Order #ORD-{$orderId} marked as Delivered.";
-            $this->respondDeliveryMutationSuccess($auth, $msg, '/delivery/orders?tab=history&view=' . $orderId);
+            $this->respondDeliveryMutationSuccess($auth, $msg, '/delivery/history');
         } catch (RuntimeException $e) {
             $this->handleServiceException($e, '/delivery/orders?tab=active&view=' . $orderId);
         }

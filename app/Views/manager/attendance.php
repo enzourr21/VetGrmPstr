@@ -16,6 +16,28 @@ $actionBase = !empty($isSuper)
     ? ('/manager/units/' . (int)$unitId . '/attendance')
     : '/manager/attendance';
 
+$attBaseQuery = [];
+if (!empty($isSuper) && isset($_GET['unit_id']) && ctype_digit((string)$_GET['unit_id'])) {
+    $attBaseQuery['unit_id'] = (int)$_GET['unit_id'];
+}
+foreach (['pending_page', 'roster_page', 'stale_page', 'decisions_page'] as $pk) {
+    if (isset($_GET[$pk]) && ctype_digit((string)$_GET[$pk]) && (int)$_GET[$pk] > 1) {
+        $attBaseQuery[$pk] = (int)$_GET[$pk];
+    }
+}
+
+$pendingPagination = \App\Core\Pagination::resolve(count($pendingToday), \App\Core\Pagination::parsePage($_GET['pending_page'] ?? 1), 8);
+$pendingPageRows = array_slice($pendingToday, (int)$pendingPagination['offset'], (int)$pendingPagination['per_page']);
+
+$rosterPagination = \App\Core\Pagination::resolve(count($roster), \App\Core\Pagination::parsePage($_GET['roster_page'] ?? 1), 10);
+$rosterPageRows = array_slice($roster, (int)$rosterPagination['offset'], (int)$rosterPagination['per_page']);
+
+$stalePagination = \App\Core\Pagination::resolve(count($stalePending), \App\Core\Pagination::parsePage($_GET['stale_page'] ?? 1), 8);
+$stalePageRows = array_slice($stalePending, (int)$stalePagination['offset'], (int)$stalePagination['per_page']);
+
+$decisionsPagination = \App\Core\Pagination::resolve(count($recentDecided), \App\Core\Pagination::parsePage($_GET['decisions_page'] ?? 1), 10);
+$decisionsPageRows = array_slice($recentDecided, (int)$decisionsPagination['offset'], (int)$decisionsPagination['per_page']);
+
 $formatAttDt = static function (?string $raw): string {
     $val = trim((string)$raw);
     if ($val === '') {
@@ -65,10 +87,10 @@ $formatAttDt = static function (?string $raw): string {
 <!-- Pending Requests for Today -->
 <section class="card" style="margin-bottom: 1.5rem;">
   <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.5rem;">
-    <h2 style="margin: 0;">Pending Check-In Requests Today (<?= count($pendingToday) ?>)</h2>
+    <h2 style="margin: 0;">Pending Check-In Requests Today</h2>
   </div>
 
-  <?php if (empty($pendingToday)): ?>
+  <?php if (empty($pendingPageRows)): ?>
     <div class="empty">No pending check-in requests for today.</div>
   <?php else: ?>
     <div class="table-wrap">
@@ -83,7 +105,7 @@ $formatAttDt = static function (?string $raw): string {
           </tr>
         </thead>
         <tbody>
-          <?php foreach ($pendingToday as $req): ?>
+          <?php foreach ($pendingPageRows as $req): ?>
             <?php
             $rid = (int)$req['request_id'];
             $isOwnRequest = empty($isSuper) && (
@@ -122,7 +144,17 @@ $formatAttDt = static function (?string $raw): string {
       </table>
     </div>
 
-    <?php foreach ($pendingToday as $req):
+    <?php
+    $pagination = $pendingPagination;
+    $paginationBasePath = $actionBase;
+    $paginationQuery = $attBaseQuery;
+    unset($paginationQuery['pending_page']);
+    $paginationPageParam = 'pending_page';
+    $paginationAriaLabel = 'Pending check-in requests pagination';
+    require APP_ROOT . '/app/Views/partials/pagination.php';
+    ?>
+
+    <?php foreach ($pendingPageRows as $req):
       $rid = (int)$req['request_id'];
       $isOwnRequest = empty($isSuper) && (
           ((int)$req['requested_by_user_id'] === $actorUid)
@@ -165,7 +197,7 @@ $formatAttDt = static function (?string $raw): string {
     </div>
   </div>
 
-  <?php if (empty($roster)): ?>
+  <?php if (empty($rosterPageRows)): ?>
     <div class="empty">No active employees found for this business unit.</div>
   <?php else: ?>
     <div class="table-wrap">
@@ -181,7 +213,7 @@ $formatAttDt = static function (?string $raw): string {
           </tr>
         </thead>
         <tbody>
-          <?php foreach ($roster as $empRow): ?>
+          <?php foreach ($rosterPageRows as $empRow): ?>
             <?php
             $effSt = (string)$empRow['effective_status'];
             $effCls = $effSt === 'free' ? 'ok' : ($effSt === 'occupied_on_duty' ? 'info' : ($effSt === 'checked_out' ? 'neutral' : 'warn'));
@@ -233,7 +265,17 @@ $formatAttDt = static function (?string $raw): string {
       </table>
     </div>
 
-    <?php foreach ($roster as $empRow):
+    <?php
+    $pagination = $rosterPagination;
+    $paginationBasePath = $actionBase;
+    $paginationQuery = $attBaseQuery;
+    unset($paginationQuery['roster_page']);
+    $paginationPageParam = 'roster_page';
+    $paginationAriaLabel = 'Today unit attendance status pagination';
+    require APP_ROOT . '/app/Views/partials/pagination.php';
+    ?>
+
+    <?php foreach ($rosterPageRows as $empRow):
       $attId = (int)($empRow['attendance_id'] ?? 0);
       if ($attId <= 0 || !empty($empRow['check_out_time'])) {
           continue;
@@ -281,7 +323,7 @@ $formatAttDt = static function (?string $raw): string {
           </tr>
         </thead>
         <tbody>
-          <?php foreach ($stalePending as $sp): ?>
+          <?php foreach ($stalePageRows as $sp): ?>
             <tr>
               <td><strong><?= e((string)$sp['attendance_date']) ?></strong></td>
               <td><?= e((string)$sp['first_name'] . ' ' . (string)$sp['last_name']) ?></td>
@@ -293,13 +335,22 @@ $formatAttDt = static function (?string $raw): string {
         </tbody>
       </table>
     </div>
+    <?php
+    $pagination = $stalePagination;
+    $paginationBasePath = $actionBase;
+    $paginationQuery = $attBaseQuery;
+    unset($paginationQuery['stale_page']);
+    $paginationPageParam = 'stale_page';
+    $paginationAriaLabel = 'Expired unapproved requests pagination';
+    require APP_ROOT . '/app/Views/partials/pagination.php';
+    ?>
   </section>
 <?php endif; ?>
 
 <!-- Recent Decisions History -->
 <section class="card">
   <h2 style="margin: 0 0 0.25rem 0; font-size: 1.1rem;">Recent Attendance Request Decisions</h2>
-  <?php if (empty($recentDecided)): ?>
+  <?php if (empty($decisionsPageRows)): ?>
     <div class="empty">No attendance decisions recorded yet.</div>
   <?php else: ?>
     <div class="table-wrap">
@@ -315,7 +366,7 @@ $formatAttDt = static function (?string $raw): string {
           </tr>
         </thead>
         <tbody>
-          <?php foreach ($recentDecided as $dec): ?>
+          <?php foreach ($decisionsPageRows as $dec): ?>
             <?php $dSt = (string)$dec['request_status']; ?>
             <tr>
               <td><strong><?= e((string)$dec['attendance_date']) ?></strong></td>
@@ -342,5 +393,14 @@ $formatAttDt = static function (?string $raw): string {
         </tbody>
       </table>
     </div>
+    <?php
+    $pagination = $decisionsPagination;
+    $paginationBasePath = $actionBase;
+    $paginationQuery = $attBaseQuery;
+    unset($paginationQuery['decisions_page']);
+    $paginationPageParam = 'decisions_page';
+    $paginationAriaLabel = 'Recent attendance decisions pagination';
+    require APP_ROOT . '/app/Views/partials/pagination.php';
+    ?>
   <?php endif; ?>
 </section>

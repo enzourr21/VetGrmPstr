@@ -1509,10 +1509,10 @@ final class OrderPaymentService
                 "SELECT 1
                  FROM account_role ar
                  JOIN role r ON r.role_id = ar.role_id
-                 JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id
+                 LEFT JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id
                  WHERE ar.user_account_id = ?
                    AND r.role_name = 'DELIVERY_PERSONNEL'
-                   AND bu.business_unit_status = 'active'
+                   AND (ar.business_unit_id IS NULL OR bu.business_unit_status = 'active')
                  LIMIT 1"
             );
             $dpRoleStmt->execute([$actorUserId]);

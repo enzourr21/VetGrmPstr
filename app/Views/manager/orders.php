@@ -72,48 +72,9 @@ $bmRemitBase = (!empty($isSuper) && str_contains((string)($_SERVER['REQUEST_URI'
 $pendingPillActive = ($ordersTab === 'delivery' && $status === 'pending_remittance');
 ?>
 
-<style>
-.orders-remit-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.45rem 0.95rem;
-  border-radius: 999px;
-  font-size: 0.85rem;
-  font-weight: 700;
-  text-decoration: none;
-  transition: transform 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.orders-remit-pill--blue {
-  background: #dbeafe;
-  color: #1e40af;
-  border: 1px solid #3b82f6;
-}
-.orders-remit-pill--blue:hover,
-.orders-remit-pill--blue.is-active {
-  background: #bfdbfe;
-  color: #1e3a8a;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.22);
-}
-</style>
-
 <div class="page-head" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; margin-bottom: 1.25rem;">
   <div>
-    <p class="eyebrow"><?= e($unitName) ?> Orders &amp; COD Remittances</p>
     <h1>Orders</h1>
-    <p class="muted" style="margin: 0.2rem 0 0;">Monitor online pickup/delivery orders and confirm Receptionist-verified COD cash remittances for <?= e($unitName) ?>.</p>
-  </div>
-  <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
-    <a href="<?= e($buildMgrOrdersUrl(['tab' => 'delivery', 'status' => 'pending_remittance', 'payment' => 'all', 'q' => ''])) ?>"
-       class="orders-remit-pill orders-remit-pill--blue <?= $pendingPillActive ? 'is-active' : '' ?>"
-       title="View Delivery Orders with Receptionist-verified COD cash awaiting Business Manager confirmation">
-      Pending Remittance: ₱<?= number_format($pendingRemitTotal, 2) ?> (<?= $pendingRemitCount ?>)
-    </a>
-    <?php if ((int)$unitId === 1): ?>
-      <a href="/manager/sales<?= $unitQuery ?>" class="btn secondary btn-sm">Sales &rarr;</a>
-    <?php endif; ?>
   </div>
 </div>
 

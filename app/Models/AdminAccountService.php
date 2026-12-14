@@ -28,7 +28,8 @@ final class AdminAccountService
     ];
 
     /** Roles that exist only for the Pet Store business unit. */
-    public const PET_STORE_ROLES = ['DELIVERY_PERSONNEL'];
+    public const PET_STORE_ROLES = [];
+    public const GLOBAL_OPERATIONAL_ROLES = ['DELIVERY_PERSONNEL'];
 
     /** Workspace roles specific to Grooming Services (including retired legacy names for unit-isolation checks). */
     public const GROOMING_WORKSPACE_ROLES = [
@@ -466,12 +467,6 @@ final class AdminAccountService
         }
         if (in_array($roleName, ['STYLIST_WORKSPACE', 'BATHER_WORKSPACE'], true)) {
             return "The legacy role {$roleName} has been retired. Assign SALON_WORKER in Grooming Services instead.";
-        }
-        if ($unitName === Units::VET_CLINIC && $roleName === 'DELIVERY_PERSONNEL') {
-            return 'The DELIVERY_PERSONNEL role cannot be assigned in the Veterinary Clinic business unit.';
-        }
-        if ($unitName === Units::GROOMING && $roleName === 'DELIVERY_PERSONNEL') {
-            return 'The DELIVERY_PERSONNEL role cannot be assigned in the Grooming Services business unit.';
         }
         return null;
     }

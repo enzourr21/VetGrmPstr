@@ -314,6 +314,116 @@ final class CodRemittanceService
     }
 
     /**
+     * Compute the top-bar `Handover: ₱n` amount for DP, Receptionist (Units 1–3), or BM (Units 1–3).
+     * Strictly DP-confirmed COD deliveries only:
+     * - DP: AWAITING_RECEPTIONIST for this rider across Units 1–3 (or all units for Super Admin oversight).
+     * - Receptionist: AWAITING_RECEPTIONIST + AWAITING_BM for this unit (only reduces when BM confirms RECEIVED_BY_BM).
+     * - BM: AWAITING_RECEPTIONIST + AWAITING_BM for this unit (only reduces when BM confirms RECEIVED_BY_BM).
+     */
+    public static function getNavHandoverAmount(
+        PDO $db,
+        string $role,
+        int $unitId = 0,
+        int $empId = 0,
+        bool $isSuper = false
+    ): float {
+        try {
+            $amtExpr = self::remittableAmountSql('co');
+            if ($role === 'dp') {
+                $sql = "SELECT COALESCE(SUM({$amtExpr}), 0)
+                        FROM customer_order co
+                        WHERE co.business_unit_id IN (1, 2, 3)
+                          AND co.fulfillment_method = 'delivery'
+                          AND co.order_status = 'completed'
+                          AND co.cod_remittance_stage = 'AWAITING_RECEPTIONIST'
+                          AND NOT EXISTS (
+                              SELECT 1 FROM payment pr
+                              WHERE pr.order_id = co.order_id
+                                AND ((pr.payment_type = 'refund' AND pr.payment_status = 'completed') OR pr.payment_status = 'refunded')
+                          )";
+                $params = [];
+                if (!$isSuper && $empId > 0) {
+                    $sql .= " AND co.delivery_employee_id = ?";
+                    $params[] = $empId;
+                }
+                $st = $db->prepare($sql);
+                $st->execute($params);
+                return round((float)$st->fetchColumn(), 2);
+            }
+
+            if ($unitId <= 0) {
+                return 0.0;
+            }
+            $st = $db->prepare(
+                "SELECT COALESCE(SUM({$amtExpr}), 0)
+                 FROM customer_order co
+                 WHERE co.business_unit_id = ?
+                   AND co.fulfillment_method = 'delivery'
+                   AND co.order_status = 'completed'
+                   AND co.cod_remittance_stage IN ('AWAITING_RECEPTIONIST', 'AWAITING_BM')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM payment pr
+                       WHERE pr.order_id = co.order_id
+                         AND ((pr.payment_type = 'refund' AND pr.payment_status = 'completed') OR pr.payment_status = 'refunded')
+                   )"
+            );
+            $st->execute([$unitId]);
+            return round((float)$st->fetchColumn(), 2);
+        } catch (\Throwable $e) {
+            return 0.0;
+        }
+    }
+
+    /**
+     * DP summary metrics for /delivery/orders:
+     * - pending_remittance_total & count: all DP-confirmed COD deliveries in AWAITING_RECEPTIONIST
+     * - all_time_earnings_total & count: sum of delivery_fee across all completed deliveries for this DP across Units 1–3
+     *
+     * @return array{pending_remittance_total:float, pending_remittance_count:int, all_time_earnings_total:float, all_time_completed_count:int}
+     */
+    public function getDpSummaryMetrics(int $dpEmployeeId, bool $isSuperAdmin = false): array
+    {
+        $amtExpr = self::remittableAmountSql('co');
+        $empFilter = (!$isSuperAdmin && $dpEmployeeId > 0) ? ' AND co.delivery_employee_id = ?' : '';
+        $params = (!$isSuperAdmin && $dpEmployeeId > 0) ? [$dpEmployeeId] : [];
+
+        $remStmt = $this->db->prepare(
+            "SELECT COUNT(*) AS cnt, COALESCE(SUM({$amtExpr}), 0) AS amt
+             FROM customer_order co
+             WHERE co.business_unit_id IN (1, 2, 3)
+               AND co.fulfillment_method = 'delivery'
+               AND co.order_status = 'completed'
+               AND co.cod_remittance_stage = 'AWAITING_RECEPTIONIST'
+               {$empFilter}
+               AND NOT EXISTS (
+                   SELECT 1 FROM payment pr
+                   WHERE pr.order_id = co.order_id
+                     AND ((pr.payment_type = 'refund' AND pr.payment_status = 'completed') OR pr.payment_status = 'refunded')
+               )"
+        );
+        $remStmt->execute($params);
+        $remRow = $remStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+
+        $earnStmt = $this->db->prepare(
+            "SELECT COUNT(*) AS cnt, COALESCE(SUM(COALESCE(co.delivery_fee, 0)), 0) AS fees
+             FROM customer_order co
+             WHERE co.business_unit_id IN (1, 2, 3)
+               AND co.fulfillment_method = 'delivery'
+               AND co.order_status = 'completed'
+               {$empFilter}"
+        );
+        $earnStmt->execute($params);
+        $earnRow = $earnStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+
+        return [
+            'pending_remittance_total' => round((float)($remRow['amt'] ?? 0), 2),
+            'pending_remittance_count' => (int)($remRow['cnt'] ?? 0),
+            'all_time_earnings_total' => round((float)($earnRow['fees'] ?? 0), 2),
+            'all_time_completed_count' => (int)($earnRow['cnt'] ?? 0),
+        ];
+    }
+
+    /**
      * List distinct Delivery Personnel riders who have COD delivery orders for a unit (for Receptionist DP filter).
      *
      * @return list<array{employee_id:int, name:string}>

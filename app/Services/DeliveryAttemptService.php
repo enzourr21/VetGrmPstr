@@ -1407,10 +1407,10 @@ final class DeliveryAttemptService
              JOIN account_role ar ON ar.user_account_id = ua.user_account_id
              JOIN role r ON r.role_id = ar.role_id
                          AND r.role_name = 'DELIVERY_PERSONNEL'
-             JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id
-                                   AND bu.business_unit_status = 'active'
+             LEFT JOIN business_unit bu ON bu.business_unit_id = ar.business_unit_id
              WHERE ua.user_account_id = ?
                AND ua.account_status = 'active'
+               AND (ar.business_unit_id IS NULL OR bu.business_unit_status = 'active')
              LIMIT 1"
         );
         $stmt->execute([$courierEmployeeId, $actorUserId]);

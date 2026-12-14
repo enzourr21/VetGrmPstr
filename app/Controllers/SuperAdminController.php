@@ -114,7 +114,37 @@ final class SuperAdminController extends Controller
             'units' => $this->unitOverviews(),
             'sysadmins' => $this->fetchSystemAdmins(),
             'recentActivity' => Audit::recent(10),
+            'pendingRiderApplications' => \App\Services\RiderApplicationService::listPending($this->db),
+            'activeDeliveryPersonnel' => \App\Services\RiderApplicationService::listActiveDeliveryPersonnel($this->db),
         ]);
+    }
+
+    public function approveRiderApplication(int $applicationId): void
+    {
+        $actorId = $this->requireGlobalSystemAdmin();
+        CSRF::check();
+        $notes = trim((string)($_POST['review_notes'] ?? ''));
+        try {
+            $res = \App\Services\RiderApplicationService::approve($this->db, $applicationId, $actorId, $notes);
+            Session::flash('success', "Approved rider application #{$res['application_id']} and promoted user to cross-unit Delivery Personnel (EMP-" . str_pad((string)$res['employee_id'], 4, '0', STR_PAD_LEFT) . ').');
+        } catch (\RuntimeException $e) {
+            Session::flash('error', $e->getMessage());
+        }
+        $this->redirect('/system-admin#delivery-fleet');
+    }
+
+    public function rejectRiderApplication(int $applicationId): void
+    {
+        $actorId = $this->requireGlobalSystemAdmin();
+        CSRF::check();
+        $notes = trim((string)($_POST['review_notes'] ?? ''));
+        try {
+            $res = \App\Services\RiderApplicationService::reject($this->db, $applicationId, $actorId, $notes);
+            Session::flash('success', "Rejected rider application #{$res['application_id']}.");
+        } catch (\RuntimeException $e) {
+            Session::flash('error', $e->getMessage());
+        }
+        $this->redirect('/system-admin#delivery-fleet');
     }
 
     public function businessUnits(): void

@@ -69,17 +69,7 @@ $waitingPillActive = ($activeTab === 'delivery' && $statusFilter === 'waiting_ha
 
 <div class="page-head" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; margin-bottom: 1.25rem;">
   <div>
-    <p class="eyebrow"><?= e($unitName) ?> Receptionist Workspace</p>
     <h1>Orders</h1>
-    <p class="muted" style="margin: 0.2rem 0 0;">Manage retail pickup/delivery orders and confirm DP-delivered COD cash handovers for <?= e($unitName) ?>.</p>
-  </div>
-  <div>
-    <a href="<?= e($buildUrl(['tab' => 'delivery', 'status' => 'waiting_handover', 'payment' => 'all', 'q' => ''])) ?>"
-       class="orders-remit-pill orders-remit-pill--amber <?= $waitingPillActive ? 'is-active' : '' ?>"
-       data-async-stat="rec_waiting_pill"
-       title="View Delivery Orders waiting for DP COD cash handover">
-      Waiting Handover: ₱<?= number_format($waitingTotal, 2) ?> (<?= $waitingCount ?>)
-    </a>
   </div>
 </div>
 

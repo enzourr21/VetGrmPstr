@@ -107,11 +107,7 @@ final class AuthController extends Controller
             }
         }
         foreach ($roles as $r) {
-            if (
-                $r['role_name'] === 'DELIVERY_PERSONNEL'
-                && (int)($r['emp_unit_id'] ?? 0) === 1
-                && ($r['business_unit_name'] === Units::PET_STORE || (int)($r['business_unit_id'] ?? 0) === 1)
-            ) {
+            if ($r['role_name'] === 'DELIVERY_PERSONNEL') {
                 return '/delivery/orders';
             }
         }
@@ -671,10 +667,10 @@ final class AuthController extends Controller
             return;
         }
 
-        // 4g. Pet Store Delivery Personnel Interface
+        // 4g. Global Delivery Personnel Interface (cross-unit)
         if ($target === 'delivery' || $target === 'delivery-personnel' || $target === 'delivery_personnel') {
             if (!InterfaceSwitcherService::canAccessDelivery($ctx)) {
-                $this->forbidden('Pet Store Delivery Personnel authorization is required.');
+                $this->forbidden('Delivery Personnel authorization is required.');
             }
             Session::set('active_context', 'employee');
             Session::forget('inventory_manager_mode');

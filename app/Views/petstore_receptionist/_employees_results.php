@@ -1,20 +1,24 @@
 <?php
 $allEmployees = $employees ?? [];
 $totalEmployees = count($allEmployees);
+$perPage = 6;
+$requestedPage = \App\Core\Pagination::parsePage($_GET['page'] ?? 1);
+$pagination = \App\Core\Pagination::resolve($totalEmployees, $requestedPage, $perPage);
+$pageEmployees = array_slice($allEmployees, (int)$pagination['offset'], (int)$pagination['per_page']);
+$paginationBasePath = $employeesBasePath ?? '/petstore/receptionist/employees';
+$paginationQuery = [];
+if (!empty($searchQuery)) $paginationQuery['q'] = $searchQuery;
+if (!empty($workStatusFilter)) $paginationQuery['work_status'] = $workStatusFilter;
+$paginationAriaLabel = 'Employee roster pagination';
 ?>
 <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
   <div>
-    <h2 style="margin: 0; font-size: 1.25rem;"><?= e($unitName) ?> Employee Directory (<?= $totalEmployees ?>)</h2>
+    <h2 style="margin: 0;"><?= e($unitName) ?> Employee Roster</h2>
   </div>
-  <span class="caption muted tabular"><?= $totalEmployees ?> staff <?= $totalEmployees === 1 ? 'member' : 'members' ?></span>
 </div>
 
-<?php if (empty($allEmployees)): ?>
-  <div class="empty" style="padding: 2.5rem 1rem; text-align: center;">
-    <p style="margin: 0; font-size: 1rem; color: var(--color-muted, #6b7280);">
-      No employees found matching the specified filters.
-    </p>
-  </div>
+<?php if (empty($pageEmployees)): ?>
+  <div class="empty">No employees found matching the specified filters.</div>
 <?php else: ?>
   <div class="employees-table-wrap">
     <table class="employees-roster-table">
@@ -23,12 +27,13 @@ $totalEmployees = count($allEmployees);
           <th class="emp-col-nowrap">Employee Name</th>
           <th class="emp-col-nowrap">Employee ID</th>
           <th class="emp-col-nowrap">Position</th>
-          <th>Contact Details</th>
-          <th class="emp-col-nowrap" style="text-align: center;">Work Status</th>
+          <th>Email</th>
+          <th class="emp-col-nowrap">Work Status</th>
+          <th class="emp-col-nowrap">Account Status</th>
         </tr>
       </thead>
       <tbody>
-        <?php foreach ($allEmployees as $emp): ?>
+        <?php foreach ($pageEmployees as $emp): ?>
           <?php
           $ws = (string)($emp['work_status'] ?? 'Off Duty');
           $wsBadge = match ($ws) {
@@ -37,6 +42,8 @@ $totalEmployees = count($allEmployees);
               'Inactive' => 'err',
               default => 'secondary',
           };
+          $empStatus = (string)($emp['employee_status'] ?? 'active');
+          $isEmpActive = ($empStatus === 'active');
           $fullName = trim((string)$emp['first_name'] . ' ' . (string)$emp['last_name']);
           $empCode = 'EMP-' . str_pad((string)$emp['employee_id'], 4, '0', STR_PAD_LEFT);
           ?>
@@ -47,22 +54,21 @@ $totalEmployees = count($allEmployees);
               aria-label="View profile for <?= e($fullName) ?>">
             <td class="emp-col-nowrap">
               <strong><?= e($fullName) ?></strong>
-            </td>
-            <td class="emp-col-nowrap"><code><?= e($empCode) ?></code></td>
-            <td class="emp-col-nowrap">
-              <span class="meta-label">
-                <?= e($emp['position'] ?: 'Staff') ?>
-              </span>
-            </td>
-            <td class="emp-col-email" title="<?= e((string)$emp['email']) ?>">
-              <div><?= e((string)$emp['email']) ?></div>
-              <?php if (!empty($emp['phone'])): ?>
-                <span class="caption muted"><?= e((string)$emp['phone']) ?></span>
+              <?php if (!$isEmpActive): ?>
+                <span class="caption muted">(Inactive)</span>
               <?php endif; ?>
             </td>
-            <td class="emp-col-nowrap" style="text-align: center;">
+            <td class="emp-col-nowrap"><code><?= e($empCode) ?></code></td>
+            <td class="emp-col-nowrap"><?= e($emp['position'] ?: 'Staff') ?></td>
+            <td class="emp-col-email" title="<?= e((string)$emp['email']) ?>"><?= e((string)$emp['email']) ?></td>
+            <td class="emp-col-nowrap">
               <span class="status <?= $wsBadge ?>">
                 <?= e($ws) ?>
+              </span>
+            </td>
+            <td class="emp-col-nowrap">
+              <span class="status <?= $isEmpActive ? 'ok' : 'err' ?>">
+                <?= $isEmpActive ? 'Active' : 'Inactive' ?>
               </span>
             </td>
           </tr>
@@ -70,10 +76,12 @@ $totalEmployees = count($allEmployees);
       </tbody>
     </table>
   </div>
+
+  <?php require APP_ROOT . '/app/Views/partials/pagination.php'; ?>
 <?php endif; ?>
 
 <!-- Employee Profile Modals -->
-<?php foreach ($allEmployees as $emp):
+<?php foreach ($pageEmployees as $emp):
   $initials = strtoupper(substr((string)$emp['first_name'], 0, 1) . substr((string)$emp['last_name'], 0, 1));
   $ws = (string)($emp['work_status'] ?? 'Off Duty');
   $wsBadge = match ($ws) {

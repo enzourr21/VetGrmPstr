@@ -208,125 +208,9 @@ final class ManagerController extends Controller
             return;
         }
 
-        // Pet Store Overview Queries
-        // 1. Stocks Running Low (available <= 10, Pet Store unit 1 inventory only)
-        $lowStockStmt = $this->db->prepare(
-            "SELECT bp.business_product_id, bp.product_status,
-                    p.product_name, p.product_category,
-                    COALESCE(i.on_hand, 0) AS on_hand,
-                    COALESCE(i.committed, 0) AS committed,
-                    COALESCE(i.in_transit, 0) AS in_transit,
-                    (COALESCE(i.on_hand, 0) + COALESCE(i.in_transit, 0) - COALESCE(i.committed, 0)) AS available
-             FROM business_product bp
-             JOIN product p ON p.product_id = bp.product_id
-             LEFT JOIN inventory i ON i.business_product_id = bp.business_product_id
-             WHERE bp.business_unit_id = ?
-               AND bp.product_status = 'active'
-               AND (COALESCE(i.on_hand, 0) + COALESCE(i.in_transit, 0) - COALESCE(i.committed, 0)) <= 10
-             ORDER BY available ASC, p.product_name ASC"
-        );
-        $lowStockStmt->execute([$unitId]);
-        $lowStockProducts = $lowStockStmt->fetchAll();
-
-        // 2. Pending Refund Requests
-        $refundsStmt = $this->db->prepare(
-            "SELECT rr.refund_request_id, rr.refund_reference, rr.business_unit_id,
-                    rr.customer_id, rr.order_id, rr.sale_id, rr.channel,
-                    rr.requested_amount, rr.request_status, rr.created_at,
-                    CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
-                    c.phone AS customer_phone,
-                    CASE WHEN rr.channel = 'online' THEN CONCAT('#ORD-', rr.order_id)
-                         ELSE CONCAT('#REC-S-', rr.sale_id) END AS transaction_ref,
-                    CASE WHEN rr.channel = 'online' THEN 'Online Order' ELSE 'Walk-in Sale' END AS channel_label
-             FROM refund_request rr
-             JOIN customer c ON c.customer_id = rr.customer_id
-             WHERE rr.business_unit_id = ?
-               AND rr.request_status = 'pending'
-             ORDER BY rr.created_at DESC"
-        );
-        $refundsStmt->execute([$unitId]);
-        $pendingRefunds = $refundsStmt->fetchAll();
-
-        // 3. Recent Sales: Unified List of Walk-in Sales & Online Orders
-        $walkInStmt = $this->db->prepare(
-            "SELECT s.sale_id, s.sale_date, s.total_amount, s.sale_status,
-                    COALESCE(CONCAT(c.first_name, ' ', c.last_name), 'Walk-in Customer') AS customer_name,
-                    (SELECT COUNT(*) FROM sale_item si WHERE si.sale_id = s.sale_id) AS item_count
-             FROM sale s
-             LEFT JOIN customer c ON c.customer_id = s.customer_id
-             WHERE s.business_unit_id = ? AND s.sale_status = 'completed'
-             ORDER BY s.sale_date DESC, s.sale_id DESC
-             LIMIT 10"
-        );
-        $walkInStmt->execute([$unitId]);
-        $recentWalkInSales = $walkInStmt->fetchAll();
-
-        $onlineStmt = $this->db->prepare(
-            "SELECT co.order_id, co.order_date, co.total_amount, co.order_status, co.fulfillment_method,
-                    CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
-                    (SELECT COUNT(*) FROM order_item oi WHERE oi.order_id = co.order_id) AS item_count
-             FROM customer_order co
-             JOIN customer c ON c.customer_id = co.customer_id
-             WHERE co.business_unit_id = ? AND co.order_status IN ('completed', 'confirmed', 'processing', 'ready_for_pickup', 'out_for_delivery')
-             ORDER BY co.order_date DESC, co.order_id DESC
-             LIMIT 10"
-        );
-        $onlineStmt->execute([$unitId]);
-        $recentOnlineOrders = $onlineStmt->fetchAll();
-
-        // 4. Confirmed Appointments where applicable
-        $apptStmt = $this->db->prepare(
-            "SELECT a.appointment_id, a.preferred_date, a.preferred_time, a.appointment_begin,
-                    st.status_name,
-                    CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
-                    c.phone AS customer_phone
-             FROM appointment a
-             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-             JOIN customer c ON c.customer_id = a.customer_id
-             WHERE a.business_unit_id = ?
-               AND st.status_name = 'Confirmed'
-             ORDER BY a.preferred_date DESC, a.appointment_id DESC
-             LIMIT 5"
-        );
-        $apptStmt->execute([$unitId]);
-        $confirmedAppointments = $apptStmt->fetchAll();
-
-        // Build unified Recent Sales list (one row per sale, newest first)
-        $recentSales = [];
-        foreach ($recentWalkInSales as $ws) {
-            $recentSales[] = [
-                'channel' => 'Walk-in',
-                'ref_code' => '#REC-S-' . $ws['sale_id'],
-                'ref_id' => (int)$ws['sale_id'],
-                'tab' => 'walkin',
-                'customer_name' => $ws['customer_name'],
-                'item_count' => (int)$ws['item_count'],
-                'total_amount' => (float)$ws['total_amount'],
-                'date' => $ws['sale_date'],
-                'status' => $ws['sale_status'],
-            ];
-        }
-        foreach ($recentOnlineOrders as $oo) {
-            $recentSales[] = [
-                'channel' => 'Online',
-                'ref_code' => '#ORD-' . $oo['order_id'],
-                'ref_id' => (int)$oo['order_id'],
-                'tab' => ($oo['fulfillment_method'] === 'pickup' ? 'pickup' : 'delivery'),
-                'customer_name' => $oo['customer_name'],
-                'item_count' => (int)$oo['item_count'],
-                'total_amount' => (float)$oo['total_amount'],
-                'date' => $oo['order_date'],
-                'status' => $oo['order_status'],
-            ];
-        }
-
-        // Sort unified list newest first
-        usort($recentSales, function ($a, $b) {
-            return strcmp($b['date'], $a['date']);
-        });
-
-        // 5. Employees Present (up to 4 rows for Pet Store BM Overview)
-        $employeesPresent = $this->fetchPetStoreEmployeesPresent((int)$unitId, 4);
+        // Pet Store BM1 Sales & Order Analytics Overview (No Inventory Management widgets)
+        $rangeDays = ((int)($_GET['range'] ?? 7) === 30) ? 30 : 7;
+        $analytics = \App\Services\PetStoreAnalyticsService::getOverviewAnalytics($this->db, (int)$unitId, $rangeDays);
 
         $this->render('manager/overview', [
             'title' => "$unitName · Business Manager Overview",
@@ -335,13 +219,8 @@ final class ManagerController extends Controller
             'unitName' => $unitName,
             'isSuper' => $isSuper,
             'allUnits' => $isSuper ? Units::all() : [],
-            'lowStockProducts' => $lowStockProducts,
-            'pendingRefunds' => $pendingRefunds,
-            'recentWalkInSales' => $recentWalkInSales,
-            'recentOnlineOrders' => $recentOnlineOrders,
-            'recentSales' => $recentSales,
-            'confirmedAppointments' => $confirmedAppointments,
-            'employeesPresent' => $employeesPresent,
+            'rangeDays' => $rangeDays,
+            'analytics' => $analytics,
         ]);
     }
 
@@ -524,51 +403,10 @@ final class ManagerController extends Controller
      */
     private function fetchSingleCurrentOrUpcomingVetAppointment(int $unitId): ?array
     {
-        // 1. Check for most recently started In Progress appointment
-        $inProgStmt = $this->db->prepare(
-            "SELECT a.appointment_id, a.business_unit_id, a.preferred_date, a.preferred_time,
-                    a.appointment_begin, a.appointment_end, a.notes,
-                    st.status_name,
-                    CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
-                    c.phone AS customer_phone
-             FROM appointment a
-             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-             JOIN customer c ON c.customer_id = a.customer_id
-             WHERE a.business_unit_id = ?
-               AND a.appointment_type = 'medical'
-               AND st.status_name = 'In Progress'
-             ORDER BY COALESCE(a.appointment_begin, a.preferred_time) DESC, a.appointment_id DESC
-             LIMIT 1"
-        );
-        $inProgStmt->execute([$unitId]);
-        $row = $inProgStmt->fetch();
-
-        // 2. If no In Progress appointment, find next upcoming chronologically
-        if (!$row) {
-            $upcomingStmt = $this->db->prepare(
-                "SELECT a.appointment_id, a.business_unit_id, a.preferred_date, a.preferred_time,
-                        a.appointment_begin, a.appointment_end, a.notes,
-                        st.status_name,
-                        CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
-                        c.phone AS customer_phone
-                 FROM appointment a
-                 JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-                 JOIN customer c ON c.customer_id = a.customer_id
-                 WHERE a.business_unit_id = ?
-                   AND a.appointment_type = 'medical'
-                   AND st.status_name IN ('Confirmed', 'Pending', 'Awaiting Customer Response')
-                   AND a.preferred_date >= CURDATE()
-                 ORDER BY a.preferred_date ASC, COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') ASC, a.appointment_id ASC
-                 LIMIT 1"
-            );
-            $upcomingStmt->execute([$unitId]);
-            $row = $upcomingStmt->fetch();
-        }
-
+        $row = \App\Services\VetClinicAppointmentQueryService::getCurrentOrUpcomingAppointment($this->db, $unitId);
         if (!$row) {
             return null;
         }
-
         return $this->hydrateVetAppointmentDetails($row);
     }
 
@@ -1269,104 +1107,24 @@ final class ManagerController extends Controller
      */
     private function renderVetClinicAppointments(int $unitId, string $unitName, bool $isSuper, ?int $routeUnitId = null): void
     {
-        $partialTarget = $this->requestedAsyncRegion(['manager-appointments-calendar']);
-        $calCtx = $this->buildCalendarWeekContext($_GET['start'] ?? null, $_GET['month'] ?? null);
-
-        // Query Veterinary Clinic medical appointments within the visible 7-day range
-        $apptStmt = $this->db->prepare(
-            "SELECT a.appointment_id, a.business_unit_id, a.preferred_date, a.preferred_time,
-                    a.appointment_begin, a.appointment_end, a.notes,
-                    st.status_name,
-                    CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
-                    c.phone AS customer_phone,
-                    ua.email AS customer_email
-             FROM appointment a
-             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-             JOIN customer c ON c.customer_id = a.customer_id
-             JOIN user_account ua ON ua.user_account_id = c.user_account_id
-             WHERE a.business_unit_id = ?
-               AND a.appointment_type = 'medical'
-               AND a.preferred_date BETWEEN ? AND ?
-               AND NOT (a.is_walk_in = 1 AND a.walk_in_claimed_at IS NULL)
-             ORDER BY a.preferred_date ASC, COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') ASC, a.appointment_id ASC"
-        );
-        $apptStmt->execute([$unitId, $calCtx['startDateStr'], $calCtx['endDateStr']]);
-        $rawAppts = $apptStmt->fetchAll();
-
-        $hydratedAppts = [];
-        foreach ($rawAppts as $ra) {
-            $hydratedAppts[] = $this->hydrateVetAppointmentDetails($ra);
-        }
-
-        [
-            $gridStartHour,
-            $gridEndHour,
-            $gridHeightPx,
-            $appointmentsByDate,
-            $allVisibleAppointments,
-        ] = $this->layoutAppointmentsForWeek($hydratedAppts, $calCtx['weekDays'], $calCtx['dateIndexMap']);
-
-        // Active clinical staff available for assignment (strictly clinical positions; excludes Receptionist/Managers/Admins)
-        $clinPosPh = implode(', ', array_fill(0, count(\App\Services\VeterinarianClinicalService::CLINICAL_POSITIONS), '?'));
-        $cliniciansStmt = $this->db->prepare(
-            "SELECT e.employee_id, e.first_name, e.last_name, e.position
-             FROM employee e
-             JOIN user_account ua ON ua.user_account_id = e.user_account_id
-             WHERE e.business_unit_id = ?
-               AND e.employee_status = 'active'
-               AND ua.account_status = 'active'
-               AND ua.is_super_admin = 0
-               AND e.position IN ({$clinPosPh})
-             ORDER BY FIELD(e.position, {$clinPosPh}), e.last_name ASC, e.first_name ASC"
-        );
-        $cliniciansStmt->execute(array_merge(
-            [$unitId],
-            \App\Services\VeterinarianClinicalService::CLINICAL_POSITIONS,
-            \App\Services\VeterinarianClinicalService::CLINICAL_POSITIONS
-        ));
-        $vetClinicians = $cliniciansStmt->fetchAll();
-
-        $selectedApptId = isset($_GET['select']) && ctype_digit((string)$_GET['select'])
-            ? (int)$_GET['select']
-            : null;
-
         $appointmentsBasePath = $routeUnitId !== null
             ? "/manager/units/{$routeUnitId}/appointments"
             : '/manager/appointments';
 
-        $viewData = [
-            'title' => "Appointments · $unitName",
-            'activeTab' => 'appointments',
-            'unitId' => $unitId,
-            'unitName' => $unitName,
-            'isSuper' => $isSuper,
-            'allUnits' => $isSuper ? Units::all() : [],
-            'appointmentsBasePath' => $appointmentsBasePath,
-            'weekDays' => $calCtx['weekDays'],
-            'startDateStr' => $calCtx['startDateStr'],
-            'endDateStr' => $calCtx['endDateStr'],
-            'prevWeekStart' => $calCtx['prevWeekStart'],
-            'nextWeekStart' => $calCtx['nextWeekStart'],
-            'todayWeekStart' => $calCtx['todayWeekStart'],
-            'isCurrentWeek' => $calCtx['isCurrentWeek'],
-            'monthPickerValue' => $calCtx['monthPickerValue'],
-            'rangeHeading' => $calCtx['rangeHeading'],
-            'gridStartHour' => $gridStartHour,
-            'gridEndHour' => $gridEndHour,
-            'gridHeightPx' => $gridHeightPx,
-            'appointmentsByDate' => $appointmentsByDate,
-            'allVisibleAppointments' => $allVisibleAppointments,
-            'vetClinicians' => $vetClinicians,
-            'selectedApptId' => $selectedApptId,
-            'maxOverlapMinutes' => \App\Models\AppointmentScheduleValidator::getMaxOverlapMinutes($this->db, $unitId),
-            'cancellationReasons' => GroomingWorkflowService::CANCELLATION_REASONS,
-        ];
+        $vetRecCtrl = new VetClinicReceptionistController();
+        $viewData = $vetRecCtrl->buildSharedAppointmentsViewData(
+            $unitId,
+            $appointmentsBasePath,
+            true,
+            $isSuper,
+            "Appointments · {$unitName}"
+        );
+        $viewData['activeTabNav'] = 'appointments';
+        $viewData['unitId'] = $unitId;
+        $viewData['unitName'] = $unitName;
+        $viewData['allUnits'] = $isSuper ? Units::all() : [];
 
-        if ($partialTarget === 'manager-appointments-calendar') {
-            $this->renderPartialView('manager-appointments-calendar', 'manager/_vet_appointments_calendar', $viewData);
-        }
-
-        $this->render('manager/vet_appointments', $viewData);
+        $this->render('vetclinic_receptionist/appointments', $viewData);
     }
 
     // ==========================================

@@ -175,14 +175,24 @@ final class GroomingReceptionistController extends Controller
 
         $empStmt = $this->db->prepare(
             "SELECT e.employee_id, e.first_name, e.last_name, e.position, e.phone,
-                    {$wsExprEmp} AS work_status
+                    {$wsExprEmp} AS work_status,
+                    (SELECT COUNT(DISTINCT ap.appointment_id)
+                     FROM performed_service ps
+                     JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+                     JOIN appointment a ON a.appointment_id = ap.appointment_id
+                     WHERE ps.performer_employee_id = e.employee_id
+                       AND a.preferred_date = ?
+                       AND a.appointment_status_id NOT IN (4, 5)) AS active_assignments
              FROM employee e
              JOIN user_account ua ON ua.user_account_id = e.user_account_id
              {$attJoinEmp}
              WHERE e.business_unit_id = ? AND e.employee_status = 'active'
-             ORDER BY CASE WHEN ({$wsExprEmp}) IN ('Busy', 'Free') THEN 1 ELSE 2 END, e.employee_id ASC"
+               AND ua.is_super_admin = 0
+             ORDER BY CASE WHEN ({$wsExprEmp}) IN ('Busy', 'Free') THEN 1 ELSE 2 END,
+                      FIELD(e.position, 'Lead Stylist', 'Master Stylist', 'Stylist', 'Bather', 'Receptionist', 'Business Manager'),
+                      e.employee_id ASC"
         );
-        $empStmt->execute([$todayManilaEmp, $unitId]);
+        $empStmt->execute([$todayManilaEmp, $todayManilaEmp, $unitId]);
         $employeesPresent = $empStmt->fetchAll();
 
         $this->render('grooming_receptionist/overview', [

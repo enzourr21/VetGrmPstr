@@ -161,7 +161,30 @@ final class VetClinicReceptionistController extends Controller
      */
     public function appointments(): void
     {
-        [$uid, , $unitId] = $this->checkVetReceptionist();
+        [$uid, , $unitId, $isSuper] = $this->checkVetReceptionist();
+        $viewData = $this->buildSharedAppointmentsViewData(
+            $unitId,
+            '/vetclinic/receptionist/appointments',
+            false,
+            !empty($isSuper),
+            'Appointments · Veterinary Clinic Receptionist'
+        );
+        $this->render('vetclinic_receptionist/appointments', $viewData);
+    }
+
+    /**
+     * Shared Unit-2 Appointments workspace loader used identically by both
+     * Receptionist 2 (/vetclinic/receptionist/appointments) and BM2 (/manager/appointments).
+     *
+     * @return array<string, mixed>
+     */
+    public function buildSharedAppointmentsViewData(
+        int $unitId,
+        string $appointmentsBaseUrl = '/vetclinic/receptionist/appointments',
+        bool $isBmViewer = false,
+        bool $isSuper = false,
+        string $title = 'Appointments · Veterinary Clinic Receptionist'
+    ): array {
         \App\Services\BookingProposalService::reconcileExpiredProposals($this->db);
 
         $rawTab = $this->get('tab');
@@ -268,8 +291,12 @@ final class VetClinicReceptionistController extends Controller
             'weekEndFormatted' => $calCtx['weekDays'][6]['month_short'] . ' ' . $calCtx['weekDays'][6]['day_num'],
         ];
 
-        $this->render('vetclinic_receptionist/appointments', [
-            'title' => 'Appointments · Veterinary Clinic Receptionist',
+        return [
+            'title' => $title,
+            'appointmentsBaseUrl' => $appointmentsBaseUrl,
+            'isBmViewer' => $isBmViewer,
+            'isSuper' => $isSuper,
+            'unitId' => $unitId,
             'activeTab' => $activeTab,
             'requests' => $requests,
             'walkInQueue' => $walkInQueue,
@@ -293,7 +320,7 @@ final class VetClinicReceptionistController extends Controller
             'clinicians' => $clinicians,
             'weekOffset' => $weekOffset ?? 0,
             'maxOverlapMinutes' => AppointmentScheduleValidator::getMaxOverlapMinutes($this->db, $unitId),
-        ]);
+        ];
     }
 
     /**
@@ -1412,53 +1439,10 @@ final class VetClinicReceptionistController extends Controller
      */
     private function fetchCurrentOrUpcomingAppointment(): ?array
     {
-        // 1. In Progress today
-        $inProgStmt = $this->db->prepare(
-            "SELECT a.appointment_id, a.business_unit_id, a.preferred_date, a.preferred_time,
-                    a.appointment_begin, a.appointment_end, a.notes,
-                    st.status_name,
-                    c.customer_id, c.first_name, c.last_name, c.phone,
-                    si.invoice_id, si.invoice_status
-             FROM appointment a
-             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-             JOIN customer c ON c.customer_id = a.customer_id
-             LEFT JOIN service_invoice si ON si.appointment_id = a.appointment_id
-             WHERE a.business_unit_id = ?
-               AND a.preferred_date = CURDATE()
-               AND st.status_name = 'In Progress'
-             ORDER BY COALESCE(a.appointment_begin, a.preferred_time) DESC, a.appointment_id DESC
-             LIMIT 1"
-        );
-        $inProgStmt->execute([self::UNIT_ID]);
-        $row = $inProgStmt->fetch();
-
-        // 2. Next Upcoming today
-        if (!$row) {
-            $upcomingStmt = $this->db->prepare(
-                "SELECT a.appointment_id, a.business_unit_id, a.preferred_date, a.preferred_time,
-                        a.appointment_begin, a.appointment_end, a.notes,
-                        st.status_name,
-                        c.customer_id, c.first_name, c.last_name, c.phone,
-                        si.invoice_id, si.invoice_status
-                 FROM appointment a
-                 JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-                 JOIN customer c ON c.customer_id = a.customer_id
-                 LEFT JOIN service_invoice si ON si.appointment_id = a.appointment_id
-                 WHERE a.business_unit_id = ?
-                   AND a.preferred_date = CURDATE()
-                   AND st.status_name IN ('Confirmed', 'Pending', 'Awaiting Customer Response')
-                   AND NOT (a.is_walk_in = 1 AND a.walk_in_claimed_at IS NULL)
-                 ORDER BY COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') ASC, a.appointment_id ASC
-                 LIMIT 1"
-            );
-            $upcomingStmt->execute([self::UNIT_ID]);
-            $row = $upcomingStmt->fetch();
-        }
-
+        $row = \App\Services\VetClinicAppointmentQueryService::getCurrentOrUpcomingAppointment($this->db, self::UNIT_ID);
         if (!$row) {
             return null;
         }
-
         return $this->hydrateAppointmentDetails($row);
     }
 

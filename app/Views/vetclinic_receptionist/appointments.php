@@ -19,19 +19,27 @@ $gridHeightPx = $gridHeightPx ?? 720;
 $appointmentsByDate = $appointmentsByDate ?? [];
 $allVisibleAppointments = $allVisibleAppointments ?? [];
 $selectedApptId = $selectedApptId ?? null;
+$appointmentsBaseUrl = $appointmentsBaseUrl ?? '/vetclinic/receptionist/appointments';
+$isBmViewer = !empty($isBmViewer);
+$isSuperViewer = !empty($isSuper);
+$viewerUnitId = (int)($unitId ?? 2);
+$buildApptUrl = static function (array $params = []) use ($appointmentsBaseUrl, $isBmViewer, $isSuperViewer, $viewerUnitId): string {
+    if ($isBmViewer && $isSuperViewer && !str_contains($appointmentsBaseUrl, '/units/')) {
+        $params = array_merge(['unit_id' => $viewerUnitId], $params);
+    }
+    return $appointmentsBaseUrl . ($params !== [] ? '?' . http_build_query($params) : '');
+};
 ?>
 
 <div class="page-head" style="margin-bottom: 1.5rem;">
   <div>
-    <p class="eyebrow">Veterinary Clinic Workspace</p>
     <h1>Appointments</h1>
-    <p class="muted">Review incoming customer medical consultation requests, manage the 7-day clinic schedule, and register walk-in visits.</p>
   </div>
 </div>
 
 <!-- Navigation Tabs: Appointment Requests, Walk-in Queue, Appointments Calendar -->
 <div class="tabs-nav" style="margin-bottom: 1.5rem;">
-  <a href="/vetclinic/receptionist/appointments?tab=requests"
+  <a href="<?= e($buildApptUrl(['tab' => 'requests'])) ?>"
      class="tab-link <?= $activeTab === 'requests' ? 'is-active' : '' ?>"
     >
     Appointment Requests
@@ -41,7 +49,7 @@ $selectedApptId = $selectedApptId ?? null;
       </span>
     <?php endif; ?>
   </a>
-  <a href="/vetclinic/receptionist/appointments?tab=walkins"
+  <a href="<?= e($buildApptUrl(['tab' => 'walkins'])) ?>"
      class="tab-link <?= $activeTab === 'walkins' ? 'is-active' : '' ?>"
     >
     Walk-in Queue
@@ -49,7 +57,7 @@ $selectedApptId = $selectedApptId ?? null;
       <?= count($walkInList) ?>
     </span>
   </a>
-  <a href="/vetclinic/receptionist/appointments?tab=calendar"
+  <a href="<?= e($buildApptUrl(['tab' => 'calendar'])) ?>"
      class="tab-link <?= $activeTab === 'calendar' ? 'is-active' : '' ?>"
     >
     Appointments Calendar
@@ -73,7 +81,7 @@ $selectedApptId = $selectedApptId ?? null;
         <h3 style="margin: 0 0 0.35rem 0; font-size: 1.1rem; color: var(--color-text, #111827);">No Pending Requests</h3>
         <p class="muted" style="margin: 0; font-size: 0.9rem;">All customer booking requests have been processed. Switch to the Calendar tab to review current bookings.</p>
         <div style="margin-top: 1rem;">
-          <a href="/vetclinic/receptionist/appointments?tab=calendar" class="btn ghost btn-sm">Open Appointments Calendar</a>
+          <a href="<?= e($buildApptUrl(['tab' => 'calendar'])) ?>" class="btn ghost btn-sm">Open Appointments Calendar</a>
         </div>
       </div>
     <?php else: ?>
@@ -174,7 +182,8 @@ $selectedApptId = $selectedApptId ?? null;
               </div>
             <?php endif; ?>
 
-            <!-- Action Buttons -->
+            <!-- Action Buttons (Receptionist-scoped mutations) -->
+            <?php if (!$isBmViewer): ?>
             <div style="display: flex; justify-content: flex-end; align-items: center; gap: 0.6rem; margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid var(--color-border, #e5e7eb);">
               <!-- Accept & Confirm Button (Opens Confirmation Modal) -->
               <button type="button"
@@ -197,6 +206,7 @@ $selectedApptId = $selectedApptId ?? null;
                 </button>
               </form>
             </div>
+            <?php endif; ?>
           </div>
         <?php endforeach; ?>
       </div>
@@ -220,9 +230,11 @@ $selectedApptId = $selectedApptId ?? null;
         <div style="font-size: 2.25rem; margin-bottom: 0.5rem;" aria-hidden="true">🩺</div>
         <h3 style="margin: 0 0 0.35rem 0; font-size: 1.1rem; color: var(--color-text, #111827);">No Walk-ins Waiting</h3>
         <p class="muted" style="margin: 0; font-size: 0.9rem;">New walk-in arrivals will appear here with automatic arrival timestamps until claimed by clinical staff.</p>
+        <?php if (!$isBmViewer): ?>
         <div style="margin-top: 1rem;">
           <button type="button" class="btn primary btn-sm" onclick="openWalkinModal()">+ Register Walk-in</button>
         </div>
+        <?php endif; ?>
       </div>
     <?php else: ?>
       <div style="display: flex; flex-direction: column; gap: 1rem;">
@@ -244,6 +256,7 @@ $selectedApptId = $selectedApptId ?? null;
                   · <strong><?= e($wi['wait_label']) ?></strong>
                 </div>
               </div>
+              <?php if (!$isBmViewer): ?>
               <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
                 <form method="post" action="/vetclinic/receptionist/appointments/walk-ins/<?= (int)$wi['appointment_id'] ?>/cancel" onsubmit="return confirm('Cancel waiting Walk-in #<?= (int)$wi['appointment_id'] ?>?');">
                   <?= \App\Core\CSRF::field() ?>
@@ -251,6 +264,7 @@ $selectedApptId = $selectedApptId ?? null;
                   <button type="submit" class="btn ghost btn-sm" style="color: #dc2626;">Cancel</button>
                 </form>
               </div>
+              <?php endif; ?>
             </div>
 
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid var(--color-border, #e5e7eb);">
@@ -304,7 +318,7 @@ $selectedApptId = $selectedApptId ?? null;
   <div class="card grooming-cal-toolbar" style="padding: 0.75rem 1.25rem; margin-bottom: 0.85rem;">
     <div class="grooming-cal-nav-row">
       <!-- Far Left: Previous 7-Day Range (arrow only: ‹) -->
-      <a href="/vetclinic/receptionist/appointments?tab=calendar&start=<?= e($prevWeekStart) ?>"
+      <a href="<?= e($buildApptUrl(['tab' => 'calendar', 'start' => $prevWeekStart])) ?>"
          class="btn secondary btn-sm grooming-cal-nav-btn"
          id="grooming-cal-prev"
          title="Previous 7 days"
@@ -312,7 +326,7 @@ $selectedApptId = $selectedApptId ?? null;
 
       <!-- Center: Today button, Active 7-Day Range Label, Max Overlap badge, and Month Picker -->
       <div class="grooming-cal-nav-center">
-        <a href="/vetclinic/receptionist/appointments?tab=calendar&start=<?= e($todayWeekStart) ?>"
+        <a href="<?= e($buildApptUrl(['tab' => 'calendar', 'start' => $todayWeekStart])) ?>"
            class="btn <?= $isCurrentWeek ? 'secondary' : 'ghost' ?> btn-sm grooming-cal-today-btn"
            id="grooming-cal-today">
           Today
@@ -325,7 +339,10 @@ $selectedApptId = $selectedApptId ?? null;
           Max Overlap: <?= (int)($maxOverlapMinutes ?? 15) ?>m
         </span>
 
-        <form method="get" action="/vetclinic/receptionist/appointments" class="grooming-cal-month-form" id="grooming-cal-month-form">
+        <form method="get" action="<?= e($appointmentsBaseUrl) ?>" class="grooming-cal-month-form" id="grooming-cal-month-form">
+          <?php if ($isBmViewer && $isSuperViewer && !str_contains($appointmentsBaseUrl, '/units/')): ?>
+            <input type="hidden" name="unit_id" value="<?= $viewerUnitId ?>">
+          <?php endif; ?>
           <input type="hidden" name="tab" value="calendar">
           <input type="month"
                  id="grooming-cal-month-picker"
@@ -340,7 +357,7 @@ $selectedApptId = $selectedApptId ?? null;
 
       <!-- Far Right: Next 7-Day Range (arrow: ›) -->
       <div style="display: flex; align-items: center; gap: 0.75rem;">
-        <a href="/vetclinic/receptionist/appointments?tab=calendar&start=<?= e($nextWeekStart) ?>"
+        <a href="<?= e($buildApptUrl(['tab' => 'calendar', 'start' => $nextWeekStart])) ?>"
            class="btn secondary btn-sm grooming-cal-nav-btn"
            id="grooming-cal-next"
            title="Next 7 days"
@@ -515,12 +532,14 @@ $selectedApptId = $selectedApptId ?? null;
               <?php if (in_array($statusName, ['Confirmed', 'In Progress', 'Completed'], true)): ?>
                 <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
                   <span class="caption muted"><?= $statusName === 'Completed' ? 'Consultation completed' : 'Scheduled clinic consultation' ?></span>
-                  <a href="/vetclinic/receptionist/billing" class="btn primary btn-sm">💳 View in Billing</a>
+                  <?php if (!$isBmViewer): ?>
+                    <a href="/vetclinic/receptionist/billing" class="btn primary btn-sm">💳 View in Billing</a>
+                  <?php endif; ?>
                 </div>
               <?php elseif (in_array($statusName, ['Pending', 'Awaiting Customer Response'], true)): ?>
                 <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
                   <span class="caption" style="color: var(--warn, #b45309);">Pending customer booking request</span>
-                  <a href="/vetclinic/receptionist/appointments?tab=requests" class="btn ghost btn-sm">Review in Requests</a>
+                  <a href="<?= e($buildApptUrl(['tab' => 'requests'])) ?>" class="btn ghost btn-sm">Review in Requests</a>
                 </div>
               <?php else: ?>
                 <div class="grooming-bubble-notice">

@@ -254,4 +254,80 @@
     <?php endforeach; ?>
   </div>
 </section>
+
+<?php if (!empty($showRiderApplicationSection)):
+  $ra = is_array($riderApplication ?? null) ? $riderApplication : null;
+  $raStatus = strtoupper(trim((string)($ra['status'] ?? '')));
+  $vehicleTypes = is_array($riderVehicleTypes ?? null) ? $riderVehicleTypes : ['Motorcycle', 'Scooter', 'Bicycle', 'E-Bike', 'Car / Van'];
+?>
+<section id="rider-application" class="card" style="max-width:560px; margin-top:1.5rem">
+  <div class="row" style="justify-content: space-between; align-items: center; gap: 0.75rem; margin-bottom: 0.5rem;">
+    <h2 style="margin:0">Apply as Delivery Rider</h2>
+    <?php if ($raStatus === 'PENDING'): ?>
+      <span class="status warn">Pending Review</span>
+    <?php elseif ($raStatus === 'APPROVED'): ?>
+      <span class="status ok">Approved</span>
+    <?php elseif ($raStatus === 'REJECTED'): ?>
+      <span class="status err">Rejected</span>
+    <?php endif; ?>
+  </div>
+  <p class="muted" style="margin:0 0 1rem">Join the cross-unit PawCariño Delivery Fleet to fulfill orders across Pet Store, Veterinary Clinic, and Grooming Salon.</p>
+
+  <?php if ($raStatus === 'PENDING'): ?>
+    <div style="background: var(--surface-subtle, #f8fafc); border: 1px solid var(--line, #e2e8f0); border-radius: 8px; padding: 0.9rem 1rem;">
+      <p style="margin: 0 0 0.5rem; font-weight: 600;">Application #<?= (int)$ra['application_id'] ?> is currently under review by System Administration.</p>
+      <div class="caption muted">
+        <strong>License:</strong> <?= e((string)$ra['license_number']) ?> &middot;
+        <strong>Vehicle:</strong> <?= e((string)$ra['vehicle_type']) ?>
+        <?php if (!empty($ra['plate_number'])): ?>
+          &middot; <strong>Plate:</strong> <?= e((string)$ra['plate_number']) ?>
+        <?php endif; ?>
+      </div>
+    </div>
+  <?php elseif ($raStatus === 'APPROVED'): ?>
+    <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 0.9rem 1rem; color: #166534;">
+      <p style="margin: 0; font-weight: 600;">Your Delivery Rider application was approved!</p>
+      <p class="caption" style="margin: 0.35rem 0 0;">Sign out and sign back in with your email to access the Delivery Portal (<code>/delivery/orders</code>) and Attendance check-in.</p>
+    </div>
+  <?php else: ?>
+    <?php if ($raStatus === 'REJECTED'): ?>
+      <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 0.85rem 1rem; color: #991b1b; margin-bottom: 1rem;">
+        <strong>Previous application was not approved.</strong>
+        <?php if (!empty($ra['review_notes'])): ?>
+          <p class="caption" style="margin: 0.3rem 0 0;">Reason: <?= e((string)$ra['review_notes']) ?></p>
+        <?php endif; ?>
+        <p class="caption" style="margin: 0.3rem 0 0;">You may update your details and re-apply below.</p>
+      </div>
+    <?php endif; ?>
+
+    <form method="post" action="/profile/rider-application">
+      <?= \App\Core\CSRF::field() ?>
+      <div class="form-grid">
+        <div class="field">
+          <label for="rider_license_number">Driver's License Number *</label>
+          <input id="rider_license_number" name="license_number" type="text" maxlength="60" required placeholder="e.g. N01-23-456789">
+        </div>
+        <div class="field">
+          <label for="rider_vehicle_type">Vehicle Type *</label>
+          <select id="rider_vehicle_type" name="vehicle_type" required>
+            <option value="">Select vehicle type…</option>
+            <?php foreach ($vehicleTypes as $vt): ?>
+              <option value="<?= e($vt) ?>"><?= e($vt) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="rider_plate_number">Plate Number (optional)</label>
+        <input id="rider_plate_number" name="plate_number" type="text" maxlength="30" placeholder="e.g. 123-ABC (leave blank for Bicycle)">
+      </div>
+      <div class="field">
+        <label for="rider_notes">Brief Notes (optional)</label>
+        <textarea id="rider_notes" name="notes" rows="2" maxlength="1000" placeholder="Availability, delivery experience, or barangays you know well…"></textarea>
+      </div>
+      <button class="btn" type="submit"><?= $raStatus === 'REJECTED' ? 'Re-Apply as Delivery Rider' : 'Submit Rider Application' ?></button>
+    </form>
+  <?php endif; ?>
+</section>
+<?php endif; ?>
 <?php endif; ?>

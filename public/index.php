@@ -53,6 +53,7 @@ $r->post('/session/context', 'AuthController', 'switchContext');
 $r->get('/profile', 'ProfileController', 'show');
 $r->post('/profile', 'ProfileController', 'update');
 $r->post('/profile/wallets', 'ProfileController', 'updateWallets');
+$r->post('/profile/rider-application', 'ProfileController', 'submitRiderApplication');
 $r->get('/pets', 'PetController', 'index');
 $r->get('/pets/new', 'PetController', 'create');
 $r->post('/pets', 'PetController', 'store');
@@ -272,6 +273,7 @@ $r->get('/petstore/receptionist/employees/suggestions', 'PetStoreReceptionistCon
 
 // Pet Store Delivery Personnel Interface
 $r->get('/delivery/orders', 'DeliveryController', 'orders');
+$r->get('/delivery/history', 'DeliveryController', 'history');
 $r->get('/delivery/remittances', 'DeliveryController', 'remittances');
 $r->get('/delivery/employees', 'DeliveryController', 'employees');
 $r->get('/delivery/employees/suggestions', 'DeliveryController', 'employeeSuggestions');
@@ -445,6 +447,8 @@ $r->post('/system-admin/employees', 'SuperAdminController', 'storeEmployee');
 $r->post('/system-admin/accounts/{id}/status', 'SuperAdminController', 'updateAccountStatus');
 $r->get('/system-admin/roles', 'SuperAdminController', 'roles');
 $r->get('/system-admin/activity', 'SuperAdminController', 'activity');
+$r->post('/system-admin/rider-applications/{id}/approve', 'SuperAdminController', 'approveRiderApplication');
+$r->post('/system-admin/rider-applications/{id}/reject', 'SuperAdminController', 'rejectRiderApplication');
 
 // Legacy route aliases for Global System Administrator Portal
 $r->get('/super-admin', 'SuperAdminController', 'dashboard');
@@ -456,5 +460,7 @@ $r->post('/super-admin/employees', 'SuperAdminController', 'storeEmployee');
 $r->post('/super-admin/accounts/{id}/status', 'SuperAdminController', 'updateAccountStatus');
 $r->get('/super-admin/roles', 'SuperAdminController', 'roles');
 $r->get('/super-admin/activity', 'SuperAdminController', 'activity');
+$r->post('/super-admin/rider-applications/{id}/approve', 'SuperAdminController', 'approveRiderApplication');
+$r->post('/super-admin/rider-applications/{id}/reject', 'SuperAdminController', 'rejectRiderApplication');
 
 $r->dispatch($_SERVER['REQUEST_URI'] ?? '/', $_SERVER['REQUEST_METHOD'] ?? 'GET');

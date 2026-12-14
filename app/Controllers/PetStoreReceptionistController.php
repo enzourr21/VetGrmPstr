@@ -144,16 +144,8 @@ final class PetStoreReceptionistController extends Controller
         [$uid, $empId, $unitId, $unitName, $isSuper] = $this->checkPetStoreReceptionist();
         $partialTarget = $this->requestedAsyncRegion(['receptionist-recent-sales']);
 
-        // 1. Daily Total Sales (successful sales today)
-        $totStmt = $this->db->prepare(
-            "SELECT COALESCE(SUM(s.total_amount), 0) AS daily_total
-             FROM sale s
-             WHERE s.business_unit_id = ?
-               AND s.sale_status = 'completed'
-               AND DATE(s.sale_date) = CURDATE()"
-        );
-        $totStmt->execute([$unitId]);
-        $dailyTotalSales = (float)$totStmt->fetchColumn();
+        // 1. Daily Total Sales (completed Delivery + Pickup paid orders + walk-in POS sales today in Asia/Manila)
+        $dailyTotalSales = \App\Services\PetStoreAnalyticsService::getDailyTotalSales($this->db, (int)$unitId);
 
         // 2. Daily Sales Orders breakdown (orders placed today in Asia/Manila; excludes cancelled and void)
         $phBounds = DeliveryAttemptService::philippineDayUtcBounds();
@@ -612,12 +604,12 @@ final class PetStoreReceptionistController extends Controller
         $viewData = $this->loadOrdersData($uid, $unitId, $unitName, $isSuper, $_GET, $baseUrl);
 
         $tabCounts = $viewData['tabCounts'] ?? ['queue' => 0, 'delivery' => 0, 'pickup' => 0];
-        $actionable = $viewData['actionableRemit'] ?? ['waiting_handover_total' => 0.0, 'waiting_handover_count' => 0];
+        $actionable = $viewData['actionableRemit'] ?? ['pending_remittance_total' => 0.0];
         $asyncStats = [
             'tab_count_queue' => '(' . (int)($tabCounts['queue'] ?? 0) . ')',
             'tab_count_delivery' => '(' . (int)($tabCounts['delivery'] ?? 0) . ')',
             'tab_count_pickup' => '(' . (int)($tabCounts['pickup'] ?? 0) . ')',
-            'rec_waiting_pill' => 'Waiting Handover: ₱' . number_format((float)($actionable['waiting_handover_total'] ?? 0), 2) . ' (' . (int)($actionable['waiting_handover_count'] ?? 0) . ')',
+            'nav_handover_pill' => 'Handover: ₱' . number_format((float)($actionable['pending_remittance_total'] ?? 0), 2),
         ];
 
         if ($partialTarget === 'receptionist-orders-results') {
@@ -962,7 +954,7 @@ final class PetStoreReceptionistController extends Controller
             unset($queryParams['view']);
             $viewData = $this->loadOrdersData($uid, $unitId, $unitName, $isSuper, $queryParams, $baseUrl);
             $tabCounts = $viewData['tabCounts'] ?? ['queue' => 0, 'delivery' => 0, 'pickup' => 0];
-            $actionable = $viewData['actionableRemit'] ?? ['waiting_handover_total' => 0.0, 'waiting_handover_count' => 0];
+            $actionable = $viewData['actionableRemit'] ?? ['pending_remittance_total' => 0.0];
             $regionHtml = $this->renderPartialToString('petstore_receptionist/_orders_results', $viewData);
             $this->respondJsonPayload([
                 'ok' => true,
@@ -973,7 +965,7 @@ final class PetStoreReceptionistController extends Controller
                     'tab_count_queue' => '(' . (int)($tabCounts['queue'] ?? 0) . ')',
                     'tab_count_delivery' => '(' . (int)($tabCounts['delivery'] ?? 0) . ')',
                     'tab_count_pickup' => '(' . (int)($tabCounts['pickup'] ?? 0) . ')',
-                    'rec_waiting_pill' => 'Waiting Handover: ₱' . number_format((float)($actionable['waiting_handover_total'] ?? 0), 2) . ' (' . (int)($actionable['waiting_handover_count'] ?? 0) . ')',
+                    'nav_handover_pill' => 'Handover: ₱' . number_format((float)($actionable['pending_remittance_total'] ?? 0), 2),
                 ],
             ], 200);
         }

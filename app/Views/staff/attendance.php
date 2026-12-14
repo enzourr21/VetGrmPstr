@@ -415,11 +415,24 @@ $approvedAttendanceDates = is_array($approvedAttendanceDates ?? null)
   </section>
 </div>
 
+<?php
+$staffAttBaseQuery = [];
+foreach (['req_page', 'att_page'] as $pk) {
+    if (isset($_GET[$pk]) && ctype_digit((string)$_GET[$pk]) && (int)$_GET[$pk] > 1) {
+        $staffAttBaseQuery[$pk] = (int)$_GET[$pk];
+    }
+}
+$reqPagination = \App\Core\Pagination::resolve(count($recentRequests), \App\Core\Pagination::parsePage($_GET['req_page'] ?? 1), 8);
+$recentRequestsPage = array_slice($recentRequests, (int)$reqPagination['offset'], (int)$reqPagination['per_page']);
+
+$attPagination = \App\Core\Pagination::resolve(count($recentAttendances), \App\Core\Pagination::parsePage($_GET['att_page'] ?? 1), 8);
+$recentAttendancesPage = array_slice($recentAttendances, (int)$attPagination['offset'], (int)$attPagination['per_page']);
+?>
 <div class="grid grid-2" style="gap: 1.5rem; align-items: start;">
   <!-- Recent Check-In Request History -->
   <section class="card">
     <h2 style="margin: 0 0 0.25rem 0; font-size: 1.1rem;">Recent Check-In Requests</h2>
-    <?php if (empty($recentRequests)): ?>
+    <?php if (empty($recentRequestsPage)): ?>
       <div class="empty">No attendance check-in requests recorded yet.</div>
     <?php else: ?>
       <div class="table-wrap">
@@ -433,7 +446,7 @@ $approvedAttendanceDates = is_array($approvedAttendanceDates ?? null)
             </tr>
           </thead>
           <tbody>
-            <?php foreach ($recentRequests as $req): ?>
+            <?php foreach ($recentRequestsPage as $req): ?>
               <?php
               $rSt = (string)$req['request_status'];
               $rCls = $rSt === 'approved' ? 'ok' : ($rSt === 'rejected' ? 'err' : 'warn');
@@ -462,13 +475,22 @@ $approvedAttendanceDates = is_array($approvedAttendanceDates ?? null)
           </tbody>
         </table>
       </div>
+      <?php
+      $pagination = $reqPagination;
+      $paginationBasePath = '/staff/attendance';
+      $paginationQuery = $staffAttBaseQuery;
+      unset($paginationQuery['req_page']);
+      $paginationPageParam = 'req_page';
+      $paginationAriaLabel = 'Recent check-in requests pagination';
+      require APP_ROOT . '/app/Views/partials/pagination.php';
+      ?>
     <?php endif; ?>
   </section>
 
   <!-- Recent Approved Attendance History -->
   <section class="card">
     <h2 style="margin: 0 0 0.25rem 0; font-size: 1.1rem;">Attendance History</h2>
-    <?php if (empty($recentAttendances)): ?>
+    <?php if (empty($recentAttendancesPage)): ?>
       <div class="empty">No approved attendance records yet.</div>
     <?php else: ?>
       <div class="table-wrap">
@@ -483,7 +505,7 @@ $approvedAttendanceDates = is_array($approvedAttendanceDates ?? null)
             </tr>
           </thead>
           <tbody>
-            <?php foreach ($recentAttendances as $att): ?>
+            <?php foreach ($recentAttendancesPage as $att): ?>
               <?php
               $isCheckedOutRow = !empty($att['check_out_time']);
               $aSt = $isCheckedOutRow
@@ -519,6 +541,15 @@ $approvedAttendanceDates = is_array($approvedAttendanceDates ?? null)
           </tbody>
         </table>
       </div>
+      <?php
+      $pagination = $attPagination;
+      $paginationBasePath = '/staff/attendance';
+      $paginationQuery = $staffAttBaseQuery;
+      unset($paginationQuery['att_page']);
+      $paginationPageParam = 'att_page';
+      $paginationAriaLabel = 'Attendance history pagination';
+      require APP_ROOT . '/app/Views/partials/pagination.php';
+      ?>
     <?php endif; ?>
   </section>
 </div>
