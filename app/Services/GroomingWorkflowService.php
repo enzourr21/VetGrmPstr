@@ -1481,12 +1481,14 @@ final class GroomingWorkflowService
         $cleanLines = [];
         $petComplaints = [];
         $reasonForVisit = '';
+        $preferredPaymentMethod = '';
 
         // If the entire string is pure JSON, decode it directly
         if (str_starts_with($text, '{')) {
             $decodedWhole = json_decode($text, true);
             if (is_array($decodedWhole)) {
                 $reasonForVisit = trim((string)($decodedWhole['reason_for_visit'] ?? ($decodedWhole['chief_complaint'] ?? '')));
+                $preferredPaymentMethod = strtolower(trim((string)($decodedWhole['preferred_payment_method'] ?? '')));
                 if (!empty($decodedWhole['pet_complaints']) && is_array($decodedWhole['pet_complaints'])) {
                     $petComplaints = $decodedWhole['pet_complaints'];
                 }
@@ -1576,6 +1578,7 @@ final class GroomingWorkflowService
             'decline' => $decline,
             'pet_complaints' => $petComplaints,
             'reason_for_visit' => $reasonForVisit,
+            'preferred_payment_method' => $preferredPaymentMethod,
         ];
     }
 

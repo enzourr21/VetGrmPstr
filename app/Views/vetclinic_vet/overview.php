@@ -196,9 +196,16 @@ $pendingDiagCount = (int)$counts['pending_diagnostics'];
                 <?php
                   $apptPetCount = count($appt['pets'] ?? []);
                   $attEmpId = (int)($appt['attending_employee_id'] ?? 0);
-                  $canOneClickStart = ($recId === 0 && $apptPetCount === 1 && $firstPetId > 0 && empty($openConsultationPetIds[$firstPetId]) && !$isOversight);
+                  $canStartSt = in_array($st, ['Checked-In', 'In Progress'], true);
+                  $canOneClickStart = ($canStartSt && $recId === 0 && $apptPetCount === 1 && $firstPetId > 0 && empty($openConsultationPetIds[$firstPetId]) && !$isOversight);
                 ?>
-                <?php if ($isAssistant): ?>
+                <?php if ($st === 'Confirmed' && !$isOversight): ?>
+                  <form method="post" action="/vetclinic/vet/appointments/<?= (int)$appt['appointment_id'] ?>/check-in" style="display:inline;">
+                    <?= \App\Core\CSRF::field() ?>
+                    <input type="hidden" name="return_to" value="/vetclinic/vet/overview">
+                    <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Check In</button>
+                  </form>
+                <?php elseif ($isAssistant): ?>
                   <a href="/vetclinic/vet/appointments/<?= (int)$appt['appointment_id'] ?>" class="vet-btn vet-btn-secondary vet-btn-sm">Inspect</a>
                 <?php elseif ($recId > 0 && $apptPetCount <= 1): ?>
                   <?php if ($attEmpId > 0 && $myEmpId > 0 && $attEmpId !== $myEmpId): ?>

@@ -11,9 +11,25 @@ $brandName = $isMaya ? 'Maya' : 'GCash';
 $methodLabel = $s !== null ? (string)$s['method_label'] : ($brandName . ' (Simulated)');
 $resolvedOrderId = isset($orderId) && $orderId !== null
     ? (int)$orderId
-    : ($s !== null && $s['order_id'] !== null ? (int)$s['order_id'] : null);
-$returnUrl = $resolvedOrderId !== null ? "/orders/{$resolvedOrderId}" : "/shop/{$buId}?checkout=payment";
-$cancelReturnUrl = "/shop/{$buId}?checkout=payment";
+    : ($s !== null && ($s['order_id'] ?? null) !== null ? (int)$s['order_id'] : null);
+$resolvedAppointmentId = isset($appointmentId) && $appointmentId !== null
+    ? (int)$appointmentId
+    : ($s !== null && ($s['appointment_id'] ?? null) !== null ? (int)$s['appointment_id'] : null);
+$entityLabel = (string)($entityLabel ?? ($resolvedAppointmentId !== null ? 'Appointment' : 'Order'));
+$isAppointmentEntity = (strtolower($entityLabel) === 'appointment');
+$resolvedEntityId = $isAppointmentEntity ? $resolvedAppointmentId : $resolvedOrderId;
+$returnUrl = isset($customReturnUrl) && is_string($customReturnUrl) && $customReturnUrl !== ''
+    ? $customReturnUrl
+    : ($resolvedOrderId !== null ? "/orders/{$resolvedOrderId}" : "/shop/{$buId}?checkout=payment");
+$cancelReturnUrl = isset($customCancelReturnUrl) && is_string($customCancelReturnUrl) && $customCancelReturnUrl !== ''
+    ? $customCancelReturnUrl
+    : "/shop/{$buId}?checkout=payment";
+$completeActionUrl = isset($completeActionUrl) && is_string($completeActionUrl) && $completeActionUrl !== ''
+    ? $completeActionUrl
+    : ('/payments/simulate/' . rawurlencode((string)$token) . '/complete');
+$cancelActionUrl = isset($cancelActionUrl) && is_string($cancelActionUrl) && $cancelActionUrl !== ''
+    ? $cancelActionUrl
+    : ('/payments/simulate/' . rawurlencode((string)$token) . '/cancel');
 $amountFormatted = $s !== null ? money($s['amount']) : '';
 $merchantName = $s !== null ? ('PawCariño · ' . (string)$s['business_unit_name']) : 'PawCariño · Pet Store';
 $attemptRef = $s !== null ? (string)($s['attempt_reference'] ?? '') : '';
@@ -600,12 +616,7 @@ $pageTitle = ($curState === 'completed' ? 'Payment Successful' : 'Pay with ' . $
           <div class="gw-progress-bar" id="gw-progress-bar"></div>
         </div>
 
-        <p class="gw-disclosure">
-          <strong>Simulation only — no real money will be transferred.</strong>
-          This temporary <?= e($brandName) ?> gateway link will automatically complete and refresh in 5 seconds.
-        </p>
-
-        <form method="post" action="/payments/simulate/<?= e($token) ?>/complete" id="gw-auto-complete-form">
+        <form method="post" action="<?= e($completeActionUrl) ?>" id="gw-auto-complete-form">
           <?= \App\Core\CSRF::field() ?>
           <noscript>
             <div class="gw-actions" style="margin-bottom: 12px;">
@@ -614,7 +625,7 @@ $pageTitle = ($curState === 'completed' ? 'Payment Successful' : 'Pay with ' . $
           </noscript>
         </form>
 
-        <form method="post" action="/payments/simulate/<?= e($token) ?>/cancel" id="gw-cancel-form">
+        <form method="post" action="<?= e($cancelActionUrl) ?>" id="gw-cancel-form">
           <?= \App\Core\CSRF::field() ?>
           <button type="submit" class="gw-btn-link" id="gw-cancel-btn">Cancel payment and return to PawCariño</button>
         </form>
@@ -687,7 +698,6 @@ $pageTitle = ($curState === 'completed' ? 'Payment Successful' : 'Pay with ' . $
         <h1 class="gw-result-title">Payment Successful!</h1>
         <p class="gw-result-lead">
           Your <?= e($brandName) ?> payment<?= $amountFormatted !== '' ? ' of <strong>' . e($amountFormatted) . '</strong>' : '' ?> has been confirmed.
-          You can now return to PawCariño to view your order details.
         </p>
 
         <div class="gw-receipt">
@@ -695,10 +705,10 @@ $pageTitle = ($curState === 'completed' ? 'Payment Successful' : 'Pay with ' . $
             <span class="gw-receipt-label">Merchant</span>
             <span class="gw-receipt-value"><?= e($merchantName) ?></span>
           </div>
-          <?php if ($resolvedOrderId !== null): ?>
+          <?php if ($resolvedEntityId !== null): ?>
             <div class="gw-receipt-row">
-              <span class="gw-receipt-label">Order</span>
-              <span class="gw-receipt-value">#<?= $resolvedOrderId ?></span>
+              <span class="gw-receipt-label"><?= e($entityLabel) ?></span>
+              <span class="gw-receipt-value">#<?= $resolvedEntityId ?></span>
             </div>
           <?php endif; ?>
           <div class="gw-receipt-row">
@@ -725,14 +735,9 @@ $pageTitle = ($curState === 'completed' ? 'Payment Successful' : 'Pay with ' . $
 
         <div class="gw-actions">
           <a href="<?= e($returnUrl) ?>" class="gw-btn-primary" id="gw-return-app-btn">
-            Return to PawCariño<?= $resolvedOrderId !== null ? ' (Order #' . $resolvedOrderId . ')' : '' ?>
+            Return to PawCariño<?= $resolvedEntityId !== null ? ' (' . e($entityLabel) . ' #' . $resolvedEntityId . ')' : '' ?>
           </a>
         </div>
-
-        <p class="gw-disclosure" style="margin-top: 20px; margin-bottom: 0;">
-          <strong>Simulation only — no real money was transferred.</strong>
-          This one-time payment link has been consumed; refreshing this page will not charge again.
-        </p>
 
         <script>
           (function () {
@@ -774,7 +779,9 @@ $pageTitle = ($curState === 'completed' ? 'Payment Successful' : 'Pay with ' . $
         </div>
         <h1 class="gw-result-title">Payment Link Expired</h1>
         <p class="gw-result-lead">
-          This temporary <?= e($brandName) ?> payment link has expired and your held items were returned to stock. Return to PawCariño to start a fresh checkout.
+          <?= $isAppointmentEntity
+            ? 'This temporary ' . e($brandName) . ' payment link has expired. Return to PawCariño to submit your appointment request again.'
+            : 'This temporary ' . e($brandName) . ' payment link has expired and your held items were returned to stock. Return to PawCariño to start a fresh checkout.' ?>
         </p>
         <div class="gw-actions">
           <a href="<?= e($cancelReturnUrl) ?>" class="gw-btn-primary">Return to PawCariño</a>
@@ -789,7 +796,9 @@ $pageTitle = ($curState === 'completed' ? 'Payment Successful' : 'Pay with ' . $
         </div>
         <h1 class="gw-result-title">Payment Cancelled</h1>
         <p class="gw-result-lead">
-          This <?= e($brandName) ?> payment was cancelled and your temporary stock hold has been released.
+          <?= $isAppointmentEntity
+            ? 'This ' . e($brandName) . ' payment was cancelled and your appointment request was not submitted.'
+            : 'This ' . e($brandName) . ' payment was cancelled and your temporary stock hold has been released.' ?>
         </p>
         <div class="gw-actions">
           <a href="<?= e($cancelReturnUrl) ?>" class="gw-btn-primary">Return to PawCariño</a>

@@ -337,7 +337,7 @@ final class VeterinarianController extends Controller
         $a = $res['appointment'];
         $st = (string)$a['status_name'];
         $stSlug = strtolower(str_replace(' ', '-', $st));
-        $canStartStatus = in_array($st, ['Confirmed', 'In Progress'], true);
+        $canStartStatus = in_array($st, ['Checked-In', 'In Progress'], true);
         $isWalkIn = !empty($a['is_walk_in']);
         $isUnassignedWalkIn = ($isWalkIn && empty($a['walk_in_claimed_at']));
         $recordsByPet = $a['records_by_pet'] ?? [];
@@ -430,6 +430,11 @@ final class VeterinarianController extends Controller
                             'pet_id' => $pid,
                         ];
                     }
+                } elseif ($st === 'Confirmed' && empty($ctx['is_oversight'])) {
+                    $action = [
+                        'type' => 'needs_check_in',
+                        'label' => 'Check in patient before starting consultation',
+                    ];
                 }
             }
 
@@ -489,6 +494,8 @@ final class VeterinarianController extends Controller
                 'is_vet' => $isVet,
                 'is_nurse' => $isNurse,
                 'is_assistant' => $isAssistant,
+                'can_check_in' => ($st === 'Confirmed' && empty($ctx['is_oversight'])),
+                'check_in_url' => '/vetclinic/vet/appointments/' . $id . '/check-in',
                 'can_start_scheduled' => ($isVet || $isNurse) && $canStartStatus && empty($ctx['is_oversight']),
             ],
         ]);
@@ -506,6 +513,15 @@ final class VeterinarianController extends Controller
             }
             if ($code === 403) {
                 $this->forbidden($msg);
+            }
+            if ($code === 422) {
+                http_response_code(422);
+                $this->render('errors/error', [
+                    'title' => '422 Unprocessable Entity',
+                    'code' => 422,
+                    'message' => $msg,
+                ]);
+                exit;
             }
             Session::flash('error', $msg);
             $this->redirect("/vetclinic/vet/appointments/{$id}");
@@ -534,8 +550,15 @@ final class VeterinarianController extends Controller
         if (!$apptRow) {
             $respondErr('Appointment not found.', 404);
         }
-        if (!in_array((string)$apptRow['status_name'], ['Confirmed', 'In Progress'], true)) {
-            $respondErr('Only Confirmed or In Progress appointments can start a consultation.', 422);
+        $curStatus = (string)$apptRow['status_name'];
+        if ($curStatus === 'Confirmed') {
+            $respondErr('Appointment must be marked as Checked-In before starting a consultation.', 422);
+        }
+        if ($curStatus === 'No-Show') {
+            $respondErr('No-Show appointments cannot be started as a consultation.', 422);
+        }
+        if (!in_array($curStatus, ['Checked-In', 'In Progress'], true)) {
+            $respondErr('Only Checked-In or In Progress appointments can start a consultation.', 422);
         }
 
         $petId = (int)$this->post('pet_id', '0');
@@ -565,9 +588,9 @@ final class VeterinarianController extends Controller
             $this->redirect("/vetclinic/vet/appointments/{$id}");
         }
 
-        // Transition Confirmed -> In Progress if needed
-        if ((string)$apptRow['status_name'] === 'Confirmed') {
-            $trRes = VeterinarianClinicalService::transitionAppointmentStatus(
+        // Transition Checked-In -> In Progress if needed
+        if ((string)$apptRow['status_name'] === 'Checked-In') {
+            $trRes = VeterinarianClinicalService::updateConsultationStatus(
                 $this->db,
                 $id,
                 'In Progress',
@@ -654,14 +677,79 @@ final class VeterinarianController extends Controller
         ]);
     }
 
+    /**
+     * Clinician (Veterinarian, Vet Nurse, Vet Assistant) Check-In action:
+     * Transitions a Confirmed scheduled appointment to Checked-In.
+     * Enforces Pass 1 Attendance Checked-In gate + CSRF.
+     */
+    public function checkInAppointment(int $id): void
+    {
+        $ctx = $this->requireUnit2ClinicalWorkspace(['vet', 'nurse', 'assistant']);
+        CSRF::check();
+
+        $wantsJson = $this->isAsyncJsonRequest() || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json');
+
+        // Pass 1 Checked-In Operational Gate
+        if (empty($ctx['is_super']) && !empty($ctx['employee_id'])) {
+            $attCheck = (new \App\Services\EmployeeAttendanceService($this->db))->hasApprovedAttendanceToday(
+                (int)$ctx['employee_id'],
+                VeterinarianClinicalService::UNIT_ID
+            );
+            if (empty($attCheck['checked_in'])) {
+                $msg = (string)($attCheck['error'] ?? 'Daily attendance check-in is required before checking in a patient.');
+                if ($wantsJson) {
+                    $this->respondJsonPayload(['ok' => false, 'code' => 403, 'error' => $msg], 403);
+                }
+                $this->forbidden($msg);
+            }
+        }
+
+        $res = VeterinarianClinicalService::checkInAppointment(
+            $this->db,
+            $id,
+            $ctx['uid'],
+            $ctx['employee_id']
+        );
+
+        if (!$res['ok']) {
+            $code = (int)($res['code'] ?? 422);
+            $msg = (string)($res['error'] ?? 'Could not check in appointment.');
+            if ($wantsJson) {
+                $this->respondJsonPayload(['ok' => false, 'code' => $code, 'error' => $msg], $code);
+            }
+            if ($code === 422) {
+                http_response_code(422);
+                $this->render('errors/error', [
+                    'title' => '422 Unprocessable Entity',
+                    'code' => 422,
+                    'message' => $msg,
+                ]);
+                return;
+            }
+            Session::flash('error', $msg);
+        } else {
+            if ($wantsJson) {
+                $this->respondJsonPayload(['ok' => true, 'status' => 'Checked-In', 'appointment_id' => $id]);
+            }
+            Session::flash('success', "Appointment #$id marked as Checked-In. Ready to start consultation.");
+        }
+
+        $back = $this->post('return_to');
+        if ($back !== '' && str_starts_with($back, '/vetclinic/vet')) {
+            $this->redirect($back);
+        }
+        $this->redirect('/vetclinic/vet/appointments/' . $id);
+    }
+
     public function updateAppointmentStatus(int $id): void
     {
         $ctx = $this->requireUnit2ClinicalWorkspace(['vet', 'nurse']);
         CSRF::check();
 
+        $wantsJson = $this->isAsyncJsonRequest() || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json');
         $targetStatus = $this->post('status');
         if (!empty($ctx['is_nurse']) && empty($ctx['is_vet']) && !in_array($targetStatus, ['In Progress', 'Completed'], true)) {
-            $this->forbidden('Veterinary Nurses can only transition scheduled appointments to In Progress or Completed (when Nurse Procedure finalized).');
+            $this->forbidden('Veterinary Nurses can only transition Checked-In appointments to In Progress or Completed (when Nurse Procedure finalized).');
         }
         $res = VeterinarianClinicalService::updateConsultationStatus(
             $this->db,
@@ -673,11 +761,28 @@ final class VeterinarianController extends Controller
         );
 
         if (!$res['ok']) {
-            if ($res['code'] === 403) {
-                $this->forbidden((string)$res['error']);
+            $code = (int)($res['code'] ?? 422);
+            $msg = (string)($res['error'] ?? 'Could not update consultation status.');
+            if ($wantsJson) {
+                $this->respondJsonPayload(['ok' => false, 'code' => $code, 'error' => $msg], $code);
             }
-            Session::flash('error', (string)($res['error'] ?? 'Could not update consultation status.'));
+            if ($code === 403) {
+                $this->forbidden($msg);
+            }
+            if ($code === 422) {
+                http_response_code(422);
+                $this->render('errors/error', [
+                    'title' => '422 Unprocessable Entity',
+                    'code' => 422,
+                    'message' => $msg,
+                ]);
+                return;
+            }
+            Session::flash('error', $msg);
         } else {
+            if ($wantsJson) {
+                $this->respondJsonPayload(['ok' => true, 'status' => $targetStatus, 'appointment_id' => $id]);
+            }
             Session::flash('success', "Consultation #$id marked as $targetStatus.");
         }
 

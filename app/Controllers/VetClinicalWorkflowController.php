@@ -444,10 +444,21 @@ final class VetClinicalWorkflowController extends Controller
         }
         $res = VetClinicalWorkflowService::startConsultation($this->db, $payload, $staff['uid'], $staff['employee_id']);
         if (!$res['ok']) {
+            $errCode = (int)($res['code'] ?? 422);
+            $errMsg = $this->firstErrorMessage($res, 'Could not start consultation.');
+            if ($errCode === 422 && !$this->wantsJson()) {
+                http_response_code(422);
+                $this->render('errors/error', [
+                    'title' => '422 Unprocessable Entity',
+                    'code' => 422,
+                    'message' => $errMsg,
+                ]);
+                return;
+            }
             $this->respondError(
-                $this->firstErrorMessage($res, 'Could not start consultation.'),
+                $errMsg,
                 $fallbackUrl,
-                (int)($res['code'] ?? 422),
+                $errCode,
                 $res['errors'] ?? []
             );
         }

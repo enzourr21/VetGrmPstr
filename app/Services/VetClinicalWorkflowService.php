@@ -354,22 +354,34 @@ final class VetClinicalWorkflowService
         int $customerId
     ): array {
         if ($appointmentId === null || $appointmentId <= 0) {
-            return ['ok' => true, 'error' => null, 'appointment_id' => null, 'appointment_pet_id' => null];
+            return ['ok' => true, 'error' => null, 'appointment_id' => null, 'appointment_pet_id' => null, 'status_name' => null];
         }
 
         $aStmt = $db->prepare(
-            "SELECT appointment_id, customer_id
-             FROM appointment
-             WHERE appointment_id = ? AND business_unit_id = ? AND appointment_type = 'medical'
+            "SELECT a.appointment_id, a.customer_id, st.status_name
+             FROM appointment a
+             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+             WHERE a.appointment_id = ? AND a.business_unit_id = ? AND a.appointment_type = 'medical'
              LIMIT 1"
         );
         $aStmt->execute([$appointmentId, self::UNIT_ID]);
         $appt = $aStmt->fetch();
         if (!$appt) {
-            return ['ok' => false, 'error' => 'Linked Veterinary Clinic medical appointment was not found.', 'appointment_id' => null, 'appointment_pet_id' => null];
+            return ['ok' => false, 'error' => 'Linked Veterinary Clinic medical appointment was not found.', 'appointment_id' => null, 'appointment_pet_id' => null, 'status_name' => null];
         }
         if ((int)$appt['customer_id'] !== $customerId) {
-            return ['ok' => false, 'error' => 'Selected pet does not belong to the linked appointment customer.', 'appointment_id' => null, 'appointment_pet_id' => null];
+            return ['ok' => false, 'error' => 'Selected pet does not belong to the linked appointment customer.', 'appointment_id' => null, 'appointment_pet_id' => null, 'status_name' => null];
+        }
+
+        $statusName = (string)$appt['status_name'];
+        if ($statusName === 'Confirmed') {
+            return ['ok' => false, 'error' => 'Appointment must be marked as Checked-In before starting a consultation.', 'appointment_id' => null, 'appointment_pet_id' => null, 'status_name' => $statusName];
+        }
+        if ($statusName === 'No-Show') {
+            return ['ok' => false, 'error' => 'No-Show appointments cannot be started as a consultation.', 'appointment_id' => null, 'appointment_pet_id' => null, 'status_name' => $statusName];
+        }
+        if (!in_array($statusName, ['Checked-In', 'In Progress'], true)) {
+            return ['ok' => false, 'error' => "Appointment cannot start a consultation from status '{$statusName}'. Patient must be Checked-In first.", 'appointment_id' => null, 'appointment_pet_id' => null, 'status_name' => $statusName];
         }
 
         $apStmt = $db->prepare(
@@ -378,10 +390,10 @@ final class VetClinicalWorkflowService
         $apStmt->execute([$appointmentId, $petId]);
         $apId = (int)$apStmt->fetchColumn();
         if ($apId <= 0) {
-            return ['ok' => false, 'error' => 'Selected pet is not registered on the linked Veterinary Clinic appointment.', 'appointment_id' => null, 'appointment_pet_id' => null];
+            return ['ok' => false, 'error' => 'Selected pet is not registered on the linked Veterinary Clinic appointment.', 'appointment_id' => null, 'appointment_pet_id' => null, 'status_name' => $statusName];
         }
 
-        return ['ok' => true, 'error' => null, 'appointment_id' => $appointmentId, 'appointment_pet_id' => $apId];
+        return ['ok' => true, 'error' => null, 'appointment_id' => $appointmentId, 'appointment_pet_id' => $apId, 'status_name' => $statusName];
     }
 
     // =========================================================================
@@ -492,6 +504,59 @@ final class VetClinicalWorkflowService
                     ],
                     'open_visit' => $activeOpenVisit,
                 ];
+            }
+
+            // Atomically enforce Checked-In -> In Progress transition when starting a consultation for an appointment
+            if (!empty($apptCheck['appointment_id'])) {
+                $lockedApptStmt = $db->prepare(
+                    "SELECT st.status_name
+                     FROM appointment a
+                     JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+                     WHERE a.appointment_id = ? AND a.business_unit_id = ? AND a.appointment_type = 'medical'
+                     FOR UPDATE"
+                );
+                $lockedApptStmt->execute([(int)$apptCheck['appointment_id'], self::UNIT_ID]);
+                $lockedStatus = (string)$lockedApptStmt->fetchColumn();
+                if ($lockedStatus === 'Confirmed') {
+                    $db->rollBack();
+                    return [
+                        'ok' => false,
+                        'code' => 422,
+                        'errors' => ['appointment_id' => 'Appointment must be marked as Checked-In before starting a consultation.'],
+                    ];
+                }
+                if (!in_array($lockedStatus, ['Checked-In', 'In Progress'], true)) {
+                    $db->rollBack();
+                    return [
+                        'ok' => false,
+                        'code' => 422,
+                        'errors' => ['appointment_id' => $lockedStatus === 'No-Show'
+                            ? 'No-Show appointments cannot be started as a consultation.'
+                            : "Appointment cannot start a consultation from status '{$lockedStatus}'."],
+                    ];
+                }
+                if ($lockedStatus === 'Checked-In') {
+                    $inProgId = (int)$db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'In Progress' LIMIT 1")->fetchColumn();
+                    if ($inProgId > 0) {
+                        $db->prepare(
+                            "UPDATE appointment
+                             SET appointment_status_id = ?,
+                                 appointment_begin = COALESCE(appointment_begin, NOW()),
+                                 started_at = COALESCE(started_at, UTC_TIMESTAMP()),
+                                 started_by_employee_id = COALESCE(started_by_employee_id, ?),
+                                 updated_at = NOW()
+                             WHERE appointment_id = ? AND business_unit_id = ? AND appointment_type = 'medical'"
+                        )->execute([
+                            $inProgId,
+                            ($attendingEmpId !== null && $attendingEmpId > 0) ? $attendingEmpId : $actorEmployeeId,
+                            (int)$apptCheck['appointment_id'],
+                            self::UNIT_ID,
+                        ]);
+                        if ($attendingEmpId !== null && $attendingEmpId > 0) {
+                            VeterinarianClinicalService::seedAndAssignVetPerformedServices($db, (int)$apptCheck['appointment_id'], $attendingEmpId);
+                        }
+                    }
+                }
             }
 
             // Resolve or auto-create the patient's single permanent lifetime Medical Record (1:1 per patient)
@@ -691,6 +756,14 @@ final class VetClinicalWorkflowService
                 $db->rollBack();
                 return ['ok' => false, 'code' => 422, 'errors' => ['general' => 'Order a diagnostic test in Section 05 on this visit before placing it on Hold for Lab Results.']];
             }
+
+            $db->prepare(
+                "UPDATE medical_record
+                 SET record_status = 'AWAITING_TEST_RESULTS',
+                     updated_by_user_id = ?,
+                     updated_at = ?
+                 WHERE medical_record_id = ? AND business_unit_id = ?"
+            )->execute([$actorUserId, $nowUtc, $recordId, self::UNIT_ID]);
 
             $oldStatus = (string)$visit['visit_status'];
             $lockEnc = $db->prepare(
@@ -1443,6 +1516,27 @@ final class VetClinicalWorkflowService
             ]);
 
             $db->prepare(
+                "UPDATE medical_record
+                 SET record_status = 'FINALIZED',
+                     assessment_stage = ?,
+                     finalized_at = ?,
+                     finalization_type = ?,
+                     attending_employee_id = COALESCE(attending_employee_id, ?),
+                     updated_by_user_id = ?,
+                     updated_at = ?
+                 WHERE medical_record_id = ? AND business_unit_id = ?"
+            )->execute([
+                $assessmentStage,
+                $nowUtc,
+                $finalizationType,
+                $auth['employee_id'],
+                $actorUserId,
+                $nowUtc,
+                $recordId,
+                self::UNIT_ID,
+            ]);
+
+            $db->prepare(
                 "UPDATE medical_treatment
                  SET is_locked = 1
                  WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? AND is_locked = 0"
@@ -1794,6 +1888,14 @@ final class VetClinicalWorkflowService
                 $recordId,
                 self::UNIT_ID,
             ]);
+
+            $db->prepare(
+                "UPDATE medical_record
+                 SET record_status = 'CLOSED_INCOMPLETE',
+                     updated_by_user_id = ?,
+                     updated_at = ?
+                 WHERE medical_record_id = ? AND business_unit_id = ?"
+            )->execute([$actorUserId, $nowUtc, $recordId, self::UNIT_ID]);
 
             $db->prepare(
                 "UPDATE medical_treatment

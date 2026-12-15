@@ -2344,11 +2344,11 @@ final class ManagerController extends Controller
     }
 
     /**
-     * Business Manager Update Confirmed Appointment Status (In Progress / No-Show / Completed).
+     * Business Manager Update Appointment Status (Unit 2: Checked-In / No-Show / In Progress / Completed).
      */
     public function updateAppointmentStatus(int $id): void
     {
-        [$uid, , $unitId, , $isSuper] = $this->checkBusinessManager();
+        [$uid, $empId, $unitId, , $isSuper] = $this->checkBusinessManager();
         CSRF::check();
 
         $appt = $this->verifyManagerAppointment($id, $unitId);
@@ -2357,11 +2357,68 @@ final class ManagerController extends Controller
 
         $newStatus = trim((string)($_POST['status'] ?? ''));
         $isVet = (int)$unitId === Units::vetClinicId();
+        $currentStatus = (string)$appt['status_name'];
+        $wantsJson = $this->isAsyncJsonRequest() || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json');
+
+        $respond422 = function (string $msg) use ($wantsJson): never {
+            if ($wantsJson) {
+                $this->respondJsonPayload(['ok' => false, 'code' => 422, 'error' => $msg], 422);
+            }
+            http_response_code(422);
+            $this->render('errors/error', [
+                'title' => '422 Unprocessable Entity',
+                'code' => 422,
+                'message' => $msg,
+            ]);
+            exit;
+        };
+
         if ($isVet) {
+            if ($newStatus === 'Checked-In') {
+                $res = \App\Services\VeterinarianClinicalService::checkInAppointment($this->db, $id, $uid, $empId);
+                if (!$res['ok']) {
+                    if ((int)($res['code'] ?? 422) === 422) {
+                        $respond422((string)($res['error'] ?? 'Could not check in appointment.'));
+                    }
+                    $this->flash('error', (string)($res['error'] ?? 'Could not check in appointment.'));
+                } else {
+                    if ($wantsJson) {
+                        $this->respondJsonPayload(['ok' => true, 'status' => 'Checked-In', 'appointment_id' => $id]);
+                    }
+                    $this->flash('success', "Appointment #$id marked as Checked-In.");
+                }
+                $this->redirect($redirectUrl);
+            }
+
+            if ($newStatus === 'No-Show') {
+                $reason = trim((string)($_POST['no_show_reason'] ?? $_POST['reason'] ?? ''));
+                $res = \App\Services\VeterinarianClinicalService::markNoShow($this->db, $id, $uid, $empId, $reason);
+                if (!$res['ok']) {
+                    if ((int)($res['code'] ?? 422) === 422) {
+                        $respond422((string)($res['error'] ?? 'Could not mark appointment as No-Show.'));
+                    }
+                    $this->flash('error', (string)($res['error'] ?? 'Could not mark appointment as No-Show.'));
+                } else {
+                    if ($wantsJson) {
+                        $this->respondJsonPayload(['ok' => true, 'status' => 'No-Show', 'appointment_id' => $id]);
+                    }
+                    $this->flash('info', "Appointment #$id marked as No-Show.");
+                }
+                $this->redirect($redirectUrl);
+            }
+
+            if ($currentStatus === 'Confirmed' && $newStatus === 'In Progress') {
+                $respond422('Appointment must be marked as Checked-In before starting a consultation.');
+            }
+            if ($currentStatus === 'No-Show' && in_array($newStatus, ['Checked-In', 'In Progress'], true)) {
+                $respond422('No-Show appointments cannot be checked in or started as a consultation.');
+            }
+
             $allowedTransitions = [
                 'Pending' => ['Confirmed', 'Rejected'],
                 'Awaiting Customer Response' => ['Confirmed', 'Rejected'],
-                'Confirmed' => ['In Progress', 'Completed', 'No-Show'],
+                'Confirmed' => ['Checked-In', 'No-Show'],
+                'Checked-In' => ['In Progress'],
                 'In Progress' => ['Completed'],
             ];
         } else {
@@ -2371,8 +2428,10 @@ final class ManagerController extends Controller
             ];
         }
 
-        $currentStatus = (string)$appt['status_name'];
         if (!isset($allowedTransitions[$currentStatus]) || !in_array($newStatus, $allowedTransitions[$currentStatus], true)) {
+            if ($isVet) {
+                $respond422("Invalid status transition from '$currentStatus' to '$newStatus'.");
+            }
             $this->flash('error', "Invalid status transition from '$currentStatus' to '$newStatus'.");
             $this->redirect($redirectUrl);
         }
@@ -2466,6 +2525,16 @@ final class ManagerController extends Controller
 
                 // Always seed eligible non-declined performed_service rows (with performer_employee_id = NULL when Leave Unassigned)
                 \App\Services\VeterinarianClinicalService::seedAndAssignVetPerformedServices($this->db, $id, $assignedClinicianId);
+            }
+
+            if ($newStatus === 'Rejected') {
+                \App\Services\CustomerNotificationService::notifyAppointmentRejected(
+                    $this->db,
+                    (int)($appt['customer_id'] ?? 0),
+                    $id,
+                    (int)$unitId,
+                    trim((string)($_POST['reason'] ?? ''))
+                );
             }
 
             Audit::log('appointment.status', "Appointment #$id status updated from $currentStatus to $newStatus by Business Manager", $unitId, 'appointment', $id, $uid);
@@ -5656,8 +5725,8 @@ final class ManagerController extends Controller
         $statusFilter = strtolower(trim((string)($_GET['status'] ?? 'all')));
         $allowedByTab = [
             'queue' => ['all', 'pending', 'cancelled'],
-            'delivery' => ['all', 'pending', 'ready', 'out_for_delivery', 'delivery_failed', 'pending_remittance', 'completed'],
-            'pickup' => ['all', 'pending', 'ready', 'ready_for_pickup', 'completed'],
+            'delivery' => ['all', 'ready', 'out_for_delivery', 'delivery_failed', 'pending_remittance', 'completed'],
+            'pickup' => ['all', 'ready', 'ready_for_pickup', 'completed'],
             'voided' => ['all'],
         ];
         if (!in_array($statusFilter, $allowedByTab[$ordersTab], true)) {

@@ -164,7 +164,7 @@ foreach ($cartItems as $ci) {
 
       <!-- Step 1: Fulfillment Tabs + Cart Item List -->
       <div class="co-step" data-co-step="review">
-        <div class="co-tabs" role="tablist" aria-label="Fulfillment method">
+        <div class="co-tabs" role="tablist" aria-label="Fulfillment method" data-co-active-tab="pickup">
           <button
             type="button"
             class="co-tab is-active"
@@ -189,54 +189,57 @@ foreach ($cartItems as $ci) {
 
         <div class="co-items-list" data-co-items-list></div>
 
-        <div class="co-delivery-panel" data-co-delivery-panel hidden>
-          <?php
-            $coDeliveryConfig = is_array($deliveryConfig ?? null) ? $deliveryConfig : [];
-            $coSupportedBarangays = is_array($supportedBarangays ?? null) ? $supportedBarangays : [];
-            $coByDistrict = ['District I' => [], 'District II' => []];
-            $coBrgyMap = [];
-            foreach ($coSupportedBarangays as $bItem) {
-                $dLbl = (string)($bItem['district'] ?? 'District I');
-                $coByDistrict[$dLbl][] = $bItem;
-                $coBrgyMap[(string)$bItem['barangay_id']] = $bItem;
-            }
-            $coDeliveryUnitReady = $deliveryFeeConfigured && !empty($coSupportedBarangays);
-            $prefillBarangayId = '';
-            $prefillBarangayName = '';
-            $prefillStreet = trim((string)($addr['address_street'] ?? ''));
-            $prefillUnitNo = trim((string)($addr['address_unit'] ?? ''));
+        <?php
+          $coDeliveryConfig = is_array($deliveryConfig ?? null) ? $deliveryConfig : [];
+          $coSupportedBarangays = is_array($supportedBarangays ?? null) ? $supportedBarangays : [];
+          $coByDistrict = ['District I' => [], 'District II' => []];
+          $coBrgyMap = [];
+          foreach ($coSupportedBarangays as $bItem) {
+              $dLbl = (string)($bItem['district'] ?? 'District I');
+              $coByDistrict[$dLbl][] = $bItem;
+              $coBrgyMap[(string)$bItem['barangay_id']] = $bItem;
+          }
+          $coDeliveryUnitReady = $deliveryFeeConfigured && !empty($coSupportedBarangays);
+          $prefillBarangayId = '';
+          $prefillBarangayName = '';
+          $prefillStreet = trim((string)($addr['address_street'] ?? ''));
+          $prefillUnitNo = trim((string)($addr['address_unit'] ?? ''));
 
-            if (!empty($addr['address_barangay_id']) && isset($coBrgyMap[(string)$addr['address_barangay_id']])) {
-                $prefillBarangayId = (string)$addr['address_barangay_id'];
-                $prefillBarangayName = (string)$coBrgyMap[$prefillBarangayId]['barangay_name'];
-            } elseif (strcasecmp(trim((string)($addr['address_barangay_name'] ?? '')), 'Outside Supported Barangays') === 0) {
-                $prefillBarangayId = \App\Services\DeliveryFeeCalculatorService::OUTSIDE_BARANGAY_VALUE;
-                $prefillBarangayName = 'Outside Supported Barangays';
-            }
+          if (!empty($addr['address_barangay_id']) && isset($coBrgyMap[(string)$addr['address_barangay_id']])) {
+              $prefillBarangayId = (string)$addr['address_barangay_id'];
+              $prefillBarangayName = (string)$coBrgyMap[$prefillBarangayId]['barangay_name'];
+          } elseif (strcasecmp(trim((string)($addr['address_barangay_name'] ?? '')), 'Outside Supported Barangays') === 0) {
+              $prefillBarangayId = \App\Services\DeliveryFeeCalculatorService::OUTSIDE_BARANGAY_VALUE;
+              $prefillBarangayName = 'Outside Supported Barangays';
+          }
 
-            if ($prefillStreet === '') {
-                $rawAddr1 = trim((string)($addr['address_line1'] ?? ''));
-                $isZamboangaAddr = stripos((string)($addr['city'] ?? ''), 'zamboanga') !== false;
-                if ($isZamboangaAddr && $rawAddr1 !== '') {
-                    if (preg_match('/^(.*?),\s*(?:Brgy\.?|Barangay)\s+(.+)$/i', $rawAddr1, $m)) {
-                        $prefillStreet = trim($m[1]);
-                    } else {
-                        $prefillStreet = $rawAddr1;
-                    }
-                }
-            }
-            if ($prefillUnitNo === '' && trim((string)($addr['address_line2'] ?? '')) !== '') {
-                $prefillUnitNo = trim((string)$addr['address_line2']);
-            }
-          ?>
+          if ($prefillStreet === '') {
+              $rawAddr1 = trim((string)($addr['address_line1'] ?? ''));
+              $isZamboangaAddr = stripos((string)($addr['city'] ?? ''), 'zamboanga') !== false;
+              if ($isZamboangaAddr && $rawAddr1 !== '') {
+                  if (preg_match('/^(.*?),\s*(?:Brgy\.?|Barangay)\s+(.+)$/i', $rawAddr1, $m)) {
+                      $prefillStreet = trim($m[1]);
+                  } else {
+                      $prefillStreet = $rawAddr1;
+                  }
+              }
+          }
+          if ($prefillUnitNo === '' && trim((string)($addr['address_line2'] ?? '')) !== '') {
+              $prefillUnitNo = trim((string)$addr['address_line2']);
+          }
+        ?>
+        <div
+          class="co-delivery-panel<?= $coDeliveryUnitReady ? ' is-disabled' : '' ?>"
+          data-co-delivery-panel
+          data-co-delivery-ready="<?= $coDeliveryUnitReady ? '1' : '0' ?>"
+          aria-disabled="<?= $coDeliveryUnitReady ? 'true' : 'false' ?>"
+          <?= $coDeliveryUnitReady ? '' : 'hidden' ?>
+        >
           <?php if (!$coDeliveryUnitReady): ?>
             <div class="flash flash-error" role="alert">
               Delivery is currently unavailable for <?= e($unitName) ?> because a delivery origin or active barangays are not configured.
             </div>
           <?php else: ?>
-            <p class="caption co-delivery-scope">
-              Delivery within <?= count($coSupportedBarangays) ?> supported Zamboanga City barangays (origin: <strong><?= e($coDeliveryConfig['origin_barangay_name'] ?? 'Tetuan') ?></strong>)
-            </p>
             <div class="flash flash-info" data-co-outside-notice role="status" style="margin-bottom: 0.75rem;" hidden>
               Delivery is only available within our 35 supported Zamboanga City barangays. Your order has been switched to Pick-up.
             </div>
@@ -260,6 +263,7 @@ foreach ($cartItems as $ci) {
                       aria-autocomplete="list"
                       aria-expanded="false"
                       aria-controls="co-barangay-suggestions"
+                      disabled
                     >
                     <svg class="brgy-combo-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
                   </div>
@@ -297,11 +301,11 @@ foreach ($cartItems as $ci) {
               </div>
               <div class="field co-delivery-span-2">
                 <label for="co-street">Drive / Street (Dr. / St.) *</label>
-                <input id="co-street" type="text" data-co-field="street" value="<?= e($prefillStreet) ?>" placeholder="e.g. Don Alfaro St. or Santa Maria Dr." maxlength="255">
+                <input id="co-street" type="text" data-co-field="street" value="<?= e($prefillStreet) ?>" placeholder="e.g. Don Alfaro St. or Santa Maria Dr." maxlength="255" disabled>
               </div>
               <div class="field co-delivery-span-2">
                 <label for="co-unit-no">House No. / Apt No. / Room No. <span class="caption">(optional)</span></label>
-                <input id="co-unit-no" type="text" data-co-field="unit_no" value="<?= e($prefillUnitNo) ?>" placeholder="e.g. House #12, Apt 3B, Room 204" maxlength="120">
+                <input id="co-unit-no" type="text" data-co-field="unit_no" value="<?= e($prefillUnitNo) ?>" placeholder="e.g. House #12, Apt 3B, Room 204" maxlength="120" disabled>
               </div>
             </div>
           <?php endif; ?>
@@ -312,9 +316,13 @@ foreach ($cartItems as $ci) {
             <span class="muted">Subtotal</span>
             <span class="tabular" data-co-subtotal><?= money($cartTotal) ?></span>
           </div>
-          <div class="co-summary-row" data-co-fee-row hidden>
-            <span class="muted">Delivery fee</span>
-            <span class="tabular" data-co-fee><?= $deliveryFeeConfigured ? money($deliveryFeeNum) : 'Unavailable' ?></span>
+          <div class="co-fee-collapse" data-co-fee-row aria-hidden="true">
+            <div class="co-fee-collapse-inner">
+              <div class="co-summary-row">
+                <span class="muted">Delivery fee</span>
+                <span class="tabular" data-co-fee><?= $deliveryFeeConfigured ? money($deliveryFeeNum) : 'Unavailable' ?></span>
+              </div>
+            </div>
           </div>
           <div class="co-summary-row co-summary-total">
             <strong>Total</strong>

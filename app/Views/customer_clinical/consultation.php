@@ -171,7 +171,10 @@ $stageRaw = strtoupper((string)($latestAssessmentTab['assessment_stage'] ?? ($re
         </div>
       </div>
 
-      <?php if ($canPrintDischarge): ?>
+      <?php if ($canPrintDischarge):
+        $hasPrescriptions = ($prescriptions !== []);
+        $docDownloadLabel = $hasPrescriptions ? 'Medical Record/Digital Rx' : 'Medical Record';
+      ?>
         <div class="vc-consult-head-actions">
           <button
             type="button"
@@ -185,7 +188,7 @@ $stageRaw = strtoupper((string)($latestAssessmentTab['assessment_stage'] ?? ($re
               <polyline points="7 10 12 15 17 10"/>
               <line x1="12" y1="15" x2="12" y2="3"/>
             </svg>
-            Digital Rx
+            <?= e($docDownloadLabel) ?>
           </button>
         </div>
       <?php endif; ?>
@@ -697,7 +700,7 @@ $stageRaw = strtoupper((string)($latestAssessmentTab['assessment_stage'] ?? ($re
     <div class="vc-modal-dialog">
       <header class="vc-modal-header">
         <div>
-          <h2 id="vc-digital-rx-title"><?= e($settings['business_name']) ?> — Digital Rx</h2>
+          <h2 id="vc-digital-rx-title"><?= e($settings['business_name']) ?> — <?= e($prescriptions !== [] ? 'Medical Record/Digital Rx' : 'Medical Record') ?></h2>
           <div class="vc-muted">
             <?php if ($branch): ?>
               <?= e($branch['branch_name']) ?><?= !empty($branch['city']) ? ' · ' . e($branch['city']) : '' ?>
@@ -706,7 +709,7 @@ $stageRaw = strtoupper((string)($latestAssessmentTab['assessment_stage'] ?? ($re
             <?= !empty($settings['business_email']) ? ' · ' . e($settings['business_email']) : '' ?>
           </div>
         </div>
-        <button type="button" class="vc-modal-close" data-vc-modal-close aria-label="Close Digital Rx modal">&times;</button>
+        <button type="button" class="vc-modal-close" data-vc-modal-close aria-label="Close modal">&times;</button>
       </header>
 
       <div class="vc-modal-body">

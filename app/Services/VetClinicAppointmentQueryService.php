@@ -71,10 +71,11 @@ final class VetClinicAppointmentQueryService
                  LEFT JOIN service_invoice si ON si.appointment_id = a.appointment_id
                  WHERE a.business_unit_id = ?
                    AND a.appointment_type = 'medical'
-                   AND st.status_name IN ('Confirmed', 'Pending', 'Awaiting Customer Response')
+                   AND st.status_name IN ('Checked-In', 'Confirmed', 'Pending', 'Awaiting Customer Response')
                    AND a.preferred_date >= ?
                    AND NOT (a.is_walk_in = 1 AND a.walk_in_claimed_at IS NULL)
-                 ORDER BY a.preferred_date ASC, COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') ASC, a.appointment_id ASC
+                 ORDER BY CASE WHEN st.status_name = 'Checked-In' THEN 0 ELSE 1 END,
+                          a.preferred_date ASC, COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') ASC, a.appointment_id ASC
                  LIMIT ?"
             );
             $upcomingStmt->bindValue(1, $unitId, PDO::PARAM_INT);

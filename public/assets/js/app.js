@@ -1128,6 +1128,7 @@
     };
 
     var openList = function () {
+      if (inputEl.disabled) return;
       wrap.classList.add('is-open');
       inputEl.setAttribute('aria-expanded', 'true');
     };
@@ -1139,7 +1140,10 @@
       opts.forEach(function (o) { o.classList.remove('is-active'); });
     };
 
+    wrap._closeList = closeList;
+
     var filterList = function (shouldOpen) {
+      if (inputEl.disabled) return;
       var q = (inputEl.value || '').trim().toLowerCase().replace(/^brgy\.?\s+|^barangay\s+/i, '');
       var qAlt = q.replace(/\bsta\.?\b/g, 'santa');
       var groupHasMatch = {};
@@ -1200,12 +1204,15 @@
     };
 
     inputEl.addEventListener('focus', function () {
+      if (inputEl.disabled) return;
       filterList(true);
     });
     inputEl.addEventListener('click', function () {
+      if (inputEl.disabled) return;
       filterList(true);
     });
     inputEl.addEventListener('input', function () {
+      if (inputEl.disabled) return;
       var sel = wrap._getSelectedOption();
       var typed = (inputEl.value || '').trim().toLowerCase();
       if (!sel || (sel.getAttribute('data-brgy-name') || '').trim().toLowerCase() !== typed) {
@@ -1218,6 +1225,7 @@
       filterList(true);
     });
     inputEl.addEventListener('keydown', function (ev) {
+      if (inputEl.disabled) return;
       var isOpen = wrap.classList.contains('is-open');
       var vis = getVisibleOpts();
       if (ev.key === 'ArrowDown') {
@@ -4474,9 +4482,11 @@
         var coTitle = coModal.querySelector('[data-co-modal-title]');
         var coStepReview = coModal.querySelector('[data-co-step="review"]');
         var coStepPayment = coModal.querySelector('[data-co-step="payment"]');
+        var coTabsWrap = coModal.querySelector('.co-tabs');
         var coTabs = coModal.querySelectorAll('[data-co-tab]');
         var coItemsList = coModal.querySelector('[data-co-items-list]');
         var coDeliveryPanel = coModal.querySelector('[data-co-delivery-panel]');
+        var coDeliveryReady = !coDeliveryPanel || coDeliveryPanel.getAttribute('data-co-delivery-ready') !== '0';
         var coReviewErr = coModal.querySelector('[data-co-review-error]');
         var coSubtotalEl = coModal.querySelector('[data-co-subtotal]');
         var coFeeRow = coModal.querySelector('[data-co-fee-row]');
@@ -4493,11 +4503,15 @@
         var deliveryFeeConfigured = productsRoot.getAttribute('data-delivery-fee-configured') === '1';
         var coBrgyCombo = coModal.querySelector('[data-co-barangay-combo]');
         var coBrgyHidden = coModal.querySelector('[data-co-field="barangay_id"]');
+        var coBrgyInput = coModal.querySelector('[data-co-field="barangay"]');
         var coStreetEl = coModal.querySelector('[data-co-field="street"]');
+        var coUnitNoEl = coModal.querySelector('[data-co-field="unit_no"]');
         var coOutsideNotice = coModal.querySelector('[data-co-outside-notice]');
         var coDeliveryTabBtn = coModal.querySelector('[data-co-tab="delivery"]');
         var coFulfillment = 'pickup';
         var coSelectedPayment = '';
+        var coCurrentStep = 'review';
+        var coStepTimer = null;
         var coBusy = false;
 
         function getCoSelectedBarangay() {
@@ -4558,18 +4572,36 @@
             setCoError(coReviewErr, 'Delivery is only available within our 35 supported Zamboanga City barangays. Switched to Pick-up.');
           }
 
+          var isDelivery = coFulfillment === 'delivery';
+          if (coTabsWrap) {
+            coTabsWrap.setAttribute('data-co-active-tab', coFulfillment);
+          }
           coTabs.forEach(function (tab) {
             var isSel = tab.getAttribute('data-co-tab') === coFulfillment;
             tab.classList.toggle('is-active', isSel);
             tab.setAttribute('aria-selected', isSel ? 'true' : 'false');
           });
           if (coDeliveryPanel) {
-            if (coFulfillment === 'delivery') coDeliveryPanel.removeAttribute('hidden');
-            else coDeliveryPanel.setAttribute('hidden', '');
+            if (coDeliveryReady) {
+              coDeliveryPanel.removeAttribute('hidden');
+              coDeliveryPanel.classList.toggle('is-disabled', !isDelivery);
+              coDeliveryPanel.setAttribute('aria-disabled', isDelivery ? 'false' : 'true');
+            } else if (isDelivery) {
+              coDeliveryPanel.removeAttribute('hidden');
+            } else {
+              coDeliveryPanel.setAttribute('hidden', '');
+            }
+          }
+          var disableAddress = !isDelivery;
+          if (coBrgyInput) coBrgyInput.disabled = disableAddress;
+          if (coStreetEl) coStreetEl.disabled = disableAddress;
+          if (coUnitNoEl) coUnitNoEl.disabled = disableAddress;
+          if (disableAddress && coBrgyCombo && typeof coBrgyCombo._closeList === 'function') {
+            coBrgyCombo._closeList();
           }
           if (coFeeRow) {
-            if (coFulfillment === 'delivery') coFeeRow.removeAttribute('hidden');
-            else coFeeRow.setAttribute('hidden', '');
+            coFeeRow.classList.toggle('is-open', isDelivery);
+            coFeeRow.setAttribute('aria-hidden', isDelivery ? 'false' : 'true');
           }
           if (coSubtotalEl) {
             coSubtotalEl.textContent = unitCartState.total_formatted || formatPeso(unitCartState.total);
@@ -4600,22 +4632,86 @@
           }
         }
 
-        function showCoStep(stepName) {
-          var isPayment = stepName === 'payment';
-          if (coStepReview) {
-            if (isPayment) coStepReview.setAttribute('hidden', '');
-            else coStepReview.removeAttribute('hidden');
+        function clearCoStepAnimClasses(el) {
+          if (!el) return;
+          el.classList.remove('is-exiting-left', 'is-exiting-right', 'is-entering-right', 'is-entering-left');
+        }
+
+        function swapCoTitle(text, animate) {
+          if (!coTitle) return;
+          coTitle.textContent = text;
+          if (!animate) return;
+          coTitle.classList.remove('co-title-swap');
+          void coTitle.offsetWidth;
+          coTitle.classList.add('co-title-swap');
+        }
+
+        function showCoStep(stepName, animate) {
+          var targetStep = stepName === 'payment' ? 'payment' : 'review';
+          var isPayment = targetStep === 'payment';
+          var outgoingEl = isPayment ? coStepReview : coStepPayment;
+          var incomingEl = isPayment ? coStepPayment : coStepReview;
+          var nextTitle = (isPayment ? 'Payment · ' : 'Checkout · ') + catalogUnitName;
+          var prefersReducedMotion = Boolean(
+            window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          );
+
+          if (coStepTimer) {
+            clearTimeout(coStepTimer);
+            coStepTimer = null;
           }
-          if (coStepPayment) {
-            if (isPayment) coStepPayment.removeAttribute('hidden');
-            else coStepPayment.setAttribute('hidden', '');
+          clearCoStepAnimClasses(coStepReview);
+          clearCoStepAnimClasses(coStepPayment);
+
+          var shouldAnimate = Boolean(animate) && !prefersReducedMotion && coCurrentStep !== targetStep && outgoingEl && !outgoingEl.hasAttribute('hidden');
+          coCurrentStep = targetStep;
+
+          if (!shouldAnimate) {
+            if (coStepReview) {
+              if (isPayment) coStepReview.setAttribute('hidden', '');
+              else coStepReview.removeAttribute('hidden');
+            }
+            if (coStepPayment) {
+              if (isPayment) coStepPayment.removeAttribute('hidden');
+              else coStepPayment.setAttribute('hidden', '');
+            }
+            swapCoTitle(nextTitle, false);
+            setCoError(coReviewErr, '');
+            setCoError(coPayErr, '');
+            syncCoTotalsAndTabs();
+            return;
           }
-          if (coTitle) {
-            coTitle.textContent = (isPayment ? 'Payment · ' : 'Checkout · ') + catalogUnitName;
+
+          if (coBrgyCombo && typeof coBrgyCombo._closeList === 'function') {
+            coBrgyCombo._closeList();
           }
-          setCoError(coReviewErr, '');
-          setCoError(coPayErr, '');
-          syncCoTotalsAndTabs();
+
+          outgoingEl.classList.add(isPayment ? 'is-exiting-left' : 'is-exiting-right');
+          coStepTimer = setTimeout(function () {
+            coStepTimer = null;
+            clearCoStepAnimClasses(outgoingEl);
+            outgoingEl.setAttribute('hidden', '');
+
+            if (incomingEl) {
+              incomingEl.removeAttribute('hidden');
+              clearCoStepAnimClasses(incomingEl);
+              void incomingEl.offsetWidth;
+              incomingEl.classList.add(isPayment ? 'is-entering-right' : 'is-entering-left');
+              incomingEl.addEventListener('animationend', function onEnterDone() {
+                incomingEl.removeEventListener('animationend', onEnterDone);
+                clearCoStepAnimClasses(incomingEl);
+              });
+            }
+
+            var modalBody = coModal.querySelector('.modal-body');
+            if (modalBody && modalBody.scrollTop > 0) {
+              modalBody.scrollTop = 0;
+            }
+            swapCoTitle(nextTitle, true);
+            setCoError(coReviewErr, '');
+            setCoError(coPayErr, '');
+            syncCoTotalsAndTabs();
+          }, 155);
         }
 
         function syncPaymentSelection() {
@@ -4816,7 +4912,7 @@
             coSelectedPayment = enabledOpts[0].getAttribute('data-co-pay-option') || '';
           }
           renderCoItems();
-          showCoStep(initialStep === 'payment' ? 'payment' : 'review');
+          showCoStep(initialStep === 'payment' ? 'payment' : 'review', false);
           syncPaymentSelection();
           openDialogModal(coModal, openCoBtn);
         }
@@ -4858,7 +4954,7 @@
                 return;
               }
             }
-            showCoStep('payment');
+            showCoStep('payment', true);
             syncPaymentSelection();
           });
         }
@@ -4866,7 +4962,7 @@
         if (coBackBtn) {
           coBackBtn.addEventListener('click', function () {
             if (coBusy) return;
-            showCoStep('review');
+            showCoStep('review', true);
           });
         }
 

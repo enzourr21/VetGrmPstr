@@ -1449,7 +1449,7 @@ function saveCurrentDraft() {
   btn.disabled = true;
 
   var formData = new URLSearchParams();
-  formData.append('_csrf', VC_CSRF_TOKEN);
+  formData.append('csrf_token', VC_CSRF_TOKEN);
   formData.append('items', JSON.stringify(buildItemsPayload()));
 
   fetch('/vetclinic/receptionist/billing/appointments/' + currentAppointmentId + '/draft', {
@@ -1484,7 +1484,7 @@ function confirmAndMarkPaid() {
 
   var totals = computeTotals();
   var formData = new URLSearchParams();
-  formData.append('_csrf', VC_CSRF_TOKEN);
+  formData.append('csrf_token', VC_CSRF_TOKEN);
   formData.append('appointment_id', String(currentAppointmentId));
   formData.append('items', JSON.stringify(buildItemsPayload()));
 

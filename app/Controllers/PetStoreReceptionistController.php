@@ -649,8 +649,8 @@ final class PetStoreReceptionistController extends Controller
         $statusFilter = strtolower(trim((string)($querySource['status'] ?? 'all')));
         $allowedByTab = [
             'queue' => ['all', 'pending', 'cancelled', 'void'],
-            'delivery' => ['all', 'pending', 'ready', 'out_for_delivery', 'delivery_failed', 'waiting_handover', 'completed'],
-            'pickup' => ['all', 'pending', 'ready', 'ready_for_pickup', 'completed'],
+            'delivery' => ['all', 'ready', 'out_for_delivery', 'delivery_failed', 'waiting_handover', 'completed'],
+            'pickup' => ['all', 'ready', 'ready_for_pickup', 'completed'],
         ];
         if (!in_array($statusFilter, $allowedByTab[$tab], true)) {
             $statusFilter = 'all';

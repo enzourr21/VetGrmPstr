@@ -498,6 +498,14 @@ final class VetClinicReceptionistController extends Controller
              WHERE appointment_id = ?"
         )->execute([$rejectedStatusId, $updatedNotes, $id]);
 
+        \App\Services\CustomerNotificationService::notifyAppointmentRejected(
+            $this->db,
+            (int)($appt['customer_id'] ?? 0),
+            $id,
+            (int)$unitId,
+            $reason !== '' ? $reason : 'Clinical scheduling unavailability'
+        );
+
         Audit::log('vetclinic.appointment.reject', "Declined Veterinary Clinic appointment request #$id: $reason.", $unitId, 'appointment', $id, $uid);
         $this->flash('info', "Appointment request #$id has been declined.");
         $this->redirect('/vetclinic/receptionist/appointments?tab=requests');
@@ -724,7 +732,11 @@ final class VetClinicReceptionistController extends Controller
         $arrivalLocalDate = VetClinicalSettingsService::clinicDateFromUtc($arrivedAtUtc, $clinicTz);
         $arrivalLocalFormatted = VetClinicalSettingsService::formatForClinic($arrivedAtUtc, $clinicTz, 'g:i A');
 
-        $confirmedStatusId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Confirmed'")->fetchColumn();
+        $checkedInStatusId = (int)$this->db->query("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Checked-In' LIMIT 1")->fetchColumn();
+        if ($checkedInStatusId <= 0) {
+            $this->flash('error', 'Appointment status "Checked-In" is not configured.');
+            $this->redirect('/vetclinic/receptionist/appointments?tab=walkins');
+        }
         $chiefComplaintCombined = implode(' | ', $complaintSummaryParts);
         $branchId = Units::mainBranchId($unitId);
 
@@ -798,20 +810,24 @@ final class VetClinicReceptionistController extends Controller
             ];
             $notesEncoded = json_encode($notesPayload, JSON_UNESCAPED_SLASHES);
 
-            // Insert into appointment table as an unclaimed waiting walk-in (off the scheduled calendar)
+            // Insert into appointment table as an auto-Checked-In unclaimed walk-in (off the scheduled calendar)
             $insAppt = $this->db->prepare(
                 "INSERT INTO appointment (
                     business_unit_id, branch_id, customer_id, appointment_status_id, appointment_type,
                     is_walk_in, walk_in_arrived_at, walk_in_claimed_at, walk_in_claimed_by_employee_id,
+                    checked_in_at, checked_in_by_user_id, checked_in_by_employee_id,
                     preferred_date, preferred_time, appointment_begin, appointment_end, notes, created_at, updated_at
-                 ) VALUES (?, ?, ?, ?, 'medical', 1, ?, NULL, NULL, ?, NULL, NULL, NULL, ?, NOW(), NOW())"
+                 ) VALUES (?, ?, ?, ?, 'medical', 1, ?, NULL, NULL, ?, ?, ?, ?, NULL, NULL, NULL, ?, NOW(), NOW())"
             );
             $insAppt->execute([
                 $unitId,
                 $branchId,
                 $targetCustomerId,
-                $confirmedStatusId,
+                $checkedInStatusId,
                 $arrivedAtUtc,
+                $arrivedAtUtc,
+                $uid > 0 ? $uid : null,
+                ($empId !== null && $empId > 0) ? $empId : null,
                 $arrivalLocalDate,
                 $notesEncoded,
             ]);
@@ -831,7 +847,7 @@ final class VetClinicReceptionistController extends Controller
                 $uid,
                 $empId,
                 null,
-                'Waiting',
+                'Checked-In',
                 'appointment',
                 $newApptId
             );
@@ -848,7 +864,8 @@ final class VetClinicReceptionistController extends Controller
     }
 
     /**
-     * Cancel or mark No-Show on a still-waiting walk-in from the Receptionist Walk-in Queue.
+     * Cancel a still-waiting walk-in from the Receptionist Walk-in Queue.
+     * Walk-in appointments can NEVER be marked as No-Show (strict 422 rejection).
      */
     public function cancelWalkIn(int $id): void
     {
@@ -856,17 +873,117 @@ final class VetClinicReceptionistController extends Controller
         CSRF::check();
         $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
 
-        $targetStatus = $this->post('status') === 'No-Show' ? 'No-Show' : 'Cancelled';
+        $rawStatus = trim((string)$this->post('status', 'Cancelled'));
         $reason = trim((string)$this->post('reason'));
 
-        $res = VetWalkInQueueService::cancelWaitingWalkIn($this->db, $id, $uid, $empId, $targetStatus, $reason);
+        $res = VetWalkInQueueService::cancelWaitingWalkIn($this->db, $id, $uid, $empId, $rawStatus, $reason);
         if (!$res['ok']) {
-            $this->flash('error', (string)($res['error'] ?? 'Could not update waiting walk-in.'));
+            $code = (int)($res['code'] ?? 422);
+            $errMsg = (string)($res['error'] ?? 'Could not update waiting walk-in.');
+            if ($this->isAsyncJsonRequest() || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json')) {
+                $this->json(['ok' => false, 'code' => $code, 'error' => $errMsg], $code);
+            }
+            if ($code === 422) {
+                http_response_code(422);
+                $this->render('errors/error', [
+                    'title' => '422 Unprocessable Entity',
+                    'code' => 422,
+                    'message' => $errMsg,
+                ]);
+                return;
+            }
+            $this->flash('error', $errMsg);
         } else {
-            $this->flash('info', "Walk-in #$id has been marked as {$targetStatus}.");
+            $this->flash('info', "Walk-in #$id has been marked as Cancelled.");
         }
 
         $this->redirect('/vetclinic/receptionist/appointments?tab=walkins');
+    }
+
+    /**
+     * Mark a Confirmed scheduled Veterinary Clinic appointment as Checked-In.
+     */
+    public function checkInAppointment(int $id): void
+    {
+        [$uid, $empId, $unitId] = $this->checkVetReceptionist();
+        CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
+
+        $res = \App\Services\VeterinarianClinicalService::checkInAppointment($this->db, $id, $uid, $empId);
+        $wantsJson = $this->isAsyncJsonRequest() || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json');
+
+        if (!$res['ok']) {
+            $code = (int)($res['code'] ?? 422);
+            $errMsg = (string)($res['error'] ?? 'Could not check in appointment.');
+            if ($wantsJson) {
+                $this->json(['ok' => false, 'code' => $code, 'error' => $errMsg], $code);
+            }
+            if ($code === 422) {
+                http_response_code(422);
+                $this->render('errors/error', [
+                    'title' => '422 Unprocessable Entity',
+                    'code' => 422,
+                    'message' => $errMsg,
+                ]);
+                return;
+            }
+            $this->flash('error', $errMsg);
+        } else {
+            if ($wantsJson) {
+                $this->json(['ok' => true, 'status' => 'Checked-In', 'appointment_id' => $id]);
+            }
+            $this->flash('success', "Appointment #$id marked as Checked-In.");
+        }
+
+        $returnTo = trim((string)$this->post('return_to'));
+        if ($returnTo !== '' && str_starts_with($returnTo, '/vetclinic/receptionist')) {
+            $this->redirect($returnTo);
+        }
+        $this->redirect('/vetclinic/receptionist/appointments?tab=calendar&select=' . $id);
+    }
+
+    /**
+     * Mark a Confirmed scheduled (non-walk-in) Veterinary Clinic appointment as No-Show.
+     * Walk-in appointments are strictly rejected with 422.
+     */
+    public function markNoShow(int $id): void
+    {
+        [$uid, $empId, $unitId] = $this->checkVetReceptionist();
+        CSRF::check();
+        $this->requireAttendanceForBusinessAction((int)$empId, (int)$unitId);
+
+        $reason = trim((string)$this->post('no_show_reason', $this->post('reason', '')));
+        $res = \App\Services\VeterinarianClinicalService::markNoShow($this->db, $id, $uid, $empId, $reason);
+        $wantsJson = $this->isAsyncJsonRequest() || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json');
+
+        if (!$res['ok']) {
+            $code = (int)($res['code'] ?? 422);
+            $errMsg = (string)($res['error'] ?? 'Could not mark appointment as No-Show.');
+            if ($wantsJson) {
+                $this->json(['ok' => false, 'code' => $code, 'error' => $errMsg], $code);
+            }
+            if ($code === 422) {
+                http_response_code(422);
+                $this->render('errors/error', [
+                    'title' => '422 Unprocessable Entity',
+                    'code' => 422,
+                    'message' => $errMsg,
+                ]);
+                return;
+            }
+            $this->flash('error', $errMsg);
+        } else {
+            if ($wantsJson) {
+                $this->json(['ok' => true, 'status' => 'No-Show', 'appointment_id' => $id]);
+            }
+            $this->flash('info', "Appointment #$id marked as No-Show.");
+        }
+
+        $returnTo = trim((string)$this->post('return_to'));
+        if ($returnTo !== '' && str_starts_with($returnTo, '/vetclinic/receptionist')) {
+            $this->redirect($returnTo);
+        }
+        $this->redirect('/vetclinic/receptionist/appointments?tab=calendar');
     }
 
     /**
@@ -1609,6 +1726,8 @@ final class VetClinicReceptionistController extends Controller
 
         if ($rawStatus === 'Confirmed') {
             $statusBadge = 'ok';
+        } elseif ($rawStatus === 'Checked-In') {
+            $statusBadge = 'info';
         } elseif ($rawStatus === 'In Progress') {
             $statusBadge = 'info';
         } elseif ($rawStatus === 'Completed') {
@@ -1623,7 +1742,7 @@ final class VetClinicReceptionistController extends Controller
             $statusBadge = 'warn';
         } elseif ($rawStatus === 'Awaiting Customer Response') {
             $statusBadge = 'purple';
-        } elseif ($rawStatus === 'Rejected' || $rawStatus === 'Cancelled') {
+        } elseif (in_array($rawStatus, ['Rejected', 'Cancelled', 'No-Show'], true)) {
             $statusBadge = 'err';
         }
 
@@ -1640,6 +1759,10 @@ final class VetClinicReceptionistController extends Controller
             $colorClass = 'cal-status-green';
             $statusColorName = 'green';
             $badgeClass = 'ok';
+        } elseif ($rawStatus === 'Checked-In') {
+            $colorClass = 'cal-status-teal';
+            $statusColorName = 'teal';
+            $badgeClass = 'info';
         } elseif (in_array($rawStatus, ['Cancelled', 'Rejected', 'No-Show'], true)) {
             $colorClass = 'cal-status-red';
             $statusColorName = 'red';

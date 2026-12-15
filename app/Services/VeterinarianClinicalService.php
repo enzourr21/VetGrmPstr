@@ -370,12 +370,12 @@ final class VeterinarianClinicalService
                     WHERE a.business_unit_id = ?
                       AND a.appointment_type = 'medical'
                       AND a.preferred_date = ?
-                      AND st.status_name NOT IN ('Cancelled', 'Rejected')
+                      AND st.status_name NOT IN ('Cancelled', 'Rejected', 'No-Show')
                       AND NOT (a.is_walk_in = 1 AND a.walk_in_claimed_at IS NULL)";
         $apptParams = [self::UNIT_ID, $today];
         if (!$isSuper && $vetEmpId !== null) {
             $apptSql .= " AND (
-                            st.status_name IN ('Confirmed', 'In Progress')
+                            st.status_name IN ('Confirmed', 'Checked-In', 'In Progress')
                             OR EXISTS (
                                 SELECT 1 FROM appointment_pet ap
                                 JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
@@ -386,7 +386,7 @@ final class VeterinarianClinicalService
                           )";
             $apptParams[] = $vetEmpId;
         }
-        $apptSql .= " ORDER BY CASE WHEN st.status_name = 'In Progress' THEN 0 WHEN st.status_name = 'Confirmed' THEN 1 ELSE 2 END,
+        $apptSql .= " ORDER BY CASE WHEN st.status_name = 'In Progress' THEN 0 WHEN st.status_name = 'Checked-In' THEN 1 WHEN st.status_name = 'Confirmed' THEN 2 ELSE 3 END,
                                COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') ASC,
                                a.appointment_id ASC";
         $apptStmt = $db->prepare($apptSql);
@@ -670,7 +670,7 @@ final class VeterinarianClinicalService
 
         if (!$isSuper && $vetEmpId !== null) {
             $sql .= " AND (
-                        st.status_name IN ('Confirmed', 'In Progress')
+                        st.status_name IN ('Confirmed', 'Checked-In', 'In Progress')
                         OR EXISTS (
                             SELECT 1 FROM appointment_pet ap
                             JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
@@ -690,7 +690,7 @@ final class VeterinarianClinicalService
             if ($dateRange === 'today') {
                 $sql .= " AND a.preferred_date = CURDATE()";
             } elseif ($dateRange === 'upcoming') {
-                $sql .= " AND a.preferred_date >= CURDATE() AND st.status_name NOT IN ('Cancelled', 'Rejected', 'Expired')";
+                $sql .= " AND a.preferred_date >= CURDATE() AND st.status_name NOT IN ('Cancelled', 'Rejected', 'Expired', 'No-Show')";
             } elseif ($dateRange === 'past') {
                 $sql .= " AND a.preferred_date < CURDATE()";
             }
@@ -746,12 +746,14 @@ final class VeterinarianClinicalService
             $stName = (string)($hydrated['status_name'] ?? 'Pending');
             $colorClass = match ($stName) {
                 'Confirmed' => 'cal-status-green',
+                'Checked-In' => 'cal-status-teal',
                 'In Progress', 'Awaiting Customer Response' => 'cal-status-yellow',
-                'Rejected', 'Cancelled', 'Expired' => 'cal-status-red',
+                'Rejected', 'Cancelled', 'Expired', 'No-Show' => 'cal-status-red',
                 default => 'cal-status-transparent',
             };
             $badgeClass = match ($stName) {
                 'Confirmed', 'Completed' => 'ok',
+                'Checked-In' => 'info',
                 'In Progress', 'Awaiting Customer Response', 'Pending' => 'warn',
                 'Rejected', 'Cancelled', 'Expired', 'No-Show' => 'err',
                 default => '',
@@ -892,10 +894,10 @@ final class VeterinarianClinicalService
             return ['ok' => false, 'code' => 404, 'appointment' => null, 'error' => 'Appointment not found.'];
         }
 
-        // Any active Unit-2 clinical staff can inspect Confirmed and In Progress appointments
-        // so clinicians can start confirmed visits or join active consultations.
+        // Any active Unit-2 clinical staff can inspect Confirmed, Checked-In, and In Progress appointments
+        // so clinicians can check in confirmed visits, start checked-in visits, or join active consultations.
         // Once Completed/closed, enforce assignment unless Super Admin.
-        if (!$isSuper && $vetEmpId !== null && !in_array((string)$row['status_name'], ['Confirmed', 'In Progress'], true)) {
+        if (!$isSuper && $vetEmpId !== null && !in_array((string)$row['status_name'], ['Confirmed', 'Checked-In', 'In Progress'], true)) {
             $chk = $db->prepare(
                 "SELECT 1 FROM appointment_pet ap
                  JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
@@ -946,8 +948,208 @@ final class VeterinarianClinicalService
     }
 
     /**
+     * Transition a Confirmed Unit-2 medical appointment to Checked-In.
+     * Allowed for checked-in Receptionist 2, BM2/Super Admin, and checked-in Clinicians
+     * (Veterinarians, Vet Nurses, Vet Assistants).
+     * Strictly rejects No-Show and any non-Confirmed status with 422.
+     *
+     * @return array{ok:bool, code:int, error:?string}
+     */
+    public static function checkInAppointment(
+        PDO $db,
+        int $appointmentId,
+        int $actorUserId,
+        ?int $actorEmployeeId
+    ): array {
+        $statusIdStmt = $db->prepare("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'Checked-In' LIMIT 1");
+        $statusIdStmt->execute();
+        $checkedInStatusId = (int)$statusIdStmt->fetchColumn();
+        if ($checkedInStatusId <= 0) {
+            return ['ok' => false, 'code' => 500, 'error' => 'Appointment status "Checked-In" is not configured.'];
+        }
+
+        $db->beginTransaction();
+        try {
+            $lockStmt = $db->prepare(
+                "SELECT a.appointment_id, a.business_unit_id, a.appointment_type, a.is_walk_in, st.status_name
+                 FROM appointment a
+                 JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+                 WHERE a.appointment_id = ? AND a.business_unit_id = ? AND a.appointment_type = 'medical'
+                 FOR UPDATE"
+            );
+            $lockStmt->execute([$appointmentId, self::UNIT_ID]);
+            $row = $lockStmt->fetch();
+            if (!$row) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'error' => 'Veterinary Clinic appointment not found.'];
+            }
+
+            $currentStatus = (string)$row['status_name'];
+            if ($currentStatus === 'No-Show') {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'error' => 'No-Show appointments cannot be checked in.'];
+            }
+            if ($currentStatus === 'Checked-In') {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'error' => 'Appointment is already marked as Checked-In.'];
+            }
+            if ($currentStatus !== 'Confirmed') {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'error' => "Only Confirmed appointments can be checked in (current status: {$currentStatus})."];
+            }
+
+            $db->prepare(
+                "UPDATE appointment
+                 SET appointment_status_id = ?,
+                     checked_in_at = UTC_TIMESTAMP(),
+                     checked_in_by_user_id = ?,
+                     checked_in_by_employee_id = ?,
+                     updated_at = NOW()
+                 WHERE appointment_id = ? AND business_unit_id = ? AND appointment_type = 'medical'"
+            )->execute([
+                $checkedInStatusId,
+                $actorUserId > 0 ? $actorUserId : null,
+                ($actorEmployeeId !== null && $actorEmployeeId > 0) ? $actorEmployeeId : null,
+                $appointmentId,
+                self::UNIT_ID,
+            ]);
+
+            Audit::record(
+                $db,
+                'vetclinic.appointment.checked_in',
+                "Checked in appointment #{$appointmentId} (Confirmed -> Checked-In).",
+                self::UNIT_ID,
+                $actorUserId,
+                $actorEmployeeId,
+                'Confirmed',
+                'Checked-In',
+                'appointment',
+                $appointmentId
+            );
+
+            $db->commit();
+            return ['ok' => true, 'code' => 200, 'error' => null];
+        } catch (\Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            return ['ok' => false, 'code' => 500, 'error' => 'Unable to check in appointment: ' . $e->getMessage()];
+        }
+    }
+
+    /**
+     * Transition a Confirmed scheduled (non-walk-in) Unit-2 medical appointment to No-Show.
+     * Walk-in appointments are strictly immune and always rejected with 422.
+     *
+     * @return array{ok:bool, code:int, error:?string}
+     */
+    public static function markNoShow(
+        PDO $db,
+        int $appointmentId,
+        int $actorUserId,
+        ?int $actorEmployeeId,
+        string $reason = ''
+    ): array {
+        $statusIdStmt = $db->prepare("SELECT appointment_status_id FROM appointment_status WHERE status_name = 'No-Show' LIMIT 1");
+        $statusIdStmt->execute();
+        $noShowStatusId = (int)$statusIdStmt->fetchColumn();
+        if ($noShowStatusId <= 0) {
+            return ['ok' => false, 'code' => 500, 'error' => 'Appointment status "No-Show" is not configured.'];
+        }
+
+        $cleanReason = self::nullableTrim($reason, 255);
+
+        $db->beginTransaction();
+        try {
+            $lockStmt = $db->prepare(
+                "SELECT a.appointment_id, a.business_unit_id, a.appointment_type,
+                        a.customer_id, a.is_walk_in, a.notes, st.status_name
+                 FROM appointment a
+                 JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+                 WHERE a.appointment_id = ? AND a.business_unit_id = ? AND a.appointment_type = 'medical'
+                 FOR UPDATE"
+            );
+            $lockStmt->execute([$appointmentId, self::UNIT_ID]);
+            $row = $lockStmt->fetch();
+            if (!$row) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 404, 'error' => 'Veterinary Clinic appointment not found.'];
+            }
+
+            if ((int)$row['is_walk_in'] === 1) {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'error' => 'Walk-in appointments cannot be marked as No-Show.'];
+            }
+
+            $currentStatus = (string)$row['status_name'];
+            if ($currentStatus !== 'Confirmed') {
+                $db->rollBack();
+                return ['ok' => false, 'code' => 422, 'error' => "Only Confirmed scheduled appointments can be marked as No-Show (current status: {$currentStatus})."];
+            }
+
+            $db->prepare(
+                "UPDATE appointment
+                 SET appointment_status_id = ?,
+                     no_show_at = UTC_TIMESTAMP(),
+                     no_show_by_employee_id = ?,
+                     no_show_reason = ?,
+                     updated_at = NOW()
+                 WHERE appointment_id = ? AND business_unit_id = ? AND appointment_type = 'medical'"
+            )->execute([
+                $noShowStatusId,
+                ($actorEmployeeId !== null && $actorEmployeeId > 0) ? $actorEmployeeId : null,
+                $cleanReason,
+                $appointmentId,
+                self::UNIT_ID,
+            ]);
+
+            $db->prepare(
+                "UPDATE performed_service ps
+                 JOIN appointment_pet ap ON ap.appointment_pet_id = ps.appointment_pet_id
+                 SET ps.performed_status = 'cancelled', ps.updated_at = NOW()
+                 WHERE ap.appointment_id = ? AND ps.performed_status = 'pending'"
+            )->execute([$appointmentId]);
+
+            $noteSuffix = $cleanReason !== null ? " Note: {$cleanReason}" : '';
+            Audit::record(
+                $db,
+                'vetclinic.appointment.no_show',
+                "Marked scheduled appointment #{$appointmentId} as No-Show.{$noteSuffix}",
+                self::UNIT_ID,
+                $actorUserId,
+                $actorEmployeeId,
+                'Confirmed',
+                'No-Show',
+                'appointment',
+                $appointmentId
+            );
+
+            $notesData = json_decode((string)($row['notes'] ?? ''), true);
+            $isGuest = is_array($notesData) && ($notesData['customer_type'] ?? '') === 'guest';
+            if (!$isGuest && !empty($row['customer_id'])) {
+                CustomerNotificationService::notifyAppointmentNoShow(
+                    $db,
+                    (int)$row['customer_id'],
+                    $appointmentId,
+                    self::UNIT_ID,
+                    $cleanReason ?? ''
+                );
+            }
+
+            $db->commit();
+            return ['ok' => true, 'code' => 200, 'error' => null];
+        } catch (\Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            return ['ok' => false, 'code' => 500, 'error' => 'Unable to mark appointment as No-Show: ' . $e->getMessage()];
+        }
+    }
+
+    /**
      * Veterinarian-authorized consultation progression ONLY:
-     * Confirmed -> In Progress, In Progress -> Completed.
+     * Checked-In -> In Progress, In Progress -> Completed.
+     * Strictly rejects Confirmed -> In Progress and No-Show -> In Progress with 422.
      * Preserves Receptionist-only scheduling/approval and Billing separation.
      */
     public static function updateConsultationStatus(
@@ -959,7 +1161,7 @@ final class VeterinarianClinicalService
         bool $isSuper = false
     ): array {
         if ($targetStatus === 'In Progress') {
-            // Both Veterinarians and Veterinary Nurses may transition Confirmed -> In Progress;
+            // Both Veterinarians and Veterinary Nurses may transition Checked-In -> In Progress;
             // Vet Assistants and other roles are strictly blocked (403).
             $auth = VetClinicalAuthService::assertAttendingClinician(
                 $db,
@@ -975,7 +1177,7 @@ final class VeterinarianClinicalService
         }
 
         $allowedTransitions = [
-            'Confirmed' => ['In Progress'],
+            'Checked-In' => ['In Progress'],
             'In Progress' => ['Completed'],
         ];
 
@@ -988,6 +1190,20 @@ final class VeterinarianClinicalService
         $appt = $detail['appointment'];
         $currentStatus = (string)$appt['status_name'];
 
+        if ($targetStatus === 'In Progress' && $currentStatus === 'Confirmed') {
+            return [
+                'ok' => false,
+                'code' => 422,
+                'error' => 'Appointment must be marked as Checked-In before starting a consultation.',
+            ];
+        }
+        if ($currentStatus === 'No-Show') {
+            return [
+                'ok' => false,
+                'code' => 422,
+                'error' => 'No-Show appointments cannot be checked in or started as a consultation.',
+            ];
+        }
         if (!in_array($targetStatus, $allowedTransitions[$currentStatus] ?? [], true)) {
             return [
                 'ok' => false,
@@ -1538,7 +1754,7 @@ final class VeterinarianClinicalService
                AND ps.performed_status <> 'cancelled'
                AND a.preferred_date = ?
                AND a.appointment_id <> ?
-               AND st.status_name IN ('Confirmed', 'In Progress')"
+               AND st.status_name IN ('Confirmed', 'Checked-In', 'In Progress')"
         );
         $conflictStmt->execute([$unitId, $employeeId, $date, $excludeApptId]);
         $existing = $conflictStmt->fetchAll(PDO::FETCH_ASSOC);
@@ -1936,7 +2152,17 @@ final class VeterinarianClinicalService
         $dateTo = trim((string)($filters['date_to'] ?? ''));
         $mineOnly = !empty($filters['mine']) && $vetEmpId !== null;
 
-        // Global Unit 2 status counts
+        $latestVisitJoin = "LEFT JOIN clinical_encounter ce_latest
+            ON ce_latest.encounter_id = (
+                SELECT ce_sub.encounter_id
+                FROM clinical_encounter ce_sub
+                WHERE ce_sub.medical_record_id = mr.medical_record_id
+                  AND ce_sub.business_unit_id = mr.business_unit_id
+                ORDER BY ce_sub.visit_number DESC, ce_sub.encounter_id DESC
+                LIMIT 1
+            )";
+
+        // Global Unit 2 status counts (derived from latest Visit status, falling back to legacy mr.record_status)
         $counts = [
             'total' => 0,
             'IN_PROGRESS' => 0,
@@ -1945,13 +2171,14 @@ final class VeterinarianClinicalService
             'REVISED' => 0,
         ];
         $cntStmt = $db->query(
-            "SELECT record_status, COUNT(*) AS cnt
-             FROM medical_record
-             WHERE business_unit_id = 2
-             GROUP BY record_status"
+            "SELECT COALESCE(ce_latest.visit_status, mr.record_status) AS eff_status, COUNT(*) AS cnt
+             FROM medical_record mr
+             {$latestVisitJoin}
+             WHERE mr.business_unit_id = 2
+             GROUP BY COALESCE(ce_latest.visit_status, mr.record_status)"
         );
         foreach ($cntStmt->fetchAll() as $cRow) {
-            $st = (string)$cRow['record_status'];
+            $st = (string)$cRow['eff_status'];
             $n = (int)$cRow['cnt'];
             if (isset($counts[$st])) {
                 $counts[$st] = $n;
@@ -1959,24 +2186,40 @@ final class VeterinarianClinicalService
             $counts['total'] += $n;
         }
 
-        $sql = "SELECT mr.medical_record_id, mr.record_number, mr.appointment_id, mr.pet_id,
-                       mr.consultation_date, mr.record_status, mr.finalization_type, mr.chief_complaint,
-                       mr.soap_assessment, mr.revision_count, mr.finalized_at, mr.last_revised_at,
-                       mr.updated_at, mr.attending_employee_id,
+        $sql = "SELECT mr.medical_record_id, mr.record_number,
+                       COALESCE(ce_latest.appointment_id, mr.appointment_id) AS appointment_id,
+                       mr.pet_id,
+                       COALESCE(DATE(ce_latest.encounter_started_at), mr.consultation_date) AS consultation_date,
+                       COALESCE(ce_latest.visit_status, mr.record_status) AS record_status,
+                       COALESCE(ce_latest.finalization_type, mr.finalization_type) AS finalization_type,
+                       COALESCE(NULLIF(TRIM(ce_latest.chief_complaint), ''), NULLIF(TRIM(ce_latest.presenting_complaint), ''), mr.chief_complaint) AS chief_complaint,
+                       COALESCE(NULLIF(TRIM(ce_latest.soap_assessment), ''), mr.soap_assessment) AS soap_assessment,
+                       mr.revision_count,
+                       COALESCE(ce_latest.finalized_at, mr.finalized_at) AS finalized_at,
+                       mr.last_revised_at,
+                       COALESCE(ce_latest.updated_at, mr.updated_at) AS updated_at,
+                       COALESCE(ce_latest.attending_employee_id, ce_latest.finalized_by_employee_id, mr.attending_employee_id) AS attending_employee_id,
                        p.pet_name, p.species, p.breed,
                        CONCAT(c.first_name, ' ', c.last_name) AS owner_name,
-                       CONCAT(e.first_name, ' ', e.last_name) AS attending_name,
+                       COALESCE(
+                           NULLIF(TRIM(CONCAT(e_ce.first_name, ' ', e_ce.last_name)), ''),
+                           NULLIF(TRIM(CONCAT(e_fin.first_name, ' ', e_fin.last_name)), ''),
+                           NULLIF(TRIM(CONCAT(e.first_name, ' ', e.last_name)), '')
+                       ) AS attending_name,
                        (SELECT COUNT(*) FROM medical_diagnostic_test t WHERE t.medical_record_id = mr.medical_record_id AND t.status IN ('PENDING','IN_PROGRESS')) AS pending_diagnostics,
                        (SELECT COUNT(*) FROM medical_prescription rx WHERE rx.medical_record_id = mr.medical_record_id) AS rx_count
                 FROM medical_record mr
+                {$latestVisitJoin}
                 JOIN pet p ON p.pet_id = mr.pet_id
                 JOIN customer c ON c.customer_id = mr.customer_id
                 LEFT JOIN employee e ON e.employee_id = mr.attending_employee_id
+                LEFT JOIN employee e_ce ON e_ce.employee_id = ce_latest.attending_employee_id
+                LEFT JOIN employee e_fin ON e_fin.employee_id = ce_latest.finalized_by_employee_id
                 WHERE mr.business_unit_id = ?";
         $params = [self::UNIT_ID];
 
         if ($status !== '') {
-            $sql .= " AND mr.record_status = ?";
+            $sql .= " AND COALESCE(ce_latest.visit_status, mr.record_status) = ?";
             $params[] = $status;
         }
         if ($petId > 0) {
@@ -1984,15 +2227,15 @@ final class VeterinarianClinicalService
             $params[] = $petId;
         }
         if ($mineOnly) {
-            $sql .= " AND mr.attending_employee_id = ?";
+            $sql .= " AND COALESCE(ce_latest.attending_employee_id, ce_latest.finalized_by_employee_id, mr.attending_employee_id) = ?";
             $params[] = $vetEmpId;
         }
         if ($dateFrom !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) {
-            $sql .= " AND mr.consultation_date >= ?";
+            $sql .= " AND COALESCE(DATE(ce_latest.encounter_started_at), mr.consultation_date) >= ?";
             $params[] = $dateFrom;
         }
         if ($dateTo !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
-            $sql .= " AND mr.consultation_date <= ?";
+            $sql .= " AND COALESCE(DATE(ce_latest.encounter_started_at), mr.consultation_date) <= ?";
             $params[] = $dateTo;
         }
         if ($q !== '') {
@@ -2001,18 +2244,18 @@ final class VeterinarianClinicalService
                         mr.record_number LIKE ?
                         OR p.pet_name LIKE ?
                         OR CONCAT(c.first_name, ' ', c.last_name) LIKE ?
-                        OR mr.chief_complaint LIKE ?
-                        OR mr.soap_assessment LIKE ?
+                        OR COALESCE(ce_latest.chief_complaint, mr.chief_complaint, '') LIKE ?
+                        OR COALESCE(mr.soap_assessment, '') LIKE ?
                       )";
             array_push($params, $like, $like, $like, $like, $like);
         }
 
-        $sql .= " ORDER BY CASE mr.record_status
+        $sql .= " ORDER BY CASE COALESCE(ce_latest.visit_status, mr.record_status)
                     WHEN 'IN_PROGRESS' THEN 0
                     WHEN 'AWAITING_TEST_RESULTS' THEN 1
                     WHEN 'REVISED' THEN 2
                     ELSE 3
-                  END ASC, mr.consultation_date DESC, mr.medical_record_id DESC
+                  END ASC, COALESCE(DATE(ce_latest.encounter_started_at), mr.consultation_date) DESC, mr.medical_record_id DESC
                   LIMIT 150";
         $stmt = $db->prepare($sql);
         $stmt->execute($params);

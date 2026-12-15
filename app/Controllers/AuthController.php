@@ -43,11 +43,20 @@ final class AuthController extends Controller
         return str_contains($accept, 'application/json') || strtolower($xhr) === 'xmlhttprequest';
     }
 
-    private function safeReturn(string $fallback = '/'): string
+    private function safeReturn(string $fallback = '/customer/home'): string
     {
-        $to = (string)Session::get('return_to', $fallback);
+        $to = trim((string)Session::get('return_to', ''));
         Session::forget('return_to');
-        return (str_starts_with($to, '/') && !str_starts_with($to, '//') && !str_contains($to, "\n")) ? $to : $fallback;
+        if (
+            $to !== ''
+            && str_starts_with($to, '/')
+            && !str_starts_with($to, '//')
+            && !str_contains($to, "\n")
+            && !str_contains($to, "\r")
+        ) {
+            return $to;
+        }
+        return $fallback;
     }
 
     public static function isDemoEnvironmentAllowed(): bool
@@ -344,9 +353,10 @@ final class AuthController extends Controller
                 'fails' => 0,
             ]);
             Session::forget('pending_email');
+            Session::set('show_customer_welcome', true);
             Cart::mergeGuestCarts($cid);
             Audit::log('auth.login.customer', "Authenticated in customer-only session via " . ($isEmail ? 'email' : 'username') . ".", null, 'user_account', $uid, $uid);
-            $this->redirect($this->safeReturn('/'));
+            $this->redirect($this->safeReturn('/customer/home'));
         }
 
         // Email login by an employee, Business Manager, System Administrator, or Super Administrator
@@ -477,7 +487,7 @@ final class AuthController extends Controller
         Session::set('active_context', 'customer');
         Session::forget('active_workspace_interface');
         Session::flash('info', 'Viewing PawCariño in Customer interface mode.');
-        $this->redirect('/');
+        $this->redirect('/customer/home');
     }
 
     /**

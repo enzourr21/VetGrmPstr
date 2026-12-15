@@ -608,6 +608,20 @@ class AppointmentScheduleValidator
                 return 0;
             }
 
+            $sel = $db->prepare(
+                "SELECT appointment_id, customer_id, business_unit_id, notes, expiration_reason
+                 FROM appointment
+                 WHERE appointment_status_id = ?
+                   AND proposal_expires_at IS NOT NULL
+                   AND proposal_expires_at < UTC_TIMESTAMP()"
+            );
+            $sel->execute([(int)$awaitingStatusId]);
+            $expiringRows = $sel->fetchAll(\PDO::FETCH_ASSOC) ?: [];
+
+            if ($expiringRows === []) {
+                return 0;
+            }
+
             $up = $db->prepare(
                 "UPDATE appointment
                  SET appointment_status_id = ?,
@@ -618,7 +632,25 @@ class AppointmentScheduleValidator
                    AND proposal_expires_at < UTC_TIMESTAMP()"
             );
             $up->execute([(int)$expiredStatusId, (int)$awaitingStatusId]);
-            return $up->rowCount();
+            $affected = $up->rowCount();
+
+            if ($affected > 0) {
+                foreach ($expiringRows as $row) {
+                    $notesData = json_decode((string)($row['notes'] ?? ''), true);
+                    $isGuest = is_array($notesData) && ($notesData['customer_type'] ?? '') === 'guest';
+                    if (!$isGuest && !empty($row['customer_id'])) {
+                        \App\Services\CustomerNotificationService::notifyAppointmentExpired(
+                            $db,
+                            (int)$row['customer_id'],
+                            (int)$row['appointment_id'],
+                            (int)$row['business_unit_id'],
+                            (string)($row['expiration_reason'] ?: 'No customer response within 20 minutes')
+                        );
+                    }
+                }
+            }
+
+            return $affected;
         } catch (\Throwable $e) {
             return 0;
         }

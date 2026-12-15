@@ -497,6 +497,14 @@ final class GroomingReceptionistController extends Controller
              WHERE appointment_id = ?"
         )->execute([$rejectedStatusId, $updatedNotes, $id]);
 
+        \App\Services\CustomerNotificationService::notifyAppointmentRejected(
+            $this->db,
+            (int)($appt['customer_id'] ?? 0),
+            $id,
+            (int)$unitId,
+            $reason !== '' ? $reason : 'Scheduling unavailability'
+        );
+
         Audit::log('grooming.appointment.reject', "Declined Grooming appointment request #$id: $reason.", $unitId, 'appointment', $id, $uid);
         $this->flash('info', "Appointment request #$id has been declined.");
         $this->redirect('/grooming/receptionist/appointments?tab=requests');

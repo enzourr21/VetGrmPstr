@@ -7,8 +7,28 @@ $oldNotes = (string)($old['notes'] ?? '');
 $oldPetReasons = is_array($old['pet_reasons'] ?? null) ? $old['pet_reasons'] : [];
 $todayDate = (string)($todayDate ?? date('Y-m-d'));
 $operatingHours = is_array($operatingHours ?? null) ? $operatingHours : [];
+$operatingHoursByType = is_array($operatingHoursByType ?? null) ? $operatingHoursByType : [
+    'medical' => $operatingHours,
+    'grooming' => $operatingHours,
+];
+$paymentSettings = is_array($paymentSettings ?? null) ? $paymentSettings : [
+    'cod_enabled' => false,
+    'gcash_enabled' => false,
+    'maya_enabled' => false,
+];
+$walletStatus = is_array($walletStatus ?? null) ? $walletStatus : [
+    'gcash' => ['unit_registered' => false, 'customer_registered' => false, 'both_verified' => false],
+    'maya' => ['unit_registered' => false, 'customer_registered' => false, 'both_verified' => false],
+];
+$cashEnabled = !empty($paymentSettings['cod_enabled']);
+$gcashEnabled = !empty($paymentSettings['gcash_enabled']);
+$mayaEnabled = !empty($paymentSettings['maya_enabled']);
+$gcashAvailable = $gcashEnabled && !empty($walletStatus['gcash']['both_verified']);
+$mayaAvailable = $mayaEnabled && !empty($walletStatus['maya']['both_verified']);
+$oldPaymentMethod = strtolower(trim((string)($old['payment_method'] ?? '')));
 
-$openVisitsByPet = ($isMedical && is_array($openVisitsByPet ?? null)) ? $openVisitsByPet : [];
+$allOpenVisitsByPet = is_array($openVisitsByPet ?? null) ? $openVisitsByPet : [];
+$openVisitsByPet = $isMedical ? $allOpenVisitsByPet : [];
 
 $initialActivePetIds = [];
 foreach ($pets as $pItem) {
@@ -47,6 +67,7 @@ $scheduleConfig = [
     'initialDate' => $oldDate,
     'initialTime' => $oldTime,
     'operatingHours' => $operatingHours,
+    'operatingHoursByType' => $operatingHoursByType,
     'defaultOpen' => '09:00',
     'defaultClose' => '18:00',
     'slotStepMinutes' => 30,
@@ -1171,6 +1192,22 @@ $scheduleConfig = [
       justify-content: center;
     }
   }
+  .appt-pet-panel[hidden] {
+    display: none !important;
+  }
+  .appt-pet-panel.is-panel-entering {
+    animation: apptPanelSwap 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  @keyframes apptPanelSwap {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
   @media (prefers-reduced-motion: reduce) {
     .appt-svc-row,
     .appt-quick-chip,
@@ -1180,6 +1217,9 @@ $scheduleConfig = [
     .appt-schedule-pill {
       transition: none;
     }
+    .appt-pet-panel.is-panel-entering {
+      animation: none;
+    }
   }
 </style>
 
@@ -1188,12 +1228,11 @@ $scheduleConfig = [
 
   <div class="page-header appt-req-header">
     <div>
-      <h1><?= $isMedical ? 'Request a veterinary appointment' : 'Request a grooming appointment' ?></h1>
-      <p class="muted">This is a request. It is not a confirmed booking until the receptionist confirms it.</p>
+      <h1 data-appt-heading><?= $isMedical ? 'Request a veterinary appointment' : 'Request a grooming appointment' ?></h1>
     </div>
-    <div class="tabs" role="navigation" aria-label="Appointment service type">
-      <a class="tab-link <?= $isMedical ? 'is-active' : '' ?>" href="/appointments/new?type=medical" <?= $isMedical ? 'aria-current="page"' : '' ?>>Veterinary Clinic</a>
-      <a class="tab-link <?= !$isMedical ? 'is-active' : '' ?>" href="/appointments/new?type=grooming" <?= !$isMedical ? 'aria-current="page"' : '' ?>>Grooming Services</a>
+    <div class="tabs" role="tablist" aria-label="Appointment service type">
+      <a class="tab-link <?= $isMedical ? 'is-active' : '' ?>" href="/appointments/new?type=medical" role="tab" aria-selected="<?= $isMedical ? 'true' : 'false' ?>" data-appt-unit-tab="medical" <?= $isMedical ? 'aria-current="page"' : '' ?>>Veterinary Clinic</a>
+      <a class="tab-link <?= !$isMedical ? 'is-active' : '' ?>" href="/appointments/new?type=grooming" role="tab" aria-selected="<?= !$isMedical ? 'true' : 'false' ?>" data-appt-unit-tab="grooming" <?= !$isMedical ? 'aria-current="page"' : '' ?>>Grooming Services</a>
     </div>
   </div>
 
@@ -1224,11 +1263,12 @@ $scheduleConfig = [
             <?php $unavailablePetNames = []; ?>
             <?php foreach ($pets as $p):
               $pid = (int)$p['pet_id'];
-              $openVisit = $openVisitsByPet[$pid] ?? null;
-              $isUnavailable = ($openVisit !== null);
-              if ($isUnavailable) {
-                $unavailablePetNames[] = (string)$p['pet_name'] . ' (' . ((string)$openVisit['visit_status'] === 'AWAITING_TEST_RESULTS' ? 'Awaiting Lab Results' : 'In Progress') . ')';
+              $openVisitAny = $allOpenVisitsByPet[$pid] ?? null;
+              $hasOpenVisit = ($openVisitAny !== null);
+              if ($hasOpenVisit) {
+                $unavailablePetNames[] = (string)$p['pet_name'] . ' (' . ((string)$openVisitAny['visit_status'] === 'AWAITING_TEST_RESULTS' ? 'Awaiting Lab Results' : 'In Progress') . ')';
               }
+              $isUnavailable = ($isMedical && $hasOpenVisit);
               $isActivePet = !$isUnavailable && in_array($pid, $initialActivePetIds, true);
             ?>
               <button
@@ -1237,6 +1277,7 @@ $scheduleConfig = [
                 data-pet-toggle="<?= $pid ?>"
                 data-pet-name="<?= e($p['pet_name']) ?>"
                 data-pet-species="<?= e($p['species']) ?>"
+                data-has-open-visit="<?= $hasOpenVisit ? '1' : '0' ?>"
                 aria-pressed="<?= $isActivePet ? 'true' : 'false' ?>"
                 <?= $isUnavailable ? 'disabled title="This pet currently has an open veterinary visit"' : '' ?>
               >
@@ -1247,17 +1288,13 @@ $scheduleConfig = [
                 </span>
                 <span class="appt-pet-toggle-info">
                   <span class="appt-pet-toggle-name"><?= e($p['pet_name']) ?></span>
-                  <?php if ($isUnavailable): ?>
-                    <span class="appt-pet-toggle-sub" style="color:#b45309;font-weight:600;">Unavailable · Active Visit Open</span>
-                  <?php else: ?>
-                    <span class="appt-pet-toggle-sub" data-pet-pill-meta="<?= $pid ?>"><?= e($p['species']) ?></span>
-                  <?php endif; ?>
+                  <span class="appt-pet-toggle-sub" data-pet-pill-meta="<?= $pid ?>"<?= $isUnavailable ? ' style="color:#b45309;font-weight:600;"' : '' ?>><?= $isUnavailable ? 'Unavailable · Active Visit Open' : e($p['species']) ?></span>
                 </span>
               </button>
             <?php endforeach; ?>
           </div>
           <?php if ($unavailablePetNames !== []): ?>
-            <div class="appt-pet-unavail-note" role="status">
+            <div class="appt-pet-unavail-note" data-pet-unavail-note role="status"<?= $isMedical ? '' : ' hidden' ?>>
               <strong>Unavailable for new veterinary booking:</strong> <?= e(implode(', ', $unavailablePetNames)) ?>.
               This patient currently has an open clinical visit (In Progress or Awaiting Lab Results). Close or finalize the active visit before booking a new veterinary appointment.
             </div>
@@ -1268,11 +1305,9 @@ $scheduleConfig = [
         </div>
       </section>
 
-      <?php if (!$isMedical): ?>
-        <div class="selection-summary-bar" aria-live="polite" data-summary-bar<?= $hasInitialActivePets ? '' : ' hidden' ?>>
-          <strong data-appointment-summary>Select at least one grooming service for your selected pet(s) below.</strong>
-        </div>
-      <?php endif; ?>
+      <div class="selection-summary-bar" aria-live="polite" data-summary-bar<?= (!$isMedical && $hasInitialActivePets) ? '' : ' hidden' ?>>
+        <strong data-appointment-summary>Select at least one grooming service for your selected pet(s) below.</strong>
+      </div>
 
       <div class="appt-services-empty" data-services-empty<?= $hasInitialActivePets ? ' hidden' : '' ?>>
         <?= $isMedical ? 'Select one or more pets above to provide the reason for visit.' : 'Select one or more pets above to choose grooming services.' ?>
@@ -1301,28 +1336,26 @@ $scheduleConfig = [
               <?php endif; ?>
             </div>
           </div>
-          <?php if ($isMedical): ?>
-            <div style="padding: 1rem 1.2rem;">
-              <input type="hidden" name="selected_pets[]" value="<?= $pid ?>" data-pet-selected-input <?= $isActivePet ? '' : 'disabled' ?>>
-              <div class="field" style="margin:0;">
-                <label for="pet-reason-<?= $pid ?>" style="display:block;margin-bottom:0.35rem;font-weight:600;">
-                  Reason for Visit <span style="color:#dc2626;">*</span>
-                </label>
-                <textarea
-                  id="pet-reason-<?= $pid ?>"
-                  name="pet_reasons[<?= $pid ?>]"
-                  rows="3"
-                  maxlength="500"
-                  placeholder="Describe symptoms, reason for checkup, or concerns for <?= e($p['pet_name']) ?>..."
-                  data-pet-reason-input="<?= $pid ?>"
-                  <?= $isActivePet ? 'required' : 'disabled' ?>
-                  style="width:100%;"
-                ><?= e($oldReasonVal) ?></textarea>
-                <p class="caption muted" style="margin:0.35rem 0 0;">Our veterinary team will assess <?= e($p['pet_name']) ?> and determine any necessary exams, tests, or treatments during the visit.</p>
-              </div>
+          <div class="appt-pet-panel" data-pet-panel="medical" style="padding: 1rem 1.2rem;"<?= $isMedical ? '' : ' hidden' ?>>
+            <input type="hidden" name="selected_pets[]" value="<?= $pid ?>" data-pet-selected-input <?= ($isMedical && $isActivePet) ? '' : 'disabled' ?>>
+            <div class="field" style="margin:0;">
+              <label for="pet-reason-<?= $pid ?>" style="display:block;margin-bottom:0.35rem;font-weight:600;">
+                Reason for Visit <span style="color:#dc2626;">*</span>
+              </label>
+              <textarea
+                id="pet-reason-<?= $pid ?>"
+                name="pet_reasons[<?= $pid ?>]"
+                rows="3"
+                maxlength="500"
+                placeholder="Describe symptoms, reason for checkup, or concerns for <?= e($p['pet_name']) ?>..."
+                data-pet-reason-input="<?= $pid ?>"
+                <?= ($isMedical && $isActivePet) ? 'required' : 'disabled' ?>
+                style="width:100%;"
+              ><?= e($oldReasonVal) ?></textarea>
+              <p class="caption muted" style="margin:0.35rem 0 0;">Our veterinary team will assess <?= e($p['pet_name']) ?> and determine any necessary exams, tests, or treatments during the visit.</p>
             </div>
-          <?php else: ?>
-          <div class="appt-svc-list">
+          </div>
+          <div class="appt-pet-panel appt-svc-list" data-pet-panel="grooming"<?= !$isMedical ? '' : ' hidden' ?>>
             <?php foreach ($services as $s):
               $sid = (int)$s['service_id'];
               $isChecked = in_array($sid, $selected[$pid] ?? [], true);
@@ -1338,6 +1371,7 @@ $scheduleConfig = [
                   data-price="<?= (float)$s['base_price'] ?>"
                   data-mins="<?= $mins ?>"
                   <?= $isChecked ? 'checked' : '' ?>
+                  <?= (!$isMedical && $isActivePet) ? '' : 'disabled' ?>
                 >
                 <span class="appt-svc-body">
                   <span class="appt-svc-name"><?= e($s['service_name']) ?></span>
@@ -1358,7 +1392,6 @@ $scheduleConfig = [
               </label>
             <?php endforeach; ?>
           </div>
-          <?php endif; ?>
         </fieldset>
       <?php endforeach; ?>
 
@@ -1511,12 +1544,103 @@ $scheduleConfig = [
           <?php endif; ?>
         </div>
 
+        <input type="hidden" name="payment_method" id="grooming-payment-method-input" value="<?= e($oldPaymentMethod) ?>"<?= $isMedical ? ' disabled' : '' ?>>
+        <?php if (!$isMedical && isset($errors['payment_method'])): ?>
+          <div class="field-error" style="margin-bottom: 0.75rem;"><?= e($errors['payment_method']) ?></div>
+        <?php endif; ?>
+
         <div class="appt-form-actions">
           <a class="btn secondary" href="/appointments">Cancel</a>
           <button class="btn" type="submit">Submit request</button>
         </div>
       </div>
     </form>
+
+    <dialog class="modal modal-checkout-flow" id="grooming-payment-modal" aria-labelledby="gpay-modal-title">
+      <div class="modal-head">
+        <h3 id="gpay-modal-title">Payment Method &middot; Grooming Services</h3>
+        <button type="button" class="btn ghost btn-sm" data-gpay-close aria-label="Close payment method dialog">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="co-step">
+          <div class="co-pay-summary-bar">
+            <span class="caption" data-gpay-summary-label>Grooming appointment</span>
+            <strong class="price tabular" data-gpay-summary-total>₱0.00</strong>
+          </div>
+
+          <p class="co-pay-prompt">Choose your payment method</p>
+
+          <div class="co-pay-options" role="radiogroup" aria-label="Payment method">
+            <?php if ($cashEnabled): ?>
+              <button
+                type="button"
+                class="co-pay-option"
+                role="radio"
+                aria-checked="false"
+                data-gpay-option="cash"
+              >
+                <span class="co-pay-option-main">
+                  <strong>Cash (Pay at Salon)</strong>
+                  <span class="caption">Pay in cash at the grooming salon counter</span>
+                </span>
+                <span class="co-pay-radio-dot" aria-hidden="true"></span>
+              </button>
+            <?php endif; ?>
+
+            <button
+              type="button"
+              class="co-pay-option <?= $gcashAvailable ? '' : 'is-disabled' ?>"
+              role="radio"
+              aria-checked="false"
+              aria-disabled="<?= $gcashAvailable ? 'false' : 'true' ?>"
+              data-gpay-option="gcash"
+              <?= $gcashAvailable ? '' : 'disabled' ?>
+            >
+              <span class="co-pay-option-main">
+                <strong>GCash</strong>
+                <?php if ($gcashAvailable): ?>
+                  <span class="caption">Online wallet payment</span>
+                <?php elseif (!$gcashEnabled): ?>
+                  <span class="co-pay-unregistered">Not enabled by Grooming Services</span>
+                <?php else: ?>
+                  <span class="co-pay-unregistered">No account registered</span>
+                <?php endif; ?>
+              </span>
+              <span class="co-pay-radio-dot" aria-hidden="true"></span>
+            </button>
+
+            <button
+              type="button"
+              class="co-pay-option <?= $mayaAvailable ? '' : 'is-disabled' ?>"
+              role="radio"
+              aria-checked="false"
+              aria-disabled="<?= $mayaAvailable ? 'false' : 'true' ?>"
+              data-gpay-option="maya"
+              <?= $mayaAvailable ? '' : 'disabled' ?>
+            >
+              <span class="co-pay-option-main">
+                <strong>Maya</strong>
+                <?php if ($mayaAvailable): ?>
+                  <span class="caption">Online wallet payment</span>
+                <?php elseif (!$mayaEnabled): ?>
+                  <span class="co-pay-unregistered">Not enabled by Grooming Services</span>
+                <?php else: ?>
+                  <span class="co-pay-unregistered">No account registered</span>
+                <?php endif; ?>
+              </span>
+              <span class="co-pay-radio-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+
+          <div class="flash flash-error" data-gpay-error role="alert" hidden></div>
+
+          <div class="co-foot co-foot-split">
+            <button type="button" class="btn secondary" data-gpay-close>Back</button>
+            <button type="button" class="btn co-primary-btn" data-gpay-confirm disabled>Confirm</button>
+          </div>
+        </div>
+      </div>
+    </dialog>
   <?php endif; ?>
 </div>
 
@@ -1524,12 +1648,40 @@ $scheduleConfig = [
 (function () {
   'use strict';
 
+  var unitTabs = document.querySelectorAll('[data-appt-unit-tab]');
+  var headingEl = document.querySelector('[data-appt-heading]');
   var form = document.querySelector('[data-appointment-form]');
-  if (!form) return;
+  if (!form) {
+    unitTabs.forEach(function (tab) {
+      tab.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        var nextType = tab.getAttribute('data-appt-unit-tab') === 'medical' ? 'medical' : 'grooming';
+        var nextMedical = nextType === 'medical';
+        unitTabs.forEach(function (t) {
+          var sel = t.getAttribute('data-appt-unit-tab') === nextType;
+          t.classList.toggle('is-active', sel);
+          t.setAttribute('aria-selected', sel ? 'true' : 'false');
+          if (sel) t.setAttribute('aria-current', 'page');
+          else t.removeAttribute('aria-current');
+        });
+        var nextHeading = nextMedical ? 'Request a veterinary appointment' : 'Request a grooming appointment';
+        if (headingEl) headingEl.textContent = nextHeading;
+        document.title = nextHeading;
+        try {
+          if (window.history && typeof window.history.replaceState === 'function') {
+            window.history.replaceState(null, '', '/appointments/new?type=' + nextType);
+          }
+        } catch (e) {}
+      });
+    });
+    return;
+  }
 
   // ---- Pet-first selection & per-pet service/reason sync ---------------
   var isMedical = form.getAttribute('data-appointment-type') === 'medical';
+  var apptTypeInput = form.querySelector('input[name="appointment_type"]');
   var petSelector = form.querySelector('[data-pet-selector]');
+  var petUnavailNote = form.querySelector('[data-pet-unavail-note]');
   var petErrorsWrap = form.querySelector('[data-pet-errors]');
   var petClientErrEl = form.querySelector('[data-pet-client-error]');
   var summaryBar = form.querySelector('[data-summary-bar]');
@@ -1565,38 +1717,77 @@ $scheduleConfig = [
     var activeCount = 0;
     form.querySelectorAll('[data-pet-card]').forEach(function (card) {
       var petId = card.getAttribute('data-pet-card');
-      var isActive = !card.hasAttribute('hidden');
-      if (isActive) activeCount += 1;
-
-      var badge = card.querySelector('[data-pet-badge="' + petId + '"]');
       var pillBtn = form.querySelector('[data-pet-toggle="' + petId + '"]');
       var pillMeta = form.querySelector('[data-pet-pill-meta="' + petId + '"]');
       var species = pillBtn ? (pillBtn.getAttribute('data-pet-species') || '') : '';
-      if (isMedical) {
-        var reasonEl = card.querySelector('[data-pet-reason-input]');
-        var selInput = card.querySelector('[data-pet-selected-input]');
-        if (selInput) selInput.disabled = !isActive;
-        if (reasonEl) {
-          reasonEl.disabled = !isActive;
-          reasonEl.required = isActive;
+      var hasOpenVisit = pillBtn ? (pillBtn.getAttribute('data-has-open-visit') === '1') : false;
+      var isUnavailable = isMedical && hasOpenVisit;
+
+      if (isUnavailable && !card.hasAttribute('hidden')) {
+        card.setAttribute('hidden', 'hidden');
+      }
+      var isActive = !isUnavailable && !card.hasAttribute('hidden');
+      if (isActive) activeCount += 1;
+
+      var badge = card.querySelector('[data-pet-badge="' + petId + '"]');
+      var medPanel = card.querySelector('[data-pet-panel="medical"]');
+      var groomPanel = card.querySelector('[data-pet-panel="grooming"]');
+      var reasonEl = card.querySelector('[data-pet-reason-input]');
+      var selInput = card.querySelector('[data-pet-selected-input]');
+      var boxes = card.querySelectorAll('input[type="checkbox"][data-pet-id]');
+
+      if (medPanel) {
+        if (isMedical) medPanel.removeAttribute('hidden');
+        else medPanel.setAttribute('hidden', 'hidden');
+      }
+      if (groomPanel) {
+        if (isMedical) groomPanel.setAttribute('hidden', 'hidden');
+        else groomPanel.removeAttribute('hidden');
+      }
+
+      if (selInput) selInput.disabled = !(isMedical && isActive);
+      if (reasonEl) {
+        reasonEl.disabled = !(isMedical && isActive);
+        reasonEl.required = Boolean(isMedical && isActive);
+      }
+
+      if (pillBtn) {
+        pillBtn.classList.toggle('is-unavailable', isUnavailable);
+        pillBtn.disabled = isUnavailable;
+        if (isUnavailable) {
+          pillBtn.setAttribute('title', 'This pet currently has an open veterinary visit');
+        } else {
+          pillBtn.removeAttribute('title');
         }
+        pillBtn.classList.toggle('is-active', isActive);
+        pillBtn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      }
+
+      if (isMedical) {
+        boxes.forEach(function (cb) {
+          cb.disabled = true;
+        });
         var hasReason = reasonEl ? reasonEl.value.trim().length > 0 : false;
         if (badge) {
           badge.textContent = hasReason ? 'Reason added' : 'Reason required';
           badge.classList.toggle('has-selection', hasReason);
         }
-        if (pillBtn) {
-          pillBtn.classList.toggle('is-active', isActive);
-          pillBtn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-        }
         if (pillMeta) {
-          pillMeta.textContent = !isActive ? species : (hasReason ? (species + ' · Reason added') : (species + ' · Selected'));
+          if (isUnavailable) {
+            pillMeta.textContent = 'Unavailable · Active Visit Open';
+            pillMeta.style.color = '#b45309';
+            pillMeta.style.fontWeight = '600';
+          } else {
+            pillMeta.style.color = '';
+            pillMeta.style.fontWeight = '';
+            pillMeta.textContent = !isActive ? species : (hasReason ? (species + ' · Reason added') : (species + ' · Selected'));
+          }
         }
       } else {
-        var boxes = card.querySelectorAll('input[type="checkbox"][data-pet-id]');
         var count = 0;
         var mins = 0;
         boxes.forEach(function (cb) {
+          cb.disabled = !isActive;
           var row = cb.closest('.appt-svc-row');
           if (row) row.classList.toggle('is-selected', cb.checked);
           if (cb.checked) {
@@ -1608,11 +1799,9 @@ $scheduleConfig = [
           badge.textContent = count === 0 ? '0 selected' : count + ' selected · ' + mins + ' min';
           badge.classList.toggle('has-selection', count > 0);
         }
-        if (pillBtn) {
-          pillBtn.classList.toggle('is-active', isActive);
-          pillBtn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-        }
         if (pillMeta) {
+          pillMeta.style.color = '';
+          pillMeta.style.fontWeight = '';
           if (!isActive) {
             pillMeta.textContent = species;
           } else if (count > 0) {
@@ -1624,14 +1813,22 @@ $scheduleConfig = [
       }
     });
 
+    if (petUnavailNote) {
+      if (isMedical) petUnavailNote.removeAttribute('hidden');
+      else petUnavailNote.setAttribute('hidden', 'hidden');
+    }
+
     if (summaryBar) {
-      if (activeCount > 0) {
+      if (!isMedical && activeCount > 0) {
         summaryBar.removeAttribute('hidden');
       } else {
         summaryBar.setAttribute('hidden', 'hidden');
       }
     }
     if (servicesEmptyEl) {
+      servicesEmptyEl.textContent = isMedical
+        ? 'Select one or more pets above to provide the reason for visit.'
+        : 'Select one or more pets above to choose grooming services.';
       if (activeCount > 0) {
         servicesEmptyEl.setAttribute('hidden', 'hidden');
       } else {
@@ -2532,7 +2729,260 @@ $scheduleConfig = [
       picker.scrollIntoView({ behavior: 'smooth', block: 'center' });
       var firstDay = picker.querySelector('.appt-quick-chip, .appt-cal-day:not(:disabled)');
       if (firstDay) firstDay.focus();
+      return;
     }
+
+    if (!isMedical && groomingPayModal && !groomingPayConfirmed) {
+      ev.preventDefault();
+      openGroomingPaymentModal();
+    }
+  });
+
+  // Grooming Services Payment Method Modal (mirrors Shop Proceed to Payment)
+  var groomingPayModal = document.getElementById('grooming-payment-modal');
+  var groomingPayInput = document.getElementById('grooming-payment-method-input');
+  var groomingPayConfirmed = false;
+  var groomingSelectedPay = groomingPayInput ? (groomingPayInput.value || '') : '';
+
+  function openGroomingPaymentModal() {
+    if (!groomingPayModal) return;
+    var activeCards = getActivePetCards();
+    var svcCount = 0;
+    var totalPhp = 0;
+    activeCards.forEach(function (card) {
+      card.querySelectorAll('input[type="checkbox"][data-pet-id]:checked').forEach(function (cb) {
+        svcCount += 1;
+        var p = parseFloat(cb.getAttribute('data-price') || '0');
+        if (!isNaN(p)) totalPhp += p;
+      });
+    });
+
+    var sumLabel = groomingPayModal.querySelector('[data-gpay-summary-label]');
+    var sumTotal = groomingPayModal.querySelector('[data-gpay-summary-total]');
+    var errBox = groomingPayModal.querySelector('[data-gpay-error]');
+    if (sumLabel) {
+      sumLabel.textContent = activeCards.length + ' pet' + (activeCards.length === 1 ? '' : 's') + ' · ' + svcCount + ' service' + (svcCount === 1 ? '' : 's');
+    }
+    if (sumTotal) {
+      sumTotal.textContent = '₱' + totalPhp.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+    if (errBox) {
+      errBox.textContent = '';
+      errBox.hidden = true;
+    }
+
+    syncGroomingPayOptions();
+    if (typeof groomingPayModal.showModal === 'function') {
+      if (!groomingPayModal.open) groomingPayModal.showModal();
+    } else {
+      groomingPayModal.setAttribute('open', 'open');
+    }
+  }
+
+  function closeGroomingPaymentModal() {
+    if (!groomingPayModal) return;
+    if (typeof groomingPayModal.close === 'function') {
+      if (groomingPayModal.open) groomingPayModal.close();
+    } else {
+      groomingPayModal.removeAttribute('open');
+    }
+  }
+
+  function syncGroomingPayOptions() {
+    if (!groomingPayModal) return;
+    var opts = groomingPayModal.querySelectorAll('[data-gpay-option]');
+    var confirmBtn = groomingPayModal.querySelector('[data-gpay-confirm]');
+    var validSelected = false;
+    opts.forEach(function (btn) {
+      var val = btn.getAttribute('data-gpay-option') || '';
+      var isSel = !btn.disabled && groomingSelectedPay !== '' && val === groomingSelectedPay;
+      if (isSel) validSelected = true;
+      btn.classList.toggle('is-selected', isSel);
+      btn.setAttribute('aria-checked', isSel ? 'true' : 'false');
+    });
+    if (!validSelected) groomingSelectedPay = '';
+    if (confirmBtn) confirmBtn.disabled = !validSelected;
+  }
+
+  if (groomingPayModal) {
+    groomingPayModal.querySelectorAll('[data-gpay-option]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (btn.disabled || btn.classList.contains('is-disabled')) return;
+        groomingSelectedPay = btn.getAttribute('data-gpay-option') || '';
+        var errBox = groomingPayModal.querySelector('[data-gpay-error]');
+        if (errBox) { errBox.textContent = ''; errBox.hidden = true; }
+        syncGroomingPayOptions();
+      });
+    });
+
+    groomingPayModal.querySelectorAll('[data-gpay-close]').forEach(function (btn) {
+      btn.addEventListener('click', closeGroomingPaymentModal);
+    });
+
+    groomingPayModal.addEventListener('click', function (ev) {
+      if (ev.target === groomingPayModal) closeGroomingPaymentModal();
+    });
+
+    var gpayConfirmBtn = groomingPayModal.querySelector('[data-gpay-confirm]');
+    if (gpayConfirmBtn) {
+      gpayConfirmBtn.addEventListener('click', function () {
+        if (!groomingSelectedPay) {
+          var errBox = groomingPayModal.querySelector('[data-gpay-error]');
+          if (errBox) {
+            errBox.textContent = 'Please choose a payment method.';
+            errBox.hidden = false;
+          }
+          return;
+        }
+        if (groomingPayInput) groomingPayInput.value = groomingSelectedPay;
+
+        var isOnlineWallet = (groomingSelectedPay === 'gcash' || groomingSelectedPay === 'maya');
+        if (!isOnlineWallet) {
+          groomingPayConfirmed = true;
+          gpayConfirmBtn.disabled = true;
+          gpayConfirmBtn.textContent = 'Submitting...';
+          form.submit();
+          return;
+        }
+
+        // Open simulated GCash / Maya QR payment link in a new tab (mirrors Shop checkout)
+        var brand = groomingSelectedPay === 'maya' ? 'Maya' : 'GCash';
+        var bg = groomingSelectedPay === 'maya' ? '#091b18' : '#0057e7';
+        var gwWin = null;
+        try {
+          gwWin = window.open('about:blank', '_blank');
+          if (gwWin && gwWin.document) {
+            gwWin.document.open();
+            gwWin.document.write(
+              '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>Connecting to ' + brand + '…</title>' +
+              '<style>body{margin:0;min-height:100vh;display:flex;flex-direction:column;font-family:system-ui,sans-serif;background:#eceff4;color:#1b2a4a}' +
+              '.h{height:96px;background:' + bg + ';display:flex;align-items:center;justify-content:center;color:#fff;font-size:1.4rem;font-weight:700}' +
+              '.b{margin:48px auto;background:#fff;padding:28px 36px;border-radius:10px;box-shadow:0 8px 24px rgba(15,23,42,.08);text-align:center;font-weight:600}</style>' +
+              '</head><body><div class="h">' + brand + '</div><div class="b">Preparing your secure ' + brand + ' payment link…</div></body></html>'
+            );
+            gwWin.document.close();
+          }
+        } catch (e) {
+          gwWin = null;
+        }
+
+        var errBox = groomingPayModal.querySelector('[data-gpay-error]');
+        if (errBox) {
+          errBox.textContent = '';
+          errBox.hidden = true;
+        }
+        gpayConfirmBtn.disabled = true;
+        gpayConfirmBtn.textContent = 'Opening ' + brand + '…';
+
+        fetch(form.getAttribute('action') || '/appointments', {
+          method: 'POST',
+          headers: {
+            'X-Requested-With': 'XMLHttpRequest',
+            'Accept': 'application/json'
+          },
+          body: new FormData(form),
+          credentials: 'same-origin'
+        })
+          .then(function (resp) {
+            return resp.json().catch(function () { return null; }).then(function (data) {
+              return { ok: resp.ok, data: data };
+            });
+          })
+          .then(function (res) {
+            gpayConfirmBtn.disabled = false;
+            gpayConfirmBtn.textContent = 'Confirm';
+            if (res.ok && res.data && res.data.ok && res.data.redirect_url) {
+              closeGroomingPaymentModal();
+              if (gwWin && !gwWin.closed) {
+                gwWin.location.href = res.data.redirect_url;
+                return;
+              }
+              window.location.href = res.data.redirect_url;
+              return;
+            }
+            if (gwWin && !gwWin.closed) {
+              try { gwWin.close(); } catch (e) {}
+            }
+            if (errBox) {
+              errBox.textContent = (res.data && res.data.error) ? res.data.error : 'Unable to start online payment. Please try again.';
+              errBox.hidden = false;
+            }
+          })
+          .catch(function () {
+            if (gwWin && !gwWin.closed) {
+              try { gwWin.close(); } catch (e) {}
+            }
+            gpayConfirmBtn.disabled = false;
+            gpayConfirmBtn.textContent = 'Confirm';
+            if (errBox) {
+              errBox.textContent = 'Network error while opening payment link. Please try again.';
+              errBox.hidden = false;
+            }
+          });
+      });
+    }
+  }
+
+  function switchAppointmentUnit(nextType) {
+    var normalized = nextType === 'medical' ? 'medical' : 'grooming';
+    var nextMedical = normalized === 'medical';
+    if (nextMedical === isMedical) return;
+
+    isMedical = nextMedical;
+    form.setAttribute('data-appointment-type', normalized);
+    if (apptTypeInput) apptTypeInput.value = normalized;
+    if (groomingPayInput) groomingPayInput.disabled = isMedical;
+    groomingPayConfirmed = false;
+
+    unitTabs.forEach(function (t) {
+      var sel = t.getAttribute('data-appt-unit-tab') === normalized;
+      t.classList.toggle('is-active', sel);
+      t.setAttribute('aria-selected', sel ? 'true' : 'false');
+      if (sel) t.setAttribute('aria-current', 'page');
+      else t.removeAttribute('aria-current');
+    });
+
+    var nextHeading = isMedical ? 'Request a veterinary appointment' : 'Request a grooming appointment';
+    if (headingEl) headingEl.textContent = nextHeading;
+    document.title = nextHeading;
+
+    try {
+      if (window.history && typeof window.history.replaceState === 'function') {
+        window.history.replaceState(null, '', '/appointments/new?type=' + normalized);
+      }
+    } catch (e) {}
+
+    clearPetClientError();
+    clearClientError();
+    syncPetSelectionUI();
+
+    // Animate only the swapped pet card panels
+    form.querySelectorAll('[data-pet-card]:not([hidden]) [data-pet-panel="' + normalized + '"]').forEach(function (panel) {
+      panel.classList.remove('is-panel-entering');
+      void panel.offsetWidth;
+      panel.classList.add('is-panel-entering');
+      panel.addEventListener('animationend', function onPanelDone() {
+        panel.removeEventListener('animationend', onPanelDone);
+        panel.classList.remove('is-panel-entering');
+      });
+    });
+
+    if (cfg.operatingHoursByType && cfg.operatingHoursByType[normalized]) {
+      cfg.operatingHours = cfg.operatingHoursByType[normalized];
+      opHours = cfg.operatingHours;
+      renderQuickDates();
+      renderCalendar();
+      renderSlots();
+      syncHiddenInputsAndPill();
+    }
+  }
+
+  unitTabs.forEach(function (tab) {
+    tab.addEventListener('click', function (ev) {
+      if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
+      ev.preventDefault();
+      switchAppointmentUnit(tab.getAttribute('data-appt-unit-tab'));
+    });
   });
 
   syncHiddenInputsAndPill();

@@ -31,9 +31,15 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
         · Owner: <?= e($a['customer_name']) ?>
       </p>
     </div>
-    <?php if (empty($vet['is_oversight']) && !$isAssistant): ?>
+    <?php if (empty($vet['is_oversight'])): ?>
       <div class="vet-page-actions">
         <?php if ($st === 'Confirmed'): ?>
+          <form method="post" action="/vetclinic/vet/appointments/<?= (int)$a['appointment_id'] ?>/check-in" style="display:inline-flex;align-items:center;gap:0.65rem;flex-wrap:wrap;">
+            <?= CSRF::field() ?>
+            <button type="submit" class="vet-btn vet-btn-primary" data-vet-submit>Check In Patient</button>
+            <span class="vet-muted" style="font-size:0.84rem;">Check in patient before starting consultation</span>
+          </form>
+        <?php elseif ($st === 'Checked-In' && !$isAssistant): ?>
           <form method="post" action="/vetclinic/vet/appointments/<?= (int)$a['appointment_id'] ?>/status">
             <?= CSRF::field() ?>
             <input type="hidden" name="status" value="In Progress">
@@ -95,13 +101,15 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
                       <a href="/vet/clinical/consultations/<?= (int)$existingMr['medical_record_id'] ?>" class="vet-btn vet-btn-primary vet-btn-sm">
                         <?= $isColleagueMr ? 'Join Consultation' : ('Open ' . e($existingMr['record_number'])) ?>
                       </a>
-                    <?php elseif (empty($openConsultationPetIds[$pid]) && empty($vet['is_oversight'])): ?>
+                    <?php elseif (in_array($st, ['Checked-In', 'In Progress'], true) && empty($openConsultationPetIds[$pid]) && empty($vet['is_oversight'])): ?>
                       <form method="post" action="/vet/clinical/consultations/start" style="display:inline;">
                         <?= CSRF::field() ?>
                         <input type="hidden" name="appointment_id" value="<?= (int)$a['appointment_id'] ?>">
                         <input type="hidden" name="pet_id" value="<?= $pid ?>">
                         <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</button>
                       </form>
+                    <?php elseif ($st === 'Confirmed' && empty($vet['is_oversight'])): ?>
+                      <span class="vet-muted" style="font-size:0.8rem;">Check in patient before starting consultation</span>
                     <?php else: ?>
                       <a href="/vetclinic/vet/appointments" class="vet-btn vet-btn-secondary vet-btn-sm">
                         View Appointments

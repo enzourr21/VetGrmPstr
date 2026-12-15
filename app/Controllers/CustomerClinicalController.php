@@ -76,17 +76,37 @@ final class CustomerClinicalController extends Controller
         $settings = VetClinicalSettingsService::getSettings($this->db);
 
         $rStmt = $this->db->prepare(
-            "SELECT mr.medical_record_id, mr.record_number, mr.record_status, mr.assessment_stage,
-                    mr.has_post_finalization_addendum, mr.encounter_started_at, mr.initial_assessment_completed_at,
-                    COALESCE(mr.initial_assessment_completed_at, mr.encounter_started_at) AS header_display_at,
-                    CONCAT(att.first_name, ' ', att.last_name) AS attending_name,
+            "SELECT mr.medical_record_id, mr.record_number,
+                    COALESCE(ce_latest.visit_status, mr.record_status) AS record_status,
+                    COALESCE(ce_latest.assessment_stage, mr.assessment_stage) AS assessment_stage,
+                    COALESCE(ce_latest.finalization_type, mr.finalization_type) AS finalization_type,
+                    mr.has_post_finalization_addendum,
+                    COALESCE(ce_latest.encounter_started_at, mr.encounter_started_at) AS encounter_started_at,
+                    mr.initial_assessment_completed_at,
+                    COALESCE(ce_latest.intake_completed_at, ce_latest.encounter_started_at, mr.initial_assessment_completed_at, mr.encounter_started_at) AS header_display_at,
+                    COALESCE(
+                        NULLIF(TRIM(CONCAT(att_ce.first_name, ' ', att_ce.last_name)), ''),
+                        NULLIF(TRIM(CONCAT(att_fin.first_name, ' ', att_fin.last_name)), ''),
+                        NULLIF(TRIM(CONCAT(att.first_name, ' ', att.last_name)), '')
+                    ) AS attending_name,
                     (SELECT COUNT(*) FROM clinical_encounter ce
                       WHERE ce.medical_record_id = mr.medical_record_id
                         AND ce.business_unit_id = mr.business_unit_id) AS encounter_count
              FROM medical_record mr
+             LEFT JOIN clinical_encounter ce_latest
+               ON ce_latest.encounter_id = (
+                   SELECT ce_sub.encounter_id
+                   FROM clinical_encounter ce_sub
+                   WHERE ce_sub.medical_record_id = mr.medical_record_id
+                     AND ce_sub.business_unit_id = mr.business_unit_id
+                   ORDER BY ce_sub.visit_number DESC, ce_sub.encounter_id DESC
+                   LIMIT 1
+               )
              LEFT JOIN employee att ON att.employee_id = mr.attending_employee_id
+             LEFT JOIN employee att_ce ON att_ce.employee_id = ce_latest.attending_employee_id
+             LEFT JOIN employee att_fin ON att_fin.employee_id = ce_latest.finalized_by_employee_id
              WHERE mr.pet_id = ? AND mr.customer_id = ? AND mr.business_unit_id = ?
-             ORDER BY COALESCE(mr.initial_assessment_completed_at, mr.encounter_started_at) DESC, mr.medical_record_id DESC"
+             ORDER BY COALESCE(ce_latest.intake_completed_at, ce_latest.encounter_started_at, mr.initial_assessment_completed_at, mr.encounter_started_at) DESC, mr.medical_record_id DESC"
         );
         $rStmt->execute([$id, $cid, self::UNIT_ID]);
         $consultations = $rStmt->fetchAll();
@@ -182,12 +202,20 @@ final class CustomerClinicalController extends Controller
         if ($safeRecordNumber === null || $safeRecordNumber === '') {
             $safeRecordNumber = (string)$id;
         }
+        $activeRxList = array_filter(
+            $detail['prescriptions'] ?? [],
+            static function (array $rx): bool {
+                $st = strtoupper((string)($rx['rx_status'] ?? 'ACTIVE'));
+                return $st !== 'DISCONTINUED' && $st !== 'CANCELLED';
+            }
+        );
+        $filePrefix = $activeRxList !== [] ? 'Medical-Record-Digital-Rx-' : 'Medical-Record-';
         $bytes = (int)filesize($pdfPath);
 
         if (!headers_sent()) {
             http_response_code(200);
             header('Content-Type: application/pdf');
-            header('Content-Disposition: attachment; filename="Digital-Rx-' . $safeRecordNumber . '.pdf"');
+            header('Content-Disposition: attachment; filename="' . $filePrefix . $safeRecordNumber . '.pdf"');
             header('Content-Length: ' . $bytes);
             header('X-Content-Type-Options: nosniff');
             header('Cache-Control: private, no-store');

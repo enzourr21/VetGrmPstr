@@ -1,28 +1,13 @@
 <?php
 $ordersTab = $ordersTab ?? 'queue';
 $ordersList = $orders ?? [];
-$totalOrders = count($ordersList);
 $unitQuery = (string)($unitQuery ?? '');
 $allowVoidRemoval = !empty($canRemoveVoidedOrders) || (!isset($canRemoveVoidedOrders) && !empty($canManageVoidedOrders));
-
-$tabs = [
-    'queue' => 'Order Queue',
-    'delivery' => 'Delivery Orders',
-    'pickup' => 'Pickup Orders',
-    'voided' => 'Voided Orders',
-];
 
 $bmRemitBase = (!empty($isSuper) && str_contains((string)($_SERVER['REQUEST_URI'] ?? ''), '/manager/units/'))
     ? '/manager/units/' . (int)$unitId . '/orders'
     : '/manager/orders';
 ?>
-
-<div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
-  <div>
-    <h2 style="margin: 0;"><?= e($tabs[$ordersTab] ?? 'Orders') ?> (<?= $totalOrders ?>)</h2>
-  </div>
-  <span class="caption"><?= $totalOrders ?> order<?= $totalOrders === 1 ? '' : 's' ?> found</span>
-</div>
 
 <?php if ($ordersTab === 'voided'): ?>
   <?php if (empty($ordersList)): ?>

@@ -49,6 +49,9 @@ $r->get('/switch-interface', 'AuthController', 'switchInterface');
 $r->post('/switch-interface', 'AuthController', 'switchInterface');
 $r->post('/session/context', 'AuthController', 'switchContext');
 
+// Customer Homepage
+$r->get('/customer/home', 'CustomerHomeController', 'index');
+
 // Profile + pets
 $r->get('/profile', 'ProfileController', 'show');
 $r->post('/profile', 'ProfileController', 'update');
@@ -70,6 +73,9 @@ $r->get('/customer/consultations/{id}/digital-rx/download', 'CustomerClinicalCon
 $r->get('/appointments', 'AppointmentController', 'index');
 $r->get('/appointments/new', 'AppointmentController', 'create');
 $r->post('/appointments', 'AppointmentController', 'store');
+$r->get('/appointments/payments/simulate/{token}', 'AppointmentController', 'showSimulatedPayment');
+$r->post('/appointments/payments/simulate/{token}/complete', 'AppointmentController', 'completeSimulatedPayment');
+$r->post('/appointments/payments/simulate/{token}/cancel', 'AppointmentController', 'cancelSimulatedPayment');
 $r->get('/appointments/{id}', 'AppointmentController', 'show');
 $r->post('/appointments/{id}/accept-proposal', 'AppointmentController', 'acceptProposal');
 $r->post('/appointments/{id}/propose-schedule', 'AppointmentController', 'proposeSchedule');
@@ -326,6 +332,8 @@ $r->post('/vetclinic/receptionist/appointments/requests/{id}/propose', 'VetClini
 $r->post('/vetclinic/receptionist/appointments/requests/{id}/reject', 'VetClinicReceptionistController', 'rejectRequest');
 $r->post('/vetclinic/receptionist/appointments/walk-in', 'VetClinicReceptionistController', 'createWalkIn');
 $r->post('/vetclinic/receptionist/appointments/walk-ins/{id}/cancel', 'VetClinicReceptionistController', 'cancelWalkIn');
+$r->post('/vetclinic/receptionist/appointments/{id}/check-in', 'VetClinicReceptionistController', 'checkInAppointment');
+$r->post('/vetclinic/receptionist/appointments/{id}/no-show', 'VetClinicReceptionistController', 'markNoShow');
 $r->get('/vetclinic/receptionist/customers/search', 'VetClinicReceptionistController', 'searchCustomers');
 $r->get('/vetclinic/receptionist/customers/{id}/pets', 'VetClinicReceptionistController', 'customerPets');
 $r->get('/vetclinic/receptionist/billing', 'VetClinicReceptionistController', 'billing');
@@ -355,6 +363,7 @@ $r->get('/vetclinic/vet/overview', 'VeterinarianController', 'overview');
 $r->get('/vetclinic/vet/appointments', 'VeterinarianController', 'appointments');
 $r->get('/vetclinic/vet/appointments/{id}/modal-data', 'VeterinarianController', 'appointmentModalData');
 $r->post('/vetclinic/vet/appointments/{id}/start-consultation', 'VeterinarianController', 'startConsultationFromModal');
+$r->post('/vetclinic/vet/appointments/{id}/check-in', 'VeterinarianController', 'checkInAppointment');
 $r->get('/vetclinic/vet/appointments/{id}', 'VeterinarianController', 'appointmentDetail');
 $r->post('/vetclinic/vet/appointments/{id}/status', 'VeterinarianController', 'updateAppointmentStatus');
 $r->get('/vetclinic/vet/patients', 'VeterinarianController', 'patients');

@@ -31,6 +31,7 @@ $displayStatusLabel = match (true) {
 
 $statusClass = match ($statusName) {
     'Confirmed', 'In Progress', 'Completed' => 'ok',
+    'Checked-In' => 'info',
     'Rejected', 'Cancelled', 'No-Show', 'Expired' => 'err',
     default => 'warn',
 };
@@ -65,7 +66,6 @@ $createdLabel = $createdTs !== false ? date('M j, Y · g:i A', $createdTs) : $cr
     <div>
       <p class="eyebrow" style="margin: 0 0 0.2rem 0;">Action Required</p>
       <h2 id="proposed-schedule-title" style="margin: 0; font-size: 1.2rem;">Proposed Alternative Schedule</h2>
-      <p class="muted" style="margin: 0.25rem 0 0 0;">Our <?= e($staffLabel) ?> suggested an alternative time for your visit. Review the schedule below and respond before the deadline.</p>
     </div>
     <span class="status warn">Awaiting Confirmation</span>
   </div>
@@ -74,7 +74,7 @@ $createdLabel = $createdTs !== false ? date('M j, Y · g:i A', $createdTs) : $cr
     <div style="margin-bottom: 1rem; padding: 0.75rem 1rem; border-radius: 8px; background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; font-size: 0.9rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;" data-proposal-deadline-banner>
       <span>
         <strong>20-Minute Response Window:</strong>
-        Please respond within 20 minutes, by <strong><?= e($deadlineManila) ?></strong> (Asia/Manila), or this request will be automatically cancelled.
+        Please respond within 20 minutes, by <strong><?= e($deadlineManila) ?></strong> or this request will be automatically cancelled.
       </span>
       <?php if ($expiresIsoUtc !== null): ?>
         <span class="tabular" style="font-weight: 700;" data-proposal-countdown="<?= e($expiresIsoUtc) ?>"></span>
@@ -239,6 +239,18 @@ document.addEventListener('DOMContentLoaded', function() {
         <?= e($prefDateLabel) ?> · <?= e($prefTimeLabel) ?>
       </p>
     <?php endif; ?>
+  <?php endif; ?>
+  <?php
+    $preferredPayRaw = strtolower(trim((string)($parsed['preferred_payment_method'] ?? '')));
+    $preferredPayLabel = match ($preferredPayRaw) {
+        'cash', 'cod' => 'Cash (Pay at Salon)',
+        'gcash' => 'GCash',
+        'maya' => 'Maya',
+        default => '',
+    };
+  ?>
+  <?php if (!$isMedical && $preferredPayLabel !== ''): ?>
+    <p class="muted" style="margin: <?= $canAccept ? '0' : '0.5rem 0 0 0' ?>;"><strong>Preferred Payment Method:</strong> <?= e($preferredPayLabel) ?></p>
   <?php endif; ?>
   <?php if ($showCustomerNotes): ?>
     <p class="muted" style="white-space: pre-line; margin: <?= $canAccept ? '0' : '0.5rem 0 0 0' ?>;"><strong>Notes:</strong> <?= e($customerNotes) ?></p>

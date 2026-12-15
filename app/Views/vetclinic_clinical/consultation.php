@@ -940,7 +940,7 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
                         <?= CSRF::field() ?>
                         <div class="vc-field">
                           <label for="vet_exam_findings">Physical Examination Findings *</label>
-                          <textarea id="vet_exam_findings" name="vet_exam_findings" rows="4" required><?= e($activeEncounter['vet_exam_findings'] ?? '') ?></textarea>
+                          <textarea id="vet_exam_findings" name="vet_exam_findings" rows="10" class="vc-sec02-textarea" required><?= e($activeEncounter['vet_exam_findings'] ?? '') ?></textarea>
                         </div>
                         <div class="vc-actions-end">
                           <button type="submit" class="vc-btn vc-btn-primary">Save Vet Exam</button>
@@ -1719,6 +1719,14 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
 
         <?php if ($isVet):
           $awaitingLabCount = isset($awaitingLabTestsCount) ? (int)$awaitingLabTestsCount : (int)$diagAwaiting;
+          $hasOrderedDiagnostics = false;
+          foreach ($diagnostics as $diagCheck) {
+              if (strtoupper((string)($diagCheck['status'] ?? '')) !== 'CANCELLED') {
+                  $hasOrderedDiagnostics = true;
+                  break;
+              }
+          }
+          $canHoldForLab = ($hasOrderedDiagnostics && $awaitingLabCount > 0);
           $finalizeBlockers = is_array($finalizationReadiness['blockers'] ?? null) ? $finalizationReadiness['blockers'] : [];
           $finalizeBtnLabel = $isNurseLed ? 'Finalize Visit' : 'Finalize Record';
         ?>
@@ -1748,7 +1756,7 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
                 <?php endif; ?>
               <?php endif; ?>
 
-              <?php if ($awaitingLabCount > 0): ?>
+              <?php if ($canHoldForLab): ?>
                 <form method="post" action="/vet/clinical/consultations/<?= $recordId ?>/hold">
                   <?= CSRF::field() ?>
                   <?php if ($activeEncId > 0): ?>
@@ -1759,7 +1767,7 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
               <?php else: ?>
                 <button
                   type="button"
-                  class="vc-btn vc-btn-secondary vc-btn-block"
+                  class="vc-btn vc-btn-muted-disabled vc-btn-block"
                   disabled
                   aria-disabled="true"
                   title="Order a diagnostic test in Section 05 on this visit first"

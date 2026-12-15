@@ -30,6 +30,7 @@ $hasBmRole = false;
 $switcherCtx = null;
 $adminInitials = 'SA';
 $customerInitials = 'CU';
+$customerWelcomeName = '';
 $activeWorkspaceInterface = (string)\App\Core\Session::get('active_workspace_interface', '');
 
 // Keep active operational interface synchronized when visiting operational routes directly
@@ -63,6 +64,7 @@ if ($isSignedIn && $baseContext === 'employee') {
     $last = $switcherCtx['last_name'] ?? '';
     if ($first !== '' || $last !== '') {
         $adminInitials = strtoupper(substr($first, 0, 1) . substr($last, 0, 1));
+        $customerWelcomeName = $first !== '' ? $first : $last;
     } else {
         $adminInitials = $isSuperAdmin ? 'SA' : 'EM';
     }
@@ -85,6 +87,7 @@ if ($isSignedIn && $baseContext === 'employee') {
         $cLast = trim((string)($cRow['last_name'] ?? ''));
         if ($cFirst !== '' || $cLast !== '') {
             $customerInitials = strtoupper(substr($cFirst, 0, 1) . substr($cLast, 0, 1));
+            $customerWelcomeName = $cFirst !== '' ? $cFirst : $cLast;
         }
     } catch (\Throwable $e) {
         $customerInitials = 'CU';
@@ -430,7 +433,8 @@ if ($isVetWorkspace) {
 <a class="skip" href="#main">Skip to content</a>
 <header class="topbar" data-topbar>
   <div class="topbar-inner">
-    <a class="brand" href="/" aria-label="PawCariño Home">
+    <?php $brandHref = ($isSignedIn && !$inStaffWorkspace && !$isIsolatedChrome) ? '/customer/home' : '/'; ?>
+    <a class="brand" href="<?= e($brandHref) ?>" aria-label="PawCariño Home">
       <img
         class="brand-logo-horizontal"
         src="/assets/images/branding/pawcarino-logo-horizontal.svg"
@@ -935,14 +939,18 @@ if ($isVetWorkspace) {
   <?php endif; ?>
 
 <?php else: /* Customer / Public navigation */ ?>
-  <?php if ($isSignedIn): /* Logged-in Customer interface: Products, Appointments & Orders only */ ?>
+  <?php if ($isSignedIn): /* Logged-in Customer interface: Home, Products, Appointments & Orders */ ?>
+      <a href="/customer/home" class="has-nav-icon <?= ($curPath === '/customer/home') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
+        <span>Home</span>
+      </a>
       <a href="/products" class="has-nav-icon <?= (str_starts_with($curPath, '/products') || str_starts_with($curPath, '/shop')) ? 'is-current' : '' ?>">
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"></path><line x1="3" y1="6" x2="21" y2="6"></line><path d="M16 10a4 4 0 0 1-8 0"></path></svg>
-        <span>Products</span>
+        <span>Shop</span>
       </a>
       <a href="/appointments" class="has-nav-icon <?= str_starts_with($curPath, '/appointments') ? 'is-current' : '' ?>">
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
-        <span>Appointments</span>
+        <span>My Appointments</span>
       </a>
       <a href="/orders" class="has-nav-icon <?= str_starts_with($curPath, '/orders') ? 'is-current' : '' ?>">
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
@@ -1046,7 +1054,20 @@ if ($isVetWorkspace) {
 <?php endif; ?>
 <?= $content ?>
 </main>
+<?php
+$showCustomerWelcomeToast = false;
+if ($isSignedIn && !$inStaffWorkspace && !$isIsolatedChrome && !$isAuthSignInOrOut && \App\Core\Session::get('show_customer_welcome')) {
+    \App\Core\Session::forget('show_customer_welcome');
+    $showCustomerWelcomeToast = true;
+}
+?>
 <div class="ui-toast-region" data-ui-toast-region aria-live="polite" aria-atomic="false">
+<?php if ($showCustomerWelcomeToast): ?>
+  <div class="ui-toast is-success" data-server-toast role="status">
+    <span class="ui-toast-text">Welcome back, <?= e($customerWelcomeName !== '' ? $customerWelcomeName : 'Customer') ?>!</span>
+    <button type="button" class="ui-toast-dismiss" data-toast-dismiss aria-label="Dismiss notification">&times;</button>
+  </div>
+<?php endif; ?>
 <?php foreach ($flashes as [$type, $msg]):
   $toastType = in_array($type, ['success', 'error', 'warn', 'info'], true) ? $type : 'info';
 ?>

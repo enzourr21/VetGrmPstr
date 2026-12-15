@@ -76,7 +76,7 @@ final class ShopController extends Controller
         $allProducts = $stmt->fetchAll();
 
         $this->render('shop/index', [
-            'title' => 'Products & Business Catalogs',
+            'title' => 'Shop',
             'units' => Units::all(),
             'counts' => $counts,
             'allProducts' => $allProducts,

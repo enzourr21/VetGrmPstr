@@ -556,7 +556,12 @@ main:has(.vc-modal-backdrop:not([hidden])) { z-index: 900; }
   opacity: 0.7;
 }
 
-/* Colorless Disabled Finalize Button */
+/* Colorless Disabled Action Buttons */
+.vc-btn:disabled,
+.vc-btn[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
 .vc-btn-muted-disabled,
 .vc-btn-muted-disabled:disabled {
   background: #f3f4f6;
@@ -691,6 +696,7 @@ main:has(.vc-modal-backdrop:not([hidden])) { z-index: 900; }
 .vc-sec06-confirm-stack .vc-field { margin-bottom: 0; }
 .vc-sec03-confirm-stack .vc-field label,
 .vc-sec06-confirm-stack .vc-field label { color: #78350f; }
+.vc-sec02-textarea { width: 100%; min-height: 240px; resize: vertical; line-height: 1.5; }
 .vc-sec03-textarea { width: 100%; min-height: 280px; resize: vertical; line-height: 1.5; }
 .vc-sec03-confirm-textarea { width: 100%; min-height: 280px; resize: vertical; background: #fff; border-color: #f59e0b; line-height: 1.5; }
 .vc-sec06-confirm-textarea { width: 100%; min-height: 88px; resize: vertical; background: #fff; border-color: #f59e0b; line-height: 1.45; }

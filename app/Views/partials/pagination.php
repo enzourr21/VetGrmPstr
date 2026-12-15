@@ -10,7 +10,8 @@
  * - string $paginationPageParam (optional, default 'page')
  */
 $pg = $pagination ?? null;
-if (!is_array($pg) || (int)($pg['pages'] ?? 1) <= 1) {
+$pgAlwaysShow = !empty($paginationAlwaysShow);
+if (!is_array($pg) || (!$pgAlwaysShow && (int)($pg['pages'] ?? 1) <= 1) || (int)($pg['total'] ?? 0) <= 0) {
     return;
 }
 

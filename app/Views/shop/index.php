@@ -14,8 +14,53 @@ $unitImageById = [
 <div data-products-root data-signed-in="<?= $signedIn ? '1' : '0' ?>">
 <div class="page-header">
   <div>
-    <h1>Products &amp; Business Catalogs</h1>
+    <h1>Shop</h1>
   </div>
+</div>
+
+<div class="shop-search-bar" style="margin-bottom: 1.75rem;">
+  <form
+    class="hero-search-form home-secondary-search home-search-combobox"
+    method="get"
+    action="/search"
+    role="search"
+    data-home-search-combobox
+    data-suggest-url="/search/suggestions"
+    data-max-suggestions="3"
+    style="margin: 0; max-width: 100%;"
+  >
+    <span class="hero-search-icon" aria-hidden="true">
+      <svg class="home-search-svg-lens" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="11" cy="11" r="8"></circle>
+        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+      </svg>
+      <span class="home-search-spinner" aria-hidden="true"></span>
+    </span>
+    <input
+      id="shop-catalog-search"
+      class="hero-search-input"
+      type="search"
+      name="q"
+      role="combobox"
+      autocomplete="off"
+      aria-autocomplete="list"
+      aria-expanded="false"
+      aria-haspopup="listbox"
+      aria-controls="shop-catalog-suggestions"
+      placeholder="Search products, veterinary services, or grooming treatments..."
+      aria-label="Search products, veterinary services, or grooming treatments"
+      data-home-suggest-input
+    >
+    <button class="hero-search-btn" type="submit">Search</button>
+    <div
+      id="shop-catalog-suggestions"
+      class="home-suggest-panel"
+      role="listbox"
+      aria-label="Catalog and service suggestions"
+      data-home-suggest-panel
+      hidden
+    ></div>
+  </form>
 </div>
 
 <h2 style="margin-top: 0;">Browse by Business Unit</h2>

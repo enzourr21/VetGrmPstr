@@ -29,7 +29,6 @@ $statusOptionsByTab = [
     ],
     'delivery' => [
         'all' => 'All Delivery',
-        'pending' => 'Pending',
         'ready' => 'Ready',
         'out_for_delivery' => 'Out for Delivery',
         'delivery_failed' => 'Delivery Failed',
@@ -38,7 +37,6 @@ $statusOptionsByTab = [
     ],
     'pickup' => [
         'all' => 'All Pickup',
-        'pending' => 'Pending',
         'ready' => 'Ready',
         'ready_for_pickup' => 'Awaiting Customer',
         'completed' => 'Completed',

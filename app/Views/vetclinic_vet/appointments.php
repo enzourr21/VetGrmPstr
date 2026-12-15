@@ -166,7 +166,7 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
 
       <select name="status" aria-label="Consultation status" class="vet-select">
         <option value="">All statuses</option>
-        <?php foreach (['Confirmed', 'In Progress', 'Completed', 'Pending', 'No-Show', 'Cancelled'] as $stOpt): ?>
+        <?php foreach (['Confirmed', 'Checked-In', 'In Progress', 'Completed', 'Pending', 'No-Show', 'Cancelled'] as $stOpt): ?>
           <option value="<?= e($stOpt) ?>" <?= $statusFilter === $stOpt ? 'selected' : '' ?>><?= e($stOpt) ?></option>
         <?php endforeach; ?>
       </select>
@@ -313,7 +313,7 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
               $firstPetId = !empty($a['pets'][0]['pet_id']) ? (int)$a['pets'][0]['pet_id'] : 0;
               $petCount = count($a['pets'] ?? []);
               $attEmpId = (int)($a['attending_employee_id'] ?? 0);
-              $canStartConsultStatus = in_array($statusName, ['Confirmed', 'In Progress'], true);
+              $canStartConsultStatus = in_array($statusName, ['Checked-In', 'In Progress'], true);
               $canOneClickStart = ($canStartConsultStatus && $recId === 0 && $petCount === 1 && $firstPetId > 0 && empty($openPetMap[$firstPetId]) && empty($vet['is_oversight']));
           ?>
             <aside class="grooming-speech-bubble <?= $tailSide ?>"
@@ -385,7 +385,14 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
                 <div class="grooming-bubble-actions">
                   <div style="display: flex; justify-content: flex-end; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
                     <button type="button" class="vet-btn vet-btn-secondary vet-btn-sm" data-vet-open-inspect="<?= $apptId ?>">Inspect</button>
-                    <?php if (!$isAssistant): ?>
+                    <?php if ($statusName === 'Confirmed' && empty($vet['is_oversight'])): ?>
+                      <form method="post" action="/vetclinic/vet/appointments/<?= $apptId ?>/check-in" style="margin:0;display:inline;">
+                        <?= CSRF::field() ?>
+                        <input type="hidden" name="return_to" value="/vetclinic/vet/appointments">
+                        <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Check In</button>
+                      </form>
+                      <span class="caption muted" style="flex-basis:100%;text-align:right;">Check in patient before starting consultation</span>
+                    <?php elseif (!$isAssistant): ?>
                       <?php if ($recId > 0 && $petCount <= 1): ?>
                         <?php if ($canStartConsultStatus && $attEmpId > 0 && $myEmpId > 0 && $attEmpId !== $myEmpId): ?>
                           <a href="/vet/clinical/consultations/<?= $recId ?>" class="vet-btn vet-btn-primary vet-btn-sm">Join Consultation</a>
@@ -466,12 +473,18 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
                   </td>
                   <?php endif; ?>
                   <td class="vet-td-actions">
-                    <?php if (!$isAssistant): ?>
-                      <?php
-                        $petCount = count($a['pets'] ?? []);
-                        $attEmpId = (int)($a['attending_employee_id'] ?? 0);
-                        $canStartConsultStatus = in_array($st, ['Confirmed', 'In Progress'], true);
-                      ?>
+                    <?php
+                      $petCount = count($a['pets'] ?? []);
+                      $attEmpId = (int)($a['attending_employee_id'] ?? 0);
+                      $canStartConsultStatus = in_array($st, ['Checked-In', 'In Progress'], true);
+                    ?>
+                    <?php if ($st === 'Confirmed' && empty($vet['is_oversight'])): ?>
+                      <form method="post" action="/vetclinic/vet/appointments/<?= (int)$a['appointment_id'] ?>/check-in" style="margin:0;display:inline;">
+                        <?= CSRF::field() ?>
+                        <input type="hidden" name="return_to" value="/vetclinic/vet/appointments?view=list">
+                        <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Check In</button>
+                      </form>
+                    <?php elseif (!$isAssistant): ?>
                       <?php if ($recId > 0 && $petCount <= 1): ?>
                         <?php if ($canStartConsultStatus && $attEmpId > 0 && $myEmpId > 0 && $attEmpId !== $myEmpId): ?>
                           <a href="/vet/clinical/consultations/<?= $recId ?>" class="vet-btn vet-btn-primary vet-btn-sm">Join Consultation</a>
@@ -734,6 +747,10 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
 
         <!-- STEP 1: APPOINTMENT DETAILS -->
         <div id="vet-appt-modal-step1" hidden>
+          <div id="vet-appt-modal-checkin-bar" style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;padding:0.75rem 0.9rem;margin-bottom:1rem;border-radius:8px;background:#f0f9ff;border:1px solid #bae6fd;" hidden>
+            <span style="font-size:0.86rem;color:#0c4a6e;font-weight:600;">Check in patient before starting consultation</span>
+            <button type="button" id="vet-appt-modal-checkin-btn" class="vet-btn vet-btn-primary vet-btn-sm">Check In Patient</button>
+          </div>
           <div class="vet-modal-section">
             <h3 class="vet-modal-section-title">Owner &amp; Contact</h3>
             <dl id="vet-appt-modal-owner" class="vet-modal-kv-grid"></dl>
@@ -795,7 +812,7 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
   (function () {
     var modal = document.getElementById('vet-appt-inspect-modal');
     if (!modal) return;
-    var csrfToken = (modal.querySelector('input[name="_csrf"]') || {}).value || '';
+    var csrfToken = (modal.querySelector('input[name="csrf_token"]') || {}).value || '';
     var titleEl = document.getElementById('vet-appt-modal-title');
     var eyebrowEl = document.getElementById('vet-appt-modal-eyebrow');
     var statusEl = document.getElementById('vet-appt-modal-status');
@@ -859,6 +876,20 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
       statusEl.hidden = false;
       subtitleEl.textContent = a.formatted_date + ' at ' + a.formatted_time + ' · ' + a.duration_minutes + ' min';
 
+      var checkInBar = document.getElementById('vet-appt-modal-checkin-bar');
+      var checkInBtn = document.getElementById('vet-appt-modal-checkin-btn');
+      if (checkInBar && checkInBtn) {
+        if (data.permissions && data.permissions.can_check_in && data.permissions.check_in_url) {
+          checkInBar.hidden = false;
+          checkInBtn.disabled = false;
+          checkInBtn.textContent = 'Check In Patient';
+          checkInBtn.setAttribute('data-checkin-url', data.permissions.check_in_url);
+          checkInBtn.setAttribute('data-checkin-appt', String(a.appointment_id));
+        } else {
+          checkInBar.hidden = true;
+        }
+      }
+
       ownerEl.innerHTML =
         '<div><dt>Owner</dt><dd>' + esc(a.owner.name) + '</dd></div>' +
         '<div><dt>Phone</dt><dd class="tabular">' + esc(a.owner.phone) + '</dd></div>' +
@@ -893,7 +924,9 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
             } else if (p.action.type === 'link') {
               actionHtml = '<a href="' + esc(p.action.url) + '" class="vet-btn vet-btn-primary vet-btn-sm">' + esc(p.action.label) + '</a>';
             } else if (p.action.type === 'post') {
-              actionHtml = '<form method="post" action="' + esc(p.action.url) + '" style="margin:0;display:inline;"><input type="hidden" name="_csrf" value="' + esc(csrfToken) + '"><button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">' + esc(p.action.label) + '</button></form>';
+              actionHtml = '<form method="post" action="' + esc(p.action.url) + '" style="margin:0;display:inline;"><input type="hidden" name="csrf_token" value="' + esc(csrfToken) + '"><button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">' + esc(p.action.label) + '</button></form>';
+            } else if (p.action.type === 'needs_check_in') {
+              actionHtml = '<span class="caption muted" style="font-size:0.78rem;">Check in patient first</span>';
             } else if (p.action.type === 'blocked_open_visit') {
               var ov = p.action.open_visit || null;
               if (ov && ov.url) {
@@ -1092,6 +1125,41 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
       var pid = parseInt(btn.getAttribute('data-modal-go-step2') || '0', 10);
       renderStep2(pid);
     });
+
+    var checkInBtnEl = document.getElementById('vet-appt-modal-checkin-btn');
+    if (checkInBtnEl) {
+      checkInBtnEl.addEventListener('click', function () {
+        var url = checkInBtnEl.getAttribute('data-checkin-url') || '';
+        var apptId = parseInt(checkInBtnEl.getAttribute('data-checkin-appt') || '0', 10);
+        if (!url || !apptId) return;
+        checkInBtnEl.disabled = true;
+        checkInBtnEl.textContent = 'Checking in...';
+        showError('');
+        var fd = new FormData();
+        fd.append('csrf_token', csrfToken);
+        fetch(url, {
+          method: 'POST',
+          headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' },
+          body: fd
+        })
+          .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, body: j }; }); })
+          .then(function (res) {
+            if (!res.ok || !res.body || !res.body.ok) {
+              checkInBtnEl.disabled = false;
+              checkInBtnEl.textContent = 'Check In Patient';
+              showError((res.body && res.body.error) ? res.body.error : 'Could not check in appointment.');
+              return;
+            }
+            // Reload modal data so Start Consultation immediately becomes available
+            openModal(apptId, 'inspect', 0);
+          })
+          .catch(function () {
+            checkInBtnEl.disabled = false;
+            checkInBtnEl.textContent = 'Check In Patient';
+            showError('Network error while checking in appointment.');
+          });
+      });
+    }
 
     if (backBtn) {
       backBtn.addEventListener('click', function () {

@@ -3,6 +3,7 @@ require __DIR__ . '/_nav.php';
 $overview = $overview ?? [];
 $window = $overview['window'] ?? [];
 $businessDate = $overview['business_date'] ?? null;
+$pendingToday = $overview['pending_today'] ?? [];
 $stalePending = $overview['stale_pending'] ?? [];
 $roster = $overview['roster'] ?? [];
 $actorUid = (int)($actorUid ?? 0);
@@ -18,11 +19,14 @@ $attBaseQuery = [];
 if (!empty($isSuper) && isset($_GET['unit_id']) && ctype_digit((string)$_GET['unit_id'])) {
     $attBaseQuery['unit_id'] = (int)$_GET['unit_id'];
 }
-foreach (['roster_page', 'stale_page'] as $pk) {
+foreach (['pending_page', 'roster_page', 'stale_page'] as $pk) {
     if (isset($_GET[$pk]) && ctype_digit((string)$_GET[$pk]) && (int)$_GET[$pk] > 1) {
         $attBaseQuery[$pk] = (int)$_GET[$pk];
     }
 }
+
+$pendingPagination = \App\Core\Pagination::resolve(count($pendingToday), \App\Core\Pagination::parsePage($_GET['pending_page'] ?? 1), 10);
+$pendingPageRows = array_slice($pendingToday, (int)$pendingPagination['offset'], (int)$pendingPagination['per_page']);
 
 $rosterPagination = \App\Core\Pagination::resolve(count($roster), \App\Core\Pagination::parsePage($_GET['roster_page'] ?? 1), 10);
 $rosterPageRows = array_slice($roster, (int)$rosterPagination['offset'], (int)$rosterPagination['per_page']);
@@ -75,6 +79,122 @@ $formatAttDt = static function (?string $raw): string {
     </div>
   </section>
 <?php endif; ?>
+
+<!-- Pending Attendance Check-In Requests Today -->
+<section class="card" style="margin-bottom: 1.5rem;">
+  <div class="row" style="justify-content: space-between; align-items: baseline; margin-bottom: 1rem;">
+    <div>
+      <h2 style="margin: 0;">Pending Attendance Requests (<?= count($pendingToday) ?>)</h2>
+    </div>
+  </div>
+
+  <?php if (empty($pendingPageRows)): ?>
+    <div class="empty">No pending attendance requests for today.</div>
+  <?php else: ?>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Employee</th>
+            <th>Position</th>
+            <th>Requested</th>
+            <th>Note</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <?php foreach ($pendingPageRows as $reqRow): ?>
+            <?php
+            $reqId = (int)($reqRow['request_id'] ?? 0);
+            $reqEmpId = (int)($reqRow['employee_id'] ?? 0);
+            $reqByUid = (int)($reqRow['requested_by_user_id'] ?? 0);
+            $reqNote = trim((string)($reqRow['request_note'] ?? ''));
+            $isSelfReq = empty($isSuper)
+                && (
+                    $reqByUid === $actorUid
+                    || ($actorEmployeeId > 0 && $reqEmpId === $actorEmployeeId)
+                );
+            ?>
+            <tr>
+              <td>
+                <strong><?= e((string)$reqRow['first_name'] . ' ' . (string)$reqRow['last_name']) ?></strong>
+                <div class="caption muted">EMP-<?= str_pad((string)$reqEmpId, 4, '0', STR_PAD_LEFT) ?></div>
+              </td>
+              <td><?= e((string)($reqRow['display_position'] ?? $reqRow['position'])) ?></td>
+              <td class="caption muted tabular"><?= e($formatAttDt($reqRow['requested_at'] ?? null)) ?></td>
+              <td class="caption"><?= $reqNote !== '' ? e($reqNote) : '<span class="muted">—</span>' ?></td>
+              <td style="white-space: nowrap;">
+                <?php if ($isSelfReq): ?>
+                  <span class="caption muted">Self-approval not allowed</span>
+                <?php elseif (empty($window['valid'])): ?>
+                  <span class="caption muted">Outside operating hours</span>
+                <?php else: ?>
+                  <div class="row" style="gap: 0.5rem; align-items: center;">
+                    <form method="post" action="<?= e($actionBase . '/requests/' . $reqId . '/approve') ?>" style="margin: 0;">
+                      <?= \App\Core\CSRF::field() ?>
+                      <button type="submit" class="btn primary btn-sm">Approve</button>
+                    </form>
+                    <button type="button"
+                            class="btn danger btn-sm"
+                            data-modal-open="reject-attendance-modal-<?= $reqId ?>">Reject</button>
+                  </div>
+                <?php endif; ?>
+              </td>
+            </tr>
+          <?php endforeach; ?>
+        </tbody>
+      </table>
+    </div>
+
+    <?php
+    $pagination = $pendingPagination;
+    $paginationBasePath = $actionBase;
+    $paginationQuery = $attBaseQuery;
+    unset($paginationQuery['pending_page']);
+    $paginationPageParam = 'pending_page';
+    $paginationAriaLabel = 'Pending attendance requests pagination';
+    require APP_ROOT . '/app/Views/partials/pagination.php';
+    ?>
+
+    <?php foreach ($pendingPageRows as $reqRow):
+      $reqId = (int)($reqRow['request_id'] ?? 0);
+      $reqEmpId = (int)($reqRow['employee_id'] ?? 0);
+      $reqByUid = (int)($reqRow['requested_by_user_id'] ?? 0);
+      $isSelfReq = empty($isSuper)
+          && (
+              $reqByUid === $actorUid
+              || ($actorEmployeeId > 0 && $reqEmpId === $actorEmployeeId)
+          );
+      if ($reqId <= 0 || $isSelfReq || empty($window['valid'])) {
+          continue;
+      }
+      $reqFullName = trim((string)$reqRow['first_name'] . ' ' . (string)$reqRow['last_name']);
+    ?>
+      <dialog id="reject-attendance-modal-<?= $reqId ?>" class="modal" aria-labelledby="reject-att-title-<?= $reqId ?>">
+        <div class="modal-head">
+          <h3 id="reject-att-title-<?= $reqId ?>">Reject Attendance Request</h3>
+          <button type="button" class="btn ghost btn-sm" data-modal-close aria-label="Close dialog">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p class="caption muted" style="margin: 0 0 0.85rem;">
+            Reject today's check-in request for <strong><?= e($reqFullName) ?></strong>. Their status will remain Not Checked-in for today.
+          </p>
+          <form method="post" action="<?= e($actionBase . '/requests/' . $reqId . '/reject') ?>" style="margin: 0;">
+            <?= \App\Core\CSRF::field() ?>
+            <div class="field" style="margin-bottom: 1rem;">
+              <label for="reject-att-note-<?= $reqId ?>" class="caption" style="display: block; margin-bottom: 0.25rem;">Decision Note (Optional)</label>
+              <input type="text" id="reject-att-note-<?= $reqId ?>" name="decision_note" maxlength="255" placeholder="e.g., Not scheduled today">
+            </div>
+            <div class="row" style="gap: 0.5rem; justify-content: flex-end;">
+              <button type="button" class="btn ghost btn-sm" data-modal-close>Cancel</button>
+              <button type="submit" class="btn danger btn-sm">Confirm Rejection</button>
+            </div>
+          </form>
+        </div>
+      </dialog>
+    <?php endforeach; ?>
+  <?php endif; ?>
+</section>
 
 <!-- Today's Unit Attendance Status Roster -->
 <section class="card" style="margin-bottom: 1.5rem;">

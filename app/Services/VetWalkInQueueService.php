@@ -929,7 +929,8 @@ final class VetWalkInQueueService
     }
 
     /**
-     * Receptionist-scoped action to cancel or mark No-Show on a still-waiting walk-in.
+     * Receptionist-scoped action to cancel a still-waiting walk-in.
+     * Walk-in appointments can NEVER be marked as No-Show (422).
      *
      * @return array{ok:bool, code:int, error?:string}
      */
@@ -952,7 +953,15 @@ final class VetWalkInQueueService
             return ['ok' => false, 'code' => 403, 'error' => (string)$auth['error']];
         }
 
-        $targetStatus = $targetStatus === 'No-Show' ? 'No-Show' : 'Cancelled';
+        if (strcasecmp(trim($targetStatus), 'No-Show') === 0) {
+            return [
+                'ok' => false,
+                'code' => 422,
+                'error' => 'Walk-in appointments cannot be marked as No-Show.',
+            ];
+        }
+
+        $targetStatus = 'Cancelled';
         $statusStmt = $db->prepare("SELECT appointment_status_id FROM appointment_status WHERE status_name = ? LIMIT 1");
         $statusStmt->execute([$targetStatus]);
         $targetStatusId = (int)$statusStmt->fetchColumn();

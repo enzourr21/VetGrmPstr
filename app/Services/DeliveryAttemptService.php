@@ -1328,7 +1328,7 @@ final class DeliveryAttemptService
     private function lockOrderForUpdate(int $orderId, int $businessUnitId): array
     {
         $stmt = $this->db->prepare(
-            "SELECT order_id, business_unit_id, fulfillment_method, order_status,
+            "SELECT order_id, customer_id, business_unit_id, fulfillment_method, order_status,
                     delivery_employee_id, delivery_failure_reason, delivery_failed_at,
                     rescheduled_date, voided_at, void_removed_at
              FROM customer_order

@@ -463,14 +463,49 @@ final class OrderController extends Controller
             $activeTab = ($pendingTotalCount > 0 && count($confirmedOrders) === 0) ? 'pending' : 'confirmed';
         }
 
-        $this->render('orders/index', [
+        $perPage = 7;
+        $requestedPage = \App\Core\Pagination::parsePage($_GET['page'] ?? 1);
+        $confirmedPagination = \App\Core\Pagination::resolve(
+            count($confirmedOrders),
+            $activeTab === 'confirmed' ? $requestedPage : 1,
+            $perPage
+        );
+        $confirmedPageOrders = array_slice($confirmedOrders, $confirmedPagination['offset'], $perPage);
+
+        $pendingCombined = [];
+        foreach ($pendingAttempts as $att) {
+            $pendingCombined[] = ['kind' => 'attempt', 'data' => $att];
+        }
+        foreach ($pendingOrders as $po) {
+            $pendingCombined[] = ['kind' => 'order', 'data' => $po];
+        }
+        $pendingPagination = \App\Core\Pagination::resolve(
+            count($pendingCombined),
+            $activeTab === 'pending' ? $requestedPage : 1,
+            $perPage
+        );
+        $pendingPageItems = array_slice($pendingCombined, $pendingPagination['offset'], $perPage);
+
+        $viewData = [
             'title' => 'My orders',
-            'orders' => $confirmedOrders,
-            'confirmedOrders' => $confirmedOrders,
+            'orders' => $confirmedPageOrders,
+            'confirmedOrders' => $confirmedPageOrders,
+            'confirmedTotal' => count($confirmedOrders),
+            'confirmedPagination' => $confirmedPagination,
             'pendingAttempts' => $pendingAttempts,
             'pendingOrders' => $pendingOrders,
+            'pendingPageItems' => $pendingPageItems,
+            'pendingTotal' => $pendingTotalCount,
+            'pendingPagination' => $pendingPagination,
             'activeTab' => $activeTab,
-        ]);
+        ];
+
+        $asyncRegion = $this->requestedAsyncRegion(['customer-orders-results']);
+        if ($asyncRegion !== null) {
+            $this->renderPartialView($asyncRegion, 'orders/_list_results', $viewData);
+        }
+
+        $this->render('orders/index', $viewData);
     }
 
     public function show(int $id): void

@@ -974,7 +974,7 @@ final class StaffController extends Controller
             $this->redirect("/staff/appointments/$id");
         }
 
-        $s = $this->db->prepare('SELECT a.appointment_status_id, a.preferred_date, a.preferred_time, st.status_name FROM appointment a JOIN appointment_status st ON st.appointment_status_id=a.appointment_status_id WHERE a.appointment_id=? AND a.business_unit_id=?');
+        $s = $this->db->prepare('SELECT a.customer_id, a.appointment_status_id, a.preferred_date, a.preferred_time, st.status_name FROM appointment a JOIN appointment_status st ON st.appointment_status_id=a.appointment_status_id WHERE a.appointment_id=? AND a.business_unit_id=?');
         $s->execute([$id, $unit]);
         $cur = $s->fetch() ?: $this->notFound();
         if (!in_array($target, self::TRANSITIONS[$cur['status_name']] ?? [], true)) {
@@ -1027,6 +1027,14 @@ final class StaffController extends Controller
             if ($u->rowCount()) {
                 if ($target === 'Confirmed') {
                     self::seedMissingGroomingPerformedServices($this->db, $id);
+                } elseif ($target === 'Rejected') {
+                    \App\Services\CustomerNotificationService::notifyAppointmentRejected(
+                        $this->db,
+                        (int)($cur['customer_id'] ?? 0),
+                        $id,
+                        (int)$unit,
+                        trim((string)($_POST['reason'] ?? ''))
+                    );
                 }
 
                 Audit::record(

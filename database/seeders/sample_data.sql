@@ -12,6 +12,7 @@ INSERT IGNORE INTO appointment_status (status_name, description, sort_order) VAL
  ('Pending', 'Request submitted by customer, awaiting receptionist', 1),
  ('Awaiting Customer Response', 'Receptionist is waiting for the customer', 2),
  ('Confirmed', 'Request accepted by receptionist', 3),
+ ('Checked-In', 'Patient arrived and checked in at clinic', 3),
  ('Rejected', 'Request declined', 4),
  ('Cancelled', 'Cancelled', 5),
  ('In Progress', 'Service underway', 6),

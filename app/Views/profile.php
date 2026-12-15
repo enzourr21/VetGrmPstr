@@ -84,7 +84,6 @@
 <div class="page-header">
   <div>
     <h1>Your profile</h1>
-    <p class="muted">Manage your personal contact information and default delivery address.</p>
   </div>
 </div>
 
@@ -154,7 +153,6 @@
     $savedUnit = (string)($c['address_unit'] ?? '');
   ?>
   <h2>Default delivery address</h2>
-  <p class="caption muted" style="margin: -0.35rem 0 0.9rem 0;">Zamboanga City (7000) — saved address autofills automatically at Delivery checkout.</p>
 
   <div class="field">
     <div class="field-label-row"><label for="profile-barangay-input" style="margin:0">Barangay</label></div>

@@ -527,11 +527,48 @@ $buildApptUrl = static function (array $params = []) use ($appointmentsBaseUrl, 
               <?php endif; ?>
             </dl>
 
-            <!-- Role-Appropriate Receptionist Scoped Actions -->
+            <!-- Role-Appropriate Receptionist / BM Scoped Actions -->
             <div class="grooming-bubble-actions">
-              <?php if (in_array($statusName, ['Confirmed', 'In Progress', 'Completed'], true)): ?>
+              <?php if ($statusName === 'Confirmed' && empty($appt['is_walk_in'])): ?>
+                <?php
+                  $checkInAction = $isBmViewer
+                    ? '/manager/appointments/' . $apptId . '/status'
+                    : '/vetclinic/receptionist/appointments/' . $apptId . '/check-in';
+                  $noShowAction = $isBmViewer
+                    ? '/manager/appointments/' . $apptId . '/status'
+                    : '/vetclinic/receptionist/appointments/' . $apptId . '/no-show';
+                ?>
                 <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
-                  <span class="caption muted"><?= $statusName === 'Completed' ? 'Consultation completed' : 'Scheduled clinic consultation' ?></span>
+                  <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                    <form method="post" action="<?= e($checkInAction) ?>" style="margin: 0; display: inline;">
+                      <?= \App\Core\CSRF::field() ?>
+                      <?php if ($isBmViewer): ?>
+                        <input type="hidden" name="status" value="Checked-In">
+                        <input type="hidden" name="return_start" value="<?= e($appt['preferred_date'] ?? '') ?>">
+                      <?php endif; ?>
+                      <button type="submit" class="btn primary btn-sm">Check In</button>
+                    </form>
+                    <button type="button"
+                            class="btn ghost btn-sm"
+                            style="color: #dc2626;"
+                            onclick="openNoShowModal(<?= $apptId ?>, <?= e(json_encode((string)($appt['customer_display_name'] ?? 'Customer'))) ?>, <?= e(json_encode($noShowAction)) ?>, <?= $isBmViewer ? 'true' : 'false' ?>, <?= e(json_encode((string)($appt['preferred_date'] ?? ''))) ?>)">
+                      Mark No-Show
+                    </button>
+                  </div>
+                  <?php if (!$isBmViewer): ?>
+                    <a href="/vetclinic/receptionist/billing" class="btn ghost btn-sm">💳 Billing</a>
+                  <?php endif; ?>
+                </div>
+              <?php elseif ($statusName === 'Checked-In'): ?>
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                  <span class="caption" style="color: #0369a1; font-weight: 600;">Patient checked in — ready for consultation</span>
+                  <?php if (!$isBmViewer): ?>
+                    <a href="/vetclinic/receptionist/billing" class="btn primary btn-sm">💳 View in Billing</a>
+                  <?php endif; ?>
+                </div>
+              <?php elseif (in_array($statusName, ['Confirmed', 'In Progress', 'Completed'], true)): ?>
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                  <span class="caption muted"><?= $statusName === 'Completed' ? 'Consultation completed' : 'Active clinic consultation' ?></span>
                   <?php if (!$isBmViewer): ?>
                     <a href="/vetclinic/receptionist/billing" class="btn primary btn-sm">💳 View in Billing</a>
                   <?php endif; ?>
@@ -553,6 +590,66 @@ $buildApptUrl = static function (array $params = []) use ($appointmentsBaseUrl, 
     </div>
   </div>
 <?php endif; ?>
+
+<!-- ========================================================================= -->
+<!-- MODAL: MARK NO-SHOW CONFIRMATION                                          -->
+<!-- ========================================================================= -->
+<dialog class="modal" id="vet-noshow-modal" aria-labelledby="vet-noshow-modal-title">
+  <div class="modal-head">
+    <div>
+      <h3 id="vet-noshow-modal-title" style="margin: 0; font-size: 1.15rem;">Mark Appointment as No-Show</h3>
+    </div>
+    <button type="button" class="btn ghost btn-sm" onclick="closeNoShowModal()">&times;</button>
+  </div>
+  <form method="post" id="vet-noshow-form" action="">
+    <?= \App\Core\CSRF::field() ?>
+    <input type="hidden" name="status" id="vet-noshow-status-input" value="No-Show" disabled>
+    <input type="hidden" name="return_start" id="vet-noshow-return-start" value="" disabled>
+    <div class="modal-body" style="display: flex; flex-direction: column; gap: 0.85rem;">
+      <p id="vet-noshow-summary" style="margin: 0; font-size: 0.92rem; color: var(--color-text, #111827);"></p>
+      <p class="caption muted" style="margin: 0;">This is a terminal status. The appointment will be removed from the active upcoming queue and cannot be checked in or started as a consultation.</p>
+      <div>
+        <label for="vet-noshow-reason" style="display: block; font-size: 0.84rem; font-weight: 600; margin-bottom: 0.3rem;">Note / Reason (optional)</label>
+        <textarea id="vet-noshow-reason" name="no_show_reason" rows="3" maxlength="255" placeholder="e.g., Patient did not arrive within grace period; unreachable by phone." style="width: 100%;"></textarea>
+      </div>
+    </div>
+    <div class="modal-foot" style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+      <button type="button" class="btn ghost btn-sm" onclick="closeNoShowModal()">Cancel</button>
+      <button type="submit" class="btn danger btn-sm">Confirm No-Show</button>
+    </div>
+  </form>
+</dialog>
+<script>
+function openNoShowModal(apptId, customerName, actionUrl, isBm, returnStart) {
+  var dlg = document.getElementById('vet-noshow-modal');
+  var form = document.getElementById('vet-noshow-form');
+  var summary = document.getElementById('vet-noshow-summary');
+  var statusInput = document.getElementById('vet-noshow-status-input');
+  var retInput = document.getElementById('vet-noshow-return-start');
+  var reasonInput = document.getElementById('vet-noshow-reason');
+  if (!dlg || !form) return;
+  form.action = actionUrl;
+  summary.textContent = 'Mark Appointment #' + apptId + ' (' + customerName + ') as No-Show?';
+  statusInput.disabled = !isBm;
+  retInput.disabled = !isBm;
+  retInput.value = returnStart || '';
+  if (reasonInput) reasonInput.value = '';
+  if (typeof dlg.showModal === 'function') {
+    dlg.showModal();
+  } else {
+    dlg.setAttribute('open', 'open');
+  }
+}
+function closeNoShowModal() {
+  var dlg = document.getElementById('vet-noshow-modal');
+  if (!dlg) return;
+  if (typeof dlg.close === 'function') {
+    dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
+}
+</script>
 
 <!-- ========================================================================= -->
 <!-- MODAL: + WALK-IN APPOINTMENT (3-STEP WIZARD)                              -->
