@@ -80,11 +80,31 @@
       </p>
     </section>
   <?php endif; ?>
-<?php else: ?>
+<?php else:
+  $profileRa = is_array($riderApplication ?? null) ? $riderApplication : null;
+  $profileRaStatus = strtoupper(trim((string)($profileRa['status'] ?? '')));
+  $profileShowRiderSec = !empty($showRiderApplicationSection);
+  $profileIsVerified = !empty($isVerifiedCustomer) || !empty($c['email_verified_at']);
+  $profileCanApplyDelivery = $profileShowRiderSec && $profileIsVerified && !in_array($profileRaStatus, ['PENDING', 'APPROVED'], true);
+?>
 <div class="page-header">
   <div>
     <h1>Your profile</h1>
   </div>
+  <?php if ($profileShowRiderSec && ($profileCanApplyDelivery || $profileRaStatus === 'PENDING')): ?>
+    <div class="row" data-delivery-app-profile-top-slot>
+      <?php if ($profileRaStatus === 'PENDING'): ?>
+        <span class="status warn">Application Pending</span>
+      <?php elseif ($profileCanApplyDelivery): ?>
+        <button type="button"
+                class="btn secondary btn-sm"
+                data-modal-open="delivery-application-modal"
+                data-delivery-app-trigger>
+          Apply as Delivery Personnel
+        </button>
+      <?php endif; ?>
+    </div>
+  <?php endif; ?>
 </div>
 
 <div class="card" style="margin-bottom:1.15rem">
@@ -256,76 +276,65 @@
 <?php if (!empty($showRiderApplicationSection)):
   $ra = is_array($riderApplication ?? null) ? $riderApplication : null;
   $raStatus = strtoupper(trim((string)($ra['status'] ?? '')));
-  $vehicleTypes = is_array($riderVehicleTypes ?? null) ? $riderVehicleTypes : ['Motorcycle', 'Scooter', 'Bicycle', 'E-Bike', 'Car / Van'];
+  $isVerifiedCust = !empty($isVerifiedCustomer);
+  $canOpenDeliveryModal = $isVerifiedCust && !in_array($raStatus, ['PENDING', 'APPROVED'], true);
 ?>
-<section id="rider-application" class="card" style="max-width:560px; margin-top:1.5rem">
+<section id="rider-application" class="card" style="max-width:560px; margin-top:1.5rem" data-delivery-app-card>
   <div class="row" style="justify-content: space-between; align-items: center; gap: 0.75rem; margin-bottom: 0.5rem;">
-    <h2 style="margin:0">Apply as Delivery Rider</h2>
-    <?php if ($raStatus === 'PENDING'): ?>
-      <span class="status warn">Pending Review</span>
-    <?php elseif ($raStatus === 'APPROVED'): ?>
-      <span class="status ok">Approved</span>
-    <?php elseif ($raStatus === 'REJECTED'): ?>
-      <span class="status err">Rejected</span>
-    <?php endif; ?>
+    <h2 style="margin:0">Delivery Personnel Application</h2>
+    <span class="status <?= $raStatus === 'PENDING' ? 'warn' : ($raStatus === 'APPROVED' ? 'ok' : ($raStatus === 'REJECTED' ? 'err' : '')) ?>"
+          data-delivery-app-status-badge
+          <?= $raStatus === '' ? 'hidden' : '' ?>>
+      <?= $raStatus === 'PENDING' ? 'Pending Review' : ($raStatus === 'APPROVED' ? 'Approved' : ($raStatus === 'REJECTED' ? 'Rejected' : '')) ?>
+    </span>
   </div>
   <p class="muted" style="margin:0 0 1rem">Join the cross-unit PawCariño Delivery Fleet to fulfill orders across Pet Store, Veterinary Clinic, and Grooming Salon.</p>
 
-  <?php if ($raStatus === 'PENDING'): ?>
-    <div style="background: var(--surface-subtle, #f8fafc); border: 1px solid var(--line, #e2e8f0); border-radius: 8px; padding: 0.9rem 1rem;">
-      <p style="margin: 0 0 0.5rem; font-weight: 600;">Application #<?= (int)$ra['application_id'] ?> is currently under review by System Administration.</p>
-      <div class="caption muted">
-        <strong>License:</strong> <?= e((string)$ra['license_number']) ?> &middot;
-        <strong>Vehicle:</strong> <?= e((string)$ra['vehicle_type']) ?>
-        <?php if (!empty($ra['plate_number'])): ?>
-          &middot; <strong>Plate:</strong> <?= e((string)$ra['plate_number']) ?>
-        <?php endif; ?>
+  <div data-delivery-app-card-body>
+    <?php if ($raStatus === 'PENDING'): ?>
+      <div class="delivery-app-status-box">
+        <p style="margin: 0 0 0.4rem; font-weight: 600;">Application #<?= (int)$ra['application_id'] ?> is currently pending System Administrator review.</p>
+        <div class="caption muted">
+          <?php if (!empty($ra['plate_number'])): ?>
+            <strong>Plate No.:</strong> <code><?= e((string)$ra['plate_number']) ?></code>
+          <?php endif; ?>
+          <?php if (!empty($ra['created_at'])): ?>
+            <?= !empty($ra['plate_number']) ? ' &middot; ' : '' ?>
+            <strong>Submitted:</strong> <?= e((string)$ra['created_at']) ?>
+          <?php endif; ?>
+        </div>
       </div>
-    </div>
-  <?php elseif ($raStatus === 'APPROVED'): ?>
-    <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 0.9rem 1rem; color: #166534;">
-      <p style="margin: 0; font-weight: 600;">Your Delivery Rider application was approved!</p>
-      <p class="caption" style="margin: 0.35rem 0 0;">Sign out and sign back in with your email to access the Delivery Portal (<code>/delivery/orders</code>) and Attendance check-in.</p>
-    </div>
-  <?php else: ?>
-    <?php if ($raStatus === 'REJECTED'): ?>
-      <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 0.85rem 1rem; color: #991b1b; margin-bottom: 1rem;">
-        <strong>Previous application was not approved.</strong>
-        <?php if (!empty($ra['review_notes'])): ?>
-          <p class="caption" style="margin: 0.3rem 0 0;">Reason: <?= e((string)$ra['review_notes']) ?></p>
-        <?php endif; ?>
-        <p class="caption" style="margin: 0.3rem 0 0;">You may update your details and re-apply below.</p>
+    <?php elseif ($raStatus === 'APPROVED'): ?>
+      <div class="delivery-app-status-box is-ok">
+        <p style="margin: 0; font-weight: 600;">Your Delivery Personnel application was approved!</p>
+        <p class="caption" style="margin: 0.35rem 0 0;">Sign out and sign back in with your email to access the Delivery Portal (<code>/delivery/orders</code>) and Attendance check-in.</p>
       </div>
-    <?php endif; ?>
+    <?php elseif (!$isVerifiedCust): ?>
+      <div class="delivery-app-status-box">
+        <p class="caption muted" style="margin: 0;">Only verified customer accounts are eligible to apply as Delivery Personnel.</p>
+      </div>
+    <?php else: ?>
+      <?php if ($raStatus === 'REJECTED'): ?>
+        <div class="delivery-app-status-box is-err" style="margin-bottom: 1rem;">
+          <strong>Previous application was not approved.</strong>
+          <?php if (!empty($ra['review_notes'])): ?>
+            <p class="caption" style="margin: 0.3rem 0 0;">Reason: <?= e((string)$ra['review_notes']) ?></p>
+          <?php endif; ?>
+          <p class="caption" style="margin: 0.3rem 0 0;">You may submit a new application below.</p>
+        </div>
+      <?php endif; ?>
 
-    <form method="post" action="/profile/rider-application">
-      <?= \App\Core\CSRF::field() ?>
-      <div class="form-grid">
-        <div class="field">
-          <label for="rider_license_number">Driver's License Number *</label>
-          <input id="rider_license_number" name="license_number" type="text" maxlength="60" required placeholder="e.g. N01-23-456789">
-        </div>
-        <div class="field">
-          <label for="rider_vehicle_type">Vehicle Type *</label>
-          <select id="rider_vehicle_type" name="vehicle_type" required>
-            <option value="">Select vehicle type…</option>
-            <?php foreach ($vehicleTypes as $vt): ?>
-              <option value="<?= e($vt) ?>"><?= e($vt) ?></option>
-            <?php endforeach; ?>
-          </select>
-        </div>
-      </div>
-      <div class="field">
-        <label for="rider_plate_number">Plate Number (optional)</label>
-        <input id="rider_plate_number" name="plate_number" type="text" maxlength="30" placeholder="e.g. 123-ABC (leave blank for Bicycle)">
-      </div>
-      <div class="field">
-        <label for="rider_notes">Brief Notes (optional)</label>
-        <textarea id="rider_notes" name="notes" rows="2" maxlength="1000" placeholder="Availability, delivery experience, or barangays you know well…"></textarea>
-      </div>
-      <button class="btn" type="submit"><?= $raStatus === 'REJECTED' ? 'Re-Apply as Delivery Rider' : 'Submit Rider Application' ?></button>
-    </form>
-  <?php endif; ?>
+      <button type="button"
+              class="btn"
+              data-modal-open="delivery-application-modal"
+              data-delivery-app-trigger>
+        Apply as Delivery Personnel
+      </button>
+    <?php endif; ?>
+  </div>
 </section>
+<?php if ($canOpenDeliveryModal): ?>
+  <?php require __DIR__ . '/partials/_delivery_application_modal.php'; ?>
+<?php endif; ?>
 <?php endif; ?>
 <?php endif; ?>

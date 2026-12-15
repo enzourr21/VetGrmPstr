@@ -94,6 +94,32 @@ if ($isSignedIn && $baseContext === 'employee') {
     }
 }
 
+// Global Delivery Personnel application eligibility for verified non-staff customers
+$deliveryAppMenuState = 'hidden';
+$shouldRenderDeliveryAppModal = false;
+if ($isSignedIn && $baseContext !== 'employee' && !$isWorkspaceRoute) {
+    $uidForDelivery = (int)\App\Core\Session::get('user_id', 0);
+    if ($uidForDelivery > 0) {
+        try {
+            $dbForDelivery = \App\Core\Database::pdo();
+            $isStaffOrDp = \App\Services\RiderApplicationService::isUserAlreadyStaffOrAdmin($dbForDelivery, $uidForDelivery);
+            if (!$isStaffOrDp && \App\Services\RiderApplicationService::isVerifiedCustomer($dbForDelivery, $uidForDelivery)) {
+                $latestRa = \App\Services\RiderApplicationService::getLatestForUser($dbForDelivery, $uidForDelivery);
+                $latestRaStatus = strtoupper(trim((string)($latestRa['status'] ?? '')));
+                if ($latestRaStatus === 'PENDING') {
+                    $deliveryAppMenuState = 'pending';
+                } elseif ($latestRaStatus !== 'APPROVED') {
+                    $deliveryAppMenuState = 'eligible';
+                    $shouldRenderDeliveryAppModal = true;
+                }
+            }
+        } catch (\Throwable $e) {
+            $deliveryAppMenuState = 'hidden';
+            $shouldRenderDeliveryAppModal = false;
+        }
+    }
+}
+
 // Active Business Unit identification
 if (
     str_starts_with($curPath, '/petstore/receptionist')
@@ -355,7 +381,7 @@ $renderProfileMenu = static function (string $adminInitials, array $authorizedIn
       </div>
 <?php };
 
-$renderCustomerProfileMenu = static function (string $customerInitials, string $curPath): void { ?>
+$renderCustomerProfileMenu = static function (string $customerInitials, string $curPath, string $deliveryAppMenuState = 'hidden'): void { ?>
       <div class="profile-menu">
         <button type="button" class="profile-avatar-btn" id="admin-profile-toggle" aria-expanded="false" aria-haspopup="true" aria-label="Account menu">
           <span class="profile-avatar"><?= e($customerInitials) ?></span>
@@ -374,11 +400,21 @@ $renderCustomerProfileMenu = static function (string $customerInitials, string $
             <svg class="dropdown-item-icon" data-dark-mode-icon="sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
             <span data-dark-mode-label>Dark Mode</span>
           </button>
-          <?php if ($showBusinessSettings): ?>
-            <a href="/manager/settings<?= $unitQuery ?>" class="profile-dropdown-item <?= (str_contains($curPath, '/settings') && str_starts_with($curPath, '/manager')) ? 'is-current' : '' ?>" role="menuitem">
-              <svg class="dropdown-item-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
-              <span>Business Settings</span>
-            </a>
+          <?php if ($deliveryAppMenuState === 'eligible'): ?>
+            <button type="button"
+                    class="profile-dropdown-item"
+                    role="menuitem"
+                    data-modal-open="delivery-application-modal"
+                    data-delivery-app-trigger
+                    data-delivery-app-menu-slot>
+              <svg class="dropdown-item-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="3" width="15" height="13"></rect><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon><circle cx="5.5" cy="18.5" r="2.5"></circle><circle cx="18.5" cy="18.5" r="2.5"></circle></svg>
+              <span>Apply as Delivery Personnel</span>
+            </button>
+          <?php elseif ($deliveryAppMenuState === 'pending'): ?>
+            <div class="profile-dropdown-item muted" role="menuitem" aria-disabled="true" style="cursor: default; opacity: 0.72;" data-delivery-app-menu-slot>
+              <svg class="dropdown-item-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+              <span>Delivery Application: Pending</span>
+            </div>
           <?php endif; ?>
           <form method="post" action="/logout" class="profile-dropdown-form">
             <?= \App\Core\CSRF::field() ?>
@@ -566,7 +602,7 @@ if ($isVetWorkspace) {
         <?php $showBmSettingsInProfile = $inStaffWorkspace && str_starts_with($curPath, '/manager') && !$isTempInv; ?>
         <?php $renderProfileMenu($adminInitials, $authorizedInterfaces, $isTempInv, !$inStaffWorkspace, $curPath, $showBmSettingsInProfile, $unitQuery); ?>
       <?php elseif ($isSignedIn): ?>
-        <?php $renderCustomerProfileMenu($customerInitials, $curPath); ?>
+        <?php $renderCustomerProfileMenu($customerInitials, $curPath, $deliveryAppMenuState); ?>
       <?php else: ?>
         <div class="topbar-desktop-auth">
           <a href="/login" class="topbar-auth-link <?= str_starts_with($curPath, '/login') ? 'is-current' : '' ?>">Sign in</a>
@@ -595,12 +631,22 @@ if ($isVetWorkspace) {
     <nav id="main-nav" aria-label="Main">
 <?php if ($inStaffWorkspace): ?>
   <?php if (str_starts_with($curPath, '/system-admin') || str_starts_with($curPath, '/super-admin')): ?>
-      <a href="/system-admin" class="<?= ($curPath === '/system-admin' || $curPath === '/super-admin') ? 'is-current' : '' ?>">Dashboard</a>
-      <a href="/system-admin/business-units" class="<?= (str_starts_with($curPath, '/system-admin/business-units') || str_starts_with($curPath, '/super-admin/business-units')) ? 'is-current' : '' ?>">Business Units</a>
-      <a href="/system-admin/administrators" class="<?= (str_starts_with($curPath, '/system-admin/administrators') || str_starts_with($curPath, '/system-admin/system-admins') || str_starts_with($curPath, '/super-admin/system-admins')) ? 'is-current' : '' ?>">System Administrators</a>
-      <a href="/system-admin/employees" class="<?= (str_starts_with($curPath, '/system-admin/employees') || str_starts_with($curPath, '/super-admin/employees')) ? 'is-current' : '' ?>">Employee Accounts</a>
-      <a href="/system-admin/roles" class="<?= (str_starts_with($curPath, '/system-admin/roles') || str_starts_with($curPath, '/super-admin/roles')) ? 'is-current' : '' ?>">Roles &amp; Permissions</a>
-      <a href="/system-admin/activity" class="<?= (str_starts_with($curPath, '/system-admin/activity') || str_starts_with($curPath, '/super-admin/activity')) ? 'is-current' : '' ?>">System Activity</a>
+      <a href="/system-admin" class="has-nav-icon <?= ($curPath === '/system-admin' || $curPath === '/super-admin') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"></rect><rect x="14" y="3" width="7" height="5" rx="1.5"></rect><rect x="14" y="12" width="7" height="9" rx="1.5"></rect><rect x="3" y="16" width="7" height="5" rx="1.5"></rect></svg>
+        <span>Dashboard</span>
+      </a>
+      <a href="/system-admin/accounts" class="has-nav-icon <?= (str_starts_with($curPath, '/system-admin/accounts') || str_starts_with($curPath, '/super-admin/accounts') || str_starts_with($curPath, '/system-admin/employees') || str_starts_with($curPath, '/super-admin/employees')) ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+        <span>Accounts</span>
+      </a>
+      <a href="/system-admin/business-units" class="has-nav-icon <?= (str_starts_with($curPath, '/system-admin/business-units') || str_starts_with($curPath, '/super-admin/business-units')) ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18"></path><path d="M5 21V7l8-4v18"></path><path d="M19 21V11l-6-4"></path><path d="M9 9h.01"></path><path d="M9 12h.01"></path><path d="M9 15h.01"></path><path d="M9 18h.01"></path></svg>
+        <span>Business Units</span>
+      </a>
+      <a href="/system-admin/activity" class="has-nav-icon <?= (str_starts_with($curPath, '/system-admin/activity') || str_starts_with($curPath, '/super-admin/activity')) ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+        <span>System Activity</span>
+      </a>
 
   <?php elseif (str_starts_with($curPath, '/sysadmin')): ?>
       <a href="/sysadmin<?= $unitQuery ?>" class="<?= ($curPath === '/sysadmin' || preg_match('#^/sysadmin/units/\d+$#', $curPath)) ? 'is-current' : '' ?>">Overview</a>
@@ -1073,6 +1119,9 @@ if ($isSignedIn && !$inStaffWorkspace && !$isIsolatedChrome && !$isAuthSignInOrO
   </div>
 <?php endforeach; ?>
 </div>
+<?php if (!empty($shouldRenderDeliveryAppModal)): ?>
+  <?php require __DIR__ . '/partials/_delivery_application_modal.php'; ?>
+<?php endif; ?>
 <script src="/assets/js/app.js?v=<?= file_exists(APP_ROOT . '/public/assets/js/app.js') ? filemtime(APP_ROOT . '/public/assets/js/app.js') : time() ?>" defer></script>
 </body>
 </html>

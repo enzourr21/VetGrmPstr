@@ -82,7 +82,7 @@ final class Audit
         \PDO $db,
         string $actionCode,
         string $summary,
-        int $businessUnitId,
+        ?int $businessUnitId,
         ?int $actorUserId,
         ?int $affectedEmployeeId = null,
         ?string $oldValue = null,
@@ -190,6 +190,72 @@ final class Audit
         $stmt = $db->prepare($sql);
         $stmt->execute($args);
         return $stmt->fetchAll();
+    }
+
+    /**
+     * System-wide paginated & filtered audit log for the Global System Administrator.
+     *
+     * @param array{unit?:int|string|null,action?:string,q?:string} $filters
+     * @return array{rows:array,pagination:array<string,mixed>}
+     */
+    public static function paginated(array $filters = [], int $page = 1, int $perPage = 15): array
+    {
+        $db = Database::pdo();
+        $where = [];
+        $args = [];
+
+        $unit = $filters['unit'] ?? null;
+        if ($unit === 'system') {
+            $where[] = 'al.business_unit_id IS NULL';
+        } elseif (is_int($unit) && $unit > 0) {
+            $where[] = 'al.business_unit_id = ?';
+            $args[] = $unit;
+        } elseif (is_string($unit) && ctype_digit($unit) && (int)$unit > 0) {
+            $where[] = 'al.business_unit_id = ?';
+            $args[] = (int)$unit;
+        }
+
+        $action = trim((string)($filters['action'] ?? ''));
+        if ($action !== '') {
+            $where[] = 'al.action_code LIKE ?';
+            $args[] = $action . '%';
+        }
+
+        $q = trim((string)($filters['q'] ?? ''));
+        if ($q !== '') {
+            $like = '%' . $q . '%';
+            $where[] = "(al.summary LIKE ? OR al.action_code LIKE ? OR ua.email LIKE ? OR CONCAT(COALESCE(e.first_name, c.first_name, ''), ' ', COALESCE(e.last_name, c.last_name, '')) LIKE ?)";
+            array_push($args, $like, $like, $like, $like);
+        }
+
+        $fromJoin = "FROM audit_log al
+                     LEFT JOIN user_account ua ON ua.user_account_id = al.actor_user_id
+                     LEFT JOIN employee e ON e.user_account_id = al.actor_user_id
+                     LEFT JOIN customer c ON c.user_account_id = al.actor_user_id
+                     LEFT JOIN business_unit bu ON bu.business_unit_id = al.business_unit_id";
+        $whereSql = $where ? (' WHERE ' . implode(' AND ', $where)) : '';
+
+        $cntStmt = $db->prepare("SELECT COUNT(*) {$fromJoin}{$whereSql}");
+        $cntStmt->execute($args);
+        $total = (int)$cntStmt->fetchColumn();
+
+        $pagination = \App\Core\Pagination::resolve($total, $page, $perPage);
+
+        $stmt = $db->prepare(
+            "SELECT al.log_id, al.action_code, al.target_type, al.target_id, al.summary, al.old_value, al.new_value, al.ip_address, al.created_at,
+                    ua.email AS actor_email,
+                    TRIM(CONCAT(COALESCE(e.first_name, c.first_name, ''), ' ', COALESCE(e.last_name, c.last_name, ''))) AS actor_name,
+                    bu.business_unit_name
+             {$fromJoin}{$whereSql}
+             ORDER BY al.created_at DESC, al.log_id DESC
+             LIMIT " . (int)$pagination['per_page'] . ' OFFSET ' . (int)$pagination['offset']
+        );
+        $stmt->execute($args);
+
+        return [
+            'rows' => $stmt->fetchAll(),
+            'pagination' => $pagination,
+        ];
     }
 }
 

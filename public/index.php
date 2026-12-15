@@ -419,58 +419,72 @@ $r->post('/vet/clinical/consultations/{id}/close-incomplete', 'VetClinicalWorkfl
 $r->post('/vet/clinical/consultations/{id}/reopen', 'VetClinicalWorkflowController', 'reopenClosedIncomplete');
 $r->get('/vet/clinical/consultations/{id}/discharge-summary', 'CustomerClinicalController', 'staffDischargeSummary');
 
-// System Administrator Interface (Business-Unit Scoped)
-$r->get('/sysadmin', 'SysAdminController', 'dashboard');
-$r->get('/sysadmin/units/{id}', 'SysAdminController', 'dashboard');
-$r->get('/sysadmin/employees', 'SysAdminController', 'employees');
-$r->post('/sysadmin/employees', 'SysAdminController', 'storeEmployee');
-$r->get('/sysadmin/employees/eligible-customers', 'SysAdminController', 'searchEligibleCustomers');
-$r->post('/sysadmin/employees/assign-existing', 'SysAdminController', 'assignExistingCustomer');
-$r->get('/sysadmin/units/{id}/employees', 'SysAdminController', 'employees');
-$r->post('/sysadmin/units/{id}/employees', 'SysAdminController', 'storeEmployee');
-$r->get('/sysadmin/units/{id}/employees/eligible-customers', 'SysAdminController', 'searchEligibleCustomers');
-$r->post('/sysadmin/units/{id}/employees/assign-existing', 'SysAdminController', 'assignExistingCustomer');
-$r->post('/sysadmin/employees/{id}/roles', 'SysAdminController', 'updateEmployeeRoles');
-$r->post('/sysadmin/employees/{id}/status', 'SysAdminController', 'updateEmployeeStatus');
-$r->post('/sysadmin/employees/{id}/position', 'SysAdminController', 'updateEmployeePosition');
-$r->post('/sysadmin/invitations/{id}/resend', 'SysAdminController', 'resendEmployeeInvitation');
-$r->post('/sysadmin/invitations/{id}/revoke', 'SysAdminController', 'revokeEmployeeInvitation');
-$r->get('/sysadmin/activity', 'SysAdminController', 'activity');
-$r->get('/sysadmin/units/{id}/activity', 'SysAdminController', 'activity');
-$r->get('/sysadmin/positions', 'SysAdminController', 'positions');
-$r->post('/sysadmin/positions', 'SysAdminController', 'storePosition');
-$r->get('/sysadmin/units/{id}/positions', 'SysAdminController', 'positions');
-$r->post('/sysadmin/units/{id}/positions', 'SysAdminController', 'storePosition');
-$r->post('/sysadmin/positions/{id}/toggle', 'SysAdminController', 'togglePosition');
-$r->get('/sysadmin/roles', 'SysAdminController', 'roles');
-$r->get('/sysadmin/units/{id}/roles', 'SysAdminController', 'roles');
+// Retired Legacy Per-Unit System Administrator Routes (strictly one global System Administrator)
+$r->get('/sysadmin', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->get('/sysadmin/units/{id}', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->get('/sysadmin/employees', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->post('/sysadmin/employees', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->get('/sysadmin/employees/eligible-customers', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->post('/sysadmin/employees/assign-existing', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->get('/sysadmin/units/{id}/employees', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->post('/sysadmin/units/{id}/employees', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->get('/sysadmin/units/{id}/employees/eligible-customers', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->post('/sysadmin/units/{id}/employees/assign-existing', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->post('/sysadmin/employees/{id}/roles', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->post('/sysadmin/employees/{id}/status', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->post('/sysadmin/employees/{id}/position', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->post('/sysadmin/invitations/{id}/resend', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->post('/sysadmin/invitations/{id}/revoke', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->get('/sysadmin/activity', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->get('/sysadmin/units/{id}/activity', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->get('/sysadmin/positions', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->post('/sysadmin/positions', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->get('/sysadmin/units/{id}/positions', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->post('/sysadmin/units/{id}/positions', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->post('/sysadmin/positions/{id}/toggle', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->get('/sysadmin/roles', 'SuperAdminController', 'blockRetiredUnitAdmin');
+$r->get('/sysadmin/units/{id}/roles', 'SuperAdminController', 'blockRetiredUnitAdmin');
 
-// Global System Administrator Interface (System-Wide)
+// Global System Administrator Interface (System-Wide — 4-Page Workspace)
 $r->get('/system-admin', 'SuperAdminController', 'dashboard');
-$r->get('/system-admin/business-units', 'SuperAdminController', 'businessUnits');
-$r->get('/system-admin/administrators', 'SuperAdminController', 'systemAdmins');
-$r->post('/system-admin/administrators', 'SuperAdminController', 'storeSystemAdmin');
-$r->get('/system-admin/system-admins', 'SuperAdminController', 'systemAdmins');
-$r->post('/system-admin/system-admins', 'SuperAdminController', 'storeSystemAdmin');
-$r->get('/system-admin/employees', 'SuperAdminController', 'employees');
-$r->post('/system-admin/employees', 'SuperAdminController', 'storeEmployee');
+$r->get('/system-admin/accounts', 'SuperAdminController', 'accounts');
+$r->get('/system-admin/accounts/suggestions', 'SuperAdminController', 'accountSuggestions');
+$r->post('/system-admin/accounts', 'SuperAdminController', 'storeAccount');
 $r->post('/system-admin/accounts/{id}/status', 'SuperAdminController', 'updateAccountStatus');
-$r->get('/system-admin/roles', 'SuperAdminController', 'roles');
+$r->get('/system-admin/business-units', 'SuperAdminController', 'businessUnits');
+$r->post('/system-admin/business-units/{id}/status', 'SuperAdminController', 'updateBusinessUnitStatus');
 $r->get('/system-admin/activity', 'SuperAdminController', 'activity');
+$r->get('/system-admin/activity/suggestions', 'SuperAdminController', 'activitySuggestions');
+$r->get('/system-admin/rider-applications/{id}/license', 'SuperAdminController', 'viewRiderLicense');
 $r->post('/system-admin/rider-applications/{id}/approve', 'SuperAdminController', 'approveRiderApplication');
 $r->post('/system-admin/rider-applications/{id}/reject', 'SuperAdminController', 'rejectRiderApplication');
 
-// Legacy route aliases for Global System Administrator Portal
+// Retired / Redirected Global System Administrator Routes
+$r->get('/system-admin/employees', 'SuperAdminController', 'redirectLegacyEmployees');
+$r->post('/system-admin/employees', 'SuperAdminController', 'storeAccount');
+$r->get('/system-admin/administrators', 'SuperAdminController', 'redirectLegacyDashboard');
+$r->post('/system-admin/administrators', 'SuperAdminController', 'blockSystemAdminCreation');
+$r->get('/system-admin/system-admins', 'SuperAdminController', 'redirectLegacyDashboard');
+$r->post('/system-admin/system-admins', 'SuperAdminController', 'blockSystemAdminCreation');
+$r->get('/system-admin/roles', 'SuperAdminController', 'redirectLegacyDashboard');
+
+// Legacy /super-admin aliases
 $r->get('/super-admin', 'SuperAdminController', 'dashboard');
-$r->get('/super-admin/business-units', 'SuperAdminController', 'businessUnits');
-$r->get('/super-admin/system-admins', 'SuperAdminController', 'systemAdmins');
-$r->post('/super-admin/system-admins', 'SuperAdminController', 'storeSystemAdmin');
-$r->get('/super-admin/employees', 'SuperAdminController', 'employees');
-$r->post('/super-admin/employees', 'SuperAdminController', 'storeEmployee');
+$r->get('/super-admin/accounts', 'SuperAdminController', 'accounts');
+$r->get('/super-admin/accounts/suggestions', 'SuperAdminController', 'accountSuggestions');
+$r->post('/super-admin/accounts', 'SuperAdminController', 'storeAccount');
 $r->post('/super-admin/accounts/{id}/status', 'SuperAdminController', 'updateAccountStatus');
-$r->get('/super-admin/roles', 'SuperAdminController', 'roles');
+$r->get('/super-admin/business-units', 'SuperAdminController', 'businessUnits');
+$r->post('/super-admin/business-units/{id}/status', 'SuperAdminController', 'updateBusinessUnitStatus');
 $r->get('/super-admin/activity', 'SuperAdminController', 'activity');
+$r->get('/super-admin/activity/suggestions', 'SuperAdminController', 'activitySuggestions');
+$r->get('/super-admin/rider-applications/{id}/license', 'SuperAdminController', 'viewRiderLicense');
 $r->post('/super-admin/rider-applications/{id}/approve', 'SuperAdminController', 'approveRiderApplication');
 $r->post('/super-admin/rider-applications/{id}/reject', 'SuperAdminController', 'rejectRiderApplication');
+$r->get('/super-admin/employees', 'SuperAdminController', 'redirectLegacyEmployees');
+$r->post('/super-admin/employees', 'SuperAdminController', 'storeAccount');
+$r->get('/super-admin/system-admins', 'SuperAdminController', 'redirectLegacyDashboard');
+$r->post('/super-admin/system-admins', 'SuperAdminController', 'blockSystemAdminCreation');
+$r->get('/super-admin/roles', 'SuperAdminController', 'redirectLegacyDashboard');
 
 $r->dispatch($_SERVER['REQUEST_URI'] ?? '/', $_SERVER['REQUEST_METHOD'] ?? 'GET');

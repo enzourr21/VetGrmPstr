@@ -2,50 +2,64 @@
 
 <div class="page-header">
   <div>
-    <span class="section-kicker">Audit Trail</span>
     <h1>System Activity</h1>
-    <p class="muted">Chronological audit log of account creation, role updates, authentication sessions, and operational actions.</p>
   </div>
-  <form method="get" action="/system-admin/activity" class="row">
-    <label for="act_unit" style="margin:0">Business Unit</label>
-    <select id="act_unit" name="unit_id" style="width:auto">
-      <option value="">All Units &amp; System-Wide</option>
-      <?php foreach ($units as $u): ?>
-        <option value="<?= (int)$u['business_unit_id'] ?>" <?= $filterUnit === (int)$u['business_unit_id'] ? 'selected' : '' ?>>
-          <?= e($u['business_unit_name']) ?>
-        </option>
-      <?php endforeach; ?>
-    </select>
-    <button type="submit" class="btn secondary">Filter</button>
-  </form>
 </div>
 
-<?php if (!$logs): ?>
-  <div class="card"><p class="muted">No audit log entries match the selected filter.</p></div>
-<?php else: ?>
-  <table>
-    <thead>
-      <tr>
-        <th>#</th>
-        <th>Timestamp</th>
-        <th>Action Code</th>
-        <th>Business Unit</th>
-        <th>Actor</th>
-        <th>Summary</th>
-      </tr>
-    </thead>
-    <tbody>
-      <?php foreach ($logs as $log): ?>
-        <tr>
-          <td class="tabular caption">#<?= (int)$log['log_id'] ?></td>
-          <td class="tabular caption"><?= e($log['created_at']) ?></td>
-          <td><code><?= e($log['action_code']) ?></code></td>
-          <td><?= e($log['business_unit_name'] ?: 'System-Wide') ?></td>
-          <td><?= e(trim((string)$log['actor_name']) !== '' ? $log['actor_name'] : ($log['actor_email'] ?: 'System')) ?></td>
-          <td><?= e($log['summary']) ?></td>
-        </tr>
-      <?php endforeach; ?>
-    </tbody>
-  </table>
-<?php endif; ?>
+<form method="get"
+      action="/system-admin/activity"
+      class="card sa-filter-bar"
+      data-async-form
+      data-async-target="sa-activity-list">
+  <div class="sa-filter-grid sa-filter-grid-3">
+    <div class="field sa-filter-field">
+      <label for="sa_act_unit">Business Unit</label>
+      <select id="sa_act_unit" name="unit" data-default-value="">
+        <option value="" <?= $filterUnit === null ? 'selected' : '' ?>>All Units &amp; System-Wide</option>
+        <option value="system" <?= $filterUnit === 'system' ? 'selected' : '' ?>>System-Wide Only</option>
+        <?php foreach ($units as $u): ?>
+          <option value="<?= (int)$u['business_unit_id'] ?>" <?= $filterUnit === (int)$u['business_unit_id'] ? 'selected' : '' ?>>
+            <?= e((string)$u['business_unit_name']) ?>
+          </option>
+        <?php endforeach; ?>
+      </select>
+    </div>
 
+    <div class="field sa-filter-field">
+      <label for="sa_act_action">Category</label>
+      <select id="sa_act_action" name="action" data-default-value="">
+        <option value="" <?= $filterAction === '' ? 'selected' : '' ?>>All Actions</option>
+        <option value="account." <?= $filterAction === 'account.' ? 'selected' : '' ?>>Account Status</option>
+        <option value="employee." <?= $filterAction === 'employee.' ? 'selected' : '' ?>>Employees</option>
+        <option value="customer." <?= $filterAction === 'customer.' ? 'selected' : '' ?>>Customers</option>
+        <option value="delivery_personnel." <?= $filterAction === 'delivery_personnel.' ? 'selected' : '' ?>>Delivery Personnel</option>
+        <option value="business_unit." <?= $filterAction === 'business_unit.' ? 'selected' : '' ?>>Business Units</option>
+        <option value="auth." <?= $filterAction === 'auth.' ? 'selected' : '' ?>>Authentication</option>
+        <option value="role." <?= $filterAction === 'role.' ? 'selected' : '' ?>>Roles</option>
+        <option value="order." <?= $filterAction === 'order.' ? 'selected' : '' ?>>Orders</option>
+        <option value="appointment." <?= $filterAction === 'appointment.' ? 'selected' : '' ?>>Appointments</option>
+      </select>
+    </div>
+
+    <div class="field sa-filter-field sa-filter-search">
+      <label for="sa_act_q">Search</label>
+      <div class="async-suggest-wrap">
+        <input id="sa_act_q"
+               name="q"
+               type="search"
+               role="combobox"
+               aria-autocomplete="list"
+               aria-expanded="false"
+               autocomplete="off"
+               placeholder="Summary, action code, or actor..."
+               value="<?= e($filterQuery) ?>"
+               data-default-value=""
+               data-async-suggest-url="/system-admin/activity/suggestions">
+      </div>
+    </div>
+  </div>
+</form>
+
+<section style="margin-top: 1.25rem;" data-async-region="sa-activity-list">
+  <?php require __DIR__ . '/_activity_table.php'; ?>
+</section>

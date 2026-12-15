@@ -293,17 +293,30 @@ final class AdminAccountService
             $errors['full_name'] = 'First and last name must each be at most 100 characters.';
         }
 
-        // 2. Email format & normalization
-        $email = strtolower(trim((string)($input['email'] ?? '')));
-        if (!self::isValidEmail($email)) {
-            $errors['email'] = 'Enter a valid email address (for example, name@vetgrpet.local).';
-        }
-
-        // 3. Optional username format & normalization
+        // 2. Email format & normalization (optional when allow_optional_email is set)
+        $allowOptionalEmail = !empty($input['allow_optional_email']);
+        $requireUsername = !empty($input['require_username']);
         $usernameRaw = trim((string)($input['username'] ?? ''));
         $username = $usernameRaw !== '' ? strtolower($usernameRaw) : null;
-        if ($username !== null && !preg_match('/^[a-z0-9_.]{3,60}$/', $username)) {
+        if ($requireUsername && $username === null) {
+            $errors['username'] = 'Enter a username (3–60 characters using letters, numbers, underscores, or dots).';
+        } elseif ($username !== null && !preg_match('/^[a-z0-9_.]{3,60}$/', $username)) {
             $errors['username'] = 'Username must be 3–60 characters using only letters, numbers, underscores, or dots.';
+        }
+
+        $emailRaw = strtolower(trim((string)($input['email'] ?? '')));
+        if ($emailRaw !== '') {
+            if (!self::isValidEmail($emailRaw)) {
+                $errors['email'] = 'Enter a valid email address (for example, name@pawcarino.local).';
+            }
+            $email = $emailRaw;
+        } elseif ($allowOptionalEmail && $username !== null && !isset($errors['username'])) {
+            $email = $username . '@noemail.pawcarino.local';
+        } elseif (!$allowOptionalEmail) {
+            $errors['email'] = 'Enter a valid email address (for example, name@vetgrpet.local).';
+            $email = '';
+        } else {
+            $email = '';
         }
 
         // 4. Business unit validation
@@ -752,6 +765,301 @@ final class AdminAccountService
             'errors' => [],
             'user_id' => $uid,
             'employee_id' => null,
+        ];
+    }
+
+    /**
+     * Provision a Customer account directly from the System Administrator workspace
+     * without affecting the public customer self-signup email OTP flow.
+     *
+     * @param array<string, mixed> $input [full_name|first_name+last_name, email, username?, password, phone?]
+     * @return array<string, mixed>
+     */
+    public static function createCustomerAccount(
+        array $input,
+        ?int $actorUserId = null,
+        ?PDO $db = null
+    ): array {
+        $db = $db ?? Database::pdo();
+        $errors = [];
+
+        $fullName = trim((string)($input['full_name'] ?? ''));
+        $firstName = trim((string)($input['first_name'] ?? ''));
+        $lastName = trim((string)($input['last_name'] ?? ''));
+
+        if ($fullName !== '' && ($firstName === '' || $lastName === '')) {
+            $parts = preg_split('/\s+/u', $fullName, 2);
+            $firstName = trim($parts[0] ?? '');
+            $lastName = trim($parts[1] ?? '');
+        }
+        if ($firstName === '' || $lastName === '') {
+            $errors['full_name'] = 'Enter the customer\'s full name (both first and last name).';
+        } elseif (mb_strlen($firstName) > 100 || mb_strlen($lastName) > 100) {
+            $errors['full_name'] = 'First and last name must each be at most 100 characters.';
+        }
+
+        $usernameRaw = trim((string)($input['username'] ?? ''));
+        $username = $usernameRaw !== '' ? strtolower($usernameRaw) : null;
+        if ($username === null) {
+            $errors['username'] = 'Enter a username (3–60 characters using letters, numbers, underscores, or dots).';
+        } elseif (!preg_match('/^[a-z0-9_.]{3,60}$/', $username)) {
+            $errors['username'] = 'Username must be 3–60 characters using only letters, numbers, underscores, or dots.';
+        } else {
+            $uChk = $db->prepare('SELECT user_account_id FROM user_account WHERE username = ?');
+            $uChk->execute([$username]);
+            if ($uChk->fetchColumn()) {
+                $errors['username'] = 'This username is already taken.';
+            }
+        }
+
+        $emailRaw = strtolower(trim((string)($input['email'] ?? '')));
+        if ($emailRaw !== '') {
+            if (!self::isValidEmail($emailRaw)) {
+                $errors['email'] = 'Enter a valid email address.';
+            } else {
+                $chk = $db->prepare('SELECT user_account_id FROM user_account WHERE email = ?');
+                $chk->execute([$emailRaw]);
+                if ($chk->fetchColumn()) {
+                    $errors['email'] = 'An account with this email address already exists.';
+                }
+            }
+            $email = $emailRaw;
+        } elseif ($username !== null && !isset($errors['username'])) {
+            $email = $username . '@noemail.pawcarino.local';
+            $chk = $db->prepare('SELECT user_account_id FROM user_account WHERE email = ?');
+            $chk->execute([$email]);
+            if ($chk->fetchColumn()) {
+                $errors['username'] = 'This username is already taken.';
+            }
+        } else {
+            $email = '';
+        }
+
+        $password = is_string($input['password'] ?? null) ? $input['password'] : '';
+        if (strlen($password) < 10) {
+            $errors['password'] = 'Password must be at least 10 characters long.';
+        } elseif (strlen($password) > 200) {
+            $errors['password'] = 'Password must be at most 200 characters long.';
+        }
+
+        $phoneRaw = trim((string)($input['phone'] ?? ''));
+        if ($phoneRaw !== '' && !preg_match('/^[0-9+()\-\s]{6,30}$/', $phoneRaw)) {
+            $errors['phone'] = 'Enter a valid phone number.';
+        }
+
+        if ($errors) {
+            return ['ok' => false, 'status' => 422, 'errors' => $errors];
+        }
+
+        try {
+            $db->beginTransaction();
+
+            $hash = password_hash($password, PASSWORD_DEFAULT);
+            $emailVerified = gmdate('Y-m-d H:i:s');
+
+            $insUa = $db->prepare(
+                "INSERT INTO user_account (email, username, password_hash, account_status, is_super_admin, email_verified_at)
+                 VALUES (?, ?, ?, 'active', 0, ?)"
+            );
+            $insUa->execute([$email, $username, $hash, $emailVerified]);
+            $uid = (int)$db->lastInsertId();
+
+            $insCust = $db->prepare(
+                "INSERT INTO customer (user_account_id, first_name, last_name, phone, customer_status)
+                 VALUES (?, ?, ?, ?, 'active')"
+            );
+            $insCust->execute([$uid, $firstName, $lastName, $phoneRaw !== '' ? $phoneRaw : null]);
+            $cid = (int)$db->lastInsertId();
+
+            $summary = "Created customer account {$firstName} {$lastName} ({$email}).";
+            $db->prepare(
+                'INSERT INTO audit_log (actor_user_id, business_unit_id, action_code, target_type, target_id, summary, new_value, ip_address)
+                 VALUES (?, NULL, ?, ?, ?, ?, ?, ?)'
+            )->execute([
+                $actorUserId,
+                'customer.created',
+                'customer',
+                $cid,
+                mb_substr($summary, 0, 500),
+                'active',
+                substr((string)($_SERVER['REMOTE_ADDR'] ?? ''), 0, 45) ?: null,
+            ]);
+
+            $db->commit();
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            return [
+                'ok' => false,
+                'status' => 500,
+                'errors' => ['general' => 'Could not save the customer account. No partial records were written.'],
+            ];
+        }
+
+        return [
+            'ok' => true,
+            'status' => 201,
+            'errors' => [],
+            'user_id' => $uid,
+            'customer_id' => $cid,
+        ];
+    }
+
+    /**
+     * Provision a cross-unit Delivery Personnel account directly from the System Administrator workspace.
+     *
+     * @param array<string, mixed> $input [full_name|first_name+last_name, email, username?, password, phone?]
+     * @return array<string, mixed>
+     */
+    public static function createDeliveryPersonnelAccount(
+        array $input,
+        ?int $actorUserId = null,
+        ?PDO $db = null
+    ): array {
+        $db = $db ?? Database::pdo();
+        $errors = [];
+
+        $fullName = trim((string)($input['full_name'] ?? ''));
+        $firstName = trim((string)($input['first_name'] ?? ''));
+        $lastName = trim((string)($input['last_name'] ?? ''));
+
+        if ($fullName !== '' && ($firstName === '' || $lastName === '')) {
+            $parts = preg_split('/\s+/u', $fullName, 2);
+            $firstName = trim($parts[0] ?? '');
+            $lastName = trim($parts[1] ?? '');
+        }
+        if ($firstName === '' || $lastName === '') {
+            $errors['full_name'] = 'Enter the delivery personnel\'s full name (both first and last name).';
+        } elseif (mb_strlen($firstName) > 100 || mb_strlen($lastName) > 100) {
+            $errors['full_name'] = 'First and last name must each be at most 100 characters.';
+        }
+
+        $usernameRaw = trim((string)($input['username'] ?? ''));
+        $username = $usernameRaw !== '' ? strtolower($usernameRaw) : null;
+        if ($username === null) {
+            $errors['username'] = 'Enter a username (3–60 characters using letters, numbers, underscores, or dots).';
+        } elseif (!preg_match('/^[a-z0-9_.]{3,60}$/', $username)) {
+            $errors['username'] = 'Username must be 3–60 characters using only letters, numbers, underscores, or dots.';
+        } else {
+            $uChk = $db->prepare('SELECT user_account_id FROM user_account WHERE username = ?');
+            $uChk->execute([$username]);
+            if ($uChk->fetchColumn()) {
+                $errors['username'] = 'This username is already taken.';
+            }
+        }
+
+        $emailRaw = strtolower(trim((string)($input['email'] ?? '')));
+        if ($emailRaw !== '') {
+            if (!self::isValidEmail($emailRaw)) {
+                $errors['email'] = 'Enter a valid email address.';
+            } else {
+                $chk = $db->prepare('SELECT user_account_id FROM user_account WHERE email = ?');
+                $chk->execute([$emailRaw]);
+                if ($chk->fetchColumn()) {
+                    $errors['email'] = 'An account with this email address already exists.';
+                }
+            }
+            $email = $emailRaw;
+        } elseif ($username !== null && !isset($errors['username'])) {
+            $email = $username . '@noemail.pawcarino.local';
+            $chk = $db->prepare('SELECT user_account_id FROM user_account WHERE email = ?');
+            $chk->execute([$email]);
+            if ($chk->fetchColumn()) {
+                $errors['username'] = 'This username is already taken.';
+            }
+        } else {
+            $email = '';
+        }
+
+        $password = is_string($input['password'] ?? null) ? $input['password'] : '';
+        if (strlen($password) < 10) {
+            $errors['password'] = 'Password must be at least 10 characters long.';
+        } elseif (strlen($password) > 200) {
+            $errors['password'] = 'Password must be at most 200 characters long.';
+        }
+
+        $phoneRaw = trim((string)($input['phone'] ?? ''));
+        if ($phoneRaw !== '' && !preg_match('/^[0-9+()\-\s]{6,30}$/', $phoneRaw)) {
+            $errors['phone'] = 'Enter a valid phone number.';
+        }
+
+        if ($errors) {
+            return ['ok' => false, 'status' => 422, 'errors' => $errors];
+        }
+
+        try {
+            $db->beginTransaction();
+
+            $roleStmt = $db->prepare("SELECT role_id FROM role WHERE role_name = 'DELIVERY_PERSONNEL' LIMIT 1");
+            $roleStmt->execute();
+            $roleId = (int)$roleStmt->fetchColumn();
+            if ($roleId <= 0) {
+                $db->prepare("INSERT INTO role (role_name, description) VALUES ('DELIVERY_PERSONNEL', 'Cross-unit Delivery Personnel')")->execute();
+                $roleId = (int)$db->lastInsertId();
+            }
+
+            $hash = password_hash($password, PASSWORD_DEFAULT);
+            $emailVerified = gmdate('Y-m-d H:i:s');
+
+            $insUa = $db->prepare(
+                "INSERT INTO user_account (email, username, password_hash, account_status, is_super_admin, email_verified_at)
+                 VALUES (?, ?, ?, 'active', 0, ?)"
+            );
+            $insUa->execute([$email, $username, $hash, $emailVerified]);
+            $uid = (int)$db->lastInsertId();
+
+            // Home unit 1 (Pet Store); Delivery Personnel operate cross-unit across Units 1–3
+            $insEmp = $db->prepare(
+                "INSERT INTO employee (user_account_id, business_unit_id, first_name, last_name, position, phone, employee_status)
+                 VALUES (?, 1, ?, ?, 'Delivery Personnel', ?, 'active')"
+            );
+            $insEmp->execute([$uid, $firstName, $lastName, $phoneRaw !== '' ? $phoneRaw : null]);
+            $eid = (int)$db->lastInsertId();
+
+            $insCust = $db->prepare(
+                "INSERT INTO customer (user_account_id, first_name, last_name, phone, customer_status)
+                 VALUES (?, ?, ?, ?, 'active')"
+            );
+            $insCust->execute([$uid, $firstName, $lastName, $phoneRaw !== '' ? $phoneRaw : null]);
+
+            $db->prepare(
+                'INSERT INTO account_role (user_account_id, role_id, business_unit_id) VALUES (?, ?, 1)'
+            )->execute([$uid, $roleId]);
+
+            $summary = "Created Delivery Personnel account {$firstName} {$lastName} ({$email}).";
+            $db->prepare(
+                'INSERT INTO audit_log (actor_user_id, business_unit_id, action_code, target_type, target_id, affected_employee_id, summary, new_value, ip_address)
+                 VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)'
+            )->execute([
+                $actorUserId,
+                'delivery_personnel.created',
+                'employee',
+                $eid,
+                $eid,
+                mb_substr($summary, 0, 500),
+                'Position: Delivery Personnel; Roles: DELIVERY_PERSONNEL',
+                substr((string)($_SERVER['REMOTE_ADDR'] ?? ''), 0, 45) ?: null,
+            ]);
+
+            $db->commit();
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            return [
+                'ok' => false,
+                'status' => 500,
+                'errors' => ['general' => 'Could not save the Delivery Personnel account. No partial records were written.'],
+            ];
+        }
+
+        return [
+            'ok' => true,
+            'status' => 201,
+            'errors' => [],
+            'user_id' => $uid,
+            'employee_id' => $eid,
         ];
     }
 }

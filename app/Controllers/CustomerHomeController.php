@@ -32,13 +32,19 @@ final class CustomerHomeController extends Controller
             $this->redirect($landing);
         }
 
-        [, $cid] = $this->requireCustomer();
+        [$uid, $cid] = $this->requireCustomer();
 
         $homeData = CustomerHomeService::buildHomeData($this->db, $cid);
+        $isStaffOrAdmin = \App\Services\RiderApplicationService::isUserAlreadyStaffOrAdmin($this->db, (int)$uid);
+        $isVerifiedCustomer = !$isStaffOrAdmin && \App\Services\RiderApplicationService::isVerifiedCustomer($this->db, (int)$uid);
+        $riderApp = !$isStaffOrAdmin ? \App\Services\RiderApplicationService::getLatestForUser($this->db, (int)$uid) : null;
 
         $this->render('customer/home', [
             'title' => 'Home',
             'home' => $homeData,
+            'showRiderApplicationSection' => !$isStaffOrAdmin,
+            'isVerifiedCustomer' => $isVerifiedCustomer,
+            'riderApplication' => $riderApp,
         ]);
     }
 }

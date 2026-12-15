@@ -369,13 +369,16 @@ final class ProfileController extends Controller
         }
 
         [$uid, $cid] = $this->requireCustomer();
+        $c = $this->load($uid, $cid);
         $isStaffOrAdmin = \App\Services\RiderApplicationService::isUserAlreadyStaffOrAdmin($this->db, (int)$uid);
+        $isVerifiedCustomer = !empty($c['email_verified_at']);
         $riderApp = !$isStaffOrAdmin ? \App\Services\RiderApplicationService::getLatestForUser($this->db, (int)$uid) : null;
         $this->render('profile', [
             'title' => 'Profile',
-            'c' => $this->load($uid, $cid),
+            'c' => $c,
             'zamboangaBarangays' => $this->loadZamboangaBarangays(),
             'showRiderApplicationSection' => !$isStaffOrAdmin,
+            'isVerifiedCustomer' => $isVerifiedCustomer,
             'riderApplication' => $riderApp,
             'riderVehicleTypes' => \App\Services\RiderApplicationService::ALLOWED_VEHICLE_TYPES,
             'errors' => [],
@@ -384,12 +387,52 @@ final class ProfileController extends Controller
 
     public function submitRiderApplication(): void
     {
+        $expectsJson = str_contains((string)($_SERVER['HTTP_ACCEPT'] ?? ''), 'application/json')
+            || strtolower((string)($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')) === 'xmlhttprequest';
+
+        $uid = Session::get('user_id');
+        if (!$uid) {
+            if ($expectsJson) {
+                http_response_code(401);
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode(['ok' => false, 'error' => 'Please sign in to submit your application.']);
+                exit;
+            }
+            $this->redirectUnauthenticated('/login', true, '/profile');
+        }
+
         [$uid, $cid] = $this->requireCustomer();
         CSRF::check();
+
         try {
-            \App\Services\RiderApplicationService::submit($this->db, (int)$uid, $_POST);
-            Session::flash('success', 'Your Delivery Rider application has been submitted and is now pending Super Admin review.');
+            $licenseFile = isset($_FILES['license_photo']) && is_array($_FILES['license_photo'])
+                ? $_FILES['license_photo']
+                : null;
+            $result = \App\Services\RiderApplicationService::submit($this->db, (int)$uid, $_POST, $licenseFile);
+            if ($expectsJson) {
+                http_response_code(200);
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode([
+                    'ok' => true,
+                    'application_id' => $result['application_id'],
+                    'status' => 'Pending',
+                    'message' => 'Your Delivery Personnel application has been submitted and is now pending System Administrator review.',
+                ]);
+                exit;
+            }
+            Session::flash('success', 'Your Delivery Personnel application has been submitted and is now pending System Administrator review.');
         } catch (\RuntimeException $e) {
+            $code = (int)$e->getCode();
+            $httpStatus = in_array($code, [403, 404, 409, 422], true) ? $code : 422;
+            if ($expectsJson) {
+                http_response_code($httpStatus);
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode([
+                    'ok' => false,
+                    'error' => $e->getMessage(),
+                ]);
+                exit;
+            }
             Session::flash('error', $e->getMessage());
         }
         $this->redirect('/profile#rider-application');

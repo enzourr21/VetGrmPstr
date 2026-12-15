@@ -14,10 +14,31 @@ $consultationsCount = (int)($metrics['consultations_count'] ?? 0);
 $consultationsUrl = (string)($metrics['consultations_url'] ?? '/pets');
 ?>
 <div class="chome-page">
+  <?php
+    $showRiderSec = !empty($showRiderApplicationSection);
+    $isVerifiedCustHome = !empty($isVerifiedCustomer);
+    $raHome = is_array($riderApplication ?? null) ? $riderApplication : null;
+    $raHomeStatus = strtoupper(trim((string)($raHome['status'] ?? '')));
+    $canApplyHome = $showRiderSec && $isVerifiedCustHome && !in_array($raHomeStatus, ['PENDING', 'APPROVED'], true);
+  ?>
   <div class="page-header chome-header">
     <div>
       <h1>Home</h1>
     </div>
+    <?php if ($showRiderSec && ($canApplyHome || $raHomeStatus === 'PENDING')): ?>
+      <div class="row" data-delivery-app-home-slot>
+        <?php if ($raHomeStatus === 'PENDING'): ?>
+          <a href="/profile#rider-application" class="status warn" style="text-decoration:none;">Delivery Application: Pending</a>
+        <?php elseif ($canApplyHome): ?>
+          <button type="button"
+                  class="btn secondary btn-sm"
+                  data-modal-open="delivery-application-modal"
+                  data-delivery-app-trigger>
+            Apply as Delivery Personnel
+          </button>
+        <?php endif; ?>
+      </div>
+    <?php endif; ?>
   </div>
 
   <!-- 1. Your Activity -->
@@ -201,3 +222,6 @@ $consultationsUrl = (string)($metrics['consultations_url'] ?? '/pets');
     <?php endif; ?>
   </section>
 </div>
+<?php if (!empty($canApplyHome)): ?>
+  <?php require dirname(__DIR__) . '/partials/_delivery_application_modal.php'; ?>
+<?php endif; ?>

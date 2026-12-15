@@ -229,33 +229,14 @@ final class InterfaceSwitcherService
         $menu = [];
 
         if ($isSuper) {
-            $sysAdminItems = [
-                [
-                    'id' => 0,
-                    'key' => 'system-admin-global',
-                    'name' => 'Global Dashboard',
-                    'url' => '/switch-interface?target=system-admin',
-                    'active' => (str_starts_with($curPath, '/system-admin') || str_starts_with($curPath, '/super-admin')) && $activeContext !== 'customer',
-                ],
+            $menu[] = [
+                'id' => 'system-admin',
+                'label' => 'System Administrator',
+                'url' => '/switch-interface?target=system-admin',
+                'hasUnits' => false,
+                'units' => [],
+                'active' => (str_starts_with($curPath, '/system-admin') || str_starts_with($curPath, '/super-admin')) && $activeContext !== 'customer',
             ];
-            $sysAdminDisplayUnits = [
-                self::UNIT_PET_STORE => 'Pet Store',
-                self::UNIT_VET_CLINIC => 'Veterinary Clinic',
-                self::UNIT_GROOMING => 'Grooming Services',
-            ];
-            foreach ($sysAdminDisplayUnits as $uId => $uLabel) {
-                if (!isset($activeUnits[$uId])) {
-                    continue;
-                }
-                $sysAdminItems[] = [
-                    'id' => $uId,
-                    'key' => 'sysadmin-' . $uId,
-                    'name' => $uLabel,
-                    'url' => '/switch-interface?target=sysadmin&unit_id=' . $uId,
-                    'active' => str_starts_with($curPath, '/sysadmin') && $activeContext !== 'customer' && $currentUnitId === $uId,
-                ];
-            }
-            $menu[] = self::buildGroup('system-admin', 'System Administrator', $sysAdminItems);
         }
 
         // 1. Pet Store (business_unit_id = 1)

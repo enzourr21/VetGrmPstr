@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use finfo;
 use PDO;
 use RuntimeException;
 use Throwable;
@@ -17,10 +18,60 @@ final class RiderApplicationService
         'Car / Van',
     ];
 
+    public const MAX_LICENSE_BYTES = 5242880; // 5 MB
+
+    /** @var array<string, string> */
+    public const ALLOWED_LICENSE_MIMES = [
+        'image/jpeg' => 'jpg',
+        'image/png' => 'png',
+    ];
+
     public const ERR_FORBIDDEN = 403;
     public const ERR_NOT_FOUND = 404;
     public const ERR_CONFLICT = 409;
     public const ERR_UNPROCESSABLE = 422;
+
+    /**
+     * Resolve the private storage directory for captured Driver's License images.
+     */
+    public static function getLicenseStorageDir(): string
+    {
+        $envOverride = getenv('PAWCARINO_LICENSE_UPLOAD_DIR');
+        if (is_string($envOverride) && trim($envOverride) !== '') {
+            return rtrim(str_replace('\\', '/', trim($envOverride)), '/');
+        }
+        $root = defined('APP_ROOT') ? APP_ROOT : dirname(__DIR__, 2);
+        return rtrim(str_replace('\\', '/', $root), '/') . '/storage/uploads/licenses';
+    }
+
+    /**
+     * Resolve a stored relative license filename strictly inside the license storage directory.
+     */
+    public static function resolveSafeLicensePath(?string $storedName): ?string
+    {
+        if ($storedName === null) {
+            return null;
+        }
+        $clean = basename(str_replace('\\', '/', trim($storedName)));
+        if ($clean === '' || $clean === '.' || $clean === '..' || str_contains($clean, '..')) {
+            return null;
+        }
+        $baseDir = self::getLicenseStorageDir();
+        $baseReal = realpath($baseDir);
+        if ($baseReal === false) {
+            return null;
+        }
+        $candidate = realpath($baseReal . DIRECTORY_SEPARATOR . $clean);
+        if ($candidate === false || !is_file($candidate) || !is_readable($candidate)) {
+            return null;
+        }
+        $normBase = rtrim(str_replace('\\', '/', $baseReal), '/') . '/';
+        $normCandidate = str_replace('\\', '/', $candidate);
+        if (!str_starts_with($normCandidate, $normBase)) {
+            return null;
+        }
+        return $candidate;
+    }
 
     /**
      * Check whether a user account already holds staff, Delivery Personnel, or Super Admin status.
@@ -44,6 +95,28 @@ final class RiderApplicationService
             return false;
         }
         return !empty($row['is_super_admin']) || !empty($row['has_active_emp']) || !empty($row['has_role']);
+    }
+
+    /**
+     * Check whether the user is an active, email-verified customer account.
+     */
+    public static function isVerifiedCustomer(PDO $db, int $userId): bool
+    {
+        if ($userId <= 0) {
+            return false;
+        }
+        $stmt = $db->prepare(
+            "SELECT ua.email_verified_at
+             FROM user_account ua
+             JOIN customer c ON c.user_account_id = ua.user_account_id
+             WHERE ua.user_account_id = ?
+               AND ua.account_status = 'active'
+               AND c.customer_status = 'active'
+             LIMIT 1"
+        );
+        $stmt->execute([$userId]);
+        $verifiedAt = $stmt->fetchColumn();
+        return is_string($verifiedAt) && trim($verifiedAt) !== '';
     }
 
     /**
@@ -76,38 +149,111 @@ final class RiderApplicationService
     }
 
     /**
-     * Submit a new self-service rider application for a non-staff user.
+     * Fetch a single rider application by ID.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function getById(PDO $db, int $applicationId): ?array
+    {
+        if ($applicationId <= 0) {
+            return null;
+        }
+        $stmt = $db->prepare(
+            "SELECT ra.*,
+                    ua.email,
+                    COALESCE(NULLIF(ra.first_name, ''), c.first_name, 'Applicant') AS display_first_name,
+                    COALESCE(NULLIF(ra.middle_name, ''), c.middle_name, '') AS display_middle_name,
+                    COALESCE(NULLIF(ra.last_name, ''), c.last_name, '') AS display_last_name,
+                    COALESCE(NULLIF(ra.phone_number, ''), c.phone, '') AS display_phone
+             FROM rider_application ra
+             JOIN user_account ua ON ua.user_account_id = ra.user_id
+             LEFT JOIN customer c ON c.user_account_id = ra.user_id
+             WHERE ra.application_id = ?
+             LIMIT 1"
+        );
+        $stmt->execute([$applicationId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    }
+
+    /**
+     * Submit a new Delivery Personnel application with live-captured Driver's License photo.
      *
      * @param array<string, mixed> $input
-     * @return array{application_id:int}
+     * @param array<string, mixed>|null $licenseFile Standard PHP $_FILES['license_photo'] entry
+     * @return array{application_id:int, license_image_path:string}
      */
-    public static function submit(PDO $db, int $userId, array $input): array
+    public static function submit(PDO $db, int $userId, array $input, ?array $licenseFile = null): array
     {
         if ($userId <= 0) {
             throw new RuntimeException('Authentication required.', self::ERR_FORBIDDEN);
         }
         if (self::isUserAlreadyStaffOrAdmin($db, $userId)) {
-            throw new RuntimeException('Staff, Delivery Personnel, and Administrator accounts cannot submit a rider application.', self::ERR_FORBIDDEN);
+            throw new RuntimeException('Staff, Delivery Personnel, and Administrator accounts cannot submit a Delivery Personnel application.', self::ERR_FORBIDDEN);
+        }
+        if (!self::isVerifiedCustomer($db, $userId)) {
+            throw new RuntimeException('Only verified customer accounts may apply as Delivery Personnel.', self::ERR_FORBIDDEN);
         }
 
-        $license = trim((string)($input['license_number'] ?? ''));
-        $vehicleType = trim((string)($input['vehicle_type'] ?? ''));
-        $plate = trim((string)($input['plate_number'] ?? ''));
-        $notes = trim((string)($input['notes'] ?? ''));
+        $lastName = trim((string)($input['last_name'] ?? ''));
+        $firstName = trim((string)($input['first_name'] ?? ''));
+        $middleName = trim((string)($input['middle_name'] ?? ''));
+        $phoneNumber = trim((string)($input['phone_number'] ?? ''));
+        $plateNumber = trim((string)($input['plate_number'] ?? ''));
 
-        if ($license === '' || mb_strlen($license) > 60) {
-            throw new RuntimeException('Please enter a valid driver\'s license number (1–60 characters).', self::ERR_UNPROCESSABLE);
+        if ($lastName === '' || mb_strlen($lastName) > 100) {
+            throw new RuntimeException('Please enter a valid Last Name.', self::ERR_UNPROCESSABLE);
         }
-        if (!in_array($vehicleType, self::ALLOWED_VEHICLE_TYPES, true)) {
-            throw new RuntimeException('Please select a valid vehicle type.', self::ERR_UNPROCESSABLE);
+        if ($firstName === '' || mb_strlen($firstName) > 100) {
+            throw new RuntimeException('Please enter a valid First Name.', self::ERR_UNPROCESSABLE);
         }
-        if (mb_strlen($plate) > 30) {
-            throw new RuntimeException('Plate number must be 30 characters or fewer.', self::ERR_UNPROCESSABLE);
+        if (mb_strlen($middleName) > 100) {
+            throw new RuntimeException('Middle Name must be 100 characters or fewer.', self::ERR_UNPROCESSABLE);
         }
-        if (mb_strlen($notes) > 1000) {
-            throw new RuntimeException('Notes must be 1,000 characters or fewer.', self::ERR_UNPROCESSABLE);
+        if ($phoneNumber === '' || mb_strlen($phoneNumber) > 30) {
+            throw new RuntimeException('Please enter a valid Phone Number.', self::ERR_UNPROCESSABLE);
+        }
+        if ($plateNumber === '') {
+            throw new RuntimeException('Please enter your Plate Number.', self::ERR_UNPROCESSABLE);
+        }
+        if (mb_strlen($plateNumber) > 6 || strlen($plateNumber) > 6) {
+            throw new RuntimeException('Plate number must not exceed 6 characters.', self::ERR_UNPROCESSABLE);
         }
 
+        // Validate live-captured license photo blob
+        if (!is_array($licenseFile) || !isset($licenseFile['tmp_name'])) {
+            throw new RuntimeException('Please capture a live photo of your Driver\'s License.', self::ERR_UNPROCESSABLE);
+        }
+        $uploadErr = (int)($licenseFile['error'] ?? UPLOAD_ERR_NO_FILE);
+        if ($uploadErr !== UPLOAD_ERR_OK) {
+            throw new RuntimeException('Driver\'s License photo capture failed. Please retake the photo.', self::ERR_UNPROCESSABLE);
+        }
+        $tmpPath = (string)$licenseFile['tmp_name'];
+        if ($tmpPath === '' || !is_file($tmpPath) || !is_readable($tmpPath)) {
+            throw new RuntimeException('Captured Driver\'s License photo could not be read.', self::ERR_UNPROCESSABLE);
+        }
+        $fileSize = filesize($tmpPath);
+        if ($fileSize === false || $fileSize <= 0) {
+            throw new RuntimeException('Captured Driver\'s License photo is empty.', self::ERR_UNPROCESSABLE);
+        }
+        if ($fileSize > self::MAX_LICENSE_BYTES) {
+            throw new RuntimeException('Driver\'s License photo exceeds the 5 MB maximum size.', self::ERR_UNPROCESSABLE);
+        }
+
+        $detectedMime = null;
+        if (class_exists(finfo::class)) {
+            $fi = new finfo(FILEINFO_MIME_TYPE);
+            $res = $fi->file($tmpPath);
+            if (is_string($res) && $res !== '') {
+                $detectedMime = strtolower(trim($res));
+            }
+        }
+        if ($detectedMime === null || !isset(self::ALLOWED_LICENSE_MIMES[$detectedMime])) {
+            throw new RuntimeException('Driver\'s License photo must be a valid JPEG or PNG image.', self::ERR_UNPROCESSABLE);
+        }
+        $ext = self::ALLOWED_LICENSE_MIMES[$detectedMime];
+
+        $savedAbsolutePath = null;
         $startedTx = !$db->inTransaction();
         if ($startedTx) {
             $db->beginTransaction();
@@ -118,22 +264,42 @@ final class RiderApplicationService
             );
             $dupStmt->execute([$userId]);
             if ($dupStmt->fetchColumn()) {
-                throw new RuntimeException('You already have a pending rider application under review.', self::ERR_CONFLICT);
+                throw new RuntimeException('You already have a pending Delivery Personnel application under review.', self::ERR_UNPROCESSABLE);
+            }
+
+            $storageDir = self::getLicenseStorageDir();
+            if (!is_dir($storageDir) && !@mkdir($storageDir, 0770, true) && !is_dir($storageDir)) {
+                throw new RuntimeException('Unable to initialize license upload storage directory.', 500);
+            }
+
+            $storedFilename = gmdate('YmdHis') . '_' . bin2hex(random_bytes(12)) . '.' . $ext;
+            $savedAbsolutePath = $storageDir . '/' . $storedFilename;
+
+            $moved = is_uploaded_file($tmpPath)
+                ? @move_uploaded_file($tmpPath, $savedAbsolutePath)
+                : @copy($tmpPath, $savedAbsolutePath);
+            if (!$moved || !is_file($savedAbsolutePath)) {
+                $savedAbsolutePath = null;
+                throw new RuntimeException('Failed to save captured Driver\'s License photo.', 500);
             }
 
             $ins = $db->prepare(
-                "INSERT INTO rider_application (user_id, license_number, vehicle_type, plate_number, notes, status, created_at)
-                 VALUES (?, ?, ?, ?, ?, 'PENDING', UTC_TIMESTAMP())"
+                "INSERT INTO rider_application
+                    (user_id, first_name, middle_name, last_name, phone_number, plate_number, license_image_path, status, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', UTC_TIMESTAMP())"
             );
             $ins->execute([
                 $userId,
-                $license,
-                $vehicleType,
-                $plate !== '' ? $plate : null,
-                $notes !== '' ? $notes : null,
+                $firstName,
+                $middleName !== '' ? $middleName : null,
+                $lastName,
+                $phoneNumber,
+                strtoupper($plateNumber),
+                $storedFilename,
             ]);
             $appId = (int)$db->lastInsertId();
 
+            $fullName = trim($firstName . ($middleName !== '' ? ' ' . $middleName : '') . ' ' . $lastName);
             $ip = $_SERVER['REMOTE_ADDR'] ?? null;
             $audit = $db->prepare(
                 "INSERT INTO audit_log (actor_user_id, business_unit_id, action_code, target_type, target_id, summary, new_value, ip_address)
@@ -142,25 +308,31 @@ final class RiderApplicationService
             $audit->execute([
                 $userId,
                 $appId,
-                "User #{$userId} submitted a Delivery Rider application ({$vehicleType}).",
-                mb_substr("{$vehicleType} | License: {$license}", 0, 255),
+                mb_substr("Customer #{$userId} ({$fullName}) submitted a Delivery Personnel application (Plate: " . strtoupper($plateNumber) . ").", 0, 255),
+                mb_substr("Plate: " . strtoupper($plateNumber), 0, 255),
                 is_string($ip) ? substr($ip, 0, 45) : null,
             ]);
 
             if ($startedTx) {
                 $db->commit();
             }
-            return ['application_id' => $appId];
+            return [
+                'application_id' => $appId,
+                'license_image_path' => $storedFilename,
+            ];
         } catch (Throwable $e) {
             if ($startedTx && $db->inTransaction()) {
                 $db->rollBack();
+            }
+            if ($savedAbsolutePath !== null && is_file($savedAbsolutePath)) {
+                @unlink($savedAbsolutePath);
             }
             throw $e;
         }
     }
 
     /**
-     * List all PENDING rider applications for Super Admin review.
+     * List all PENDING rider applications for System Administrator review.
      *
      * @return list<array<string, mixed>>
      */
@@ -170,9 +342,10 @@ final class RiderApplicationService
             $stmt = $db->query(
                 "SELECT ra.*,
                         ua.email,
-                        COALESCE(c.first_name, 'Applicant') AS first_name,
-                        COALESCE(c.last_name, '') AS last_name,
-                        c.phone
+                        COALESCE(NULLIF(ra.first_name, ''), c.first_name, 'Applicant') AS first_name,
+                        COALESCE(NULLIF(ra.middle_name, ''), c.middle_name, '') AS middle_name,
+                        COALESCE(NULLIF(ra.last_name, ''), c.last_name, '') AS last_name,
+                        COALESCE(NULLIF(ra.phone_number, ''), c.phone, '') AS phone_number
                  FROM rider_application ra
                  JOIN user_account ua ON ua.user_account_id = ra.user_id
                  LEFT JOIN customer c ON c.user_account_id = ra.user_id
@@ -186,7 +359,7 @@ final class RiderApplicationService
     }
 
     /**
-     * List all active Delivery Personnel across the platform for the Super Admin Delivery Fleet panel.
+     * List all active Delivery Personnel across the platform for the System Admin Delivery Fleet panel.
      *
      * @return list<array<string, mixed>>
      */
@@ -268,8 +441,14 @@ final class RiderApplicationService
             }
 
             $applicantUserId = (int)$app['user_id'];
-            $firstName = trim((string)($app['cust_first'] ?? ''));
-            $lastName = trim((string)($app['cust_last'] ?? ''));
+            $firstName = trim((string)($app['first_name'] ?? ''));
+            if ($firstName === '') {
+                $firstName = trim((string)($app['cust_first'] ?? ''));
+            }
+            $lastName = trim((string)($app['last_name'] ?? ''));
+            if ($lastName === '') {
+                $lastName = trim((string)($app['cust_last'] ?? ''));
+            }
             if ($firstName === '') {
                 $emailLocal = explode('@', (string)$app['email'])[0] ?? 'Rider';
                 $firstName = ucfirst(preg_replace('/[^a-zA-Z0-9]+/', ' ', $emailLocal) ?: 'Rider');
@@ -277,7 +456,11 @@ final class RiderApplicationService
             if ($lastName === '') {
                 $lastName = 'Rider';
             }
-            $phone = trim((string)($app['cust_phone'] ?? ''));
+            $phone = trim((string)($app['phone_number'] ?? ''));
+            if ($phone === '') {
+                $phone = trim((string)($app['cust_phone'] ?? ''));
+            }
+            $plateNumber = trim((string)($app['plate_number'] ?? ''));
 
             // 1. Update rider_application status
             $updApp = $db->prepare(
@@ -303,12 +486,20 @@ final class RiderApplicationService
                 $updEmp = $db->prepare(
                     "UPDATE employee
                      SET employee_status = 'active',
+                         first_name = ?,
+                         last_name = ?,
+                         phone = COALESCE(?, phone),
                          position = 'Delivery Personnel',
                          business_unit_id = COALESCE(business_unit_id, 1),
                          updated_at = NOW()
                      WHERE employee_id = ?"
                 );
-                $updEmp->execute([$existingEmpId]);
+                $updEmp->execute([
+                    mb_substr($firstName, 0, 100),
+                    mb_substr($lastName, 0, 100),
+                    $phone !== '' ? mb_substr($phone, 0, 30) : null,
+                    $existingEmpId,
+                ]);
                 $employeeId = $existingEmpId;
             } else {
                 $insEmp = $db->prepare(
@@ -341,6 +532,7 @@ final class RiderApplicationService
             $insAr->execute([$applicantUserId, $roleId]);
 
             // 4. Audit trail
+            $plateNote = $plateNumber !== '' ? " (Plate: {$plateNumber})" : '';
             $ip = $_SERVER['REMOTE_ADDR'] ?? null;
             $audit = $db->prepare(
                 "INSERT INTO audit_log (actor_user_id, business_unit_id, action_code, target_type, target_id, affected_employee_id, summary, old_value, new_value, ip_address)
@@ -350,7 +542,7 @@ final class RiderApplicationService
                 $reviewerUserId,
                 $applicationId,
                 $employeeId,
-                "Approved rider application #{$applicationId} and promoted {$firstName} {$lastName} to Delivery Personnel.",
+                mb_substr("Approved rider application #{$applicationId} and promoted {$firstName} {$lastName} to Delivery Personnel{$plateNote}.", 0, 255),
                 is_string($ip) ? substr($ip, 0, 45) : null,
             ]);
 
@@ -421,7 +613,7 @@ final class RiderApplicationService
             $audit->execute([
                 $reviewerUserId,
                 $applicationId,
-                "Rejected rider application #{$applicationId}" . ($reviewNotes !== '' ? ": {$reviewNotes}" : '.'),
+                mb_substr("Rejected rider application #{$applicationId}" . ($reviewNotes !== '' ? ": {$reviewNotes}" : '.'), 0, 255),
                 is_string($ip) ? substr($ip, 0, 45) : null,
             ]);
 

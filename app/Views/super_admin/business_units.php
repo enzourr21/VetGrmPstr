@@ -2,36 +2,46 @@
 
 <div class="page-header">
   <div>
-    <span class="section-kicker">Architecture &amp; Operations</span>
     <h1>Business Units</h1>
-    <p class="muted">Status, branch configuration, leadership assignments, and operational metrics for all three VETGRPET business units.</p>
   </div>
 </div>
 
 <div class="grid-3" style="margin-bottom: 2.25rem;">
   <?php foreach ($units as $u):
     $uid = (int)$u['business_unit_id'];
+    $isActive = ((string)$u['business_unit_status'] === 'active');
+    $nextStatus = $isActive ? 'inactive' : 'active';
+    $toggleLabel = $isActive ? 'Deactivate Unit' : 'Reactivate Unit';
   ?>
     <article class="card overview-card">
       <div>
         <div class="row" style="justify-content: space-between; margin-bottom: 0.65rem;">
           <span class="meta-label">Unit #<?= $uid ?></span>
-          <span class="status <?= $u['business_unit_status'] === 'active' ? 'ok' : 'warn' ?>"><?= e(strtoupper($u['business_unit_status'])) ?></span>
+          <span class="status <?= $isActive ? 'ok' : 'warn' ?>"><?= $isActive ? 'ACTIVE' : 'INACTIVE' ?></span>
         </div>
-        <h2><?= e($u['business_unit_name']) ?></h2>
+        <h2><?= e((string)$u['business_unit_name']) ?></h2>
         <dl class="meta-list">
-          <div><dt>Operational Status</dt><dd><?= e(ucfirst($u['business_unit_status'])) ?></dd></div>
+          <div><dt>Operational Status</dt><dd><?= $isActive ? 'Active' : 'Inactive' ?></dd></div>
           <div><dt>Active Branches</dt><dd class="tabular"><?= (int)$u['branch_count'] ?></dd></div>
-          <div><dt>Business Manager</dt><dd><?= e($u['manager_names'] ?: 'Unassigned') ?></dd></div>
+          <div><dt>Business Manager</dt><dd><?= e((string)($u['manager_names'] ?: 'Unassigned')) ?></dd></div>
           <div><dt>Assigned Employees</dt><dd class="tabular"><?= (int)$u['employee_count'] ?></dd></div>
           <div><dt>Catalog Products</dt><dd class="tabular"><?= (int)$u['product_count'] ?></dd></div>
           <div><dt>Appointments</dt><dd class="tabular"><?= (int)$u['appointment_count'] ?></dd></div>
           <div><dt>Customer Orders</dt><dd class="tabular"><?= (int)$u['order_count'] ?> (<?= money($u['order_revenue']) ?>)</dd></div>
         </dl>
       </div>
-      <div class="overview-card-footer">
-        <a class="btn secondary btn-sm" href="/sysadmin/units/<?= $uid ?>">Open Unit Admin</a>
-        <a class="btn ghost btn-sm" href="/system-admin/employees?unit_id=<?= $uid ?>">View Unit Staff</a>
+      <div class="overview-card-footer sa-unit-card-footer">
+        <a class="btn secondary btn-sm" href="/system-admin/accounts?type=employee&amp;unit=<?= $uid ?>">View Unit Staff</a>
+        <form method="post"
+              action="/system-admin/business-units/<?= $uid ?>/status"
+              class="inline"
+              data-confirm-action="<?= e($toggleLabel . ' "' . (string)$u['business_unit_name'] . '"?') ?>">
+          <?= \App\Core\CSRF::field() ?>
+          <input type="hidden" name="business_unit_status" value="<?= e($nextStatus) ?>">
+          <button type="submit" class="btn <?= $isActive ? 'ghost' : 'primary' ?> btn-sm">
+            <?= e($toggleLabel) ?>
+          </button>
+        </form>
       </div>
     </article>
   <?php endforeach; ?>
@@ -43,29 +53,30 @@
       <h2>Operating Branches</h2>
     </div>
   </div>
-  <table>
-    <thead>
-      <tr>
-        <th>ID</th>
-        <th>Business Unit</th>
-        <th>Branch Name</th>
-        <th>City</th>
-        <th>Phone</th>
-        <th>Status</th>
-      </tr>
-    </thead>
-    <tbody>
-      <?php foreach ($branches as $b): ?>
+  <div class="table-wrap">
+    <table>
+      <thead>
         <tr>
-          <td class="tabular">#<?= (int)$b['branch_id'] ?></td>
-          <td><span class="meta-label"><?= e($b['business_unit_name']) ?></span></td>
-          <td><strong><?= e($b['branch_name']) ?></strong></td>
-          <td><?= e($b['city'] ?: '—') ?></td>
-          <td class="tabular"><?= e($b['phone'] ?: '—') ?></td>
-          <td><span class="status <?= $b['branch_status'] === 'active' ? 'ok' : 'warn' ?>"><?= e(ucfirst($b['branch_status'])) ?></span></td>
+          <th>ID</th>
+          <th>Business Unit</th>
+          <th>Branch Name</th>
+          <th>City</th>
+          <th>Phone</th>
+          <th>Status</th>
         </tr>
-      <?php endforeach; ?>
-    </tbody>
-  </table>
+      </thead>
+      <tbody>
+        <?php foreach ($branches as $b): ?>
+          <tr>
+            <td class="tabular">#<?= (int)$b['branch_id'] ?></td>
+            <td><span class="meta-label"><?= e((string)$b['business_unit_name']) ?></span></td>
+            <td><strong><?= e((string)$b['branch_name']) ?></strong></td>
+            <td><?= e((string)($b['city'] ?: '—')) ?></td>
+            <td class="tabular"><?= e((string)($b['phone'] ?: '—')) ?></td>
+            <td><span class="status <?= $b['branch_status'] === 'active' ? 'ok' : 'warn' ?>"><?= e(ucfirst((string)$b['branch_status'])) ?></span></td>
+          </tr>
+        <?php endforeach; ?>
+      </tbody>
+    </table>
+  </div>
 </section>
-
