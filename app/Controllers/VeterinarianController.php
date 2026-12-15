@@ -117,8 +117,8 @@ final class VeterinarianController extends Controller
         $hasAssistantRole = count(array_intersect($unitRoles, ['VETERINARY_TECHNICIAN_WORKSPACE', 'TECHNICIAN'])) > 0;
 
         $roleTier = '';
+        $activeIface = (string)Session::get('active_workspace_interface', '');
         if ($isSuper) {
-            $activeIface = (string)Session::get('active_workspace_interface', '');
             if ($activeIface === 'vetclinic-vet-assistant') {
                 $roleTier = 'assistant';
             } elseif ($activeIface === 'vetclinic-vet-nurse') {
@@ -126,6 +126,12 @@ final class VeterinarianController extends Controller
             } else {
                 $roleTier = 'vet';
             }
+        } elseif ($activeIface === 'vetclinic-vet-assistant' && $hasAssistantRole) {
+            $roleTier = 'assistant';
+        } elseif ($activeIface === 'vetclinic-vet-nurse' && $hasNurseRole) {
+            $roleTier = 'nurse';
+        } elseif (($activeIface === 'vetclinic-lead-vet' || $activeIface === 'vetclinic-associate-vet') && $hasVetRole) {
+            $roleTier = 'vet';
         } elseif ($hasVetRole) {
             $roleTier = 'vet';
         } elseif ($hasNurseRole) {
@@ -257,13 +263,15 @@ final class VeterinarianController extends Controller
     public function overview(): void
     {
         $ctx = $this->requireUnit2ClinicalWorkspace(['vet', 'nurse', 'assistant']);
-        $data = VeterinarianClinicalService::getOverviewData($this->db, $ctx['employee_id'], !empty($ctx['is_super']) || !empty($ctx['is_assistant']));
+        $isAssistant = !empty($ctx['is_assistant']);
+        $isSuperEffective = !empty($ctx['is_super']) && !$isAssistant;
+        $data = VeterinarianClinicalService::getOverviewData($this->db, $ctx['employee_id'], $isSuperEffective, $isAssistant);
         $walkInQueue = VetWalkInQueueService::listWaitingQueue($this->db);
-        $openConsultationPetIds = !empty($ctx['is_assistant'])
+        $openConsultationPetIds = $isAssistant
             ? []
             : $this->loadOpenConsultationPetIds($data['today_appointments'] ?? []);
 
-        if (!empty($ctx['is_assistant'])) {
+        if ($isAssistant) {
             $data['in_progress_records'] = [];
             $data['pending_diagnostics'] = [];
             $data['attention_patients'] = [];
@@ -287,21 +295,26 @@ final class VeterinarianController extends Controller
     {
         $ctx = $this->requireUnit2ClinicalWorkspace(['vet', 'nurse', 'assistant']);
         \App\Services\BookingProposalService::reconcileExpiredProposals($this->db);
+        $isAssistant = !empty($ctx['is_assistant']);
+        $isSuperEffective = !empty($ctx['is_super']) && !$isAssistant;
         $rawView = $this->get('view', 'list');
-        $viewMode = in_array($rawView, ['list', 'calendar', 'walkins'], true) ? $rawView : 'list';
+        // Vet Assistants cannot access the Week Calendar (even via ?view=calendar or ?view=week)
+        $allowedViews = $isAssistant ? ['list', 'walkins'] : ['list', 'calendar', 'walkins'];
+        $viewMode = in_array($rawView, $allowedViews, true) ? $rawView : 'list';
         $filters = [
             'view' => $viewMode,
             'status' => $this->get('status'),
-            'range' => $this->get('range', 'upcoming'),
+            'range' => $this->get('range', $isAssistant ? 'all' : 'upcoming'),
             'q' => $this->get('q'),
             'start' => $this->get('start'),
             'month' => $this->get('month'),
         ];
 
-        $data = VeterinarianClinicalService::listAppointments($this->db, $ctx['employee_id'], !empty($ctx['is_super']) || !empty($ctx['is_assistant']), $filters);
+        $assistantUserId = $isAssistant ? (int)$ctx['uid'] : null;
+        $data = VeterinarianClinicalService::listAppointments($this->db, $ctx['employee_id'], $isSuperEffective, $filters, $isAssistant, $assistantUserId);
         $data['view_mode'] = $viewMode;
         $walkInQueue = VetWalkInQueueService::listWaitingQueue($this->db);
-        $openConsultationPetIds = !empty($ctx['is_assistant'])
+        $openConsultationPetIds = $isAssistant
             ? []
             : $this->loadOpenConsultationPetIds($data['appointments'] ?? []);
 
@@ -319,6 +332,7 @@ final class VeterinarianController extends Controller
     {
         $ctx = $this->requireUnit2ClinicalWorkspace(['vet', 'nurse', 'assistant']);
         $isAssistant = !empty($ctx['is_assistant']) && empty($ctx['is_vet']) && empty($ctx['is_nurse']);
+        $isSuperEffective = !empty($ctx['is_super']) && !$isAssistant;
         $isVet = !empty($ctx['is_vet']);
         $isNurse = !empty($ctx['is_nurse']);
         $myEmpId = (int)($ctx['employee_id'] ?? 0);
@@ -327,7 +341,8 @@ final class VeterinarianController extends Controller
             $this->db,
             $id,
             $ctx['employee_id'],
-            !empty($ctx['is_super']) || $isAssistant
+            $isSuperEffective,
+            $isAssistant
         );
         if (!$res['ok']) {
             $code = (int)($res['code'] ?? 404);
@@ -403,7 +418,7 @@ final class VeterinarianController extends Controller
                         ];
                     } else {
                         $action = [
-                            'type' => 'post',
+                            'type' => 'claim_walkin_modal_step2',
                             'label' => 'Claim Attending Clinician',
                             'url' => '/vet/clinical/walk-ins/' . $id . '/claim',
                         ];
@@ -411,7 +426,7 @@ final class VeterinarianController extends Controller
                 } elseif ($existingOut !== null) {
                     $action = [
                         'type' => 'link',
-                        'label' => ($canStartStatus && $existingOut['is_colleague']) ? 'Join Consultation' : ('Open ' . $existingOut['record_number'] . ' · Visit ' . $existingOut['visit_number']),
+                        'label' => ($canStartStatus && $existingOut['is_colleague']) ? 'Join' : ('Open ' . $existingOut['record_number'] . ' · Visit ' . $existingOut['visit_number']),
                         'url' => $existingOut['url'],
                     ];
                 } elseif ($canStartStatus && empty($ctx['is_oversight'])) {
@@ -426,7 +441,7 @@ final class VeterinarianController extends Controller
                     } else {
                         $action = [
                             'type' => 'start_modal_step2',
-                            'label' => 'Start Consultation',
+                            'label' => 'Start',
                             'pet_id' => $pid,
                         ];
                     }
@@ -497,6 +512,7 @@ final class VeterinarianController extends Controller
                 'can_check_in' => ($st === 'Confirmed' && empty($ctx['is_oversight'])),
                 'check_in_url' => '/vetclinic/vet/appointments/' . $id . '/check-in',
                 'can_start_scheduled' => ($isVet || $isNurse) && $canStartStatus && empty($ctx['is_oversight']),
+                'can_claim_walkin' => ($isVet || $isNurse) && $isUnassignedWalkIn && empty($ctx['is_oversight']),
             ],
         ]);
     }
@@ -653,7 +669,9 @@ final class VeterinarianController extends Controller
     public function appointmentDetail(int $id): void
     {
         $ctx = $this->requireUnit2ClinicalWorkspace(['vet', 'nurse', 'assistant']);
-        $res = VeterinarianClinicalService::getAppointmentDetail($this->db, $id, $ctx['employee_id'], !empty($ctx['is_super']) || !empty($ctx['is_assistant']));
+        $isAssistant = !empty($ctx['is_assistant']);
+        $isSuperEffective = !empty($ctx['is_super']) && !$isAssistant;
+        $res = VeterinarianClinicalService::getAppointmentDetail($this->db, $id, $ctx['employee_id'], $isSuperEffective, $isAssistant);
         if (!$res['ok']) {
             if ($res['code'] === 403) {
                 $this->forbidden((string)$res['error']);
@@ -661,11 +679,11 @@ final class VeterinarianController extends Controller
             $this->notFound();
         }
         $appt = $res['appointment'];
-        if (!empty($ctx['is_assistant'])) {
+        if ($isAssistant) {
             $appt['medical_records'] = [];
             $appt['records_by_pet'] = [];
         }
-        $openConsultationPetIds = !empty($ctx['is_assistant'])
+        $openConsultationPetIds = $isAssistant
             ? []
             : $this->loadOpenConsultationPetIds([$appt]);
 
@@ -843,8 +861,85 @@ final class VeterinarianController extends Controller
         $mrStmt->execute([$apptId, self::UNIT_ID]);
         $records = $mrStmt->fetchAll();
 
+        $isAssistant = !empty($ctx['is_assistant']);
+        $curStatus = (string)($appt['status_name'] ?? '');
+
         if ($records === []) {
-            Session::flash('error', "Appointment #{$apptId} does not have an active visit yet. An attending Veterinarian or Vet Nurse must start it first.");
+            if ($isAssistant && in_array($curStatus, ['Checked-In', 'In Progress'], true)) {
+                // Pass 1 Checked-In Operational Gate for non-SuperAdmin assistants starting a consultation
+                if (empty($ctx['is_super']) && !empty($ctx['employee_id'])) {
+                    $attCheck = (new \App\Services\EmployeeAttendanceService($this->db))->hasApprovedAttendanceToday(
+                        (int)$ctx['employee_id'],
+                        VeterinarianClinicalService::UNIT_ID
+                    );
+                    if (empty($attCheck['checked_in'])) {
+                        Session::flash('error', (string)($attCheck['error'] ?? 'Daily attendance check-in is required before starting a consultation.'));
+                        $this->redirect($returnTo);
+                    }
+                }
+
+                $petStmt = $this->db->prepare(
+                    "SELECT ap.pet_id
+                     FROM appointment_pet ap
+                     JOIN pet p ON p.pet_id = ap.pet_id AND p.pet_status <> 'inactive'
+                     WHERE ap.appointment_id = ?
+                     ORDER BY ap.appointment_pet_id ASC"
+                );
+                $petStmt->execute([$apptId]);
+                $petIds = array_map('intval', $petStmt->fetchAll(\PDO::FETCH_COLUMN));
+                if ($petIds === []) {
+                    Session::flash('error', "Appointment #{$apptId} has no linked patient to start a consultation.");
+                    $this->redirect($returnTo);
+                }
+
+                if ($curStatus === 'Checked-In') {
+                    $trRes = VeterinarianClinicalService::updateConsultationStatus(
+                        $this->db,
+                        $apptId,
+                        'In Progress',
+                        $ctx['uid'],
+                        $ctx['employee_id'],
+                        !empty($ctx['is_super'])
+                    );
+                    if (!$trRes['ok']) {
+                        Session::flash('error', (string)($trRes['error'] ?? "Could not transition Appointment #{$apptId} to In Progress."));
+                        $this->redirect($returnTo);
+                    }
+                }
+
+                $firstMrId = 0;
+                $firstVisitId = 0;
+                $firstErr = null;
+                foreach ($petIds as $pid) {
+                    $startRes = \App\Services\VetClinicalWorkflowService::startConsultation(
+                        $this->db,
+                        [
+                            'appointment_id' => $apptId,
+                            'pet_id' => $pid,
+                            'attending_employee_id' => null,
+                            'allow_assistant_start' => true,
+                        ],
+                        $ctx['uid'],
+                        $ctx['employee_id']
+                    );
+                    if ($startRes['ok'] && !empty($startRes['medical_record_id'])) {
+                        if ($firstMrId === 0) {
+                            $firstMrId = (int)$startRes['medical_record_id'];
+                            $firstVisitId = (int)($startRes['encounter_id'] ?? $startRes['visit_id'] ?? 0);
+                        }
+                    } elseif ($firstErr === null) {
+                        $firstErr = is_array($startRes['errors'] ?? null) ? (string)reset($startRes['errors']) : 'Could not start consultation.';
+                    }
+                }
+
+                if ($firstMrId > 0) {
+                    $this->redirect('/vet/clinical/consultations/' . $firstMrId . ($firstVisitId > 0 ? '?visit_id=' . $firstVisitId : ''));
+                }
+                Session::flash('error', $firstErr ?? "Could not start consultation for Appointment #{$apptId}.");
+                $this->redirect($returnTo);
+            }
+
+            Session::flash('error', "Appointment #{$apptId} does not have an active visit yet. Check in the patient or wait for a clinician to start it.");
             $this->redirect($returnTo);
         }
 
@@ -862,13 +957,25 @@ final class VeterinarianController extends Controller
         }
 
         $hasAttending = !empty($openRecord['attending_employee_id']);
-        if (!$isWalkIn && !$hasAttending) {
-            Session::flash('error', "Scheduled Appointment #{$apptId} has no attending Veterinarian or Vet Nurse assigned yet.");
-            $this->redirect($returnTo);
-        }
-        if ($isWalkIn && !$hasAttending && (string)$openRecord['record_status'] !== 'IN_PROGRESS') {
-            Session::flash('error', "Walk-in Appointment #{$apptId} is not in an active intake state.");
-            $this->redirect($returnTo);
+        if ($isAssistant) {
+            if (!$hasAttending && (string)$openRecord['record_status'] !== 'IN_PROGRESS') {
+                Session::flash('error', "Appointment #{$apptId} is not in an active in-progress state.");
+                $this->redirect($returnTo);
+            }
+            // Persist Vet Assistant involvement on all open encounters of this appointment (records assistant as added_by_user_id)
+            if (!empty($ctx['employee_id'])) {
+                foreach ($records as $recRow) {
+                    if (in_array((string)$recRow['record_status'], ['IN_PROGRESS', 'AWAITING_TEST_RESULTS'], true)) {
+                        \App\Services\VetClinicalWorkflowService::recordEncounterParticipant(
+                            $this->db,
+                            (int)$recRow['medical_record_id'],
+                            (int)$recRow['visit_id'],
+                            (int)$ctx['employee_id'],
+                            $ctx['uid']
+                        );
+                    }
+                }
+            }
         }
 
         $this->redirect('/vet/clinical/consultations/' . (int)$openRecord['medical_record_id'] . '?visit_id=' . (int)$openRecord['visit_id']);
@@ -881,11 +988,13 @@ final class VeterinarianController extends Controller
     public function patients(): void
     {
         $ctx = $this->requireUnit2ClinicalWorkspace(['vet', 'nurse', 'assistant']);
+        $isAssistant = !empty($ctx['is_assistant']);
         $scope = $this->get('scope', 'clinic') === 'active_care' ? 'active_care' : 'clinic';
         $q = $this->get('q');
         $species = $this->get('species');
 
-        $data = VeterinarianClinicalService::listPatients($this->db, $scope, $q, $species);
+        $assistantEmpScope = $isAssistant ? (int)($ctx['employee_id'] ?? 0) : null;
+        $data = VeterinarianClinicalService::listPatients($this->db, $scope, $q, $species, $assistantEmpScope);
 
         $this->render('vetclinic_vet/patients', [
             'title' => 'Patients · ' . $ctx['workspace_label'],
@@ -899,22 +1008,30 @@ final class VeterinarianController extends Controller
 
     public function searchPatients(): void
     {
-        $this->requireUnit2ClinicalWorkspace(['vet', 'nurse', 'assistant']);
+        $ctx = $this->requireUnit2ClinicalWorkspace(['vet', 'nurse', 'assistant']);
         $q = $this->get('q');
-        $rows = VeterinarianClinicalService::searchPatients($this->db, $q, 25);
+        $assistantEmpScope = !empty($ctx['is_assistant']) ? (int)($ctx['employee_id'] ?? 0) : null;
+        $rows = VeterinarianClinicalService::searchPatients($this->db, $q, 25, $assistantEmpScope);
         $this->json(['ok' => true, 'patients' => $rows]);
     }
 
     public function patientDetail(int $id): void
     {
         $ctx = $this->requireUnit2ClinicalWorkspace(['vet', 'nurse', 'assistant']);
+        $isAssistant = !empty($ctx['is_assistant']);
+
+        // Strict Vet Assistant Patient Detail Guard: must have recorded involvement in at least one appointment for this patient
+        if ($isAssistant && !VeterinarianClinicalService::isAssistantInvolvedInPatient($this->db, $id, $ctx['employee_id'])) {
+            $this->forbidden('You do not have access to this patient. You can only view patients from appointments you have joined.');
+        }
+
         $profile = VeterinarianClinicalService::getPatientProfile($this->db, $id);
         if (!$profile) {
             $this->notFound();
         }
 
         // Vet Assistants receive demographics-only patient profiles (zero historical charts/labs/Rx)
-        if (!empty($ctx['is_assistant'])) {
+        if ($isAssistant) {
             $profile['medical_records'] = [];
             $profile['appointments'] = [];
             $profile['diagnostics'] = [];

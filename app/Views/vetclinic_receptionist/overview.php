@@ -8,9 +8,7 @@ $totalSvcPages = $totalServicePages ?? 1;
 
 <div class="page-head" style="margin-bottom: 1.5rem;">
   <div>
-    <p class="eyebrow">Veterinary Clinic Workspace</p>
     <h1>Overview</h1>
-    <p class="muted">Live overview of current medical consultations, clinic services catalog, daily appointment summaries, and clinical staff presence.</p>
   </div>
 </div>
 

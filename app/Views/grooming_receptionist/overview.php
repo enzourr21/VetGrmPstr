@@ -8,9 +8,7 @@ $totalSvcPages = $totalServicePages ?? 1;
 
 <div class="page-head" style="margin-bottom: 1.5rem;">
   <div>
-    <p class="eyebrow">Grooming Services Workspace</p>
     <h1>Overview</h1>
-    <p class="muted">Live overview of current grooming sessions, catalog services, daily booking summaries, and active staff presence.</p>
   </div>
 </div>
 

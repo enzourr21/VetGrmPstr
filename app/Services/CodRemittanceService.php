@@ -450,6 +450,52 @@ final class CodRemittanceService
     }
 
     /**
+     * List all unit COD delivery orders eligible for Bulk Receive for the given role.
+     * - Receptionist: AWAITING_RECEPTIONIST (Waiting Handover from Delivery Personnel)
+     * - BM: AWAITING_BM (awaiting Business Manager receipt confirmation)
+     *
+     * @return list<array{order_id:int, customer_name:string, delivery_employee_name:string, total_amount:float, remittable_amount:float, cod_remittance_stage:string}>
+     */
+    public function listWaitingHandoverOrdersForUnit(int $businessUnitId, string $role): array
+    {
+        $targetStage = $role === 'bm'
+            ? self::STAGE_AWAITING_BM
+            : self::STAGE_AWAITING_RECEPTIONIST;
+
+        $stmt = $this->db->prepare(
+            "SELECT co.order_id, co.total_amount, co.delivery_fee, co.cod_remittance_stage,
+                    CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
+                    CONCAT(COALESCE(e.first_name, ''), ' ', COALESCE(e.last_name, '')) AS delivery_employee_name
+             FROM customer_order co
+             JOIN customer c ON c.customer_id = co.customer_id
+             LEFT JOIN employee e ON e.employee_id = co.delivery_employee_id
+             WHERE co.business_unit_id = ?
+               AND co.fulfillment_method = 'delivery'
+               AND co.order_status = 'completed'
+               AND co.cod_remittance_stage = ?
+               AND NOT EXISTS (
+                   SELECT 1 FROM payment pr
+                   WHERE pr.order_id = co.order_id
+                     AND ((pr.payment_type = 'refund' AND pr.payment_status = 'completed') OR pr.payment_status = 'refunded')
+               )
+             ORDER BY co.order_id DESC"
+        );
+        $stmt->execute([$businessUnitId, $targetStage]);
+        $rows = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $r) {
+            $rows[] = [
+                'order_id' => (int)$r['order_id'],
+                'customer_name' => trim((string)($r['customer_name'] ?? '')),
+                'delivery_employee_name' => trim((string)($r['delivery_employee_name'] ?? '')),
+                'total_amount' => round((float)($r['total_amount'] ?? 0), 2),
+                'remittable_amount' => self::resolveRemittableAmount($r),
+                'cod_remittance_stage' => (string)($r['cod_remittance_stage'] ?? ''),
+            ];
+        }
+        return $rows;
+    }
+
+    /**
      * Stage 2: Receptionist confirms COD cash handover from Delivery Personnel (single or bulk).
      * Strictly requires: matching `business_unit_id`, `order_status = 'completed'`, `cod_remittance_stage = 'AWAITING_RECEPTIONIST'`.
      * Atomically transitions all selected orders to `AWAITING_BM`, logs synchronized receipt events, and writes per-order Audit rows.

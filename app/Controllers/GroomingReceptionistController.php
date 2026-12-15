@@ -1939,11 +1939,15 @@ final class GroomingReceptionistController extends Controller
             $statusBadge = 'warn';
         }
 
+        $parsedNotes = GroomingWorkflowService::parseCustomerAppointmentNotes($notesRaw);
+
         $appt['customer_name'] = $customerName;
         $appt['customer_display_name'] = $customerName;
         $appt['customer_phone'] = $customerPhone;
         $appt['customer_id_display'] = $customerIdDisplay;
         $appt['is_guest'] = $isGuest;
+        $appt['customer_notes'] = (string)($parsedNotes['customer_notes'] ?? '');
+        $appt['display_notes'] = (string)($parsedNotes['display_notes'] ?? '');
         $appt['pets_summary'] = $petNames ? implode(', ', $petNames) : 'No pet recorded';
         $appt['pet_summary'] = $appt['pets_summary'];
         $appt['pet_items'] = $petDetails;

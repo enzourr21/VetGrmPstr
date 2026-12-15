@@ -48,7 +48,7 @@ $errors = is_array($errors ?? null) ? $errors : [];
                 <?= e($srv['description'] ?: 'No clinical description recorded.') ?>
               </span>
             </td>
-            <td class="tabular" style="text-align: right; font-weight: 700; color: var(--text, #1e293b); white-space: nowrap; font-size: 0.92rem;">
+            <td class="tabular" style="text-align: right; font-weight: 700; color: var(--ink); white-space: nowrap; font-size: 0.92rem;">
               <?= peso((float)$srv['base_price']) ?>
             </td>
             <td style="text-align: center; white-space: nowrap;">
@@ -130,6 +130,7 @@ $errors = is_array($errors ?? null) ? $errors : [];
     <form method="post"
           action="<?= e($editUrl) ?>"
           id="form-edit-service-<?= $srvId ?>"
+          data-service-edit-form
           data-async-mutate
           data-async-target="manager-services-results"
           data-async-pending="Saving...">
@@ -162,11 +163,14 @@ $errors = is_array($errors ?? null) ? $errors : [];
           <textarea id="edit-description-<?= $srvId ?>" name="description" rows="3"
                     style="width: 100%; padding: 0.5rem; font-family: inherit; font-size: 0.88rem; border-radius: var(--radius-sm, 6px); border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink);"><?= e($srv['description'] ?? '') ?></textarea>
         </div>
+        <div data-snapshot-confirm hidden style="background: #eff6ff; border-left: 3px solid #3b82f6; padding: 0.65rem 0.85rem; border-radius: 4px; font-size: 0.85rem; color: #1e40af;">
+          Changes will apply to future bookings only. Existing confirmed appointments will retain their original pricing and duration snapshots. Click <strong>Confirm &amp; Save</strong> to apply.
+        </div>
       </div>
 
       <div class="modal-foot" style="display: flex; justify-content: flex-end; gap: 0.5rem;">
         <button type="button" class="btn ghost btn-sm" data-modal-close>Cancel</button>
-        <button type="submit" class="btn primary btn-sm">Save Changes</button>
+        <button type="submit" class="btn primary btn-sm" data-save-changes-btn disabled>Save Changes</button>
       </div>
     </form>
   </dialog>

@@ -127,9 +127,7 @@ $resolveOrderMeta = static function (array $row): array {
                 <input type="checkbox" data-bulk-remit-all aria-label="Select all Waiting Handover orders" title="Select all eligible Waiting Handover orders">
               <?php endif; ?>
             </th>
-            <th>Order ID</th>
             <th>Customer</th>
-            <th>Date &amp; Time</th>
             <th>Type</th>
             <th class="right">Total</th>
             <th>Status</th>
@@ -160,18 +158,9 @@ $resolveOrderMeta = static function (array $row): array {
                          aria-label="Select Order #ORD-<?= $ordId ?> for bulk remittance confirmation">
                 <?php endif; ?>
               </td>
-              <td class="tabular">
-                <div class="dlv-cell-primary">#ORD-<?= $ordId ?></div>
-              </td>
               <td>
                 <div class="dlv-cell-primary"><?= e((string)$o['customer_name']) ?></div>
                 <div class="caption muted"><?= e($o['customer_phone'] ?: $o['customer_email'] ?: 'No contact recorded') ?></div>
-              </td>
-              <td class="tabular" style="white-space: nowrap;">
-                <div><?= $orderDateTs !== false ? date('M j, Y', $orderDateTs) : e((string)$o['order_date']) ?></div>
-                <?php if ($orderDateTs !== false): ?>
-                  <span class="caption muted"><?= date('g:i A', $orderDateTs) ?></span>
-                <?php endif; ?>
               </td>
               <td>
                 <span class="meta-label"><?= $m['isDelivery'] ? 'Delivery' : 'Pickup' ?></span>

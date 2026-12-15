@@ -236,9 +236,7 @@ $recList = $records ?? [];
 
 <div class="page-head" style="margin-bottom: 1.5rem;">
   <div>
-    <p class="eyebrow">Grooming Services Workspace</p>
     <h1>Records</h1>
-    <p class="muted">Read-only transaction log of completed and settled grooming sessions and payment receipts.</p>
   </div>
 </div>
 

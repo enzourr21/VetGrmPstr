@@ -529,7 +529,7 @@ $renderChevron = static function (): string {
             data-settings-accordion-trigger>
       <span class="settings-accordion-heading">
         <?= $renderChevron() ?>
-        <h2 class="settings-card-title">Zamboanga City Delivery Coverage &amp; Tariff</h2>
+        <h2 class="settings-card-title">City Delivery Coverage &amp; Tariff</h2>
       </span>
     </button>
   </div>

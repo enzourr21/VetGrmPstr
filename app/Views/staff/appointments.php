@@ -5,12 +5,10 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
 
 <div class="page-header">
   <div>
-    <h1><?= $isWorkerView ? 'Active Appointments' : 'Grooming appointment requests' ?></h1>
-    <p class="muted">
-      <?= $isWorkerView
-        ? 'Pending and In Progress grooming appointments eligible for your position.'
-        : 'Review incoming customer appointment requests and update booking statuses.' ?>
-    </p>
+    <h1><?= $isWorkerView ? 'My Appointments' : 'Grooming appointment requests' ?></h1>
+    <?php if (!$isWorkerView): ?>
+      <p class="muted">Review incoming customer appointment requests and update booking statuses.</p>
+    <?php endif; ?>
   </div>
   <div class="row" style="gap: 0.6rem; flex-wrap: wrap;">
     <?php if (!$isWorkerView): ?>

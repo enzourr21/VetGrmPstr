@@ -945,13 +945,24 @@ $csrfToken = \App\Core\CSRF::token();
   }
 
   function showInlineToast(message, isOk) {
-    const toast = document.getElementById('products-inline-toast');
-    if (!toast) return;
-    toast.textContent = message;
-    toast.style.display = 'block';
-    toast.style.background = isOk ? 'var(--ok-bg, #ecfdf5)' : 'var(--err-bg, #fef2f2)';
-    toast.style.color = isOk ? 'var(--ok, #065f46)' : 'var(--err, #991b1b)';
-    toast.style.border = '1px solid ' + (isOk ? 'var(--ok-border, #a7f3d0)' : 'var(--err-border, #fecaca)');
+    if (window.PawCarinoUI && typeof window.PawCarinoUI.toast === 'function') {
+      window.PawCarinoUI.toast(message, { type: isOk ? 'success' : 'error' });
+      return;
+    }
+    let region = document.querySelector('.ui-toast-region');
+    if (!region) {
+      region = document.createElement('div');
+      region.className = 'ui-toast-region';
+      document.body.appendChild(region);
+    }
+    const el = document.createElement('div');
+    el.className = 'ui-toast ' + (isOk ? 'ui-toast-success' : 'ui-toast-error') + ' is-visible';
+    el.setAttribute('role', isOk ? 'status' : 'alert');
+    el.textContent = message;
+    region.appendChild(el);
+    window.setTimeout(function () {
+      el.remove();
+    }, 4000);
   }
 
   function syncFilterCounts(counts) {

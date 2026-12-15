@@ -1472,7 +1472,17 @@ final class GroomingWorkflowService
     {
         $text = trim((string)($rawNotes ?? ''));
         if ($text === '') {
-            return ['customer_notes' => '', 'proposal' => null, 'customer_counter_proposal' => null, 'decline' => null];
+            return [
+                'customer_notes' => '',
+                'receptionist_notes' => '',
+                'display_notes' => '',
+                'proposal' => null,
+                'customer_counter_proposal' => null,
+                'decline' => null,
+                'pet_complaints' => [],
+                'reason_for_visit' => '',
+                'preferred_payment_method' => '',
+            ];
         }
 
         $proposal = null;
@@ -1482,6 +1492,7 @@ final class GroomingWorkflowService
         $petComplaints = [];
         $reasonForVisit = '';
         $preferredPaymentMethod = '';
+        $receptionistNotes = '';
 
         // If the entire string is pure JSON, decode it directly
         if (str_starts_with($text, '{')) {
@@ -1489,6 +1500,7 @@ final class GroomingWorkflowService
             if (is_array($decodedWhole)) {
                 $reasonForVisit = trim((string)($decodedWhole['reason_for_visit'] ?? ($decodedWhole['chief_complaint'] ?? '')));
                 $preferredPaymentMethod = strtolower(trim((string)($decodedWhole['preferred_payment_method'] ?? '')));
+                $receptionistNotes = trim((string)($decodedWhole['receptionist_notes'] ?? ''));
                 if (!empty($decodedWhole['pet_complaints']) && is_array($decodedWhole['pet_complaints'])) {
                     $petComplaints = $decodedWhole['pet_complaints'];
                 }
@@ -1504,12 +1516,18 @@ final class GroomingWorkflowService
                 continue;
             }
 
-            // If a line is structured JSON (e.g., medical booking payload before appended proposal markers), parse & never leak raw JSON
+            // If a line is structured JSON (e.g., medical/grooming booking payload before appended proposal markers), parse & never leak raw JSON
             if (str_starts_with($trimmed, '{')) {
                 $decodedLine = json_decode($trimmed, true);
                 if (is_array($decodedLine)) {
                     if ($reasonForVisit === '') {
                         $reasonForVisit = trim((string)($decodedLine['reason_for_visit'] ?? ($decodedLine['chief_complaint'] ?? '')));
+                    }
+                    if ($preferredPaymentMethod === '') {
+                        $preferredPaymentMethod = strtolower(trim((string)($decodedLine['preferred_payment_method'] ?? '')));
+                    }
+                    if ($receptionistNotes === '') {
+                        $receptionistNotes = trim((string)($decodedLine['receptionist_notes'] ?? ''));
                     }
                     if ($petComplaints === [] && !empty($decodedLine['pet_complaints']) && is_array($decodedLine['pet_complaints'])) {
                         $petComplaints = $decodedLine['pet_complaints'];
@@ -1571,8 +1589,13 @@ final class GroomingWorkflowService
         }
         }
 
+        $customerNotes = implode("\n", $cleanLines);
+        $displayNotes = $customerNotes !== '' ? $customerNotes : $receptionistNotes;
+
         return [
-            'customer_notes' => implode("\n", $cleanLines),
+            'customer_notes' => $customerNotes,
+            'receptionist_notes' => $receptionistNotes,
+            'display_notes' => $displayNotes,
             'proposal' => $proposal,
             'customer_counter_proposal' => $counterProposal,
             'decline' => $decline,

@@ -381,9 +381,7 @@ $completed = $recentlyCompleted ?? [];
 
 <div class="page-head gr-billing-head">
   <div>
-    <p class="eyebrow">Grooming Services Workspace</p>
     <h1>Billing &amp; Payments</h1>
-    <p class="muted">Settle completed grooming sessions, apply per-service discounts or ₱0 waivers, and issue printable receipts.</p>
   </div>
   <div>
     <button type="button" class="btn primary" id="add-billing-btn" onclick="openAddBillingModal()">

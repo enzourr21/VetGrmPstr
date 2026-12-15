@@ -50,7 +50,7 @@ $errors = is_array($errors ?? null) ? $errors : [];
             <td>
               <span class="meta-label"><?= e($cat) ?></span>
             </td>
-            <td class="tabular" style="text-align: right; font-weight: 700; color: var(--text, #1e293b); white-space: nowrap; font-size: 0.85rem;">
+            <td class="tabular" style="text-align: right; font-weight: 700; color: var(--ink); white-space: nowrap; font-size: 0.85rem;">
               <?= peso((float)$srv['base_price']) ?>
             </td>
             <td class="tabular" style="text-align: right; white-space: nowrap; font-size: 0.85rem;">
@@ -132,6 +132,7 @@ $errors = is_array($errors ?? null) ? $errors : [];
     <form method="post"
           action="<?= e($actionBase) ?>/<?= $srvId ?>/update"
           id="form-edit-service-<?= $srvId ?>"
+          data-service-edit-form
           data-async-mutate
           data-async-target="manager-services-results"
           data-async-pending="Saving...">
@@ -141,10 +142,6 @@ $errors = is_array($errors ?? null) ? $errors : [];
           <?php if ($isThisEditError): ?>
             <?= e((string)reset($errors)) ?>
           <?php endif; ?>
-        </div>
-
-        <div style="background: #eff6ff; border-left: 3px solid #3b82f6; padding: 0.65rem 0.85rem; border-radius: 4px; font-size: 0.85rem; color: #1e40af;">
-          <strong>Snapshot Policy:</strong> Changes apply to future bookings only. Existing confirmed appointments retain their original pricing and duration snapshots.
         </div>
 
         <div class="field" style="margin: 0;">
@@ -202,10 +199,13 @@ $errors = is_array($errors ?? null) ? $errors : [];
             <p class="async-field-error" data-field-error="additional_employee_fee" hidden></p>
           </div>
         </div>
+        <div data-snapshot-confirm hidden style="background: #eff6ff; border-left: 3px solid #3b82f6; padding: 0.65rem 0.85rem; border-radius: 4px; font-size: 0.85rem; color: #1e40af;">
+          Changes will apply to future bookings only. Existing confirmed appointments will retain their original pricing and duration snapshots. Click <strong>Confirm &amp; Save</strong> to apply.
+        </div>
       </div>
       <div class="modal-foot" style="display: flex; justify-content: flex-end; gap: 0.5rem; border-top: 1px solid var(--border, #e5e7eb); padding-top: 1rem; margin-top: 0.5rem;">
         <button type="button" class="btn ghost btn-sm" data-modal-close>Cancel</button>
-        <button type="submit" class="btn primary btn-sm">Save Changes</button>
+        <button type="submit" class="btn primary btn-sm" data-save-changes-btn disabled>Save Changes</button>
       </div>
     </form>
   </dialog>

@@ -920,6 +920,9 @@ final class PetStoreReceptionistController extends Controller
             }
         }
 
+        $waitingHandoverOrders = (new CodRemittanceService($this->db))
+            ->listWaitingHandoverOrdersForUnit($unitId, 'receptionist');
+
         return [
             'title' => "Orders · {$unitName} Receptionist",
             'unitId' => $unitId,
@@ -930,6 +933,7 @@ final class PetStoreReceptionistController extends Controller
             'totalOrdersCount' => $totalOrdersCount,
             'tabCounts' => $tabCounts,
             'actionableRemit' => $actionableRemit,
+            'waitingHandoverOrders' => $waitingHandoverOrders,
             'paymentFilter' => $paymentFilter,
             'currentPage' => $currentPage,
             'totalPages' => $totalPages,
@@ -1018,7 +1022,7 @@ final class PetStoreReceptionistController extends Controller
             $amt = number_format((float)$res['total_amount'], 2);
             $this->respondOrdersMutationSuccess(
                 "Bulk confirmed COD remittance for {$cnt} order(s) totaling ₱{$amt}. Orders are now Pending Remittance for Business Manager.",
-                $baseUrl . '?remit_stage=pending_remittance'
+                $baseUrl . '?tab=delivery'
             );
         } catch (RuntimeException $e) {
             $code = $e->getCode();

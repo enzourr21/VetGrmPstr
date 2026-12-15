@@ -8,9 +8,7 @@ $totalEmployees = (int)($totalEmployees ?? count($allEmployees));
 
 <div class="page-head" style="margin-bottom: 1.5rem;">
   <div>
-    <p class="eyebrow"><?= e($unitName) ?> Personnel</p>
     <h1>Employees</h1>
-    <p class="muted">Read-only personnel directory for <?= e($unitName) ?> veterinarians, nurses, clinical assistants, and support staff.</p>
   </div>
 </div>
 

@@ -158,22 +158,20 @@ final class VetClinicalWorkflowController extends Controller
         $isVet = $isSuper || count(array_intersect($roles, VetClinicalAuthService::ROLES_VETERINARIAN)) > 0;
         $isAssistant = $isSuper || count(array_intersect($roles, VetClinicalAuthService::ROLES_ASSISTANT)) > 0;
 
-        // When Super Admin switches into a specific Unit-2 clinical interface, reflect that role's UI scope
-        if ($isSuper) {
-            $activeIface = (string)Session::get('active_workspace_interface', '');
-            if ($activeIface === 'vetclinic-vet-assistant') {
-                $isVet = false;
-                $isNurse = false;
-                $isRecep = false;
-                $isBm = false;
-                $isAssistant = true;
-            } elseif ($activeIface === 'vetclinic-vet-nurse') {
-                $isVet = false;
-                $isRecep = false;
-                $isBm = false;
-                $isNurse = true;
-                $isAssistant = false;
-            }
+        // When Super Admin or multi-role staff switches into a specific Unit-2 clinical interface, reflect that role's UI scope
+        $activeIface = (string)Session::get('active_workspace_interface', '');
+        if ($activeIface === 'vetclinic-vet-assistant' && ($isSuper || $isAssistant)) {
+            $isVet = false;
+            $isNurse = false;
+            $isRecep = false;
+            $isBm = false;
+            $isAssistant = true;
+        } elseif ($activeIface === 'vetclinic-vet-nurse' && ($isSuper || $isNurse)) {
+            $isVet = false;
+            $isRecep = false;
+            $isBm = false;
+            $isNurse = true;
+            $isAssistant = false;
         }
 
         if (!$isSuper && !$isBm && !$isRecep && !$isNurse && !$isVet && !$isAssistant) {
@@ -370,6 +368,27 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = (int)$res['medical_record_id'];
         $visitId = !empty($res['visit_id']) ? (int)$res['visit_id'] : (!empty($res['encounter_ids'][0]) ? (int)$res['encounter_ids'][0] : 0);
+
+        $rawParticipants = $_POST['participant_employee_ids'] ?? [];
+        $participantIds = is_array($rawParticipants) ? array_map('intval', $rawParticipants) : [];
+        if ($participantIds !== []) {
+            $claimedMrIds = array_values(array_map('intval', (array)($res['medical_record_ids'] ?? [$recordId])));
+            $claimedEncIds = array_values(array_map('intval', (array)($res['encounter_ids'] ?? ($visitId > 0 ? [$visitId] : []))));
+            foreach ($claimedMrIds as $idx => $cmrId) {
+                if ($cmrId <= 0) {
+                    continue;
+                }
+                $cEncId = isset($claimedEncIds[$idx]) && $claimedEncIds[$idx] > 0 ? $claimedEncIds[$idx] : null;
+                VeterinarianClinicalService::saveConsultationParticipants(
+                    $this->db,
+                    $cmrId,
+                    $participantIds,
+                    (int)$staff['uid'],
+                    $cEncId
+                );
+            }
+        }
+
         $redirectUrl = "/vet/clinical/consultations/{$recordId}" . ($visitId > 0 ? "?visit_id={$visitId}" : '');
         $extraCount = count($res['medical_record_ids'] ?? []) - 1;
         $msg = $extraCount > 0
@@ -465,6 +484,18 @@ final class VetClinicalWorkflowController extends Controller
 
         $recordId = (int)$res['medical_record_id'];
         $encounterId = !empty($res['encounter_id']) ? (int)$res['encounter_id'] : null;
+
+        $rawParticipants = $_POST['participant_employee_ids'] ?? [];
+        $participantIds = is_array($rawParticipants) ? array_map('intval', $rawParticipants) : [];
+        if ($participantIds !== []) {
+            VeterinarianClinicalService::saveConsultationParticipants(
+                $this->db,
+                $recordId,
+                $participantIds,
+                (int)$staff['uid'],
+                $encounterId
+            );
+        }
 
         // Keep clinical_encounter.presenting_complaint blank by default so the clinician records
         // the actual clinical complaint in Section 01 rather than copying the booking note.
@@ -602,16 +633,38 @@ final class VetClinicalWorkflowController extends Controller
             $visitStatus = (string)($rec['visit_status'] ?? $rec['record_status'] ?? '');
             $isActiveVisit = in_array($visitStatus, VetClinicalWorkflowService::OPEN_RECORD_STATUSES, true);
             $hasAttending = !empty($rec['attending_employee_id']);
-            $isWalkInIntake = ((int)($rec['is_walk_in'] ?? 0) === 1) && $visitStatus === 'IN_PROGRESS' && !$hasAttending;
+            $isUnassignedActive = ($visitStatus === 'IN_PROGRESS' && !$hasAttending);
 
-            if (!$isActiveVisit || (!$hasAttending && !$isWalkInIntake)) {
+            if (!$isActiveVisit || (!$hasAttending && !$isUnassignedActive)) {
                 $this->forbidden('Vet Assistants cannot view finalized, closed, or historical visits.');
+            }
+            // Strict involvement check: Vet Assistant must have joined this visit via Appointment ID or started intake
+            if ($activeEncId <= 0 || !VeterinarianClinicalService::isAssistantInvolvedInEncounter($this->db, $activeEncId, $staff['employee_id'])) {
+                $this->forbidden('You must join this appointment via Appointment ID in Open Active Chart before viewing its chart.');
             }
             // Strip all historical visits so Assistants only ever see this single active Visit
             $detail['encounters'] = $activeEncounter !== null ? [$activeEncounter] : [];
         }
 
+        // Auto-assign first joining Vet Nurse or Veterinarian as attending clinician if currently unassigned (NULL)
         $isClinician = !empty($staff['is_vet']) || !empty($staff['is_nurse']);
+        if (
+            $isClinician
+            && !$isAssistantOnly
+            && !empty($staff['employee_id'])
+            && $activeEncounter !== null
+            && $activeEncId > 0
+            && empty($activeEncounter['attending_employee_id'])
+            && in_array((string)($activeEncounter['visit_status'] ?? ''), VetClinicalWorkflowService::OPEN_RECORD_STATUSES, true)
+        ) {
+            if (VetClinicalWorkflowService::autoAssignAttendingIfUnassigned($this->db, $recordId, $activeEncId, $staff['uid'], (int)$staff['employee_id'])) {
+                $reloaded = VetClinicalWorkflowService::getConsultationDetail($this->db, $recordId, false, $activeEncId);
+                if ($reloaded !== null) {
+                    $detail = $reloaded;
+                    $activeEncounter = $detail['active_visit'] ?? $activeEncounter;
+                }
+            }
+        }
         $finalizationReadiness = VetClinicalWorkflowService::getFinalizationReadiness(
             $this->db,
             $recordId,

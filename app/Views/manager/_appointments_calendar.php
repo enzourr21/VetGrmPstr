@@ -193,10 +193,15 @@ $calBasePath = $appointmentsBasePath ?? '/manager/appointments';
               <dt>Participating Salon Workers</dt>
               <dd><strong><?= e($appt['assigned_employee'] ?: 'No participants yet') ?></strong></dd>
             </div>
-            <?php if (!empty($appt['notes'])): ?>
+            <?php
+              $apptDisplayNotes = array_key_exists('display_notes', $appt)
+                  ? (string)$appt['display_notes']
+                  : (string)(\App\Services\GroomingWorkflowService::parseCustomerAppointmentNotes($appt['notes'] ?? null)['display_notes'] ?? '');
+            ?>
+            <?php if ($apptDisplayNotes !== ''): ?>
               <div>
                 <dt>Notes</dt>
-                <dd style="white-space: pre-line; font-size: 0.82rem;"><?= e($appt['notes']) ?></dd>
+                <dd style="white-space: pre-line; font-size: 0.82rem; overflow-wrap: anywhere;"><?= e($apptDisplayNotes) ?></dd>
               </div>
             <?php endif; ?>
           </dl>

@@ -192,6 +192,73 @@ final class VeterinarianClinicalService
     }
 
     /**
+     * Check whether a Vet Assistant has a recorded participant involvement on an appointment.
+     */
+    public static function isAssistantInvolvedInAppointment(PDO $db, int $appointmentId, ?int $employeeId): bool
+    {
+        if ($appointmentId <= 0 || $employeeId === null || $employeeId <= 0) {
+            return false;
+        }
+        $stmt = $db->prepare(
+            "SELECT 1
+             FROM clinical_encounter ce
+             JOIN consultation_participants cp
+               ON cp.encounter_id = ce.encounter_id
+              AND cp.business_unit_id = ce.business_unit_id
+             WHERE ce.appointment_id = ?
+               AND ce.business_unit_id = ?
+               AND cp.employee_id = ?
+             LIMIT 1"
+        );
+        $stmt->execute([$appointmentId, self::UNIT_ID, $employeeId]);
+        return (bool)$stmt->fetchColumn();
+    }
+
+    /**
+     * Check whether a Vet Assistant has a recorded participant involvement on a specific clinical encounter.
+     */
+    public static function isAssistantInvolvedInEncounter(PDO $db, int $encounterId, ?int $employeeId): bool
+    {
+        if ($encounterId <= 0 || $employeeId === null || $employeeId <= 0) {
+            return false;
+        }
+        $stmt = $db->prepare(
+            "SELECT 1
+             FROM consultation_participants cp
+             WHERE cp.encounter_id = ?
+               AND cp.business_unit_id = ?
+               AND cp.employee_id = ?
+             LIMIT 1"
+        );
+        $stmt->execute([$encounterId, self::UNIT_ID, $employeeId]);
+        return (bool)$stmt->fetchColumn();
+    }
+
+    /**
+     * Check whether a Vet Assistant has a recorded participant involvement in at least one
+     * appointment/encounter for a given patient (pet_id).
+     */
+    public static function isAssistantInvolvedInPatient(PDO $db, int $petId, ?int $employeeId): bool
+    {
+        if ($petId <= 0 || $employeeId === null || $employeeId <= 0) {
+            return false;
+        }
+        $stmt = $db->prepare(
+            "SELECT 1
+             FROM clinical_encounter ce
+             JOIN consultation_participants cp
+               ON cp.encounter_id = ce.encounter_id
+              AND cp.business_unit_id = ce.business_unit_id
+             WHERE ce.pet_id = ?
+               AND ce.business_unit_id = ?
+               AND cp.employee_id = ?
+             LIMIT 1"
+        );
+        $stmt->execute([$petId, self::UNIT_ID, $employeeId]);
+        return (bool)$stmt->fetchColumn();
+    }
+
+    /**
      * Verify whether a pet is an established Veterinary Clinic patient.
      */
     public static function isVeterinaryClinicPatient(PDO $db, int $petId): bool
@@ -354,46 +421,71 @@ final class VeterinarianClinicalService
     // 1. OVERVIEW DASHBOARD
     // =========================================================================
 
-    public static function getOverviewData(PDO $db, ?int $vetEmpId, bool $isSuper): array
+    public static function getOverviewData(PDO $db, ?int $vetEmpId, bool $isSuper, bool $isAssistantScoped = false): array
     {
         $today = date('Y-m-d');
 
-        // 1. Today's assigned appointments (or all Unit 2 appointments today for Super Admin without vet assignment)
-        $apptSql = "SELECT a.appointment_id, a.preferred_date, a.preferred_time,
-                           a.appointment_begin, a.appointment_end, a.notes,
-                           st.status_name,
-                           c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
-                           c.phone AS customer_phone
-                    FROM appointment a
-                    JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-                    JOIN customer c ON c.customer_id = a.customer_id
-                    WHERE a.business_unit_id = ?
-                      AND a.appointment_type = 'medical'
-                      AND a.preferred_date = ?
-                      AND st.status_name NOT IN ('Cancelled', 'Rejected', 'No-Show')
-                      AND NOT (a.is_walk_in = 1 AND a.walk_in_claimed_at IS NULL)";
-        $apptParams = [self::UNIT_ID, $today];
-        if (!$isSuper && $vetEmpId !== null) {
-            $apptSql .= " AND (
-                            st.status_name IN ('Confirmed', 'Checked-In', 'In Progress')
-                            OR EXISTS (
-                                SELECT 1 FROM appointment_pet ap
-                                JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-                                WHERE ap.appointment_id = a.appointment_id
-                                  AND ps.performer_employee_id = ?
-                                  AND ps.performed_status <> 'cancelled'
-                            )
-                          )";
-            $apptParams[] = $vetEmpId;
-        }
-        $apptSql .= " ORDER BY CASE WHEN st.status_name = 'In Progress' THEN 0 WHEN st.status_name = 'Checked-In' THEN 1 WHEN st.status_name = 'Confirmed' THEN 2 ELSE 3 END,
-                               COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') ASC,
-                               a.appointment_id ASC";
-        $apptStmt = $db->prepare($apptSql);
-        $apptStmt->execute($apptParams);
+        // 1. Today's assigned appointments (strictly involvement-scoped for Vet Assistants)
         $todayAppointments = [];
-        foreach ($apptStmt->fetchAll() as $row) {
-            $todayAppointments[] = self::hydrateAppointment($db, $row);
+        if (!$isAssistantScoped || ($vetEmpId !== null && $vetEmpId > 0)) {
+            $apptSql = "SELECT a.appointment_id, a.preferred_date, a.preferred_time,
+                               a.appointment_begin, a.appointment_end, a.notes,
+                               st.status_name,
+                               c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
+                               c.phone AS customer_phone
+                        FROM appointment a
+                        JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
+                        JOIN customer c ON c.customer_id = a.customer_id
+                        WHERE a.business_unit_id = ?
+                          AND a.appointment_type = 'medical'
+                          AND a.preferred_date = ?
+                          AND st.status_name NOT IN ('Cancelled', 'Rejected', 'No-Show')";
+            $apptParams = [self::UNIT_ID, $today];
+            if ($isAssistantScoped) {
+                $apptSql .= " AND EXISTS (
+                                SELECT 1
+                                FROM clinical_encounter ce_va
+                                JOIN consultation_participants cp_va
+                                  ON cp_va.encounter_id = ce_va.encounter_id
+                                 AND cp_va.business_unit_id = ce_va.business_unit_id
+                                WHERE ce_va.appointment_id = a.appointment_id
+                                  AND ce_va.business_unit_id = 2
+                                  AND cp_va.employee_id = ?
+                              )";
+                $apptParams[] = $vetEmpId;
+            } else {
+                $apptSql .= " AND NOT (a.is_walk_in = 1 AND a.walk_in_claimed_at IS NULL)";
+                if (!$isSuper && $vetEmpId !== null) {
+                    $apptSql .= " AND (
+                                    st.status_name IN ('Confirmed', 'Checked-In', 'In Progress')
+                                    OR EXISTS (
+                                        SELECT 1 FROM appointment_pet ap
+                                        JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
+                                        WHERE ap.appointment_id = a.appointment_id
+                                          AND ps.performer_employee_id = ?
+                                          AND ps.performed_status <> 'cancelled'
+                                    )
+                                  )";
+                    $apptParams[] = $vetEmpId;
+                }
+            }
+            $apptSql .= " ORDER BY CASE
+                                    WHEN st.status_name = 'In Progress' THEN 0
+                                    WHEN st.status_name = 'Checked-In' THEN 1
+                                    WHEN st.status_name = 'Confirmed' THEN 2
+                                    WHEN st.status_name = 'Pending' THEN 3
+                                    WHEN st.status_name = 'Completed' THEN 4
+                                    WHEN st.status_name = 'Expired' THEN 5
+                                    WHEN st.status_name = 'No-Show' THEN 6
+                                    ELSE 7
+                                  END,
+                                  COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') ASC,
+                                  a.appointment_id ASC";
+            $apptStmt = $db->prepare($apptSql);
+            $apptStmt->execute($apptParams);
+            foreach ($apptStmt->fetchAll() as $row) {
+                $todayAppointments[] = self::hydrateAppointment($db, $row);
+            }
         }
 
         // 2. In-progress & awaiting-results medical records
@@ -574,8 +666,20 @@ final class VeterinarianClinicalService
         }
 
         // 6. Summary counts
+        $awaitingCheckInCount = 0;
+        $activeOrCheckedInCount = 0;
+        foreach ($todayAppointments as $taRow) {
+            $taSt = (string)($taRow['status_name'] ?? '');
+            if (in_array($taSt, ['Confirmed', 'Pending'], true)) {
+                $awaitingCheckInCount++;
+            } elseif (in_array($taSt, ['Checked-In', 'In Progress'], true)) {
+                $activeOrCheckedInCount++;
+            }
+        }
         $counts = [
             'today_appointments' => count($todayAppointments),
+            'awaiting_check_in' => $awaitingCheckInCount,
+            'active_or_checked_in' => $activeOrCheckedInCount,
             'in_progress_records' => (int)$db->query("SELECT COUNT(*) FROM medical_record WHERE business_unit_id = 2 AND record_status = 'IN_PROGRESS'")->fetchColumn(),
             'awaiting_results_records' => (int)$db->query("SELECT COUNT(*) FROM medical_record WHERE business_unit_id = 2 AND record_status = 'AWAITING_TEST_RESULTS'")->fetchColumn(),
             'pending_diagnostics' => (int)$db->query("SELECT COUNT(*) FROM medical_diagnostic_test WHERE business_unit_id = 2 AND status IN ('PENDING', 'IN_PROGRESS')")->fetchColumn(),
@@ -597,9 +701,9 @@ final class VeterinarianClinicalService
     // 2. APPOINTMENTS (ASSIGNED TO VETERINARIAN)
     // =========================================================================
 
-    public static function listAppointments(PDO $db, ?int $vetEmpId, bool $isSuper, array $filters = []): array
+    public static function listAppointments(PDO $db, ?int $vetEmpId, bool $isSuper, array $filters = [], bool $isAssistantScoped = false, ?int $assistantUserId = null): array
     {
-        $viewMode = ($filters['view'] ?? 'list') === 'calendar' ? 'calendar' : 'list';
+        $viewMode = (!$isAssistantScoped && ($filters['view'] ?? 'list') === 'calendar') ? 'calendar' : 'list';
         $statusFilter = trim((string)($filters['status'] ?? ''));
         $search = trim((string)($filters['q'] ?? ''));
         $dateRange = trim((string)($filters['range'] ?? 'upcoming'));
@@ -664,22 +768,56 @@ final class VeterinarianClinicalService
                 LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
                 LEFT JOIN service_invoice si ON si.appointment_id = a.appointment_id
                 WHERE a.business_unit_id = ?
-                  AND a.appointment_type = 'medical'
-                  AND NOT (a.is_walk_in = 1 AND a.walk_in_claimed_at IS NULL)";
+                  AND a.appointment_type = 'medical'";
         $params = [self::UNIT_ID];
 
-        if (!$isSuper && $vetEmpId !== null) {
-            $sql .= " AND (
-                        st.status_name IN ('Confirmed', 'Checked-In', 'In Progress')
-                        OR EXISTS (
-                            SELECT 1 FROM appointment_pet ap
-                            JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
-                            WHERE ap.appointment_id = a.appointment_id
-                              AND ps.performer_employee_id = ?
-                              AND ps.performed_status <> 'cancelled'
-                        )
-                      )";
-            $params[] = $vetEmpId;
+        if ($isAssistantScoped) {
+            if ($vetEmpId === null || $vetEmpId <= 0) {
+                $sql .= " AND 1 = 0";
+            } elseif ($assistantUserId !== null && $assistantUserId > 0) {
+                // Only show appointments where this Vet Assistant actually entered the Appointment ID
+                // (or started walk-in intake), recorded via added_by_user_id = their own user_account_id.
+                $sql .= " AND EXISTS (
+                            SELECT 1
+                            FROM clinical_encounter ce_va
+                            JOIN consultation_participants cp_va
+                              ON cp_va.encounter_id = ce_va.encounter_id
+                             AND cp_va.business_unit_id = ce_va.business_unit_id
+                            WHERE ce_va.appointment_id = a.appointment_id
+                              AND ce_va.business_unit_id = 2
+                              AND cp_va.employee_id = ?
+                              AND cp_va.added_by_user_id = ?
+                          )";
+                $params[] = $vetEmpId;
+                $params[] = $assistantUserId;
+            } else {
+                $sql .= " AND EXISTS (
+                            SELECT 1
+                            FROM clinical_encounter ce_va
+                            JOIN consultation_participants cp_va
+                              ON cp_va.encounter_id = ce_va.encounter_id
+                             AND cp_va.business_unit_id = ce_va.business_unit_id
+                            WHERE ce_va.appointment_id = a.appointment_id
+                              AND ce_va.business_unit_id = 2
+                              AND cp_va.employee_id = ?
+                          )";
+                $params[] = $vetEmpId;
+            }
+        } else {
+            $sql .= " AND NOT (a.is_walk_in = 1 AND a.walk_in_claimed_at IS NULL)";
+            if (!$isSuper && $vetEmpId !== null) {
+                $sql .= " AND (
+                            st.status_name IN ('Confirmed', 'Checked-In', 'In Progress')
+                            OR EXISTS (
+                                SELECT 1 FROM appointment_pet ap
+                                JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
+                                WHERE ap.appointment_id = a.appointment_id
+                                  AND ps.performer_employee_id = ?
+                                  AND ps.performed_status <> 'cancelled'
+                            )
+                          )";
+                $params[] = $vetEmpId;
+            }
         }
 
         if ($viewMode === 'calendar') {
@@ -718,7 +856,16 @@ final class VeterinarianClinicalService
 
         $sql .= $dateRange === 'past'
             ? " ORDER BY a.preferred_date DESC, COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') DESC"
-            : " ORDER BY a.preferred_date ASC, COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') ASC, a.appointment_id ASC";
+            : " ORDER BY CASE
+                    WHEN st.status_name = 'In Progress' THEN 0
+                    WHEN st.status_name = 'Checked-In' THEN 1
+                    WHEN st.status_name = 'Confirmed' THEN 2
+                    WHEN st.status_name = 'Pending' THEN 3
+                    WHEN st.status_name = 'Completed' THEN 4
+                    WHEN st.status_name = 'Expired' THEN 5
+                    WHEN st.status_name = 'No-Show' THEN 6
+                    ELSE 7
+                END, a.preferred_date ASC, COALESCE(TIME(a.appointment_begin), a.preferred_time, '09:00:00') ASC, a.appointment_id ASC";
 
         $stmt = $db->prepare($sql);
         $stmt->execute($params);
@@ -870,7 +1017,7 @@ final class VeterinarianClinicalService
      * Fetch single appointment detail with strict unit & assignment check.
      * Returns ['ok' => bool, 'code' => int, 'appointment' => ?array, 'error' => ?string]
      */
-    public static function getAppointmentDetail(PDO $db, int $appointmentId, ?int $vetEmpId, bool $isSuper): array
+    public static function getAppointmentDetail(PDO $db, int $appointmentId, ?int $vetEmpId, bool $isSuper, bool $isAssistantScoped = false): array
     {
         $stmt = $db->prepare(
             "SELECT a.appointment_id, a.business_unit_id, a.preferred_date, a.preferred_time,
@@ -894,10 +1041,11 @@ final class VeterinarianClinicalService
             return ['ok' => false, 'code' => 404, 'appointment' => null, 'error' => 'Appointment not found.'];
         }
 
-        // Any active Unit-2 clinical staff can inspect Confirmed, Checked-In, and In Progress appointments
-        // so clinicians can check in confirmed visits, start checked-in visits, or join active consultations.
-        // Once Completed/closed, enforce assignment unless Super Admin.
-        if (!$isSuper && $vetEmpId !== null && !in_array((string)$row['status_name'], ['Confirmed', 'Checked-In', 'In Progress'], true)) {
+        if ($isAssistantScoped) {
+            if (!self::isAssistantInvolvedInAppointment($db, $appointmentId, $vetEmpId)) {
+                return ['ok' => false, 'code' => 403, 'appointment' => null, 'error' => 'You do not have access to this appointment. Enter its Appointment ID in Open Active Chart to join an active consultation.'];
+            }
+        } elseif (!$isSuper && $vetEmpId !== null && !in_array((string)$row['status_name'], ['Confirmed', 'Checked-In', 'In Progress'], true)) {
             $chk = $db->prepare(
                 "SELECT 1 FROM appointment_pet ap
                  JOIN performed_service ps ON ps.appointment_pet_id = ap.appointment_pet_id
@@ -1881,15 +2029,38 @@ final class VeterinarianClinicalService
     // 3. PATIENTS (VETERINARY CLINIC DIRECTORY & PROFILE)
     // =========================================================================
 
-    public static function listPatients(PDO $db, string $scope = 'clinic', string $q = '', string $species = ''): array
+    public static function listPatients(PDO $db, string $scope = 'clinic', string $q = '', string $species = '', ?int $assistantEmployeeId = null): array
     {
         // Strictly scoped to Veterinary Clinic patients only:
         // 'clinic' (default): all established Veterinary Clinic patients (historical & active)
         // 'active_care': subset with an open medical record or upcoming Veterinary Clinic visit
+        // When $assistantEmployeeId is provided (Vet Assistant), strictly scope to patients tied to
+        // appointments/encounters this assistant was involved in via consultation_participants.
         $scope = $scope === 'active_care' ? 'active_care' : 'clinic';
         $q = trim($q);
         $species = trim($species);
         $vetPatientPredicate = self::vetClinicPatientExistsSql('p');
+        $isAssistantScoped = ($assistantEmployeeId !== null);
+
+        if ($isAssistantScoped && $assistantEmployeeId <= 0) {
+            return [
+                'patients' => [],
+                'clinic_count' => 0,
+                'active_care_count' => 0,
+                'species_list' => [],
+            ];
+        }
+
+        $assistantExistsSql = "EXISTS (
+            SELECT 1
+            FROM clinical_encounter ce_va
+            JOIN consultation_participants cp_va
+              ON cp_va.encounter_id = ce_va.encounter_id
+             AND cp_va.business_unit_id = ce_va.business_unit_id
+            WHERE ce_va.pet_id = p.pet_id
+              AND ce_va.business_unit_id = 2
+              AND cp_va.employee_id = ?
+        )";
 
         $sql = "SELECT p.pet_id, p.pet_name, p.species, p.breed, p.sex, p.date_of_birth,
                        p.weight_kg, p.color_markings, p.image_url, p.notes, p.pet_status,
@@ -1912,6 +2083,10 @@ final class VeterinarianClinicalService
                 WHERE p.pet_status <> 'inactive'
                   AND {$vetPatientPredicate}";
         $params = [];
+        if ($isAssistantScoped) {
+            $sql .= " AND {$assistantExistsSql}";
+            $params[] = $assistantEmployeeId;
+        }
 
         if ($scope === 'active_care') {
             $sql .= " AND (
@@ -1958,16 +2133,17 @@ final class VeterinarianClinicalService
         $stmt->execute($params);
         $patients = $stmt->fetchAll();
 
-        // Counts & species strictly scoped to Veterinary Clinic patients
-        $clinicCount = (int)$db->query(
-            "SELECT COUNT(*) FROM pet p
+        // Counts & species strictly scoped to Veterinary Clinic patients (and assistant involvement when scoped)
+        $clinicCountSql = "SELECT COUNT(*) FROM pet p
              WHERE p.pet_status <> 'inactive'
-               AND {$vetPatientPredicate}"
-        )->fetchColumn();
-        $activeCareCount = (int)$db->query(
-            "SELECT COUNT(*) FROM pet p
+               AND {$vetPatientPredicate}" . ($isAssistantScoped ? " AND {$assistantExistsSql}" : '');
+        $clinicCountStmt = $db->prepare($clinicCountSql);
+        $clinicCountStmt->execute($isAssistantScoped ? [$assistantEmployeeId] : []);
+        $clinicCount = (int)$clinicCountStmt->fetchColumn();
+
+        $activeCareSql = "SELECT COUNT(*) FROM pet p
              WHERE p.pet_status <> 'inactive'
-               AND {$vetPatientPredicate}
+               AND {$vetPatientPredicate}" . ($isAssistantScoped ? " AND {$assistantExistsSql}" : '') . "
                AND (
                  EXISTS (
                    SELECT 1 FROM medical_record mr_act
@@ -1987,16 +2163,20 @@ final class VeterinarianClinicalService
                      AND a_act.preferred_date >= CURDATE()
                      AND st_act.status_name NOT IN ('Cancelled', 'Rejected', 'Completed', 'No-Show')
                  )
-               )"
-        )->fetchColumn();
-        $speciesList = $db->query(
-            "SELECT DISTINCT p.species
+               )";
+        $activeCareStmt = $db->prepare($activeCareSql);
+        $activeCareStmt->execute($isAssistantScoped ? [$assistantEmployeeId] : []);
+        $activeCareCount = (int)$activeCareStmt->fetchColumn();
+
+        $speciesSql = "SELECT DISTINCT p.species
              FROM pet p
              WHERE p.pet_status <> 'inactive'
                AND p.species <> ''
-               AND {$vetPatientPredicate}
-             ORDER BY p.species ASC"
-        )->fetchAll(PDO::FETCH_COLUMN);
+               AND {$vetPatientPredicate}" . ($isAssistantScoped ? " AND {$assistantExistsSql}" : '') . "
+             ORDER BY p.species ASC";
+        $speciesStmt = $db->prepare($speciesSql);
+        $speciesStmt->execute($isAssistantScoped ? [$assistantEmployeeId] : []);
+        $speciesList = $speciesStmt->fetchAll(PDO::FETCH_COLUMN);
 
         return [
             'patients' => $patients,
@@ -2114,8 +2294,11 @@ final class VeterinarianClinicalService
         ];
     }
 
-    public static function searchPatients(PDO $db, string $q = '', int $limit = 25): array
+    public static function searchPatients(PDO $db, string $q = '', int $limit = 25, ?int $assistantEmployeeId = null): array
     {
+        if ($assistantEmployeeId !== null && $assistantEmployeeId <= 0) {
+            return [];
+        }
         $q = trim($q);
         $vetPatientPredicate = self::vetClinicPatientExistsSql('p');
         $sql = "SELECT p.pet_id, p.pet_name, p.species, p.breed, p.weight_kg,
@@ -2125,6 +2308,19 @@ final class VeterinarianClinicalService
                 WHERE p.pet_status = 'active'
                   AND {$vetPatientPredicate}";
         $params = [];
+        if ($assistantEmployeeId !== null) {
+            $sql .= " AND EXISTS (
+                        SELECT 1
+                        FROM clinical_encounter ce_va
+                        JOIN consultation_participants cp_va
+                          ON cp_va.encounter_id = ce_va.encounter_id
+                         AND cp_va.business_unit_id = ce_va.business_unit_id
+                        WHERE ce_va.pet_id = p.pet_id
+                          AND ce_va.business_unit_id = 2
+                          AND cp_va.employee_id = ?
+                      )";
+            $params[] = $assistantEmployeeId;
+        }
         if ($q !== '') {
             $like = '%' . $q . '%';
             $sql .= " AND (p.pet_name LIKE ? OR p.species LIKE ? OR p.breed LIKE ? OR CONCAT(c.first_name, ' ', c.last_name) LIKE ?)";

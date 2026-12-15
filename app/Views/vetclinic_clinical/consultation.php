@@ -466,23 +466,19 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
         <?php elseif (!empty($rec['attending_name'])): ?>
           <span class="vc-emr-sep" aria-hidden="true">|</span>
           <span>Attending: <strong><?= e($rec['attending_name']) ?></strong></span>
-        <?php elseif ($isUnassignedWalkIn): ?>
+        <?php elseif ($attendingEmpId === null): ?>
           <span class="vc-emr-sep" aria-hidden="true">|</span>
-          <span>Attending: <strong>Unassigned</strong></span>
-          <?php if ($isVet || $isNurse): ?>
-            <form method="post" action="/vet/clinical/walk-ins/<?= (int)$rec['appointment_id'] ?>/claim" style="display:inline;margin-left:0.5rem;">
-              <?= CSRF::field() ?>
-              <button type="submit" class="vc-btn vc-btn-primary vc-btn-sm">Claim Attending Clinician</button>
-            </form>
+          <span>Attending: <strong>Awaiting Attending Clinician</strong></span>
+          <?php if ($isUnassignedWalkIn && ($isVet || $isNurse)): ?>
+            <button type="button"
+                    class="vc-btn vc-btn-primary vc-btn-sm"
+                    style="margin-left:0.5rem;"
+                    data-vet-claim-walkin-modal
+                    data-appt-id="<?= (int)$rec['appointment_id'] ?>">Claim Attending Clinician</button>
           <?php endif; ?>
         <?php endif; ?>
       </div>
     </div>
-    <?php if ($isVetJoiningNurse): ?>
-      <div class="vc-muted" style="margin:0.5rem 0 0;padding:0.55rem 0.75rem;border-radius:6px;background:var(--surface-2, #f3f4f6);font-size:0.86rem;">
-        Joining Vet Nurse consultation (Attending: <strong><?= e((string)$rec['attending_name']) ?></strong>). Saving an entry in <strong>Section 02, 03, 05, or 06</strong> will automatically promote you to Attending Veterinarian while preserving the Nurse's attribution on earlier entries.
-      </div>
-    <?php endif; ?>
 
     <dl class="vc-meta-strip vc-emr-meta-strip">
       <div class="vc-meta-cell">
@@ -2355,6 +2351,9 @@ $lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="
         </form>
       </div>
     </div>
+  <?php endif; ?>
+  <?php if ($isUnassignedWalkIn && ($isVet || $isNurse)): ?>
+    <?php require dirname(__DIR__) . '/vetclinic_vet/_start_consultation_modal.php'; ?>
   <?php endif; ?>
 </section>
 <script src="/assets/js/vetclinic_clinical.js?v=<?= file_exists(APP_ROOT . '/public/assets/js/vetclinic_clinical.js') ? filemtime(APP_ROOT . '/public/assets/js/vetclinic_clinical.js') : time() ?>" defer></script>

@@ -40,11 +40,16 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
             <span class="vet-muted" style="font-size:0.84rem;">Check in patient before starting consultation</span>
           </form>
         <?php elseif ($st === 'Checked-In' && !$isAssistant): ?>
-          <form method="post" action="/vetclinic/vet/appointments/<?= (int)$a['appointment_id'] ?>/status">
-            <?= CSRF::field() ?>
-            <input type="hidden" name="status" value="In Progress">
-            <button type="submit" class="vet-btn vet-btn-primary" data-vet-submit>Start Consultation</button>
-          </form>
+          <?php
+            $headerStartPetId = (count($pets) === 1 && !empty($pets[0]['pet_id']) && empty($recordsByPet[(int)$pets[0]['pet_id']]) && empty($openConsultationPetIds[(int)$pets[0]['pet_id']]))
+              ? (int)$pets[0]['pet_id']
+              : 0;
+          ?>
+          <button type="button"
+                  class="vet-btn vet-btn-primary"
+                  data-vet-start-modal
+                  data-appt-id="<?= (int)$a['appointment_id'] ?>"
+                  data-pet-id="<?= $headerStartPetId ?>">Start</button>
         <?php elseif ($st === 'In Progress' && $isVet): ?>
           <form method="post" action="/vetclinic/vet/appointments/<?= (int)$a['appointment_id'] ?>/status">
             <?= CSRF::field() ?>
@@ -99,15 +104,14 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
                       $isColleagueMr = ($mrAttId > 0 && $myEmpId > 0 && $mrAttId !== $myEmpId);
                     ?>
                       <a href="/vet/clinical/consultations/<?= (int)$existingMr['medical_record_id'] ?>" class="vet-btn vet-btn-primary vet-btn-sm">
-                        <?= $isColleagueMr ? 'Join Consultation' : ('Open ' . e($existingMr['record_number'])) ?>
+                        <?= $isColleagueMr ? 'Join' : ('Open ' . e($existingMr['record_number'])) ?>
                       </a>
                     <?php elseif (in_array($st, ['Checked-In', 'In Progress'], true) && empty($openConsultationPetIds[$pid]) && empty($vet['is_oversight'])): ?>
-                      <form method="post" action="/vet/clinical/consultations/start" style="display:inline;">
-                        <?= CSRF::field() ?>
-                        <input type="hidden" name="appointment_id" value="<?= (int)$a['appointment_id'] ?>">
-                        <input type="hidden" name="pet_id" value="<?= $pid ?>">
-                        <button type="submit" class="vet-btn vet-btn-primary vet-btn-sm">Start Consultation</button>
-                      </form>
+                      <button type="button"
+                              class="vet-btn vet-btn-primary vet-btn-sm"
+                              data-vet-start-modal
+                              data-appt-id="<?= (int)$a['appointment_id'] ?>"
+                              data-pet-id="<?= $pid ?>">Start</button>
                     <?php elseif ($st === 'Confirmed' && empty($vet['is_oversight'])): ?>
                       <span class="vet-muted" style="font-size:0.8rem;">Check in patient before starting consultation</span>
                     <?php else: ?>
@@ -199,4 +203,7 @@ $myEmpId = (int)($vet['employee_id'] ?? 0);
       </section>
     </div>
   </div>
+  <?php if (!$isAssistant): ?>
+    <?php require __DIR__ . '/_start_consultation_modal.php'; ?>
+  <?php endif; ?>
 </section>

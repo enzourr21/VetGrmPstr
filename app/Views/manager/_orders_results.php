@@ -7,6 +7,20 @@ $allowVoidRemoval = !empty($canRemoveVoidedOrders) || (!isset($canRemoveVoidedOr
 $bmRemitBase = (!empty($isSuper) && str_contains((string)($_SERVER['REQUEST_URI'] ?? ''), '/manager/units/'))
     ? '/manager/units/' . (int)$unitId . '/orders'
     : '/manager/orders';
+
+$mgrPaginationQuery = ['tab' => $ordersTab];
+if (!empty($isSuper) && $bmRemitBase === '/manager/orders') {
+    $mgrPaginationQuery['unit_id'] = (int)$unitId;
+}
+if (!empty($statusFilter) && $statusFilter !== 'all') {
+    $mgrPaginationQuery['status'] = (string)$statusFilter;
+}
+if (!empty($paymentFilter) && $paymentFilter !== 'all') {
+    $mgrPaginationQuery['payment'] = (string)$paymentFilter;
+}
+if (!empty($searchQuery)) {
+    $mgrPaginationQuery['q'] = (string)$searchQuery;
+}
 ?>
 
 <?php if ($ordersTab === 'voided'): ?>
@@ -17,7 +31,6 @@ $bmRemitBase = (!empty($isSuper) && str_contains((string)($_SERVER['REQUEST_URI'
       <table>
         <thead>
           <tr>
-            <th>Order Number</th>
             <th>Customer</th>
             <th>Attempts</th>
             <th>Voided At (UTC)</th>
@@ -37,10 +50,6 @@ $bmRemitBase = (!empty($isSuper) && str_contains((string)($_SERVER['REQUEST_URI'
                 data-modal-open="void-order-modal-<?= $vid ?>"
                 aria-label="View details for Voided Order #ORD-<?= $vid ?>"
                 style="cursor: pointer;">
-              <td>
-                <strong>#ORD-<?= $vid ?></strong>
-                <div class="caption"><?= e(date('M j, Y', strtotime((string)$vo['order_date']))) ?></div>
-              </td>
               <td>
                 <strong><?= e((string)$vo['customer_name']) ?></strong>
                 <?php if (!empty($vo['customer_phone'])): ?>
@@ -81,6 +90,15 @@ $bmRemitBase = (!empty($isSuper) && str_contains((string)($_SERVER['REQUEST_URI'
         </tbody>
       </table>
     </div>
+
+    <?php
+      $pagination = $ordersPagination ?? null;
+      $paginationBasePath = $bmRemitBase;
+      $paginationQuery = $mgrPaginationQuery;
+      $paginationAriaLabel = 'Voided orders pagination';
+      $paginationAlwaysShow = true;
+      require APP_ROOT . '/app/Views/partials/pagination.php';
+    ?>
 
     <?php foreach ($ordersList as $vo):
       $vid = (int)$vo['order_id'];
@@ -221,8 +239,6 @@ $bmRemitBase = (!empty($isSuper) && str_contains((string)($_SERVER['REQUEST_URI'
                   <input type="checkbox" data-bm-bulk-all aria-label="Select all Pending Remittance orders" title="Select all Receptionist-confirmed orders awaiting BM">
                 <?php endif; ?>
               </th>
-              <th>Order Number</th>
-              <th>Date &amp; Time</th>
               <th>Customer</th>
               <th>Order Type</th>
               <th>Total Amount</th>
@@ -252,14 +268,6 @@ $bmRemitBase = (!empty($isSuper) && str_contains((string)($_SERVER['REQUEST_URI'
                            data-remit-amount="<?= e(number_format($remittableAmt, 2, '.', '')) ?>"
                            aria-label="Select Order #ORD-<?= $oid ?> for bulk BM confirmation">
                   <?php endif; ?>
-                </td>
-                <td>
-                  <strong>#ORD-<?= $oid ?></strong>
-                  <div class="caption">ID #<?= $oid ?></div>
-                </td>
-                <td>
-                  <?= e(date('M j, Y', strtotime((string)$o['order_date']))) ?>
-                  <div class="caption"><?= e(date('g:i A', strtotime((string)$o['order_date']))) ?></div>
                 </td>
                 <td>
                   <strong><?= e($o['customer_name']) ?></strong>
@@ -337,6 +345,15 @@ $bmRemitBase = (!empty($isSuper) && str_contains((string)($_SERVER['REQUEST_URI'
         </table>
       </div>
     </div>
+
+    <?php
+      $pagination = $ordersPagination ?? null;
+      $paginationBasePath = $bmRemitBase;
+      $paginationQuery = $mgrPaginationQuery;
+      $paginationAriaLabel = 'Orders pagination';
+      $paginationAlwaysShow = true;
+      require APP_ROOT . '/app/Views/partials/pagination.php';
+    ?>
 
     <!-- Read-Only Order Details Modals -->
     <?php foreach ($ordersList as $o): ?>

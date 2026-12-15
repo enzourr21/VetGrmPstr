@@ -204,3 +204,84 @@ $totalMatching = (int)($pagination['total'] ?? count($services ?? []));
     </div>
   </form>
 </dialog>
+
+<script>
+(function () {
+  function isFormDirty(form) {
+    var els = form.elements;
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      if (!el.name || el.type === 'hidden' || el.type === 'submit' || el.type === 'button') continue;
+      if (el.tagName === 'SELECT') {
+        for (var j = 0; j < el.options.length; j++) {
+          if (el.options[j].selected !== el.options[j].defaultSelected) return true;
+        }
+      } else if (el.type === 'checkbox' || el.type === 'radio') {
+        if (el.checked !== el.defaultChecked) return true;
+      } else {
+        if (el.value !== el.defaultValue) return true;
+      }
+    }
+    return false;
+  }
+
+  function resetConfirmState(form) {
+    form.dataset.snapshotConfirmed = '0';
+    var notice = form.querySelector('[data-snapshot-confirm]');
+    if (notice) notice.hidden = true;
+    var btn = form.querySelector('[data-save-changes-btn]');
+    if (btn) btn.textContent = 'Save Changes';
+  }
+
+  function syncFormState(form) {
+    var dirty = isFormDirty(form);
+    var btn = form.querySelector('[data-save-changes-btn]');
+    if (btn) btn.disabled = !dirty;
+    if (!dirty || form.dataset.snapshotConfirmed === '1') {
+      resetConfirmState(form);
+    }
+  }
+
+  document.addEventListener('input', function (e) {
+    var form = e.target && e.target.closest ? e.target.closest('form[data-service-edit-form]') : null;
+    if (form) syncFormState(form);
+  });
+
+  document.addEventListener('change', function (e) {
+    var form = e.target && e.target.closest ? e.target.closest('form[data-service-edit-form]') : null;
+    if (form) syncFormState(form);
+  });
+
+  document.addEventListener('submit', function (e) {
+    var form = e.target && e.target.matches && e.target.matches('form[data-service-edit-form]') ? e.target : null;
+    if (!form) return;
+    if (!isFormDirty(form)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    if (form.dataset.snapshotConfirmed !== '1') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      form.dataset.snapshotConfirmed = '1';
+      var notice = form.querySelector('[data-snapshot-confirm]');
+      if (notice) notice.hidden = false;
+      var btn = form.querySelector('[data-save-changes-btn]');
+      if (btn) btn.textContent = 'Confirm & Save';
+    }
+  }, true);
+
+  document.addEventListener('click', function (e) {
+    var closeBtn = e.target && e.target.closest ? e.target.closest('[data-modal-close]') : null;
+    if (!closeBtn) return;
+    var dlg = closeBtn.closest('dialog');
+    var form = dlg ? dlg.querySelector('form[data-service-edit-form]') : null;
+    if (form) {
+      form.reset();
+      resetConfirmState(form);
+      var btn = form.querySelector('[data-save-changes-btn]');
+      if (btn) btn.disabled = true;
+    }
+  });
+})();
+</script>

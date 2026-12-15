@@ -161,7 +161,12 @@ $hasFooterActions = $isWorkerView
       </div>
     </div>
 
-    <?php if (!empty($a['cancellation_reason']) || !empty($a['notes'])): ?>
+    <?php
+      $apptDisplayNotes = array_key_exists('display_notes', $a)
+          ? (string)$a['display_notes']
+          : (string)(\App\Services\GroomingWorkflowService::parseCustomerAppointmentNotes($a['notes'] ?? null)['display_notes'] ?? '');
+    ?>
+    <?php if (!empty($a['cancellation_reason']) || $apptDisplayNotes !== ''): ?>
       <div class="appt-details-extra">
         <?php if (!empty($a['cancellation_reason'])): ?>
           <p class="appt-details-cancel-note">
@@ -169,10 +174,10 @@ $hasFooterActions = $isWorkerView
             <?php if (!empty($a['cancelled_at'])): ?> (<?= e((string)$a['cancelled_at']) ?> UTC)<?php endif; ?>
           </p>
         <?php endif; ?>
-        <?php if (!empty($a['notes'])): ?>
+        <?php if ($apptDisplayNotes !== ''): ?>
           <div class="appt-meta-item">
             <span class="appt-meta-label">Notes</span>
-            <p class="appt-details-notes"><?= e((string)$a['notes']) ?></p>
+            <p class="appt-details-notes" style="overflow-wrap: anywhere;"><?= e($apptDisplayNotes) ?></p>
           </div>
         <?php endif; ?>
       </div>

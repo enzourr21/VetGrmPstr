@@ -13,12 +13,7 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
 
 <div class="page-head" style="margin-bottom: 1.5rem;">
   <div>
-    <p class="eyebrow">Salon Worker Workspace</p>
     <h1>Overview</h1>
-    <p class="muted">
-      <?= e(($emp['first_name'] ?? 'Salon') . ' ' . ($emp['last_name'] ?? 'Worker')) ?>
-      &middot; <strong><?= e($emp['position'] ?? 'Salon Worker') ?></strong>
-    </p>
   </div>
 </div>
 
@@ -116,7 +111,7 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
               <td><strong><?= e($appt['customer_name'] ?? '') ?></strong></td>
               <td><?= e($appt['pets'] ?? '') ?></td>
               <td><?= e($appt['services_summary'] ?? '') ?></td>
-              <td class="tabular"><?= e($appt['preferred_date'] ?? '') ?> <?= e(!empty($appt['preferred_time']) ? substr((string)$appt['preferred_time'], 0, 5) : '') ?></td>
+              <td class="tabular"><?= e(!empty($appt['preferred_time']) ? substr((string)$appt['preferred_time'], 0, 5) : '—') ?></td>
               <td><span class="status <?= $isInProgress ? 'ok' : 'warn' ?>"><?= e($st) ?></span></td>
               <?php if (empty($isSuper)): ?>
                 <td class="appt-actions-cell">

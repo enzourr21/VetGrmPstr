@@ -518,6 +518,10 @@ final class ManagerController extends Controller
         $startFormatted = date('g:i A', mktime((int)floor($startMinutes / 60), $startMinutes % 60, 0));
         $endFormatted = date('g:i A', mktime((int)floor($endMinutes / 60), $endMinutes % 60, 0));
 
+        $parsedNotes = GroomingWorkflowService::parseCustomerAppointmentNotes($appt['notes'] ?? null);
+
+        $appt['display_notes'] = (string)($parsedNotes['display_notes'] ?? '');
+        $appt['customer_notes'] = (string)($parsedNotes['customer_notes'] ?? '');
         $appt['service_list'] = $serviceNames;
         $appt['services_summary'] = $serviceNames ? implode(', ', $serviceNames) : 'General Examination';
         $appt['assigned_employee'] = $assignedClinicians ? implode(', ', $assignedClinicians) : '';
@@ -927,6 +931,10 @@ final class ManagerController extends Controller
         $startFormatted = date('g:i A', mktime((int)floor($startMinutes / 60), $startMinutes % 60, 0));
         $endFormatted = date('g:i A', mktime((int)floor($endMinutes / 60), $endMinutes % 60, 0));
 
+        $parsedNotes = GroomingWorkflowService::parseCustomerAppointmentNotes($appt['notes'] ?? null);
+
+        $appt['display_notes'] = (string)($parsedNotes['display_notes'] ?? '');
+        $appt['customer_notes'] = (string)($parsedNotes['customer_notes'] ?? '');
         $appt['service_list'] = $serviceNames;
         $appt['services_summary'] = $serviceNames ? implode(', ', $serviceNames) : 'Standard Grooming';
         $appt['participating_employees'] = array_values($participatingEmployees);
@@ -2610,154 +2618,18 @@ final class ManagerController extends Controller
      */
     public function medicalRecords(?int $routeUnitId = null): void
     {
-        [$uid, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
-        $isInvOnly = false;
-        if ($isSuper && (int)$unitId === Units::petStoreId()) {
-            $unitId = Units::vetClinicId();
-            $unit = Units::find($unitId);
-            $unitName = (string)$unit['business_unit_name'];
-        }
-
-        if ((int)$unitId !== Units::vetClinicId()) {
-            $this->forbidden('Medical records are exclusively accessible to Veterinary Clinic.');
-        }
-
-        $searchQuery = trim((string)($_GET['q'] ?? ''));
-        $statusFilter = trim((string)($_GET['status'] ?? ''));
-        $validStatuses = ['IN_PROGRESS', 'AWAITING_TEST_RESULTS', 'FINALIZED', 'REVISED'];
-        if (!in_array($statusFilter, $validStatuses, true)) {
-            $statusFilter = '';
-        }
-
-        // Query medical appointments for Veterinary Clinic
-        $sql = "SELECT a.appointment_id, a.business_unit_id, a.preferred_date, a.preferred_time,
-                       a.appointment_begin, a.appointment_end, a.notes,
-                       st.status_name,
-                       c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
-                       c.phone AS customer_phone, ua.email AS customer_email
-                FROM appointment a
-                JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-                JOIN customer c ON c.customer_id = a.customer_id
-                LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
-                WHERE a.business_unit_id = ?
-                  AND a.appointment_type = 'medical'";
-        $params = [$unitId];
-
-        if ($searchQuery !== '') {
-            $sql .= " AND (c.first_name LIKE ? OR c.last_name LIKE ? OR a.notes LIKE ?)";
-            $params[] = "%$searchQuery%";
-            $params[] = "%$searchQuery%";
-            $params[] = "%$searchQuery%";
-        }
-
-        $sql .= " ORDER BY a.preferred_date DESC, a.appointment_id DESC";
-
-        $stmt = $this->db->prepare($sql);
-        $stmt->execute($params);
-        $appointments = $stmt->fetchAll();
-
-        // Hydrate each appointment into structured medical record
-        $records = [];
-        $statusCounts = [
-            'total' => 0,
-            'IN_PROGRESS' => 0,
-            'AWAITING_TEST_RESULTS' => 0,
-            'FINALIZED' => 0,
-            'REVISED' => 0,
-        ];
-
-        foreach ($appointments as $appt) {
-            $rec = $this->hydrateMedicalRecordDetails($appt);
-
-            $recStatus = $rec['record_status'];
-            if (isset($statusCounts[$recStatus])) {
-                $statusCounts[$recStatus]++;
-            }
-            $statusCounts['total']++;
-
-            if ($statusFilter !== '' && $recStatus !== $statusFilter) {
-                continue;
-            }
-
-            $records[] = $rec;
-        }
-
-        $this->render('manager/medical_records', [
-            'title' => "Medical Records · $unitName",
-            'activeTab' => 'medical-records',
-            'unitId' => $unitId,
-            'unitName' => $unitName,
-            'isSuper' => $isSuper,
-            'isInventoryManagerOnly' => $isInvOnly,
-            'allUnits' => $isSuper ? Units::all() : [],
-            'records' => $records,
-            'statusFilter' => $statusFilter,
-            'searchQuery' => $searchQuery,
-            'statusCounts' => $statusCounts,
-        ]);
+        $this->checkBusinessManager($routeUnitId);
+        $this->forbidden('Medical records are not accessible to Business Managers.');
     }
 
     /**
-     * Show single Medical Record (strictly read-only)
+     * Show single Medical Record (blocked for Business Managers)
      */
     public function showMedicalRecord(int $firstParam, ?int $secondParam = null): void
     {
-        if ($secondParam !== null) {
-            $routeUnitId = $firstParam;
-            $id = $secondParam;
-        } else {
-            $id = $firstParam;
-            $routeUnitId = null;
-        }
-
-        [$uid, , $unitId, $unitName, $isSuper] = $this->checkBusinessManager($routeUnitId);
-        $isInvOnly = false;
-        if ($isSuper && (int)$unitId === Units::petStoreId()) {
-            $unitId = Units::vetClinicId();
-            $unit = Units::find($unitId);
-            $unitName = (string)$unit['business_unit_name'];
-        }
-
-        if ((int)$unitId !== Units::vetClinicId()) {
-            $this->forbidden('Medical records are exclusively accessible to Veterinary Clinic.');
-        }
-
-        $stmt = $this->db->prepare(
-            "SELECT a.appointment_id, a.business_unit_id, a.preferred_date, a.preferred_time,
-                    a.appointment_begin, a.appointment_end, a.notes,
-                    st.status_name,
-                    c.customer_id, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
-                    c.phone AS customer_phone, ua.email AS customer_email
-             FROM appointment a
-             JOIN appointment_status st ON st.appointment_status_id = a.appointment_status_id
-             JOIN customer c ON c.customer_id = a.customer_id
-             LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
-             WHERE a.appointment_id = ? AND a.business_unit_id = ? AND a.appointment_type = 'medical'"
-        );
-        $stmt->execute([$id, $unitId]);
-        $row = $stmt->fetch();
-        if (!$row) {
-            $this->notFound();
-        }
-
-        $record = $this->hydrateMedicalRecordDetails($row);
-
-        if (!empty($_SERVER['HTTP_ACCEPT']) && str_contains($_SERVER['HTTP_ACCEPT'], 'application/json')) {
-            header('Content-Type: application/json; charset=utf-8');
-            echo json_encode(['success' => true, 'record' => $record]);
-            exit;
-        }
-
-        $this->render('manager/medical_record_detail', [
-            'title' => "{$record['record_ref']} · Medical Record · $unitName",
-            'activeTab' => 'medical-records',
-            'unitId' => $unitId,
-            'unitName' => $unitName,
-            'isSuper' => $isSuper,
-            'isInventoryManagerOnly' => $isInvOnly,
-            'allUnits' => $isSuper ? Units::all() : [],
-            'record' => $record,
-        ]);
+        $routeUnitId = $secondParam !== null ? $firstParam : null;
+        $this->checkBusinessManager($routeUnitId);
+        $this->forbidden('Medical records are not accessible to Business Managers.');
     }
 
     public function showMedicalRecordUnit(int $routeUnitId, int $id): void
@@ -5819,7 +5691,11 @@ final class ManagerController extends Controller
         }
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
-        $orders = $stmt->fetchAll();
+        $allOrders = $stmt->fetchAll();
+
+        $reqPage = \App\Core\Pagination::parsePage($_GET['page'] ?? 1);
+        $ordersPagination = \App\Core\Pagination::resolve(count($allOrders), $reqPage, 8);
+        $orders = array_slice($allOrders, (int)$ordersPagination['offset'], (int)$ordersPagination['per_page']);
 
         $countSql = "SELECT
                         COALESCE(SUM(CASE WHEN co.order_status IN ('pending', 'cancelled') THEN 1 ELSE 0 END), 0) AS cnt_queue,
@@ -5899,6 +5775,9 @@ final class ManagerController extends Controller
         $canRemoveVoidedOrders = $isSuper || $attemptService->userHasBusinessManagerRole((int)$uid, (int)$unitId);
         $unitQuery = ($isSuper && isset($_GET['unit_id']) && ctype_digit((string)$_GET['unit_id'])) ? '?unit_id=' . (int)$_GET['unit_id'] : '';
 
+        $waitingHandoverOrders = (new \App\Services\CodRemittanceService($this->db))
+            ->listWaitingHandoverOrdersForUnit((int)$unitId, 'bm');
+
         $viewData = [
             'title' => "Orders · $unitName",
             'activeTab' => 'orders',
@@ -5910,7 +5789,9 @@ final class ManagerController extends Controller
             'isSuper' => $isSuper,
             'isInventoryManagerOnly' => $isInventoryManagerOnly,
             'orders' => $orders,
+            'ordersPagination' => $ordersPagination,
             'actionableRemit' => $actionableRemit,
+            'waitingHandoverOrders' => $waitingHandoverOrders,
             'paymentFilter' => $paymentFilter,
             'canViewVoidedOrders' => $canViewVoidedOrders,
             'canRemoveVoidedOrders' => $canRemoveVoidedOrders,
@@ -6676,8 +6557,8 @@ final class ManagerController extends Controller
         [$uid, $employeeId, $unitId, , $isSuper] = $this->checkBusinessManager($routeUnitId);
         CSRF::check();
         $redirectBase = $routeUnitId !== null
-            ? "/manager/units/{$routeUnitId}/orders"
-            : ('/manager/orders' . ($isSuper ? '?unit_id=' . (int)$unitId : ''));
+            ? "/manager/units/{$routeUnitId}/orders?tab=delivery"
+            : ('/manager/orders?tab=delivery' . ($isSuper ? '&unit_id=' . (int)$unitId : ''));
 
         $actorEmpId = (int)$employeeId;
         if ($actorEmpId <= 0 && $isSuper) {
@@ -6721,8 +6602,8 @@ final class ManagerController extends Controller
         [$uid, $employeeId, $unitId, , $isSuper] = $this->checkBusinessManager($routeUnitId);
         CSRF::check();
         $redirectBase = $routeUnitId !== null
-            ? "/manager/units/{$routeUnitId}/orders"
-            : ('/manager/orders' . ($isSuper ? '?unit_id=' . (int)$unitId : ''));
+            ? "/manager/units/{$routeUnitId}/orders?tab=delivery"
+            : ('/manager/orders?tab=delivery' . ($isSuper ? '&unit_id=' . (int)$unitId : ''));
 
         $actorEmpId = (int)$employeeId;
         if ($actorEmpId <= 0 && $isSuper) {

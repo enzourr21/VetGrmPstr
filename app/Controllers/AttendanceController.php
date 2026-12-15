@@ -21,6 +21,7 @@ final class AttendanceController extends Controller
         'vetclinic-vet-nurse',
         'vetclinic-vet-assistant',
         'grooming-receptionist',
+        'grooming-salon-worker',
     ];
 
     /**
@@ -204,7 +205,7 @@ final class AttendanceController extends Controller
 
     /**
      * Determine whether the current attendance page request uses the calendar-based attendance view
-     * (Pet Store Receptionist/Delivery, Grooming Receptionist, and all Veterinary Clinic interfaces).
+     * (Pet Store Receptionist, Grooming Receptionist/Salon Worker, and all Veterinary Clinic interfaces).
      */
     private function isReceptionistAttendanceContext(
         int $uid,
@@ -230,6 +231,7 @@ final class AttendanceController extends Controller
             'NURSE',
             'VETERINARY_TECHNICIAN_WORKSPACE',
             'TECHNICIAN',
+            'SALON_WORKER',
         ]);
     }
 

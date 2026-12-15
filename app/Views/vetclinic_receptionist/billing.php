@@ -333,9 +333,7 @@ $csrfToken = \App\Core\CSRF::token();
 <div class="page-head" style="margin-bottom: 1.5rem;">
   <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 1rem; width: 100%;">
     <div>
-      <p class="eyebrow">Veterinary Clinic Workspace</p>
       <h1>Billing &amp; Payments</h1>
-      <p class="muted">Build post-visit hybrid invoices referencing clinical consultations, lock catalog service pricing, add administered medications, and issue itemized receipts.</p>
     </div>
     <div>
       <button type="button" class="btn primary" id="add-billing-btn" onclick="openAddBillingModal()">

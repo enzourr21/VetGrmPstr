@@ -24,9 +24,7 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
 
 <div class="page-head" style="margin-bottom: 1.5rem;">
   <div>
-    <p class="eyebrow">Grooming Services Workspace</p>
     <h1>Appointments</h1>
-    <p class="muted">Review incoming customer appointment requests, manage the 7-day studio schedule, and register walk-in visits.</p>
   </div>
 </div>
 
@@ -125,11 +123,16 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
                 </div>
               </div>
 
-              <?php if (!empty($req['notes'])): ?>
+              <?php
+                $reqDisplayNotes = array_key_exists('display_notes', $req)
+                    ? (string)$req['display_notes']
+                    : (string)(\App\Services\GroomingWorkflowService::parseCustomerAppointmentNotes($req['notes'] ?? null)['display_notes'] ?? '');
+              ?>
+              <?php if ($reqDisplayNotes !== ''): ?>
                 <div>
                   <span class="caption muted" style="font-weight: 600; text-transform: uppercase;">Customer Notes</span>
-                  <div style="margin-top: 0.25rem; font-size: 0.85rem; color: var(--color-text, #4b5563); font-style: italic;">
-                    <?= nl2br(e($req['notes'])) ?>
+                  <div style="margin-top: 0.25rem; font-size: 0.85rem; color: var(--color-text, #4b5563); font-style: italic; overflow-wrap: anywhere;">
+                    <?= nl2br(e($reqDisplayNotes)) ?>
                   </div>
                 </div>
               <?php endif; ?>
@@ -378,10 +381,15 @@ $cancelReasons = $cancellationReasons ?? \App\Services\GroomingWorkflowService::
                 <dt>Participating Staff</dt>
                 <dd><strong><?= e($appt['assigned_employee'] ?: 'No participants yet') ?></strong></dd>
               </div>
-              <?php if (!empty($appt['notes'])): ?>
+              <?php
+                $apptDisplayNotes = array_key_exists('display_notes', $appt)
+                    ? (string)$appt['display_notes']
+                    : (string)(\App\Services\GroomingWorkflowService::parseCustomerAppointmentNotes($appt['notes'] ?? null)['display_notes'] ?? '');
+              ?>
+              <?php if ($apptDisplayNotes !== ''): ?>
                 <div>
                   <dt>Notes</dt>
-                  <dd style="white-space: pre-line; font-size: 0.82rem;"><?= e($appt['notes']) ?></dd>
+                  <dd style="white-space: pre-line; font-size: 0.82rem; overflow-wrap: anywhere;"><?= e($apptDisplayNotes) ?></dd>
                 </div>
               <?php endif; ?>
             </dl>

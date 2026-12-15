@@ -23,7 +23,7 @@ $canWrite = empty($vet['is_oversight']) && !$isAssistant;
       <div class="vet-segmented" role="tablist" aria-label="Veterinary Clinic patient filter">
         <a href="/vetclinic/vet/patients?scope=clinic&amp;q=<?= urlencode($q) ?>&amp;species=<?= urlencode($speciesFilter) ?>"
            class="vet-seg-item <?= $scope === 'clinic' ? 'is-active' : '' ?>" role="tab" aria-selected="<?= $scope === 'clinic' ? 'true' : 'false' ?>">
-          All Clinic Patients <span class="vet-count-pill tabular"><?= (int)$directory['clinic_count'] ?></span>
+          <?= $isAssistant ? 'My Involved Patients' : 'All Clinic Patients' ?> <span class="vet-count-pill tabular"><?= (int)$directory['clinic_count'] ?></span>
         </a>
         <a href="/vetclinic/vet/patients?scope=active_care&amp;q=<?= urlencode($q) ?>&amp;species=<?= urlencode($speciesFilter) ?>"
            class="vet-seg-item <?= $scope === 'active_care' ? 'is-active' : '' ?>" role="tab" aria-selected="<?= $scope === 'active_care' ? 'true' : 'false' ?>">
@@ -54,7 +54,9 @@ $canWrite = empty($vet['is_oversight']) && !$isAssistant;
           <?= $scope === 'active_care' ? 'No patients currently in active care' : 'No Veterinary Clinic patients match these filters' ?>
         </p>
         <p class="vet-empty-body">
-          <?php if ($scope === 'active_care'): ?>
+          <?php if ($isAssistant): ?>
+            Patients appear here once you join their appointment via Appointment ID in Open Active Chart or initiate their walk-in intake.
+          <?php elseif ($scope === 'active_care'): ?>
             Switch to <strong>All Clinic Patients</strong> to view patients with previous Veterinary Clinic history.
           <?php else: ?>
             Patients appear here once they have a Veterinary Clinic medical appointment or clinical medical record.

@@ -45,8 +45,6 @@ $paginationAriaLabel = 'Products pagination';
   </span>
 </div>
 
-<div id="products-inline-toast" style="display: none; margin-bottom: 0.85rem; padding: 0.6rem 0.85rem; border-radius: 8px; font-size: 0.875rem;"></div>
-
 <?php if (empty($products)): ?>
   <div class="empty">
     <?php if ($q !== '' || $catFilter !== '' || $availFilter !== ''): ?>

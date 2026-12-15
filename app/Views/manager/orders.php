@@ -67,18 +67,38 @@ $buildMgrOrdersUrl = static function (array $overrides = []) use ($isSuper, $uni
   </div>
 </div>
 
+<?php
+$waitingHandoverOrders = is_array($waitingHandoverOrders ?? null) ? $waitingHandoverOrders : [];
+$waitingHandoverTotal = 0.0;
+foreach ($waitingHandoverOrders as $who) {
+    $waitingHandoverTotal += (float)($who['remittable_amount'] ?? 0);
+}
+$bmBulkReceiveAction = ((!empty($isSuper) && str_contains((string)($_SERVER['REQUEST_URI'] ?? ''), '/manager/units/'))
+    ? '/manager/units/' . (int)$unitId . '/orders/bulk-confirm-remittance'
+    : '/manager/orders/bulk-confirm-remittance' . ($unitQuery ?? ''));
+?>
 <!-- Four Tabs: Order Queue (default), Delivery Orders, Pickup Orders, Voided Orders -->
-<nav class="tabs" style="margin-bottom: 1.25rem;" role="tablist" aria-label="Order queue selector">
-  <?php foreach ($tabs as $tabKey => $tabLabel): ?>
-    <a href="<?= e($buildMgrOrdersUrl(['tab' => $tabKey, 'status' => 'all'])) ?>"
-       class="tab-link <?= $ordersTab === $tabKey ? 'is-active' : '' ?>"
-       role="tab"
-       aria-selected="<?= $ordersTab === $tabKey ? 'true' : 'false' ?>"
-       data-mgr-orders-tab="<?= e($tabKey) ?>">
-      <?= e($tabLabel) ?> <span data-mgr-tab-count="<?= e($tabKey) ?>">(<?= (int)($tabCounts[$tabKey] ?? 0) ?>)</span>
-    </a>
-  <?php endforeach; ?>
-</nav>
+<div style="display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; border-bottom: 1px solid var(--line, #e5e7eb); margin-bottom: 1.25rem;">
+  <nav class="tabs" style="margin-bottom: 0; border-bottom: 0;" role="tablist" aria-label="Order queue selector">
+    <?php foreach ($tabs as $tabKey => $tabLabel): ?>
+      <a href="<?= e($buildMgrOrdersUrl(['tab' => $tabKey, 'status' => 'all'])) ?>"
+         class="tab-link <?= $ordersTab === $tabKey ? 'is-active' : '' ?>"
+         role="tab"
+         aria-selected="<?= $ordersTab === $tabKey ? 'true' : 'false' ?>"
+         data-mgr-orders-tab="<?= e($tabKey) ?>">
+        <?= e($tabLabel) ?> <span data-mgr-tab-count="<?= e($tabKey) ?>">(<?= (int)($tabCounts[$tabKey] ?? 0) ?>)</span>
+      </a>
+    <?php endforeach; ?>
+  </nav>
+  <button type="button"
+          class="btn primary btn-sm"
+          id="mgr-bulk-receive-btn"
+          data-modal-open="mgr-bulk-receive-modal"
+          style="margin-bottom: 0.45rem;"
+          <?= $ordersTab === 'delivery' ? '' : 'hidden' ?>>
+    Bulk Receive
+  </button>
+</div>
 
 <!-- Orders Table & Integrated Filter Bar -->
 <section class="card">
@@ -127,6 +147,60 @@ $buildMgrOrdersUrl = static function (array $overrides = []) use ($isSuper, $uni
     <?php require __DIR__ . '/_orders_results.php'; ?>
   </div>
 </section>
+
+<!-- Bulk Receive Remittance Modal -->
+<dialog class="modal modal-wide" id="mgr-bulk-receive-modal" aria-labelledby="mgr-bulk-receive-title">
+  <div class="modal-head">
+    <h3 id="mgr-bulk-receive-title" style="margin: 0;">Bulk Receive</h3>
+    <button type="button" class="btn ghost btn-sm" data-modal-close aria-label="Close dialog">&times;</button>
+  </div>
+  <form method="post" action="<?= e($bmBulkReceiveAction) ?>" style="margin: 0;">
+    <?= \App\Core\CSRF::field() ?>
+    <div class="modal-body">
+      <?php if ($waitingHandoverOrders === []): ?>
+        <p class="muted" style="margin: 0;">There are currently no orders with status Waiting Handover.</p>
+      <?php else: ?>
+        <p style="margin: 0 0 1rem 0; font-weight: 600;">Have you received remittance for these orders?</p>
+        <?php foreach ($waitingHandoverOrders as $who): ?>
+          <input type="hidden" name="order_ids[]" value="<?= (int)$who['order_id'] ?>">
+        <?php endforeach; ?>
+        <div class="table-wrap" style="margin-bottom: 0.75rem;">
+          <table>
+            <thead>
+              <tr>
+                <th>Order</th>
+                <th>Customer</th>
+                <th>Delivery Personnel</th>
+                <th>Status</th>
+                <th style="text-align: right;">Remittance</th>
+              </tr>
+            </thead>
+            <tbody>
+              <?php foreach ($waitingHandoverOrders as $who): ?>
+                <tr>
+                  <td class="tabular"><strong>#ORD-<?= (int)$who['order_id'] ?></strong></td>
+                  <td><?= e((string)$who['customer_name']) ?></td>
+                  <td><?= e($who['delivery_employee_name'] !== '' ? (string)$who['delivery_employee_name'] : '—') ?></td>
+                  <td><span class="status warn">Waiting Handover</span></td>
+                  <td class="tabular" style="text-align: right;"><strong>₱<?= number_format((float)$who['remittable_amount'], 2) ?></strong></td>
+                </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        </div>
+        <div class="caption muted" style="text-align: right; font-weight: 600;">
+          <?= count($waitingHandoverOrders) ?> order<?= count($waitingHandoverOrders) === 1 ? '' : 's' ?> &middot; Total: ₱<?= number_format($waitingHandoverTotal, 2) ?>
+        </div>
+      <?php endif; ?>
+    </div>
+    <div class="modal-foot" style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+      <button type="button" class="btn ghost btn-sm" data-modal-close>Cancel</button>
+      <?php if ($waitingHandoverOrders !== []): ?>
+        <button type="submit" class="btn primary btn-sm">Confirm</button>
+      <?php endif; ?>
+    </div>
+  </form>
+</dialog>
 
 <style>
   .bm-bulk-remit-bar {
@@ -226,9 +300,13 @@ $buildMgrOrdersUrl = static function (array $overrides = []) use ($isSuper, $uni
       a.classList.toggle('is-active', isActive);
       a.setAttribute('aria-selected', isActive ? 'true' : 'false');
     });
+    var bulkReceiveBtn = document.getElementById('mgr-bulk-receive-btn');
+    if (bulkReceiveBtn) {
+      bulkReceiveBtn.hidden = (tabKey !== 'delivery');
+    }
   }
 
-  function buildUrl(includeAjax) {
+  function buildUrl(includeAjax, pageOverride) {
     var params = new URLSearchParams();
     var unitEl = form.querySelector('input[name="unit_id"]');
     if (unitEl && unitEl.value) params.set('unit_id', unitEl.value);
@@ -243,15 +321,18 @@ $buildMgrOrdersUrl = static function (array $overrides = []) use ($isSuper, $uni
     if (searchInput && searchInput.value.trim() !== '') {
       params.set('q', searchInput.value.trim());
     }
+    if (pageOverride && pageOverride > 1) {
+      params.set('page', String(pageOverride));
+    }
     if (includeAjax) {
       params.set('ajax', '1');
     }
     return '/manager/orders?' + params.toString();
   }
 
-  function refreshOrdersInPlace() {
-    var displayUrl = buildUrl(false);
-    var ajaxUrl = buildUrl(true);
+  function refreshOrdersInPlace(pageOverride) {
+    var displayUrl = buildUrl(false, pageOverride);
+    var ajaxUrl = buildUrl(true, pageOverride);
 
     if (activeController && typeof activeController.abort === 'function') {
       activeController.abort();
@@ -335,6 +416,19 @@ $buildMgrOrdersUrl = static function (array $overrides = []) use ($isSuper, $uni
       }, 280);
     });
   }
+  results.addEventListener('click', function (ev) {
+    var pgLink = ev.target && ev.target.closest('.pagination-bar a[href]');
+    if (!pgLink || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
+    ev.preventDefault();
+    try {
+      var u = new URL(pgLink.href, window.location.origin);
+      var p = parseInt(u.searchParams.get('page') || '1', 10);
+      refreshOrdersInPlace(isNaN(p) || p < 1 ? 1 : p);
+    } catch (e) {
+      window.location.href = pgLink.href;
+    }
+  });
+
   form.addEventListener('submit', function (ev) {
     ev.preventDefault();
     if (searchTimer) window.clearTimeout(searchTimer);

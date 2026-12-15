@@ -361,6 +361,14 @@ final class VetWalkInQueueService
                     }
                 }
                 if ($existingOpenUnassigned !== []) {
+                    if ($verifiedEmpId !== null && $verifiedEmpId > 0) {
+                        foreach ($existingOpenUnassigned as $idx => $eMrId) {
+                            $eVisitId = $existingOpenVisitIds[$idx] ?? 0;
+                            if ($eVisitId > 0) {
+                                VetClinicalWorkflowService::recordEncounterParticipant($db, $eMrId, $eVisitId, $verifiedEmpId, $actorUserId);
+                            }
+                        }
+                    }
                     $db->commit();
                     return [
                         'ok' => true,

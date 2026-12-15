@@ -10777,10 +10777,17 @@ html[data-theme="dark"] .vet-shell {
 .vet-status-rx-discontinued,
 .vet-status-diag-cancelled,
 .vet-status-appt-cancelled,
+.vet-status-appt-rejected,
 .vet-status-appt-no-show {
   background: var(--vet-danger-soft);
   color: var(--vet-danger);
   border-color: var(--vet-danger-border);
+}
+
+.vet-status-appt-expired {
+  background: #fdf2f4;
+  color: #9f1239;
+  border-color: #fecdd3;
 }
 
 .vet-flag-abnormal {
@@ -12513,6 +12520,10 @@ html[data-theme="dark"] body.is-vet-workspace .topbar nav a.has-nav-icon.is-curr
   overflow: hidden;
 }
 
+.vet-ov-metrics.vet-ov-metrics-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .vet-ov-metric {
   display: flex;
   flex-direction: column;
@@ -12575,6 +12586,11 @@ html[data-theme="dark"] body.is-vet-workspace .topbar nav a.has-nav-icon.is-curr
   grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr);
   gap: 16px;
   align-items: stretch;
+}
+
+.vet-ov-band.vet-ov-band-assistant {
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  align-items: start;
 }
 
 .vet-ov-card {
@@ -12668,13 +12684,27 @@ html[data-theme="dark"] body.is-vet-workspace .topbar nav a.has-nav-icon.is-curr
 }
 
 .vet-ov-time {
-  min-width: 68px;
+  width: 84px;
+  min-width: 84px;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 1px;
   padding-right: 12px;
   border-right: 1px solid var(--vet-border);
   flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.vet-ov-row .vet-row-actions {
+  flex-shrink: 0;
+}
+
+.vet-ov-row .vet-row-actions .vet-btn,
+.vet-ov-attention-row > .vet-btn {
+  min-width: 156px;
+  justify-content: center;
+  text-align: center;
 }
 
 .vet-ov-attention-row {
@@ -12802,7 +12832,8 @@ html[data-theme="dark"] body.is-vet-workspace .topbar nav a.has-nav-icon.is-curr
 
 /* Responsive Breakpoints for Refined Overview */
 @media (max-width: 1024px) {
-  .vet-ov-metrics {
+  .vet-ov-metrics,
+  .vet-ov-metrics.vet-ov-metrics-3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -12815,13 +12846,15 @@ html[data-theme="dark"] body.is-vet-workspace .topbar nav a.has-nav-icon.is-curr
     border-bottom: 1px solid var(--vet-border);
   }
 
-  .vet-ov-band {
+  .vet-ov-band,
+  .vet-ov-band.vet-ov-band-assistant {
     grid-template-columns: 1fr;
   }
 }
 
 @media (max-width: 680px) {
-  .vet-ov-metrics {
+  .vet-ov-metrics,
+  .vet-ov-metrics.vet-ov-metrics-3 {
     grid-template-columns: 1fr;
   }
 
@@ -12844,7 +12877,15 @@ html[data-theme="dark"] body.is-vet-workspace .topbar nav a.has-nav-icon.is-curr
     align-items: stretch;
   }
 
+  .vet-ov-row .vet-row-actions .vet-btn,
+  .vet-ov-attention-row > .vet-btn {
+    min-width: 0;
+    width: 100%;
+  }
+
   .vet-ov-time {
+    width: auto;
+    min-width: 0;
     border-right: 0;
     padding-right: 0;
     flex-direction: row;

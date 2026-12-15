@@ -71,17 +71,35 @@ $waitingPillActive = ($activeTab === 'delivery' && $statusFilter === 'waiting_ha
   </div>
 </div>
 
+<?php
+$waitingHandoverOrders = is_array($waitingHandoverOrders ?? null) ? $waitingHandoverOrders : [];
+$waitingHandoverTotal = 0.0;
+foreach ($waitingHandoverOrders as $who) {
+    $waitingHandoverTotal += (float)($who['remittable_amount'] ?? 0);
+}
+?>
 <!-- Three Tabs: Order Queue (default), Delivery Orders, Pickup Orders -->
-<nav class="tabs" style="margin-bottom: 1.25rem;" role="tablist" aria-label="Order queue selector">
-  <?php foreach ($tabs as $tabKey => $tabLabel): ?>
-    <a href="<?= e($buildUrl(['tab' => $tabKey, 'status' => 'all'])) ?>"
-       class="tab-link <?= $activeTab === $tabKey ? 'is-active' : '' ?>"
-       role="tab"
-       aria-selected="<?= $activeTab === $tabKey ? 'true' : 'false' ?>">
-      <?= e($tabLabel) ?> <span data-async-stat="tab_count_<?= e($tabKey) ?>">(<?= (int)($tabCounts[$tabKey] ?? 0) ?>)</span>
-    </a>
-  <?php endforeach; ?>
-</nav>
+<div style="display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; border-bottom: 1px solid var(--line, #e5e7eb); margin-bottom: 1.25rem;">
+  <nav class="tabs" style="margin-bottom: 0; border-bottom: 0;" role="tablist" aria-label="Order queue selector">
+    <?php foreach ($tabs as $tabKey => $tabLabel): ?>
+      <a href="<?= e($buildUrl(['tab' => $tabKey, 'status' => 'all'])) ?>"
+         class="tab-link <?= $activeTab === $tabKey ? 'is-active' : '' ?>"
+         role="tab"
+         aria-selected="<?= $activeTab === $tabKey ? 'true' : 'false' ?>">
+        <?= e($tabLabel) ?> <span data-async-stat="tab_count_<?= e($tabKey) ?>">(<?= (int)($tabCounts[$tabKey] ?? 0) ?>)</span>
+      </a>
+    <?php endforeach; ?>
+  </nav>
+  <?php if ($activeTab === 'delivery'): ?>
+    <button type="button"
+            class="btn primary btn-sm"
+            id="recep-bulk-receive-btn"
+            data-modal-open="recep-bulk-receive-modal"
+            style="margin-bottom: 0.45rem;">
+      Bulk Receive
+    </button>
+  <?php endif; ?>
+</div>
 
 <!-- Orders Table & Integrated Filter Bar -->
 <section class="card" style="margin-bottom: 2rem;">
@@ -134,6 +152,60 @@ $waitingPillActive = ($activeTab === 'delivery' && $statusFilter === 'waiting_ha
     <?php require __DIR__ . '/_orders_results.php'; ?>
   </div>
 </section>
+
+<!-- Bulk Receive Remittance Modal -->
+<dialog class="modal modal-wide" id="recep-bulk-receive-modal" aria-labelledby="recep-bulk-receive-title">
+  <div class="modal-head">
+    <h3 id="recep-bulk-receive-title" style="margin: 0;">Bulk Receive</h3>
+    <button type="button" class="btn ghost btn-sm" data-modal-close aria-label="Close dialog">&times;</button>
+  </div>
+  <form method="post" action="<?= e($ordersBaseUrl) ?>/bulk-confirm-remittance" style="margin: 0;">
+    <?= \App\Core\CSRF::field() ?>
+    <div class="modal-body">
+      <?php if ($waitingHandoverOrders === []): ?>
+        <p class="muted" style="margin: 0;">There are currently no orders with status Waiting Handover.</p>
+      <?php else: ?>
+        <p style="margin: 0 0 1rem 0; font-weight: 600;">Have you received remittance for these orders?</p>
+        <?php foreach ($waitingHandoverOrders as $who): ?>
+          <input type="hidden" name="order_ids[]" value="<?= (int)$who['order_id'] ?>">
+        <?php endforeach; ?>
+        <div class="table-wrap" style="margin-bottom: 0.75rem;">
+          <table>
+            <thead>
+              <tr>
+                <th>Order</th>
+                <th>Customer</th>
+                <th>Delivery Personnel</th>
+                <th>Status</th>
+                <th style="text-align: right;">Remittance</th>
+              </tr>
+            </thead>
+            <tbody>
+              <?php foreach ($waitingHandoverOrders as $who): ?>
+                <tr>
+                  <td class="tabular"><strong>#ORD-<?= (int)$who['order_id'] ?></strong></td>
+                  <td><?= e((string)$who['customer_name']) ?></td>
+                  <td><?= e($who['delivery_employee_name'] !== '' ? (string)$who['delivery_employee_name'] : '—') ?></td>
+                  <td><span class="status warn">Waiting Handover</span></td>
+                  <td class="tabular" style="text-align: right;"><strong>₱<?= number_format((float)$who['remittable_amount'], 2) ?></strong></td>
+                </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        </div>
+        <div class="caption muted" style="text-align: right; font-weight: 600;">
+          <?= count($waitingHandoverOrders) ?> order<?= count($waitingHandoverOrders) === 1 ? '' : 's' ?> &middot; Total: ₱<?= number_format($waitingHandoverTotal, 2) ?>
+        </div>
+      <?php endif; ?>
+    </div>
+    <div class="modal-foot" style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+      <button type="button" class="btn ghost btn-sm" data-modal-close>Cancel</button>
+      <?php if ($waitingHandoverOrders !== []): ?>
+        <button type="submit" class="btn primary btn-sm">Confirm</button>
+      <?php endif; ?>
+    </div>
+  </form>
+</dialog>
 
 <style>
 .orders-remit-pill {

@@ -226,10 +226,152 @@ final class VetClinicalWorkflowService
     }
 
     /**
-     * Automatic Attending Promotion (Pass 2, Section 3.2):
-     * When a Veterinarian joins a Vet Nurse's consultation Visit and saves an entry in
-     * Section 02, 03, 05, or 06, promote `clinical_encounter.attending_employee_id` on
-     * that Visit to the Veterinarian while preserving the Vet Nurse's author attribution.
+     * Idempotently record a Unit-2 employee as a participant on a clinical_encounter.
+     * Used when a Vet Assistant joins an appointment via Open Active Chart or initiates walk-in intake.
+     */
+    public static function recordEncounterParticipant(
+        PDO $db,
+        int $medicalRecordId,
+        int $encounterId,
+        int $employeeId,
+        ?int $addedByUserId = null
+    ): bool {
+        if ($medicalRecordId <= 0 || $encounterId <= 0 || $employeeId <= 0) {
+            return false;
+        }
+        $stmt = $db->prepare(
+            "INSERT INTO consultation_participants (
+                medical_record_id, encounter_id, business_unit_id, employee_id, added_by_user_id, created_at
+             ) VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP())
+             ON DUPLICATE KEY UPDATE
+                added_by_user_id = COALESCE(VALUES(added_by_user_id), added_by_user_id)"
+        );
+        $stmt->execute([
+            $medicalRecordId,
+            $encounterId,
+            self::UNIT_ID,
+            $employeeId,
+            ($addedByUserId !== null && $addedByUserId > 0) ? $addedByUserId : null,
+        ]);
+        return $stmt->rowCount() > 0;
+    }
+
+    /**
+     * Atomically assign an eligible joining clinician (Lead Vet, Associate Vet, or Vet Nurse)
+     * as the attending clinician on an open consultation whose attending_employee_id is currently NULL
+     * (e.g., started by a Vet Assistant).
+     *
+     * Never overwrites an already-assigned attending clinician, and never assigns a Vet Assistant.
+     */
+    public static function autoAssignAttendingIfUnassigned(
+        PDO $db,
+        int $recordId,
+        int $encounterId,
+        int $actorUserId,
+        ?int $actorEmployeeId
+    ): bool {
+        if ($recordId <= 0 || $encounterId <= 0 || $actorEmployeeId === null || $actorEmployeeId <= 0) {
+            return false;
+        }
+        if (!VetClinicalAuthService::isAttendingEligibleEmployee($db, $actorEmployeeId)) {
+            return false;
+        }
+
+        $startedTx = !$db->inTransaction();
+        if ($startedTx) {
+            $db->beginTransaction();
+        }
+        try {
+            $upd = $db->prepare(
+                "UPDATE clinical_encounter
+                 SET attending_employee_id = ?,
+                     updated_by_user_id = ?,
+                     updated_at = NOW()
+                 WHERE encounter_id = ?
+                   AND medical_record_id = ?
+                   AND business_unit_id = ?
+                   AND attending_employee_id IS NULL
+                   AND visit_status IN ('IN_PROGRESS', 'AWAITING_TEST_RESULTS')"
+            );
+            $upd->execute([$actorEmployeeId, $actorUserId, $encounterId, $recordId, self::UNIT_ID]);
+            if ($upd->rowCount() !== 1) {
+                if ($startedTx) {
+                    $db->commit();
+                }
+                return false;
+            }
+
+            $db->prepare(
+                "UPDATE medical_record
+                 SET attending_employee_id = COALESCE(attending_employee_id, ?),
+                     updated_by_user_id = ?,
+                     updated_at = NOW()
+                 WHERE medical_record_id = ? AND business_unit_id = ?"
+            )->execute([$actorEmployeeId, $actorUserId, $recordId, self::UNIT_ID]);
+
+            $encStmt = $db->prepare(
+                "SELECT ce.appointment_id, ce.visit_number, mr.record_number
+                 FROM clinical_encounter ce
+                 JOIN medical_record mr
+                   ON mr.medical_record_id = ce.medical_record_id
+                  AND mr.business_unit_id = ce.business_unit_id
+                 WHERE ce.encounter_id = ? AND ce.business_unit_id = ?
+                 LIMIT 1"
+            );
+            $encStmt->execute([$encounterId, self::UNIT_ID]);
+            $encInfo = $encStmt->fetch() ?: null;
+
+            $apptId = !empty($encInfo['appointment_id']) ? (int)$encInfo['appointment_id'] : 0;
+            if ($apptId > 0) {
+                $claimUpd = $db->prepare(
+                    "UPDATE appointment
+                     SET walk_in_claimed_at = UTC_TIMESTAMP(),
+                         walk_in_claimed_by_employee_id = ?,
+                         updated_at = NOW()
+                     WHERE appointment_id = ?
+                       AND business_unit_id = ?
+                       AND is_walk_in = 1
+                       AND walk_in_claimed_at IS NULL"
+                );
+                $claimUpd->execute([$actorEmployeeId, $apptId, self::UNIT_ID]);
+                if ($claimUpd->rowCount() > 0) {
+                    VeterinarianClinicalService::seedAndAssignVetPerformedServices($db, $apptId, $actorEmployeeId);
+                }
+            }
+
+            $recNum = (string)($encInfo['record_number'] ?? ('MR-' . $recordId));
+            $visitNum = (int)($encInfo['visit_number'] ?? 1);
+            Audit::record(
+                $db,
+                'vetclinic.consultation.attending_auto_assigned',
+                "Auto-assigned attending clinician (#{$actorEmployeeId}) on {$recNum} Visit {$visitNum} upon joining unassigned consultation.",
+                self::UNIT_ID,
+                $actorUserId,
+                $actorEmployeeId,
+                null,
+                (string)$actorEmployeeId,
+                'clinical_encounter',
+                $encounterId
+            );
+
+            if ($startedTx) {
+                $db->commit();
+            }
+            return true;
+        } catch (Throwable $e) {
+            if ($startedTx && $db->inTransaction()) {
+                $db->rollBack();
+            }
+            return false;
+        }
+    }
+
+    /**
+     * Automatic Attending Assignment (for Vet Assistant-started consultations):
+     * Whoever started the consultation (Vet Nurse, Lead Vet, or Associate Vet) remains the
+     * attending clinician. Only when a consultation was started by a Vet Assistant
+     * (`attending_employee_id IS NULL`) does a Veterinarian saving Section 02, 03, 05, or 06
+     * become the attending clinician.
      */
     private static function maybePromoteAttendingVeterinarian(
         PDO $db,
@@ -252,51 +394,25 @@ final class VetClinicalWorkflowService
         }
         $targetEncId = (int)$visit['encounter_id'];
         $currentAttendingId = !empty($visit['attending_employee_id']) ? (int)$visit['attending_employee_id'] : null;
-        if ($currentAttendingId === $actorEmployeeId) {
-            return false;
-        }
-
-        if ($currentAttendingId === null) {
-            $db->prepare(
-                "UPDATE clinical_encounter
-                 SET attending_employee_id = ?, updated_by_user_id = ?, updated_at = NOW()
-                 WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? AND attending_employee_id IS NULL"
-            )->execute([$actorEmployeeId, $actorUserId, $targetEncId, $recordId, self::UNIT_ID]);
-
-            Audit::record(
-                $db,
-                'vetclinic.consultation.attending_assigned',
-                "Assigned Veterinarian (#{$actorEmployeeId}) as attending clinician on {$visit['record_number']} Visit {$visit['visit_number']} upon saving {$sectionLabel}.",
-                self::UNIT_ID,
-                $actorUserId,
-                $actorEmployeeId,
-                null,
-                (string)$actorEmployeeId,
-                'clinical_encounter',
-                $targetEncId
-            );
-
-            return true;
-        }
-
-        if (VetClinicalAuthService::resolveClinicianRoleType($db, $currentAttendingId) !== 'nurse') {
+        if ($currentAttendingId !== null) {
+            // Preserve the clinician who started the consultation (Vet Nurse, Lead Vet, or Associate Vet).
             return false;
         }
 
         $db->prepare(
             "UPDATE clinical_encounter
              SET attending_employee_id = ?, updated_by_user_id = ?, updated_at = NOW()
-             WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? AND attending_employee_id = ?"
-        )->execute([$actorEmployeeId, $actorUserId, $targetEncId, $recordId, self::UNIT_ID, $currentAttendingId]);
+             WHERE encounter_id = ? AND medical_record_id = ? AND business_unit_id = ? AND attending_employee_id IS NULL"
+        )->execute([$actorEmployeeId, $actorUserId, $targetEncId, $recordId, self::UNIT_ID]);
 
         Audit::record(
             $db,
-            'vetclinic.consultation.attending_promoted',
-            "Promoted attending clinician on {$visit['record_number']} Visit {$visit['visit_number']} from Vet Nurse (#{$currentAttendingId}) to Veterinarian (#{$actorEmployeeId}) upon saving {$sectionLabel}.",
+            'vetclinic.consultation.attending_assigned',
+            "Assigned Veterinarian (#{$actorEmployeeId}) as attending clinician on {$visit['record_number']} Visit {$visit['visit_number']} upon saving {$sectionLabel}.",
             self::UNIT_ID,
             $actorUserId,
             $actorEmployeeId,
-            (string)$currentAttendingId,
+            null,
             (string)$actorEmployeeId,
             'clinical_encounter',
             $targetEncId
@@ -413,9 +529,9 @@ final class VetClinicalWorkflowService
         int $actorUserId,
         ?int $actorEmployeeId
     ): array {
-        $allowAssistantWalkIn = !empty($input['allow_assistant_walkin_intake']);
+        $allowAssistantStart = !empty($input['allow_assistant_walkin_intake']) || !empty($input['allow_assistant_start']);
         $allowedStartRoles = array_merge(VetClinicalAuthService::ROLES_CHECKIN_OR_LINK, VetClinicalAuthService::ROLES_VETERINARIAN);
-        if ($allowAssistantWalkIn) {
+        if ($allowAssistantStart) {
             $allowedStartRoles = array_merge($allowedStartRoles, VetClinicalAuthService::ROLES_ASSISTANT);
         }
         $auth = VetClinicalAuthService::assertUnit2Role(
@@ -467,10 +583,23 @@ final class VetClinicalWorkflowService
             $consultationDate = VetClinicalSettingsService::clinicDateFromUtc($startedAtUtc, $settings['timezone']);
         }
 
+        $actorRoleType = ($auth['employee_id'] !== null && $auth['employee_id'] > 0)
+            ? VetClinicalAuthService::resolveClinicianRoleType($db, $auth['employee_id'])
+            : 'none';
+        $isAssistantInterface = (class_exists(\App\Core\Session::class) && (string)\App\Core\Session::get('active_workspace_interface', '') === 'vetclinic-vet-assistant');
+        $isAssistantStarter = ($actorRoleType === 'assistant') || $isAssistantInterface || $allowAssistantStart;
+
         $attendingEmpId = isset($input['attending_employee_id']) && (int)$input['attending_employee_id'] > 0
             ? (int)$input['attending_employee_id']
             : null;
-        if ($attendingEmpId !== null) {
+        if ($isAssistantStarter) {
+            // Vet Assistants can never become attending clinician; leave unassigned (NULL).
+            // The next Vet Nurse or Veterinarian (Lead or Associate) to join becomes attending clinician.
+            $attendingEmpId = null;
+        } elseif ($attendingEmpId === null && in_array($actorRoleType, ['vet', 'nurse'], true) && $auth['employee_id'] !== null && $auth['employee_id'] > 0) {
+            // Whoever started the consultation (Vet Nurse, Lead Vet, or Associate Vet) is the attending clinician.
+            $attendingEmpId = (int)$auth['employee_id'];
+        } elseif ($attendingEmpId !== null) {
             if (!VetClinicalAuthService::isAttendingEligibleEmployee($db, $attendingEmpId)) {
                 return ['ok' => false, 'code' => 422, 'errors' => ['attending_employee_id' => 'Only active Veterinary Clinic Veterinarians and Veterinary Nurses may hold attending clinician ownership.']];
             }
@@ -637,6 +766,10 @@ final class VetClinicalWorkflowService
                 $nowUtc,
             ]);
             $encounterId = (int)$db->lastInsertId();
+
+            if ($isAssistantStarter && $auth['employee_id'] !== null && $auth['employee_id'] > 0) {
+                self::recordEncounterParticipant($db, $recordId, $encounterId, $auth['employee_id'], $actorUserId);
+            }
 
             Audit::record(
                 $db,

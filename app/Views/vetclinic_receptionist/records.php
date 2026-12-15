@@ -7,9 +7,7 @@ $q = $searchQuery ?? '';
 
 <div class="page-head" style="margin-bottom: 1.5rem;">
   <div>
-    <p class="eyebrow">Veterinary Clinic Workspace</p>
     <h1>Records</h1>
-    <p class="muted">Read-only administrative logs and payment settlement history for Veterinary Clinic appointments.</p>
   </div>
 </div>
 

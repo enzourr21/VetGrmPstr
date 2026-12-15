@@ -44,10 +44,10 @@ $isAssistantOnly = !empty($staff['is_assistant']) && !$canClaim;
               $wiRecId = (int)($wi['medical_record_id'] ?? 0);
             ?>
             <?php if ($canClaim): ?>
-              <form method="post" action="/vet/clinical/walk-ins/<?= (int)$wi['appointment_id'] ?>/claim">
-                <?= CSRF::field() ?>
-                <button type="submit" class="vc-btn vc-btn-primary">Claim Attending Clinician</button>
-              </form>
+              <button type="button"
+                      class="vc-btn vc-btn-primary"
+                      data-vet-claim-walkin-modal
+                      data-appt-id="<?= (int)$wi['appointment_id'] ?>">Claim Attending Clinician</button>
             <?php elseif ($isAssistantOnly): ?>
               <?php if ($wiIntakeStarted && $wiRecId > 0): ?>
                 <a href="/vet/clinical/consultations/<?= $wiRecId ?>" class="vc-btn vc-btn-secondary">Continue Intake</a>
@@ -92,5 +92,8 @@ $isAssistantOnly = !empty($staff['is_assistant']) && !$canClaim;
         </article>
       <?php endforeach; ?>
     </div>
+  <?php endif; ?>
+  <?php if ($canClaim): ?>
+    <?php require dirname(__DIR__) . '/vetclinic_vet/_start_consultation_modal.php'; ?>
   <?php endif; ?>
 </section>

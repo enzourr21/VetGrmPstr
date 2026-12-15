@@ -103,7 +103,7 @@ $isAssistant = !empty($vet['is_assistant']);
                     </span>
                   </div>
                   <p class="vet-row-meta">
-                    <?= e($r['attending_name'] ?: 'Attending Veterinarian') ?>
+                    <?= e($r['attending_name'] ?: 'Awaiting Attending Clinician') ?>
                     · <?= (int)$r['diagnostic_count'] ?> lab<?= (int)$r['diagnostic_count'] === 1 ? '' : 's' ?>
                     · <?= (int)$r['prescription_count'] ?> Rx
                     <?php if ((int)$r['revision_count'] > 0): ?>
