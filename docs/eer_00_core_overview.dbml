@@ -1,0 +1,917 @@
+Project PawCarino_Core_Overview {
+  database_type: 'MySQL'
+  Note: 'PawCarino Core EER Overview — 61 core operational tables across 7 color-coded domains (Keys Only: PKs, FKs, and key indexes).'
+}
+
+// ==========================================================================
+// Group: Org_RBAC_Auth (#2563EB)
+// ==========================================================================
+
+Table user_account {
+  user_account_id int [pk, increment]
+}
+
+Table role {
+  role_id int [pk, increment]
+}
+
+Table permission {
+  permission_id int [pk, increment]
+}
+
+Table role_permission {
+  role_id int [not null]
+  permission_id int [not null]
+
+  indexes {
+    (role_id, permission_id) [pk]
+  }
+}
+
+Table account_role {
+  account_role_id int [pk, increment]
+  user_account_id int [not null]
+  role_id int [not null]
+  business_unit_id int [not null]
+
+  indexes {
+    (user_account_id, role_id, business_unit_id) [unique, name: 'uk_account_role']
+  }
+}
+
+Table business_unit {
+  business_unit_id int [pk, increment]
+}
+
+Table branch {
+  branch_id int [pk, increment]
+  business_unit_id int [not null]
+}
+
+Table business_position {
+  position_id int [pk, increment]
+  business_unit_id int [not null]
+}
+
+Table business_settings {
+  setting_id int [pk, increment]
+  business_unit_id int [not null, unique]
+  origin_barangay_id int
+}
+
+Table operating_hours {
+  hours_id int [pk, increment]
+  business_unit_id int [not null]
+}
+
+Table audit_log {
+  log_id bigint [pk, increment]
+  actor_user_id int
+  business_unit_id int
+}
+
+// ==========================================================================
+// Group: Workforce_HR (#0D9488)
+// ==========================================================================
+
+Table employee {
+  employee_id int [pk, increment]
+  user_account_id int [not null, unique]
+  business_unit_id int
+
+  indexes {
+    (employee_id, business_unit_id) [unique, name: 'uq_employee_id_unit']
+  }
+}
+
+Table employee_invitation {
+  invitation_id bigint [pk, increment]
+  user_account_id int
+  employee_id int
+  business_unit_id int [not null]
+  position_id int
+  replaced_invitation_id bigint
+  created_by_user_id int
+}
+
+Table employee_invitation_role {
+  invitation_id bigint [not null]
+  role_id int [not null]
+
+  indexes {
+    (invitation_id, role_id) [pk]
+  }
+}
+
+Table employee_attendance {
+  attendance_id bigint [pk, increment]
+  employee_id int [not null]
+  business_unit_id int [not null]
+  attendance_date date [not null]
+  request_id bigint [unique]
+  checked_out_by int
+  approved_by_user_id int [not null]
+  approved_by_employee_id int
+
+  indexes {
+    (employee_id, business_unit_id, attendance_date) [unique, name: 'uk_ea_emp_bu_date']
+  }
+}
+
+Table employee_attendance_request {
+  request_id bigint [pk, increment]
+  employee_id int [not null]
+  business_unit_id int [not null]
+  attendance_date date [not null]
+  requested_by_user_id int [not null]
+  decided_by_user_id int
+  decided_by_employee_id int
+
+  indexes {
+    (employee_id, business_unit_id, attendance_date) [unique, name: 'uk_ear_emp_bu_date']
+    (request_id, business_unit_id, employee_id, attendance_date) [unique, name: 'uk_ear_id_bu_emp_date']
+  }
+}
+
+Table employee_work_status {
+  status_id int [pk, increment]
+  employee_id int [not null, unique]
+}
+
+// ==========================================================================
+// Group: Customers_Pets (#4F46E5)
+// ==========================================================================
+
+Table customer {
+  customer_id int [pk, increment]
+  user_account_id int [not null, unique]
+  address_barangay_id int
+}
+
+Table pet {
+  pet_id int [pk, increment]
+  customer_id int [not null]
+
+  indexes {
+    (pet_id, customer_id) [unique, name: 'uq_pet_id_customer']
+  }
+}
+
+Table customer_notification {
+  notification_id int [pk, increment]
+  customer_id int [not null]
+  order_id int
+  business_unit_id int
+}
+
+Table customer_review {
+  review_id int [pk, increment]
+  customer_id int [not null]
+  business_unit_id int
+}
+
+// ==========================================================================
+// Group: Appointments_Grooming (#9333EA)
+// ==========================================================================
+
+Table service {
+  service_id int [pk, increment]
+}
+
+Table appointment {
+  appointment_id int [pk, increment]
+  business_unit_id int [not null]
+  branch_id int [not null]
+  customer_id int [not null]
+  appointment_status_id int [not null]
+  checked_in_by_user_id int
+  checked_in_by_employee_id int
+  started_by_employee_id int
+  completed_by_employee_id int
+  cancelled_by_user_id int
+  cancelled_by_employee_id int
+  no_show_by_employee_id int
+
+  indexes {
+    (appointment_id, business_unit_id) [unique, name: 'uq_appt_id_unit']
+    (appointment_id, business_unit_id, customer_id) [unique, name: 'uq_appt_id_unit_customer']
+  }
+}
+
+Table appointment_status {
+  appointment_status_id int [pk, increment]
+}
+
+Table appointment_pet {
+  appointment_pet_id int [pk, increment]
+  appointment_id int [not null]
+  pet_id int [not null]
+
+  indexes {
+    (appointment_id, pet_id) [unique, name: 'uk_appointment_pet']
+    (appointment_pet_id, appointment_id) [unique, name: 'uq_appt_pet_id_appt']
+    (appointment_pet_id, appointment_id, pet_id) [unique, name: 'uq_appt_pet_id_appt_pet']
+  }
+}
+
+Table appointment_grooming_participant {
+  participant_id bigint [pk, increment]
+  appointment_id int [not null]
+  business_unit_id int [not null, default: 3]
+  employee_id int [not null]
+
+  indexes {
+    (appointment_id, employee_id) [unique, name: 'uq_agp_appt_employee']
+  }
+}
+
+Table requested_pet_service {
+  requested_pet_service_id int [pk, increment]
+  appointment_pet_id int [not null]
+  service_id int [not null]
+
+  indexes {
+    (appointment_pet_id, service_id) [unique, name: 'uk_pet_service']
+  }
+}
+
+Table performed_service {
+  performed_service_id int [pk, increment]
+  requested_pet_service_id int
+  appointment_pet_id int [not null]
+  service_id int [not null]
+  performer_employee_id int
+
+  indexes {
+    (performed_service_id, appointment_pet_id) [unique, name: 'uq_ps_id_appt_pet']
+  }
+}
+
+Table performed_service_progress_log {
+  progress_log_id bigint [pk, increment]
+  performed_service_id int [not null]
+  appointment_pet_id int [not null]
+  appointment_id int [not null]
+  business_unit_id int [not null, default: 3]
+  actor_user_id int [not null]
+  actor_employee_id int
+}
+
+// ==========================================================================
+// Group: Veterinary_Clinical (#E11D48)
+// ==========================================================================
+
+Table clinical_encounter {
+  encounter_id int [pk, increment]
+  medical_record_id int [not null]
+  business_unit_id int [not null, default: 2]
+  pet_id int [not null]
+  customer_id int [not null]
+  appointment_id int
+  appointment_pet_id int
+  attending_employee_id int
+  locked_by_employee_id int
+  intake_recorded_by_employee_id int
+  examined_by_employee_id int
+  discharge_issued_by_employee_id int
+  finalized_by_employee_id int
+  closed_incomplete_by_employee_id int
+
+  indexes {
+    (encounter_id, medical_record_id, business_unit_id) [unique, name: 'uq_ce_id_record_unit']
+  }
+}
+
+Table consultation_participants {
+  id int [pk, increment]
+  medical_record_id int [not null]
+  encounter_id int
+  business_unit_id int [not null, default: 2]
+  employee_id int [not null]
+  added_by_user_id int
+
+  indexes {
+    (encounter_id, employee_id) [unique, name: 'uk_cp_enc_emp']
+  }
+}
+
+Table medical_record {
+  medical_record_id int [pk, increment]
+  business_unit_id int [not null, default: 2]
+  appointment_id int
+  appointment_pet_id int
+  pet_id int [not null, unique]
+  customer_id int [not null]
+  attending_employee_id int
+  finalized_by_employee_id int
+  finalized_by_user_id int
+  last_revised_by_employee_id int
+  last_revised_by_user_id int
+  closed_incomplete_by_employee_id int
+  closed_incomplete_by_user_id int
+  discharge_issued_by_employee_id int
+  created_by_user_id int
+  updated_by_user_id int
+
+  indexes {
+    (medical_record_id, business_unit_id) [unique, name: 'uq_mr_id_unit']
+    (medical_record_id, business_unit_id, pet_id) [unique, name: 'uq_mr_id_unit_pet']
+    (medical_record_id, business_unit_id, pet_id, customer_id) [unique, name: 'uq_mr_id_unit_pet_cust']
+  }
+}
+
+Table medical_record_addenda {
+  id int [pk, increment]
+  medical_record_id int [not null]
+  encounter_id int
+  business_unit_id int [not null, default: 2]
+  employee_id int
+  user_account_id int
+}
+
+Table medical_record_revision {
+  revision_id int [pk, increment]
+  medical_record_id int [not null]
+  business_unit_id int [not null, default: 2]
+  encounter_id int
+  actor_employee_id int
+  actor_user_id int [not null]
+}
+
+Table medical_treatment {
+  treatment_id int [pk, increment]
+  medical_record_id int [not null]
+  encounter_id int
+  business_unit_id int [not null, default: 2]
+  pet_id int [not null]
+  administered_by_employee_id int
+}
+
+Table medical_prescription {
+  prescription_id int [pk, increment]
+  medical_record_id int [not null]
+  encounter_id int
+  business_unit_id int [not null, default: 2]
+  pet_id int [not null]
+  customer_id int [not null]
+  prescribed_by_employee_id int
+  prescribed_by_user_id int [not null]
+  collected_by_employee_id int
+}
+
+Table medical_diagnostic_test {
+  diagnostic_test_id int [pk, increment]
+  medical_record_id int [not null]
+  encounter_id int
+  business_unit_id int [not null, default: 2]
+  pet_id int [not null]
+  ordered_by_employee_id int
+  result_recorded_by_employee_id int
+  reviewed_by_employee_id int
+
+  indexes {
+    (diagnostic_test_id, medical_record_id, business_unit_id) [unique, name: 'uq_mdt_id_record_unit']
+  }
+}
+
+Table diagnostic_report_file {
+  report_file_id int [pk, increment]
+  medical_record_id int [not null]
+  business_unit_id int [not null, default: 2]
+  pet_id int [not null]
+  report_series_key varchar(64) [not null]
+  superseded_by_file_id int
+  uploaded_by_employee_id int
+  uploaded_by_user_id int [not null]
+
+  indexes {
+    (report_file_id, medical_record_id, business_unit_id) [unique, name: 'uq_drf_id_record_unit']
+    (report_file_id, medical_record_id, business_unit_id, report_series_key) [unique, name: 'uq_drf_id_record_unit_series']
+  }
+}
+
+Table diagnostic_test_report_file {
+  diagnostic_test_id int [not null]
+  report_file_id int [not null]
+  medical_record_id int [not null]
+  business_unit_id int [not null, default: 2]
+
+  indexes {
+    (diagnostic_test_id, report_file_id) [pk]
+  }
+}
+
+// ==========================================================================
+// Group: Ecommerce_Sales_Billing (#059669)
+// ==========================================================================
+
+Table product {
+  product_id int [pk, increment]
+}
+
+Table business_product {
+  business_product_id int [pk, increment]
+  business_unit_id int [not null]
+  product_id int [not null]
+
+  indexes {
+    (business_unit_id, product_id) [unique, name: 'uk_business_product']
+  }
+}
+
+Table cart {
+  cart_id int [pk, increment]
+  customer_id int [not null]
+  business_unit_id int [not null]
+
+  indexes {
+    (customer_id, business_unit_id) [unique, name: 'uk_customer_cart']
+  }
+}
+
+Table cart_item {
+  cart_item_id int [pk, increment]
+  cart_id int [not null]
+  business_product_id int [not null]
+
+  indexes {
+    (cart_id, business_product_id) [unique, name: 'uk_cart_product']
+  }
+}
+
+Table checkout_attempt {
+  attempt_id bigint [pk, increment]
+  customer_id int [not null]
+  business_unit_id int [not null]
+  branch_id int [not null]
+  cart_id int
+  order_id int [unique]
+}
+
+Table customer_order {
+  order_id int [pk, increment]
+  customer_id int [not null]
+  business_unit_id int [not null]
+  branch_id int [not null]
+  delivery_barangay_id int
+  delivery_employee_id int
+  receptionist_confirmed_by_employee_id int
+  bm_confirmed_by_employee_id int
+  voided_by_user_id int
+  voided_by_employee_id int
+  void_removed_by_user_id int
+  void_removed_by_employee_id int
+  failure_classified_by_employee_id int
+  dispute_resolved_by_employee_id int
+
+  indexes {
+    (order_id, business_unit_id) [unique, name: 'uk_order_id_bu']
+  }
+}
+
+Table order_item {
+  order_item_id int [pk, increment]
+  order_id int [not null]
+  business_product_id int [not null]
+}
+
+Table sale {
+  sale_id int [pk, increment]
+  business_unit_id int [not null]
+  branch_id int [not null]
+  customer_id int
+  employee_id int [not null]
+}
+
+Table sale_item {
+  sale_item_id int [pk, increment]
+  sale_id int [not null]
+  business_product_id int [not null]
+}
+
+Table service_invoice {
+  invoice_id int [pk, increment]
+  appointment_id int [not null, unique]
+  billed_by_employee_id int
+}
+
+Table invoice_item {
+  invoice_item_id int [pk, increment]
+  invoice_id int [not null]
+  performed_service_id int
+  service_id int
+}
+
+Table payment {
+  payment_id int [pk, increment]
+  invoice_id int
+  sale_id int
+  order_id int
+  attempt_id bigint
+  original_payment_id int
+  collected_by_employee_id int
+  refund_request_id int
+
+  indexes {
+    (payment_id, order_id) [unique, name: 'uk_payment_id_order']
+  }
+}
+
+Table online_payment_session {
+  session_id bigint [pk, increment]
+  attempt_id bigint
+  appointment_id int
+  business_unit_id int [not null]
+  customer_id int [not null]
+}
+
+Table refund_request {
+  refund_request_id int [pk, increment]
+  business_unit_id int [not null]
+  customer_id int [not null]
+  order_id int
+  sale_id int
+  payment_id int
+  decided_by_employee_id int
+}
+
+// ==========================================================================
+// Group: Delivery_COD_Remittance (#0284C7)
+// ==========================================================================
+
+Table zamboanga_barangay {
+  barangay_id int [pk, increment]
+}
+
+Table business_unit_delivery_barangay {
+  business_unit_id int [not null]
+  barangay_id int [not null]
+
+  indexes {
+    (business_unit_id, barangay_id) [pk]
+  }
+}
+
+Table rider_application {
+  application_id int [pk, increment]
+  user_id int [not null]
+  reviewed_by_user_id int
+}
+
+Table delivery_attempt {
+  attempt_id bigint [pk, increment]
+  order_id int [not null]
+  business_unit_id int [not null]
+  courier_employee_id int [not null]
+  dispatched_by_user_id int [not null]
+  confirmed_by_employee_id int
+}
+
+Table courier_cod_remittance {
+  remittance_id bigint [pk, increment]
+  business_unit_id int [not null]
+  courier_employee_id int [not null]
+  verified_by_employee_id int
+
+  indexes {
+    (remittance_id, business_unit_id) [unique, name: 'uk_cod_remit_id_bu']
+  }
+}
+
+Table courier_cod_remittance_allocation {
+  allocation_id bigint [pk, increment]
+  remittance_id bigint [not null]
+  payment_id int [not null]
+  order_id int [not null]
+  business_unit_id int [not null]
+
+  indexes {
+    (allocation_id, remittance_id, business_unit_id) [unique, name: 'uk_cod_alloc_id_remit_bu']
+    (remittance_id, payment_id) [unique, name: 'uk_cod_alloc_remit_payment']
+  }
+}
+
+Table courier_cod_remittance_receipt_event {
+  receipt_event_id bigint [pk, increment]
+  allocation_id bigint [not null]
+  remittance_id bigint [not null]
+  business_unit_id int [not null]
+  acknowledged_by_employee_id int [not null]
+  acknowledged_by_user_account_id int [not null]
+}
+
+Table online_order_remittance_receipt {
+  receipt_id bigint [pk, increment]
+  order_id int [not null, unique]
+  payment_id int [not null, unique]
+  business_unit_id int [not null]
+  acknowledged_by_employee_id int [not null]
+  acknowledged_by_user_account_id int [not null]
+}
+// ==========================================================================
+// Foreign Key Relationships
+// ==========================================================================
+
+Ref account_role_ibfk_1: account_role.user_account_id > user_account.user_account_id [delete: no action, update: no action]
+Ref account_role_ibfk_2: account_role.role_id > role.role_id [delete: no action, update: no action]
+Ref account_role_ibfk_3: account_role.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref appointment_ibfk_1: appointment.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref appointment_ibfk_2: appointment.branch_id > branch.branch_id [delete: no action, update: no action]
+Ref appointment_ibfk_3: appointment.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref appointment_ibfk_4: appointment.appointment_status_id > appointment_status.appointment_status_id [delete: no action, update: no action]
+Ref fk_appt_cancelled_by_emp: appointment.cancelled_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_appt_cancelled_by_user: appointment.cancelled_by_user_id > user_account.user_account_id [delete: set null, update: restrict]
+Ref fk_appt_checked_in_by_emp: appointment.checked_in_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_appt_checked_in_by_user: appointment.checked_in_by_user_id > user_account.user_account_id [delete: set null, update: restrict]
+Ref fk_appt_completed_by_emp: appointment.completed_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_appt_no_show_by_emp: appointment.no_show_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_appt_started_by_emp: appointment.started_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_agp_appt_unit: appointment_grooming_participant.(appointment_id, business_unit_id) > appointment.(appointment_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_agp_business_unit: appointment_grooming_participant.business_unit_id > business_unit.business_unit_id [delete: restrict, update: restrict]
+Ref fk_agp_emp_unit: appointment_grooming_participant.(employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref appointment_pet_ibfk_1: appointment_pet.appointment_id > appointment.appointment_id [delete: no action, update: no action]
+Ref appointment_pet_ibfk_2: appointment_pet.pet_id > pet.pet_id [delete: no action, update: no action]
+Ref audit_log_ibfk_1: audit_log.actor_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref audit_log_ibfk_2: audit_log.business_unit_id > business_unit.business_unit_id [delete: set null, update: no action]
+Ref branch_ibfk_1: branch.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref business_position_ibfk_1: business_position.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref business_product_ibfk_1: business_product.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref business_product_ibfk_2: business_product.product_id > product.product_id [delete: no action, update: no action]
+Ref business_settings_ibfk_1: business_settings.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_bs_origin_barangay: business_settings.origin_barangay_id > zamboanga_barangay.barangay_id [delete: set null, update: restrict]
+Ref fk_budb_barangay: business_unit_delivery_barangay.barangay_id > zamboanga_barangay.barangay_id [delete: cascade, update: restrict]
+Ref fk_budb_unit: business_unit_delivery_barangay.business_unit_id > business_unit.business_unit_id [delete: cascade, update: restrict]
+Ref cart_ibfk_1: cart.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref cart_ibfk_2: cart.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref cart_item_ibfk_1: cart_item.cart_id > cart.cart_id [delete: no action, update: no action]
+Ref cart_item_ibfk_2: cart_item.business_product_id > business_product.business_product_id [delete: no action, update: no action]
+Ref fk_chk_att_branch: checkout_attempt.branch_id > branch.branch_id [delete: no action, update: no action]
+Ref fk_chk_att_bu: checkout_attempt.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_chk_att_cart: checkout_attempt.cart_id > cart.cart_id [delete: set null, update: no action]
+Ref fk_chk_att_customer: checkout_attempt.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref fk_chk_att_order: checkout_attempt.order_id > customer_order.order_id [delete: no action, update: no action]
+Ref fk_ce_appt_pet_match: clinical_encounter.(appointment_pet_id, appointment_id, pet_id) > appointment_pet.(appointment_pet_id, appointment_id, pet_id) [delete: restrict, update: restrict]
+Ref fk_ce_appt_unit_owner: clinical_encounter.(appointment_id, business_unit_id, customer_id) > appointment.(appointment_id, business_unit_id, customer_id) [delete: restrict, update: restrict]
+Ref fk_ce_attending_emp_unit: clinical_encounter.(attending_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_business_unit: clinical_encounter.business_unit_id > business_unit.business_unit_id [delete: restrict, update: restrict]
+Ref fk_ce_closed_emp_unit: clinical_encounter.(closed_incomplete_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_discharge_emp_unit: clinical_encounter.(discharge_issued_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_examined_emp_unit: clinical_encounter.(examined_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_finalized_emp_unit: clinical_encounter.(finalized_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_intake_emp_unit: clinical_encounter.(intake_recorded_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_locked_emp_unit: clinical_encounter.(locked_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_record_unit_pet_cust: clinical_encounter.(medical_record_id, business_unit_id, pet_id, customer_id) > medical_record.(medical_record_id, business_unit_id, pet_id, customer_id) [delete: restrict, update: restrict]
+Ref fk_cp_added_by: consultation_participants.added_by_user_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_cp_employee: consultation_participants.employee_id > employee.employee_id [delete: restrict, update: restrict]
+Ref fk_cp_encounter_record_unit: consultation_participants.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_cp_record_unit: consultation_participants.(medical_record_id, business_unit_id) > medical_record.(medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_cod_remit_bu: courier_cod_remittance.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_cod_remit_courier: courier_cod_remittance.courier_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_cod_remit_verifier: courier_cod_remittance.verified_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_cod_alloc_bu: courier_cod_remittance_allocation.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_cod_alloc_order: courier_cod_remittance_allocation.order_id > customer_order.order_id [delete: no action, update: no action]
+Ref fk_cod_alloc_order_bu: courier_cod_remittance_allocation.(order_id, business_unit_id) > customer_order.(order_id, business_unit_id) [delete: no action, update: no action]
+Ref fk_cod_alloc_payment: courier_cod_remittance_allocation.payment_id > payment.payment_id [delete: no action, update: no action]
+Ref fk_cod_alloc_payment_order: courier_cod_remittance_allocation.(payment_id, order_id) > payment.(payment_id, order_id) [delete: no action, update: no action]
+Ref fk_cod_alloc_remittance: courier_cod_remittance_allocation.remittance_id > courier_cod_remittance.remittance_id [delete: restrict, update: no action]
+Ref fk_cod_alloc_remittance_bu: courier_cod_remittance_allocation.(remittance_id, business_unit_id) > courier_cod_remittance.(remittance_id, business_unit_id) [delete: restrict, update: no action]
+Ref fk_cod_receipt_alloc_remit_bu: courier_cod_remittance_receipt_event.(allocation_id, remittance_id, business_unit_id) > courier_cod_remittance_allocation.(allocation_id, remittance_id, business_unit_id) [delete: restrict, update: no action]
+Ref fk_cod_receipt_emp: courier_cod_remittance_receipt_event.acknowledged_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_cod_receipt_user: courier_cod_remittance_receipt_event.acknowledged_by_user_account_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref customer_ibfk_1: customer.user_account_id > user_account.user_account_id [delete: no action, update: no action]
+Ref fk_customer_address_barangay: customer.address_barangay_id > zamboanga_barangay.barangay_id [delete: set null, update: restrict]
+Ref fk_cn_customer: customer_notification.customer_id > customer.customer_id [delete: cascade, update: restrict]
+Ref fk_cn_order: customer_notification.order_id > customer_order.order_id [delete: set null, update: restrict]
+Ref fk_cn_unit: customer_notification.business_unit_id > business_unit.business_unit_id [delete: set null, update: restrict]
+Ref customer_order_ibfk_1: customer_order.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref customer_order_ibfk_2: customer_order.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref customer_order_ibfk_3: customer_order.branch_id > branch.branch_id [delete: no action, update: no action]
+Ref fk_co_bm_confirmed_emp: customer_order.bm_confirmed_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_co_delivery_barangay: customer_order.delivery_barangay_id > zamboanga_barangay.barangay_id [delete: set null, update: restrict]
+Ref fk_co_recep_confirmed_emp: customer_order.receptionist_confirmed_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_order_deliv_emp: customer_order.delivery_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_order_dispute_resolved_emp: customer_order.dispute_resolved_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_order_failure_classified_emp: customer_order.failure_classified_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_order_void_removed_by_emp: customer_order.void_removed_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_order_void_removed_by_user: customer_order.void_removed_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_order_voided_by_emp: customer_order.voided_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_order_voided_by_user: customer_order.voided_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref customer_review_ibfk_1: customer_review.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref customer_review_ibfk_2: customer_review.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_da_bu: delivery_attempt.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_da_confirmed_emp: delivery_attempt.confirmed_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_da_courier_emp: delivery_attempt.courier_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_da_dispatched_user: delivery_attempt.dispatched_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_da_order_bu: delivery_attempt.(order_id, business_unit_id) > customer_order.(order_id, business_unit_id) [delete: restrict, update: no action]
+Ref fk_drf_business_unit: diagnostic_report_file.business_unit_id > business_unit.business_unit_id [delete: restrict, update: restrict]
+Ref fk_drf_record_unit_pet: diagnostic_report_file.(medical_record_id, business_unit_id, pet_id) > medical_record.(medical_record_id, business_unit_id, pet_id) [delete: restrict, update: restrict]
+Ref fk_drf_superseded_by: diagnostic_report_file.(superseded_by_file_id, medical_record_id, business_unit_id, report_series_key) > diagnostic_report_file.(report_file_id, medical_record_id, business_unit_id, report_series_key) [delete: restrict, update: restrict]
+Ref fk_drf_uploaded_emp_unit: diagnostic_report_file.(uploaded_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_drf_uploaded_user: diagnostic_report_file.uploaded_by_user_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_dtrf_report_record_unit: diagnostic_test_report_file.(report_file_id, medical_record_id, business_unit_id) > diagnostic_report_file.(report_file_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_dtrf_test_record_unit: diagnostic_test_report_file.(diagnostic_test_id, medical_record_id, business_unit_id) > medical_diagnostic_test.(diagnostic_test_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref employee_ibfk_1: employee.user_account_id > user_account.user_account_id [delete: no action, update: no action]
+Ref fk_employee_business_unit: employee.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_ea_app_emp: employee_attendance.approved_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_ea_app_user: employee_attendance.approved_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_ea_bu: employee_attendance.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_ea_checked_out_by: employee_attendance.checked_out_by > employee.employee_id [delete: restrict, update: no action]
+Ref fk_ea_employee: employee_attendance.employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_ea_req_scope: employee_attendance.(request_id, business_unit_id, employee_id, attendance_date) > employee_attendance_request.(request_id, business_unit_id, employee_id, attendance_date) [delete: restrict, update: no action]
+Ref fk_ear_bu: employee_attendance_request.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_ear_dec_emp: employee_attendance_request.decided_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_ear_dec_user: employee_attendance_request.decided_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_ear_employee: employee_attendance_request.employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_ear_req_user: employee_attendance_request.requested_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_emp_inv_business_unit: employee_invitation.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_emp_inv_creator: employee_invitation.created_by_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref fk_emp_inv_employee: employee_invitation.employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_emp_inv_position: employee_invitation.position_id > business_position.position_id [delete: set null, update: no action]
+Ref fk_emp_inv_replaced: employee_invitation.replaced_invitation_id > employee_invitation.invitation_id [delete: set null, update: no action]
+Ref fk_emp_inv_user: employee_invitation.user_account_id > user_account.user_account_id [delete: no action, update: no action]
+Ref fk_emp_inv_role_invitation: employee_invitation_role.invitation_id > employee_invitation.invitation_id [delete: cascade, update: no action]
+Ref fk_emp_inv_role_role: employee_invitation_role.role_id > role.role_id [delete: no action, update: no action]
+Ref employee_work_status_ibfk_1: employee_work_status.employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_ii_service_id: invoice_item.service_id > service.service_id [delete: restrict, update: restrict]
+Ref invoice_item_ibfk_1: invoice_item.invoice_id > service_invoice.invoice_id [delete: no action, update: no action]
+Ref invoice_item_ibfk_2: invoice_item.performed_service_id > performed_service.performed_service_id [delete: no action, update: no action]
+Ref fk_mdt_encounter_record_unit: medical_diagnostic_test.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mdt_ordered_emp_unit: medical_diagnostic_test.(ordered_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mdt_pet: medical_diagnostic_test.pet_id > pet.pet_id [delete: restrict, update: no action]
+Ref fk_mdt_record_unit_pet: medical_diagnostic_test.(medical_record_id, business_unit_id, pet_id) > medical_record.(medical_record_id, business_unit_id, pet_id) [delete: restrict, update: restrict]
+Ref fk_mdt_recorded_emp_unit: medical_diagnostic_test.(result_recorded_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mdt_reviewed_emp_unit: medical_diagnostic_test.(reviewed_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mdt_unit: medical_diagnostic_test.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_mp_collected_emp_unit: medical_prescription.(collected_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mp_customer: medical_prescription.customer_id > customer.customer_id [delete: restrict, update: no action]
+Ref fk_mp_encounter_record_unit: medical_prescription.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mp_pet: medical_prescription.pet_id > pet.pet_id [delete: restrict, update: no action]
+Ref fk_mp_prescriber_emp_unit: medical_prescription.(prescribed_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mp_prescriber_user: medical_prescription.prescribed_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_mp_record_unit_pet_cust: medical_prescription.(medical_record_id, business_unit_id, pet_id, customer_id) > medical_record.(medical_record_id, business_unit_id, pet_id, customer_id) [delete: restrict, update: restrict]
+Ref fk_mp_unit: medical_prescription.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_mr_appt_pet_match: medical_record.(appointment_pet_id, appointment_id, pet_id) > appointment_pet.(appointment_pet_id, appointment_id, pet_id) [delete: restrict, update: restrict]
+Ref fk_mr_appt_unit_owner: medical_record.(appointment_id, business_unit_id, customer_id) > appointment.(appointment_id, business_unit_id, customer_id) [delete: restrict, update: restrict]
+Ref fk_mr_attending_emp_unit: medical_record.(attending_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mr_business_unit: medical_record.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_mr_closed_emp_unit: medical_record.(closed_incomplete_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mr_closed_user: medical_record.closed_incomplete_by_user_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_mr_created_user: medical_record.created_by_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref fk_mr_customer: medical_record.customer_id > customer.customer_id [delete: restrict, update: no action]
+Ref fk_mr_discharge_emp_unit: medical_record.(discharge_issued_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mr_finalized_emp_unit: medical_record.(finalized_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mr_finalized_user: medical_record.finalized_by_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref fk_mr_pet: medical_record.pet_id > pet.pet_id [delete: restrict, update: no action]
+Ref fk_mr_pet_owner: medical_record.(pet_id, customer_id) > pet.(pet_id, customer_id) [delete: restrict, update: restrict]
+Ref fk_mr_revised_emp_unit: medical_record.(last_revised_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mr_revised_user: medical_record.last_revised_by_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref fk_mr_updated_user: medical_record.updated_by_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref fk_mra_employee: medical_record_addenda.employee_id > employee.employee_id [delete: restrict, update: restrict]
+Ref fk_mra_encounter_record_unit: medical_record_addenda.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mra_record_unit: medical_record_addenda.(medical_record_id, business_unit_id) > medical_record.(medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mra_user: medical_record_addenda.user_account_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_mrr_actor_emp_unit: medical_record_revision.(actor_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mrr_actor_user: medical_record_revision.actor_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_mrr_encounter_record_unit: medical_record_revision.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mrr_record_unit: medical_record_revision.(medical_record_id, business_unit_id) > medical_record.(medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mt_admin_emp_unit: medical_treatment.(administered_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mt_encounter_record_unit: medical_treatment.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mt_pet: medical_treatment.pet_id > pet.pet_id [delete: restrict, update: no action]
+Ref fk_mt_record_unit_pet: medical_treatment.(medical_record_id, business_unit_id, pet_id) > medical_record.(medical_record_id, business_unit_id, pet_id) [delete: restrict, update: restrict]
+Ref fk_mt_unit: medical_treatment.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_online_remit_receipt_bu: online_order_remittance_receipt.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_online_remit_receipt_emp: online_order_remittance_receipt.acknowledged_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_online_remit_receipt_order_bu: online_order_remittance_receipt.(order_id, business_unit_id) > customer_order.(order_id, business_unit_id) [delete: restrict, update: no action]
+Ref fk_online_remit_receipt_payment_order: online_order_remittance_receipt.(payment_id, order_id) > payment.(payment_id, order_id) [delete: restrict, update: no action]
+Ref fk_online_remit_receipt_user: online_order_remittance_receipt.acknowledged_by_user_account_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_ops_appointment: online_payment_session.appointment_id > appointment.appointment_id [delete: no action, update: no action]
+Ref fk_ops_attempt: online_payment_session.attempt_id > checkout_attempt.attempt_id [delete: no action, update: no action]
+Ref fk_ops_business_unit: online_payment_session.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_ops_customer: online_payment_session.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref operating_hours_ibfk_1: operating_hours.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref order_item_ibfk_1: order_item.order_id > customer_order.order_id [delete: no action, update: no action]
+Ref order_item_ibfk_2: order_item.business_product_id > business_product.business_product_id [delete: no action, update: no action]
+Ref fk_payment_attempt: payment.attempt_id > checkout_attempt.attempt_id [delete: no action, update: no action]
+Ref fk_payment_collected_emp: payment.collected_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_payment_refund_request: payment.refund_request_id > refund_request.refund_request_id [delete: no action, update: no action]
+Ref payment_ibfk_1: payment.invoice_id > service_invoice.invoice_id [delete: no action, update: no action]
+Ref payment_ibfk_2: payment.sale_id > sale.sale_id [delete: no action, update: no action]
+Ref payment_ibfk_3: payment.order_id > customer_order.order_id [delete: no action, update: no action]
+Ref payment_ibfk_4: payment.original_payment_id > payment.payment_id [delete: no action, update: no action]
+Ref performed_service_ibfk_1: performed_service.requested_pet_service_id > requested_pet_service.requested_pet_service_id [delete: no action, update: no action]
+Ref performed_service_ibfk_2: performed_service.appointment_pet_id > appointment_pet.appointment_pet_id [delete: no action, update: no action]
+Ref performed_service_ibfk_3: performed_service.service_id > service.service_id [delete: no action, update: no action]
+Ref performed_service_ibfk_4: performed_service.performer_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_pspl_actor_emp_unit: performed_service_progress_log.(actor_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_pspl_actor_user: performed_service_progress_log.actor_user_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_pspl_appt_pet_appt: performed_service_progress_log.(appointment_pet_id, appointment_id) > appointment_pet.(appointment_pet_id, appointment_id) [delete: restrict, update: restrict]
+Ref fk_pspl_appt_unit: performed_service_progress_log.(appointment_id, business_unit_id) > appointment.(appointment_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_pspl_business_unit: performed_service_progress_log.business_unit_id > business_unit.business_unit_id [delete: restrict, update: restrict]
+Ref fk_pspl_ps_appt_pet: performed_service_progress_log.(performed_service_id, appointment_pet_id) > performed_service.(performed_service_id, appointment_pet_id) [delete: restrict, update: restrict]
+Ref pet_ibfk_1: pet.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref refund_request_ibfk_1: refund_request.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref refund_request_ibfk_2: refund_request.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref refund_request_ibfk_3: refund_request.order_id > customer_order.order_id [delete: no action, update: no action]
+Ref refund_request_ibfk_4: refund_request.sale_id > sale.sale_id [delete: no action, update: no action]
+Ref refund_request_ibfk_5: refund_request.payment_id > payment.payment_id [delete: no action, update: no action]
+Ref refund_request_ibfk_6: refund_request.decided_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref requested_pet_service_ibfk_1: requested_pet_service.appointment_pet_id > appointment_pet.appointment_pet_id [delete: no action, update: no action]
+Ref requested_pet_service_ibfk_2: requested_pet_service.service_id > service.service_id [delete: no action, update: no action]
+Ref fk_rider_app_reviewer: rider_application.reviewed_by_user_id > user_account.user_account_id [delete: set null, update: restrict]
+Ref fk_rider_app_user: rider_application.user_id > user_account.user_account_id [delete: cascade, update: restrict]
+Ref role_permission_ibfk_1: role_permission.role_id > role.role_id [delete: no action, update: no action]
+Ref role_permission_ibfk_2: role_permission.permission_id > permission.permission_id [delete: no action, update: no action]
+Ref sale_ibfk_1: sale.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref sale_ibfk_2: sale.branch_id > branch.branch_id [delete: no action, update: no action]
+Ref sale_ibfk_3: sale.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref sale_ibfk_4: sale.employee_id > employee.employee_id [delete: no action, update: no action]
+Ref sale_item_ibfk_1: sale_item.sale_id > sale.sale_id [delete: no action, update: no action]
+Ref sale_item_ibfk_2: sale_item.business_product_id > business_product.business_product_id [delete: no action, update: no action]
+Ref fk_si_billed_by_employee: service_invoice.billed_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref service_invoice_ibfk_1: service_invoice.appointment_id > appointment.appointment_id [delete: no action, update: no action]
+
+// ==========================================================================
+// Color-Coded Table Groups
+// ==========================================================================
+
+TableGroup Org_RBAC_Auth [color: #2563EB] {
+  user_account
+  role
+  permission
+  role_permission
+  account_role
+  business_unit
+  branch
+  business_position
+  business_settings
+  operating_hours
+  audit_log
+}
+
+TableGroup Workforce_HR [color: #0D9488] {
+  employee
+  employee_invitation
+  employee_invitation_role
+  employee_attendance
+  employee_attendance_request
+  employee_work_status
+}
+
+TableGroup Customers_Pets [color: #4F46E5] {
+  customer
+  pet
+  customer_notification
+  customer_review
+}
+
+TableGroup Appointments_Grooming [color: #9333EA] {
+  service
+  appointment
+  appointment_status
+  appointment_pet
+  appointment_grooming_participant
+  requested_pet_service
+  performed_service
+  performed_service_progress_log
+}
+
+TableGroup Veterinary_Clinical [color: #E11D48] {
+  clinical_encounter
+  consultation_participants
+  medical_record
+  medical_record_addenda
+  medical_record_revision
+  medical_treatment
+  medical_prescription
+  medical_diagnostic_test
+  diagnostic_report_file
+  diagnostic_test_report_file
+}
+
+TableGroup Ecommerce_Sales_Billing [color: #059669] {
+  product
+  business_product
+  cart
+  cart_item
+  checkout_attempt
+  customer_order
+  order_item
+  sale
+  sale_item
+  service_invoice
+  invoice_item
+  payment
+  online_payment_session
+  refund_request
+}
+
+TableGroup Delivery_COD_Remittance [color: #0284C7] {
+  zamboanga_barangay
+  business_unit_delivery_barangay
+  rider_application
+  delivery_attempt
+  courier_cod_remittance
+  courier_cod_remittance_allocation
+  courier_cod_remittance_receipt_event
+  online_order_remittance_receipt
+}

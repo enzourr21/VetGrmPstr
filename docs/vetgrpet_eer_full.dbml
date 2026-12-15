@@ -1,0 +1,2492 @@
+Project PawCarino_EER_Full {
+  database_type: 'MySQL'
+  Note: 'PawCarino (vetgrpet_db) Complete EER Schema — 90 tables across 9 color-coded domains (generated from live MySQL 8.4 INFORMATION_SCHEMA).'
+}
+
+// ==========================================================================
+// Enum Definitions
+// ==========================================================================
+
+Enum appointment_appointment_type_enum {
+  "medical"
+  "grooming"
+}
+
+Enum branch_branch_status_enum {
+  "active"
+  "inactive"
+}
+
+Enum business_position_position_status_enum {
+  "active"
+  "inactive"
+}
+
+Enum business_product_product_status_enum {
+  "active"
+  "inactive"
+}
+
+Enum business_unit_business_unit_status_enum {
+  "active"
+  "inactive"
+}
+
+Enum checkout_attempt_attempt_status_enum {
+  "initiated"
+  "awaiting_payment"
+  "completed"
+  "expired"
+  "failed"
+  "reconciliation_required"
+}
+
+Enum checkout_attempt_fulfillment_method_enum {
+  "pickup"
+  "delivery"
+}
+
+Enum checkout_attempt_payment_channel_enum {
+  "cod"
+  "online"
+}
+
+Enum clinical_encounter_assessment_stage_enum {
+  "PRELIMINARY"
+  "INTERIM"
+  "CONFIRMED"
+}
+
+Enum clinical_encounter_encounter_type_enum {
+  "INITIAL"
+  "SAME_DAY_RETURN"
+  "REVISIT"
+}
+
+Enum clinical_encounter_finalization_type_enum {
+  "VETERINARIAN"
+  "NURSE_PROCEDURE"
+}
+
+Enum clinical_encounter_intake_status_enum {
+  "DRAFT"
+  "COMPLETED"
+  "SKIPPED"
+}
+
+Enum clinical_encounter_visit_status_enum {
+  "IN_PROGRESS"
+  "AWAITING_TEST_RESULTS"
+  "FINALIZED"
+  "CLOSED_INCOMPLETE"
+}
+
+Enum courier_cod_remittance_allocation_allocation_status_enum {
+  "active"
+  "released"
+}
+
+Enum courier_cod_remittance_legacy_lifecycle_legacy_batch_status_enum {
+  "submitted"
+  "completed"
+  "verified"
+  "discrepancy"
+  "cancelled"
+}
+
+Enum courier_cod_remittance_legacy_lifecycle_legacy_handover_status_enum {
+  "submitted"
+  "completed"
+}
+
+Enum courier_cod_remittance_legacy_lifecycle_legacy_verification_mode_enum {
+  "manual"
+  "auto_setting"
+  "manager_collection"
+}
+
+Enum courier_cod_remittance_legacy_lifecycle_legacy_verification_status_enum {
+  "pending"
+  "verified"
+}
+
+Enum courier_cod_remittance_receipt_event_acknowledgment_role_enum {
+  "receptionist"
+  "business_manager"
+}
+
+Enum courier_cod_remittance_remittance_status_enum {
+  "submitted"
+  "received"
+  "completed"
+  "verified"
+  "discrepancy"
+  "cancelled"
+}
+
+Enum customer_customer_status_enum {
+  "active"
+  "inactive"
+}
+
+Enum customer_order_cod_remittance_stage_enum {
+  "AWAITING_RECEPTIONIST"
+  "AWAITING_BM"
+  "RECEIVED_BY_BM"
+}
+
+Enum customer_order_failure_classification_enum {
+  "customer_caused"
+  "business_caused"
+  "courier_caused"
+  "disputed"
+}
+
+Enum customer_order_fulfillment_method_enum {
+  "pickup"
+  "delivery"
+}
+
+Enum customer_order_order_status_enum {
+  "pending"
+  "confirmed"
+  "processing"
+  "ready_for_pickup"
+  "out_for_delivery"
+  "completed"
+  "cancelled"
+  "delivery_failed"
+  "void"
+}
+
+Enum customer_order_refund_eligibility_enum {
+  "ineligible"
+  "eligible"
+  "manual_review"
+}
+
+Enum delivery_attempt_outcome_enum {
+  "in_progress"
+  "completed"
+  "failed"
+}
+
+Enum employee_attendance_attendance_status_enum {
+  "free"
+  "occupied_on_duty"
+}
+
+Enum employee_attendance_check_out_type_enum {
+  "MANUAL_EARLY"
+  "AUTO"
+}
+
+Enum employee_attendance_request_request_status_enum {
+  "pending"
+  "approved"
+  "rejected"
+}
+
+Enum employee_attendance_source_enum {
+  "manager_approved"
+  "manager_self_confirm"
+}
+
+Enum employee_employee_status_enum {
+  "active"
+  "inactive"
+}
+
+Enum employee_invitation_email_submission_status_enum {
+  "pending"
+  "submitted"
+  "failed"
+}
+
+Enum employee_invitation_status_enum {
+  "pending"
+  "accepted"
+  "revoked"
+  "expired"
+}
+
+Enum employee_work_status_work_status_enum {
+  "On Duty"
+  "Free"
+  "Not Present"
+}
+
+Enum inventory_hold_hold_status_enum {
+  "active"
+  "converted"
+  "released"
+  "expired"
+}
+
+Enum inventory_reservation_reservation_status_enum {
+  "active"
+  "in_transit"
+  "returned_pending_inspection"
+  "fulfilled"
+  "cancelled"
+}
+
+Enum invoice_item_item_type_enum {
+  "SERVICE"
+  "MEDICATION"
+}
+
+Enum medical_diagnostic_test_status_enum {
+  "PENDING"
+  "IN_PROGRESS"
+  "RESULTS_SUBMITTED"
+  "COMPLETED"
+  "CANCELLED"
+}
+
+Enum medical_diagnostic_test_test_category_enum {
+  "BLOOD_WORK"
+  "URINALYSIS"
+  "IMAGING"
+  "CYTOLOGY"
+  "PARASITOLOGY"
+  "MICROBIOLOGY"
+  "CARDIOLOGY"
+  "OTHER"
+}
+
+Enum medical_diagnostic_test_testing_location_enum {
+  "IN_HOUSE"
+  "EXTERNAL_REFERRAL"
+}
+
+Enum medical_prescription_collection_status_enum {
+  "EXTERNAL_OR_UNFULFILLED"
+  "PENDING_CLINIC_PICKUP"
+  "COLLECTED"
+}
+
+Enum medical_prescription_rx_status_enum {
+  "ACTIVE"
+  "COMPLETED"
+  "DISCONTINUED"
+}
+
+Enum medical_record_assessment_stage_enum {
+  "PRELIMINARY"
+  "INTERIM"
+  "CONFIRMED"
+}
+
+Enum medical_record_finalization_type_enum {
+  "VETERINARIAN"
+  "NURSE_PROCEDURE"
+}
+
+Enum medical_record_record_status_enum {
+  "IN_PROGRESS"
+  "AWAITING_TEST_RESULTS"
+  "FINALIZED"
+  "REVISED"
+  "CLOSED_INCOMPLETE"
+}
+
+Enum medical_record_revision_assessment_stage_enum {
+  "PRELIMINARY"
+  "INTERIM"
+  "CONFIRMED"
+}
+
+Enum medical_record_revision_event_type_enum {
+  "ASSESSMENT_TAB"
+  "FINALIZED"
+  "REVISED"
+  "POST_FINALIZATION_ADDENDUM"
+  "CLOSED_INCOMPLETE"
+  "REOPENED"
+}
+
+Enum medical_treatment_status_enum {
+  "PLANNED"
+  "IN_PROGRESS"
+  "ADMINISTERED"
+  "DISCONTINUED"
+}
+
+Enum medical_treatment_treatment_type_enum {
+  "PROCEDURE"
+  "MEDICATION_ADMINISTERED"
+  "VACCINATION"
+  "FLUID_THERAPY"
+  "WOUND_CARE"
+  "DENTAL"
+  "SURGICAL"
+  "OTHER"
+}
+
+Enum online_payment_session_session_status_enum {
+  "pending"
+  "completed"
+  "expired"
+  "cancelled"
+  "failed"
+}
+
+Enum online_payment_session_target_type_enum {
+  "order_attempt"
+  "appointment"
+}
+
+Enum otp_verification_service_type_enum {
+  "gcash"
+  "maya"
+}
+
+Enum payment_collection_channel_enum {
+  "courier_cod"
+  "in_store_pickup"
+  "online_gateway"
+  "in_store_pos"
+}
+
+Enum payment_payment_status_enum {
+  "pending"
+  "completed"
+  "failed"
+  "refunded"
+}
+
+Enum payment_payment_type_enum {
+  "payment"
+  "refund"
+}
+
+Enum payment_reconciliation_reconciliation_status_enum {
+  "pending_review"
+  "resolved_order_created"
+  "resolved_refunded"
+  "dismissed"
+}
+
+Enum payment_webhook_event_processing_status_enum {
+  "received"
+  "processed"
+  "ignored_duplicate"
+  "reconciliation_required"
+  "failed"
+}
+
+Enum performed_service_performed_status_enum {
+  "pending"
+  "in_progress"
+  "completed"
+  "cancelled"
+}
+
+Enum performed_service_progress_log_new_status_enum {
+  "pending"
+  "in_progress"
+  "completed"
+  "cancelled"
+}
+
+Enum performed_service_progress_log_previous_status_enum {
+  "pending"
+  "in_progress"
+  "completed"
+  "cancelled"
+}
+
+Enum pet_pet_status_enum {
+  "active"
+  "inactive"
+  "deceased"
+}
+
+Enum pet_sex_enum {
+  "male"
+  "female"
+  "unknown"
+}
+
+Enum purchase_order_po_status_enum {
+  "Draft"
+  "Ordered"
+  "Partially Received"
+  "Fully Received"
+  "Cancelled"
+}
+
+Enum purchase_order_request_priority_enum {
+  "Low"
+  "Medium"
+  "High"
+  "Urgent"
+}
+
+Enum purchase_order_request_request_status_enum {
+  "Pending"
+  "Approved"
+  "Rejected"
+  "Fulfilled"
+}
+
+Enum refund_request_channel_enum {
+  "online"
+  "walkin"
+}
+
+Enum refund_request_request_status_enum {
+  "pending"
+  "approved"
+  "rejected"
+}
+
+Enum requested_pet_service_request_status_enum {
+  "pending"
+  "approved"
+  "declined"
+}
+
+Enum rider_application_status_enum {
+  "PENDING"
+  "APPROVED"
+  "REJECTED"
+}
+
+Enum sale_sale_status_enum {
+  "completed"
+  "voided"
+}
+
+Enum service_grooming_category_enum {
+  "Bathing & Brushing"
+  "Styling"
+  "Wellness"
+  "Specialized"
+}
+
+Enum service_invoice_invoice_status_enum {
+  "draft"
+  "issued"
+  "paid"
+  "cancelled"
+}
+
+Enum service_service_category_enum {
+  "medical"
+  "grooming"
+}
+
+Enum service_service_status_enum {
+  "active"
+  "inactive"
+}
+
+Enum stock_adjustment_adjustment_type_enum {
+  "increase"
+  "decrease"
+}
+
+Enum user_account_account_status_enum {
+  "active"
+  "inactive"
+  "suspended"
+}
+
+Enum zamboanga_barangay_district_enum {
+  "District I"
+  "District II"
+}
+// ==========================================================================
+// Group: Org_RBAC_Auth (#2563EB)
+// ==========================================================================
+
+Table user_account {
+  user_account_id int [pk, increment]
+  email varchar(255) [not null, unique]
+  username varchar(100) [unique]
+  password_hash varchar(255) [not null]
+  account_status user_account_account_status_enum [not null, default: 'active']
+  is_super_admin tinyint [not null, default: 0]
+  email_verified_at timestamp
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table role {
+  role_id int [pk, increment]
+  role_name varchar(100) [not null, unique]
+  description varchar(255)
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table permission {
+  permission_id int [pk, increment]
+  permission_code varchar(100) [not null, unique]
+  description varchar(255)
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table role_permission {
+  role_id int [not null]
+  permission_id int [not null]
+
+  indexes {
+    (role_id, permission_id) [pk]
+  }
+}
+
+Table account_role {
+  account_role_id int [pk, increment]
+  user_account_id int [not null]
+  role_id int [not null]
+  business_unit_id int [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (user_account_id, role_id, business_unit_id) [unique, name: 'uk_account_role']
+  }
+}
+
+Table business_unit {
+  business_unit_id int [pk, increment]
+  business_unit_name varchar(100) [not null, unique]
+  business_unit_status business_unit_business_unit_status_enum [not null, default: 'active']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table branch {
+  branch_id int [pk, increment]
+  business_unit_id int [not null]
+  branch_name varchar(150) [not null]
+  address_line1 varchar(255)
+  address_line2 varchar(255)
+  city varchar(100)
+  province varchar(100)
+  postal_code varchar(20)
+  phone varchar(30)
+  email varchar(255)
+  branch_status branch_branch_status_enum [not null, default: 'active']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (business_unit_id, branch_name) [unique, name: 'uk_branch_name_unit']
+  }
+}
+
+Table business_position {
+  position_id int [pk, increment]
+  business_unit_id int [not null]
+  position_name varchar(100) [not null]
+  description varchar(255)
+  position_status business_position_position_status_enum [not null, default: 'active']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (business_unit_id, position_name) [unique, name: 'uk_unit_position']
+  }
+}
+
+Table business_settings {
+  setting_id int [pk, increment]
+  business_unit_id int [not null, unique]
+  business_name varchar(150) [not null]
+  business_email varchar(255) [not null]
+  vet_lab_receiving_email varchar(255)
+  vet_lost_to_followup_days smallint [not null, default: 14]
+  contact_number varchar(30) [not null]
+  max_appointment_overlap_minutes int [not null, default: 15]
+  min_appointment_start_gap_minutes int [not null, default: 15]
+  cod_enabled tinyint [not null, default: 1]
+  delivery_fee decimal(10,2)
+  origin_barangay_id int
+  road_detour_factor decimal(4,2) [not null, default: 1.25]
+  same_barangay_delivery_fee decimal(10,2) [not null, default: 25.00]
+  delivery_base_fee decimal(10,2) [not null, default: 10.00]
+  delivery_base_distance_km decimal(6,2) [not null, default: 0.13]
+  delivery_rate_tier1_per_km decimal(10,2) [not null, default: 30.00]
+  delivery_rate_tier2_per_km decimal(10,2) [not null, default: 9.00]
+  delivery_rate_tier3_per_km decimal(10,2) [not null, default: 14.00]
+  gcash_mobile varchar(30)
+  gcash_verified tinyint [not null, default: 0]
+  gcash_enabled tinyint [not null, default: 0]
+  maya_mobile varchar(30)
+  maya_verified tinyint [not null, default: 0]
+  maya_enabled tinyint [not null, default: 0]
+  created_at timestamp [default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [default: `CURRENT_TIMESTAMP`]
+  timezone varchar(64) [not null, default: 'Asia/Manila']
+}
+
+Table operating_hours {
+  hours_id int [pk, increment]
+  business_unit_id int [not null]
+  day_of_week tinyint [not null]
+  day_name varchar(20) [not null]
+  is_open tinyint [not null, default: 1]
+  open_time time [default: '08:00:00']
+  close_time time [default: '19:00:00']
+  created_at timestamp [default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (business_unit_id, day_of_week) [unique, name: 'uq_unit_day']
+  }
+}
+
+Table audit_log {
+  log_id bigint [pk, increment]
+  actor_user_id int
+  business_unit_id int
+  action_code varchar(100) [not null]
+  target_type varchar(60)
+  target_id int
+  affected_employee_id int
+  summary varchar(500) [not null]
+  old_value varchar(255)
+  new_value varchar(255)
+  ip_address varchar(45)
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table otp_verification {
+  otp_id int [pk, increment]
+  business_unit_id int [not null]
+  service_type otp_verification_service_type_enum [not null]
+  mobile_number varchar(30) [not null]
+  otp_hash varchar(255) [not null]
+  expires_at datetime [not null]
+  is_verified tinyint [not null, default: 0]
+  created_at timestamp [default: `CURRENT_TIMESTAMP`]
+}
+
+Table email_otp_send_log {
+  log_id bigint [pk, increment]
+  email varchar(255) [not null]
+  ip_address varchar(45) [not null]
+  sent_at datetime [not null]
+}
+
+Table email_otp_failure_log {
+  failure_id bigint [pk, increment]
+  email varchar(255) [not null]
+  ip_address varchar(45) [not null]
+  failed_at datetime [not null]
+}
+
+// ==========================================================================
+// Group: Workforce_HR (#0D9488)
+// ==========================================================================
+
+Table employee {
+  employee_id int [pk, increment]
+  user_account_id int [not null, unique]
+  business_unit_id int
+  first_name varchar(100) [not null]
+  last_name varchar(100) [not null]
+  position varchar(100) [not null]
+  phone varchar(30)
+  employee_status employee_employee_status_enum [not null, default: 'active']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (employee_id, business_unit_id) [unique, name: 'uq_employee_id_unit']
+  }
+}
+
+Table employee_invitation {
+  invitation_id bigint [pk, increment]
+  user_account_id int
+  employee_id int
+  business_unit_id int [not null]
+  invited_email varchar(255) [not null]
+  active_pending_email varchar(255) [unique, note: 'stored generated']
+  first_name varchar(100) [not null]
+  last_name varchar(100) [not null]
+  username varchar(100)
+  active_pending_username varchar(100) [unique, note: 'stored generated']
+  phone varchar(30)
+  position_id int
+  position_name varchar(100) [not null]
+  token_hash char(64) [not null, unique]
+  status employee_invitation_status_enum [not null, default: 'pending']
+  expires_at datetime [not null]
+  accepted_at datetime
+  revoked_at datetime
+  revoke_reason varchar(100)
+  replaced_invitation_id bigint
+  email_submission_status employee_invitation_email_submission_status_enum [not null, default: 'pending']
+  email_submitted_at datetime
+  email_failed_at datetime
+  email_error varchar(255)
+  created_by_user_id int
+  is_legacy_quarantined tinyint [not null, default: 0]
+  created_at datetime [not null]
+  updated_at datetime [not null]
+}
+
+Table employee_invitation_role {
+  invitation_id bigint [not null]
+  role_id int [not null]
+
+  indexes {
+    (invitation_id, role_id) [pk]
+  }
+}
+
+Table employee_attendance {
+  attendance_id bigint [pk, increment]
+  employee_id int [not null]
+  business_unit_id int [not null]
+  attendance_date date [not null]
+  attendance_status employee_attendance_attendance_status_enum [not null, default: 'free']
+  source employee_attendance_source_enum [not null, default: 'manager_approved']
+  request_id bigint [unique]
+  submitted_interface varchar(64)
+  attributed_role varchar(100)
+  checked_in_at datetime [not null]
+  check_out_time datetime
+  check_out_type employee_attendance_check_out_type_enum
+  checked_out_by int
+  check_out_reason varchar(255)
+  approved_by_user_id int [not null]
+  approved_by_employee_id int
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (employee_id, business_unit_id, attendance_date) [unique, name: 'uk_ea_emp_bu_date']
+  }
+}
+
+Table employee_attendance_request {
+  request_id bigint [pk, increment]
+  employee_id int [not null]
+  business_unit_id int [not null]
+  attendance_date date [not null]
+  request_status employee_attendance_request_request_status_enum [not null, default: 'pending']
+  requested_by_user_id int [not null]
+  requested_at datetime [not null]
+  request_note varchar(255)
+  submitted_interface varchar(64)
+  attributed_role varchar(100)
+  decided_by_user_id int
+  decided_by_employee_id int
+  decided_at datetime
+  decision_note varchar(255)
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (employee_id, business_unit_id, attendance_date) [unique, name: 'uk_ear_emp_bu_date']
+    (request_id, business_unit_id, employee_id, attendance_date) [unique, name: 'uk_ear_id_bu_emp_date']
+  }
+}
+
+Table employee_work_status {
+  status_id int [pk, increment]
+  employee_id int [not null, unique]
+  work_status employee_work_status_work_status_enum [not null, default: 'Free']
+  updated_at timestamp [default: `CURRENT_TIMESTAMP`]
+}
+
+// ==========================================================================
+// Group: Customers_Pets (#4F46E5)
+// ==========================================================================
+
+Table customer {
+  customer_id int [pk, increment]
+  user_account_id int [not null, unique]
+  first_name varchar(100) [not null]
+  middle_name varchar(100)
+  last_name varchar(100) [not null]
+  phone varchar(30)
+  address_line1 varchar(255)
+  address_line2 varchar(255)
+  city varchar(100)
+  province varchar(100)
+  postal_code varchar(20)
+  address_barangay_id int
+  address_barangay_name varchar(100)
+  address_street varchar(255)
+  address_unit varchar(120)
+  gcash_mobile varchar(30)
+  gcash_verified tinyint [not null, default: 0]
+  maya_mobile varchar(30)
+  maya_verified tinyint [not null, default: 0]
+  customer_status customer_customer_status_enum [not null, default: 'active']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table customer_registration_pending {
+  pending_id int [pk, increment]
+  session_token_hash char(64) [not null, unique]
+  email varchar(255) [not null]
+  username varchar(100)
+  first_name varchar(100) [not null]
+  middle_name varchar(100)
+  last_name varchar(100) [not null]
+  phone varchar(30)
+  address_line1 varchar(255)
+  city varchar(100)
+  province varchar(100)
+  postal_code varchar(20)
+  otp_hash char(64)
+  otp_expires_at datetime
+  otp_attempts tinyint [not null, default: 0]
+  cumulative_failed_attempts tinyint [not null, default: 0]
+  last_sent_at datetime
+  otp_verified_at datetime
+  conflict_field varchar(50)
+  created_at datetime [not null]
+  expires_at datetime [not null]
+}
+
+Table pet {
+  pet_id int [pk, increment]
+  customer_id int [not null]
+  pet_name varchar(100) [not null]
+  species varchar(50) [not null]
+  breed varchar(100)
+  sex pet_sex_enum [not null, default: 'unknown']
+  date_of_birth date
+  weight_kg decimal(6,2)
+  color_markings varchar(255)
+  image_url varchar(255)
+  notes text
+  pet_status pet_pet_status_enum [not null, default: 'active']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (pet_id, customer_id) [unique, name: 'uq_pet_id_customer']
+  }
+}
+
+Table customer_notification {
+  notification_id int [pk, increment]
+  customer_id int [not null]
+  order_id int
+  business_unit_id int
+  type varchar(50) [not null]
+  title varchar(150) [not null]
+  message text [not null]
+  is_read tinyint [not null, default: 0]
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table customer_review {
+  review_id int [pk, increment]
+  customer_id int [not null]
+  business_unit_id int
+  rating tinyint [not null]
+  review_title varchar(150) [not null]
+  comment text [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+// ==========================================================================
+// Group: Appointments_Grooming (#9333EA)
+// ==========================================================================
+
+Table service {
+  service_id int [pk, increment]
+  service_name varchar(200) [not null]
+  service_category service_service_category_enum [not null]
+  requires_veterinarian tinyint [not null, default: 1]
+  grooming_category service_grooming_category_enum
+  description text
+  base_price decimal(10,2) [not null]
+  estimated_duration_minutes int [not null, default: 30]
+  additional_duration_rate decimal(10,2) [not null, default: 0.00]
+  additional_employee_fee decimal(10,2) [not null, default: 0.00]
+  service_status service_service_status_enum [not null, default: 'active']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table appointment {
+  appointment_id int [pk, increment]
+  business_unit_id int [not null]
+  branch_id int [not null]
+  customer_id int [not null]
+  appointment_status_id int [not null]
+  appointment_type appointment_appointment_type_enum [not null]
+  is_walk_in tinyint [not null, default: 0]
+  walk_in_arrived_at datetime
+  walk_in_claimed_at datetime
+  walk_in_claimed_by_employee_id int
+  preferred_date date [not null]
+  preferred_time time
+  appointment_begin datetime
+  appointment_end datetime
+  proposed_start_at datetime
+  proposed_end_at datetime
+  proposal_expires_at datetime
+  counter_proposal_count tinyint [not null, default: 0]
+  expiration_reason varchar(255)
+  confirmed_at datetime
+  checked_in_at datetime
+  checked_in_by_user_id int
+  checked_in_by_employee_id int
+  started_at datetime
+  started_by_employee_id int
+  completed_at datetime
+  completed_by_employee_id int
+  cancellation_reason varchar(100)
+  cancelled_by_user_id int
+  cancelled_by_employee_id int
+  cancelled_at datetime
+  no_show_at datetime
+  no_show_by_employee_id int
+  no_show_reason varchar(255)
+  notes text
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (appointment_id, business_unit_id) [unique, name: 'uq_appt_id_unit']
+    (appointment_id, business_unit_id, customer_id) [unique, name: 'uq_appt_id_unit_customer']
+  }
+}
+
+Table appointment_status {
+  appointment_status_id int [pk, increment]
+  status_name varchar(50) [not null, unique]
+  description varchar(255)
+  sort_order int [not null, default: 0]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table appointment_pet {
+  appointment_pet_id int [pk, increment]
+  appointment_id int [not null]
+  pet_id int [not null]
+
+  indexes {
+    (appointment_id, pet_id) [unique, name: 'uk_appointment_pet']
+    (appointment_pet_id, appointment_id) [unique, name: 'uq_appt_pet_id_appt']
+    (appointment_pet_id, appointment_id, pet_id) [unique, name: 'uq_appt_pet_id_appt_pet']
+  }
+}
+
+Table appointment_grooming_participant {
+  participant_id bigint [pk, increment]
+  appointment_id int [not null]
+  business_unit_id int [not null, default: 3]
+  employee_id int [not null]
+  position_snapshot varchar(100) [not null]
+  first_participated_at datetime [not null]
+  last_participated_at datetime [not null]
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (appointment_id, employee_id) [unique, name: 'uq_agp_appt_employee']
+  }
+}
+
+Table requested_pet_service {
+  requested_pet_service_id int [pk, increment]
+  appointment_pet_id int [not null]
+  service_id int [not null]
+  requested_price decimal(10,2) [not null]
+  request_status requested_pet_service_request_status_enum [not null, default: 'pending']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (appointment_pet_id, service_id) [unique, name: 'uk_pet_service']
+  }
+}
+
+Table performed_service {
+  performed_service_id int [pk, increment]
+  requested_pet_service_id int
+  appointment_pet_id int [not null]
+  service_id int [not null]
+  performed_price decimal(10,2) [not null]
+  quantity int [not null, default: 1]
+  performed_status performed_service_performed_status_enum [not null, default: 'pending']
+  performer_employee_id int
+  notes text
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (performed_service_id, appointment_pet_id) [unique, name: 'uq_ps_id_appt_pet']
+  }
+}
+
+Table performed_service_progress_log {
+  progress_log_id bigint [pk, increment]
+  performed_service_id int [not null]
+  appointment_pet_id int [not null]
+  appointment_id int [not null]
+  business_unit_id int [not null, default: 3]
+  previous_status performed_service_progress_log_previous_status_enum
+  new_status performed_service_progress_log_new_status_enum [not null]
+  actor_user_id int [not null]
+  actor_employee_id int
+  actor_position_snapshot varchar(100)
+  is_correction tinyint [not null, default: 0]
+  correction_reason varchar(500)
+  notes text
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+// ==========================================================================
+// Group: Veterinary_Clinical (#E11D48)
+// ==========================================================================
+
+Table clinical_encounter {
+  encounter_id int [pk, increment]
+  medical_record_id int [not null]
+  business_unit_id int [not null, default: 2]
+  pet_id int [not null]
+  customer_id int [not null]
+  appointment_id int
+  appointment_pet_id int
+  encounter_type clinical_encounter_encounter_type_enum [not null, default: 'INITIAL']
+  visit_number int [not null, default: 1]
+  encounter_started_at datetime [not null]
+  visit_status clinical_encounter_visit_status_enum [not null, default: 'IN_PROGRESS']
+  care_track varchar(32) [not null, default: 'STANDARD_CONSULTATION']
+  attending_employee_id int
+  assessment_stage clinical_encounter_assessment_stage_enum [not null, default: 'PRELIMINARY']
+  chief_complaint varchar(500)
+  initial_assessment_completed_at datetime
+  is_locked tinyint [not null, default: 0]
+  locked_at datetime
+  locked_by_employee_id int
+  presenting_complaint text
+  symptom_onset varchar(255)
+  medical_history text
+  current_medications text
+  known_allergies text
+  additional_details text
+  weight_kg decimal(6,2)
+  temperature_c decimal(4,1)
+  heart_rate_bpm smallint
+  respiratory_rate_rpm smallint
+  hydration_status varchar(80)
+  crt_seconds varchar(40)
+  mucous_membranes varchar(80)
+  body_condition_score tinyint
+  weight_omitted_reason varchar(255)
+  temperature_omitted_reason varchar(255)
+  heart_rate_omitted_reason varchar(255)
+  respiratory_rate_omitted_reason varchar(255)
+  nursing_observations text
+  intake_status clinical_encounter_intake_status_enum [not null, default: 'DRAFT']
+  intake_recorded_by_employee_id int
+  intake_completed_at datetime
+  vet_exam_findings text
+  examined_by_employee_id int
+  examined_at datetime
+  soap_assessment text
+  soap_plan text
+  declined_diagnostics_notes text
+  home_care_instructions text
+  warning_signs text
+  follow_up_instructions text
+  recommended_follow_up_date date
+  revisit_required tinyint [not null, default: 0]
+  discharge_issued_by_employee_id int
+  discharge_issued_at datetime
+  finalized_at datetime
+  finalized_by_employee_id int
+  finalized_by_role varchar(32)
+  finalized_by_user_id int
+  finalization_type clinical_encounter_finalization_type_enum
+  has_post_finalization_addendum tinyint [not null, default: 0]
+  closed_incomplete_at datetime
+  closed_incomplete_by_employee_id int
+  closed_incomplete_by_user_id int
+  closed_incomplete_reason varchar(500)
+  created_by_user_id int
+  updated_by_user_id int
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (encounter_id, medical_record_id, business_unit_id) [unique, name: 'uq_ce_id_record_unit']
+  }
+}
+
+Table consultation_participants {
+  id int [pk, increment]
+  medical_record_id int [not null]
+  encounter_id int
+  business_unit_id int [not null, default: 2]
+  employee_id int [not null]
+  added_by_user_id int
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (encounter_id, employee_id) [unique, name: 'uk_cp_enc_emp']
+  }
+}
+
+Table medical_record {
+  medical_record_id int [pk, increment]
+  record_number varchar(32) [not null, unique]
+  business_unit_id int [not null, default: 2]
+  appointment_id int
+  appointment_pet_id int
+  pet_id int [not null, unique]
+  customer_id int [not null]
+  attending_employee_id int
+  consultation_date date [not null]
+  encounter_started_at datetime [not null]
+  initial_assessment_completed_at datetime
+  record_status medical_record_record_status_enum [not null, default: 'IN_PROGRESS']
+  assessment_stage medical_record_assessment_stage_enum [not null, default: 'PRELIMINARY']
+  weight_kg decimal(6,2)
+  temperature_c decimal(4,1)
+  heart_rate_bpm smallint
+  respiratory_rate_rpm smallint
+  hydration_status varchar(80)
+  crt_seconds varchar(40)
+  mucous_membranes varchar(80)
+  body_condition_score tinyint
+  physical_notes text
+  chief_complaint varchar(255)
+  soap_subjective text
+  soap_objective text
+  soap_assessment text
+  soap_plan text
+  declined_diagnostics_notes text
+  revision_count int [not null, default: 0]
+  has_post_finalization_addendum tinyint [not null, default: 0]
+  finalized_at datetime
+  finalized_by_employee_id int
+  finalized_by_user_id int
+  finalization_type medical_record_finalization_type_enum
+  last_revised_at datetime
+  last_revised_by_employee_id int
+  last_revised_by_user_id int
+  closed_incomplete_at datetime
+  closed_incomplete_by_employee_id int
+  closed_incomplete_by_user_id int
+  closed_incomplete_reason varchar(500)
+  home_care_instructions text
+  warning_signs text
+  follow_up_instructions text
+  recommended_follow_up_date date
+  revisit_required tinyint [not null, default: 0]
+  discharge_issued_by_employee_id int
+  discharge_issued_at datetime
+  created_by_user_id int
+  updated_by_user_id int
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (medical_record_id, business_unit_id) [unique, name: 'uq_mr_id_unit']
+    (medical_record_id, business_unit_id, pet_id) [unique, name: 'uq_mr_id_unit_pet']
+    (medical_record_id, business_unit_id, pet_id, customer_id) [unique, name: 'uq_mr_id_unit_pet_cust']
+  }
+}
+
+Table medical_record_addenda {
+  id int [pk, increment]
+  medical_record_id int [not null]
+  encounter_id int
+  business_unit_id int [not null, default: 2]
+  employee_id int
+  user_account_id int
+  author_role varchar(40) [not null]
+  note_body text [not null]
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table medical_record_revision {
+  revision_id int [pk, increment]
+  medical_record_id int [not null]
+  business_unit_id int [not null, default: 2]
+  encounter_id int
+  revision_number int [not null]
+  event_type medical_record_revision_event_type_enum [not null]
+  assessment_stage medical_record_revision_assessment_stage_enum
+  revision_reason varchar(500) [not null]
+  snapshot_json json [not null]
+  changed_fields_json json
+  actor_employee_id int
+  actor_user_id int [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (medical_record_id, revision_number) [unique, name: 'uq_mrr_record_rev']
+  }
+}
+
+Table medical_treatment {
+  treatment_id int [pk, increment]
+  medical_record_id int [not null]
+  encounter_id int
+  business_unit_id int [not null, default: 2]
+  pet_id int [not null]
+  treatment_type medical_treatment_treatment_type_enum [not null, default: 'PROCEDURE']
+  treatment_name varchar(200) [not null]
+  dosage_or_details varchar(255)
+  route varchar(80)
+  batch_lot_number varchar(80)
+  status medical_treatment_status_enum [not null, default: 'ADMINISTERED']
+  administered_by_employee_id int
+  administered_at datetime
+  clinical_notes text
+  owner_consent_logged tinyint [not null, default: 0]
+  is_locked tinyint [not null, default: 0]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table medical_prescription {
+  prescription_id int [pk, increment]
+  prescription_number varchar(32) [not null, unique]
+  medical_record_id int [not null]
+  encounter_id int
+  business_unit_id int [not null, default: 2]
+  pet_id int [not null]
+  customer_id int [not null]
+  prescribed_by_employee_id int
+  prescribed_by_user_id int [not null]
+  medication_name varchar(200) [not null]
+  strength varchar(80)
+  dosage varchar(120) [not null]
+  route varchar(60) [not null, default: 'Oral (PO)']
+  frequency varchar(120) [not null]
+  duration varchar(120) [not null]
+  quantity varchar(80)
+  refills_allowed tinyint [not null, default: 0]
+  is_clinic_pickup_only tinyint [not null, default: 0]
+  instructions text [not null]
+  rx_status medical_prescription_rx_status_enum [not null, default: 'ACTIVE']
+  collection_status medical_prescription_collection_status_enum [not null, default: 'EXTERNAL_OR_UNFULFILLED']
+  collected_at datetime
+  collected_by_employee_id int
+  status_reason varchar(255)
+  issued_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table medical_diagnostic_test {
+  diagnostic_test_id int [pk, increment]
+  medical_record_id int [not null]
+  encounter_id int
+  business_unit_id int [not null, default: 2]
+  pet_id int [not null]
+  test_name varchar(200) [not null]
+  test_category medical_diagnostic_test_test_category_enum [not null, default: 'BLOOD_WORK']
+  referral_reference_code varchar(40)
+  testing_location medical_diagnostic_test_testing_location_enum [not null, default: 'IN_HOUSE']
+  suggested_facility_name varchar(200)
+  suggested_facility_address varchar(300)
+  prep_instructions text
+  status medical_diagnostic_test_status_enum [not null, default: 'PENDING']
+  ordered_by_employee_id int
+  ordered_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+  result_summary text
+  reference_range varchar(255)
+  clinical_interpretation text
+  is_abnormal tinyint [not null, default: 0]
+  result_recorded_by_employee_id int
+  result_recorded_at datetime
+  reviewed_by_employee_id int
+  reviewed_at datetime
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (diagnostic_test_id, medical_record_id, business_unit_id) [unique, name: 'uq_mdt_id_record_unit']
+  }
+}
+
+Table diagnostic_report_file {
+  report_file_id int [pk, increment]
+  medical_record_id int [not null]
+  business_unit_id int [not null, default: 2]
+  pet_id int [not null]
+  report_series_key varchar(64) [not null]
+  version_number int [not null]
+  is_active tinyint [not null, default: 1]
+  superseded_by_file_id int
+  superseded_reason varchar(500)
+  file_path varchar(500) [not null]
+  original_filename varchar(255) [not null]
+  mime_type varchar(120) [not null]
+  file_size_bytes bigint [not null]
+  external_facility_name varchar(200)
+  result_reported_date date
+  uploaded_by_employee_id int
+  uploaded_by_user_id int [not null]
+  uploaded_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (report_file_id, medical_record_id, business_unit_id) [unique, name: 'uq_drf_id_record_unit']
+    (report_file_id, medical_record_id, business_unit_id, report_series_key) [unique, name: 'uq_drf_id_record_unit_series']
+    (medical_record_id, report_series_key, version_number) [unique, name: 'uq_drf_record_series_ver']
+  }
+}
+
+Table diagnostic_test_report_file {
+  diagnostic_test_id int [not null]
+  report_file_id int [not null]
+  medical_record_id int [not null]
+  business_unit_id int [not null, default: 2]
+  linked_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (diagnostic_test_id, report_file_id) [pk]
+  }
+}
+
+// ==========================================================================
+// Group: Catalog_Inventory (#D97706)
+// ==========================================================================
+
+Table product {
+  product_id int [pk, increment]
+  product_name varchar(200) [not null]
+  description text
+  product_category varchar(100)
+  sku varchar(64)
+  image_url varchar(255)
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table business_product {
+  business_product_id int [pk, increment]
+  business_unit_id int [not null]
+  product_id int [not null]
+  selling_price decimal(10,2) [not null]
+  product_status business_product_product_status_enum [not null, default: 'active']
+  requires_batch_tracking tinyint [not null, default: 0]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (business_unit_id, product_id) [unique, name: 'uk_business_product']
+  }
+}
+
+Table inventory {
+  inventory_id int [pk, increment]
+  business_product_id int [not null, unique]
+  on_hand int [not null, default: 0]
+  committed int [not null, default: 0]
+  in_transit int [not null, default: 0]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table inventory_batch {
+  batch_id int [pk, increment]
+  inventory_id int [not null]
+  batch_number varchar(100) [not null]
+  expiration_date date
+  quantity int [not null, default: 0]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table inventory_movement {
+  movement_id int [pk, increment]
+  inventory_id int [not null]
+  batch_id int
+  sale_item_id int
+  reservation_id int
+  movement_type varchar(50) [not null]
+  quantity int [not null]
+  movement_date timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  notes varchar(255)
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table inventory_hold {
+  hold_id bigint [pk, increment]
+  attempt_id bigint [not null, unique]
+  customer_id int [not null]
+  business_unit_id int [not null]
+  hold_status inventory_hold_hold_status_enum [not null, default: 'active']
+  created_at datetime [not null]
+  expires_at datetime [not null]
+  converted_at datetime
+  released_at datetime
+  release_reason varchar(100)
+  converted_order_id int [unique]
+}
+
+Table inventory_hold_item {
+  hold_item_id bigint [pk, increment]
+  hold_id bigint [not null]
+  inventory_id int
+  business_product_id int [not null]
+  quantity int [not null]
+  unit_price decimal(10,2) [not null]
+  created_at datetime [not null]
+}
+
+Table inventory_reservation {
+  reservation_id int [pk, increment]
+  order_item_id int [not null]
+  inventory_id int [not null]
+  batch_id int
+  reserved_quantity int [not null]
+  reservation_status inventory_reservation_reservation_status_enum [not null, default: 'active']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table inventory_access_key {
+  key_id int [pk, increment]
+  business_unit_id int [not null]
+  key_code varchar(32) [not null, unique]
+  created_by_employee_id int
+  is_active tinyint [not null, default: 1]
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+  expires_at datetime [not null]
+  revoked_at datetime
+  revoked_by_employee_id int
+}
+
+Table stock_adjustment {
+  adjustment_id int [pk, increment]
+  business_unit_id int [not null]
+  business_product_id int [not null]
+  employee_id int [not null]
+  adjustment_type stock_adjustment_adjustment_type_enum [not null]
+  quantity_change int [not null]
+  previous_on_hand int [not null]
+  new_on_hand int [not null]
+  reason varchar(255) [not null]
+  related_reference varchar(100)
+  created_at timestamp [default: `CURRENT_TIMESTAMP`]
+}
+
+Table stock_receiving {
+  receiving_id int [pk, increment]
+  receiving_reference varchar(50) [not null, unique]
+  purchase_order_id int [not null]
+  business_unit_id int [not null]
+  employee_id int [not null]
+  receiving_date datetime [not null]
+  notes text
+  created_at timestamp [default: `CURRENT_TIMESTAMP`]
+}
+
+Table stock_receiving_item {
+  receiving_item_id int [pk, increment]
+  receiving_id int [not null]
+  po_item_id int [not null]
+  business_product_id int [not null]
+  quantity_received int [not null]
+  quantity_accepted int [not null]
+  quantity_rejected int [not null, default: 0]
+  rejection_reason varchar(255)
+  notes text
+  created_at timestamp [default: `CURRENT_TIMESTAMP`]
+}
+
+Table purchase_order {
+  purchase_order_id int [pk, increment]
+  po_number varchar(50) [not null, unique]
+  business_unit_id int [not null]
+  supplier_name varchar(150) [not null]
+  contact_person varchar(150) [not null]
+  supplier_email varchar(255)
+  supplier_phone varchar(50)
+  order_date datetime [not null]
+  po_status purchase_order_po_status_enum [not null, default: 'Ordered']
+  created_by_employee_id int [not null]
+  total_cost decimal(12,2) [not null, default: 0.00]
+  notes text
+  created_at timestamp [default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [default: `CURRENT_TIMESTAMP`]
+}
+
+Table purchase_order_item {
+  po_item_id int [pk, increment]
+  purchase_order_id int [not null]
+  business_product_id int [not null]
+  quantity_ordered int [not null]
+  quantity_received int [not null, default: 0]
+  unit_cost decimal(10,2) [not null, default: 0.00]
+  created_at timestamp [default: `CURRENT_TIMESTAMP`]
+}
+
+Table purchase_order_request {
+  request_id int [pk, increment]
+  request_number varchar(50) [not null, unique]
+  business_unit_id int [not null]
+  requested_by_employee_id int [not null]
+  request_date datetime [not null]
+  reason varchar(255) [not null]
+  priority purchase_order_request_priority_enum [not null, default: 'Medium']
+  needed_by_date date
+  notes text
+  request_status purchase_order_request_request_status_enum [not null, default: 'Pending']
+  reviewed_by_employee_id int
+  reviewed_at datetime
+  review_notes text
+  created_at timestamp [default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [default: `CURRENT_TIMESTAMP`]
+}
+
+Table purchase_order_request_item {
+  request_item_id int [pk, increment]
+  request_id int [not null]
+  business_product_id int [not null]
+  quantity_requested int [not null]
+  notes varchar(255)
+  created_at timestamp [default: `CURRENT_TIMESTAMP`]
+}
+
+// ==========================================================================
+// Group: Ecommerce_Sales_Billing (#059669)
+// ==========================================================================
+
+Table cart {
+  cart_id int [pk, increment]
+  customer_id int [not null]
+  business_unit_id int [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (customer_id, business_unit_id) [unique, name: 'uk_customer_cart']
+  }
+}
+
+Table cart_item {
+  cart_item_id int [pk, increment]
+  cart_id int [not null]
+  business_product_id int [not null]
+  quantity int [not null, default: 1]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (cart_id, business_product_id) [unique, name: 'uk_cart_product']
+  }
+}
+
+Table checkout_attempt {
+  attempt_id bigint [pk, increment]
+  attempt_token char(64) [not null, unique]
+  idempotency_key varchar(128) [not null]
+  customer_id int [not null]
+  business_unit_id int [not null]
+  branch_id int [not null]
+  cart_id int
+  payment_channel checkout_attempt_payment_channel_enum [not null]
+  fulfillment_method checkout_attempt_fulfillment_method_enum [not null]
+  delivery_address_line1 varchar(255)
+  delivery_address_line2 varchar(255)
+  delivery_city varchar(100)
+  delivery_province varchar(100)
+  delivery_postal_code varchar(20)
+  delivery_barangay_id int
+  delivery_barangay_name varchar(100)
+  estimated_delivery_km decimal(6,2)
+  notes text
+  subtotal_amount decimal(12,2) [not null, default: 0.00]
+  delivery_fee decimal(12,2) [not null, default: 0.00]
+  expected_amount decimal(12,2) [not null]
+  attempt_status checkout_attempt_attempt_status_enum [not null, default: 'initiated']
+  active_guard_key varchar(64) [unique, note: 'virtual generated']
+  order_id int [unique]
+  provider_name varchar(50)
+  provider_session_id varchar(191)
+  provider_payment_id varchar(191)
+  provider_checkout_url varchar(500)
+  failure_reason varchar(255)
+  created_at datetime [not null]
+  updated_at datetime [not null]
+  completed_at datetime
+
+  indexes {
+    (customer_id, business_unit_id, idempotency_key) [unique, name: 'uk_checkout_attempt_idempotency']
+    (provider_name, provider_payment_id) [unique, name: 'uk_checkout_attempt_provider_payment']
+  }
+}
+
+Table customer_order {
+  order_id int [pk, increment]
+  customer_id int [not null]
+  business_unit_id int [not null]
+  branch_id int [not null]
+  order_date timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  fulfillment_method customer_order_fulfillment_method_enum [not null, default: 'pickup']
+  order_status customer_order_order_status_enum [not null, default: 'pending']
+  total_amount decimal(12,2) [not null, default: 0.00]
+  subtotal_amount decimal(12,2)
+  delivery_fee decimal(12,2) [not null, default: 0.00]
+  delivery_address_line1 varchar(255)
+  delivery_address_line2 varchar(255)
+  delivery_city varchar(100)
+  delivery_province varchar(100)
+  delivery_postal_code varchar(20)
+  delivery_barangay_id int
+  delivery_barangay_name varchar(100)
+  estimated_delivery_km decimal(6,2)
+  notes text
+  delivery_failure_reason varchar(255)
+  delivery_employee_id int
+  delivery_failed_at datetime
+  order_completed_at datetime
+  cod_remittance_stage customer_order_cod_remittance_stage_enum
+  cod_collected_at datetime
+  receptionist_confirmed_by_employee_id int
+  receptionist_confirmed_at datetime
+  bm_confirmed_by_employee_id int
+  bm_confirmed_at datetime
+  rescheduled_date date
+  voided_at datetime
+  voided_by_user_id int
+  voided_by_employee_id int
+  void_removed_at datetime
+  void_removed_by_user_id int
+  void_removed_by_employee_id int
+  failure_classification customer_order_failure_classification_enum
+  refund_eligibility customer_order_refund_eligibility_enum
+  failure_classified_by_employee_id int
+  failure_classified_at datetime
+  dispute_notes varchar(500)
+  dispute_resolved_by_employee_id int
+  dispute_resolved_at datetime
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (order_id, business_unit_id) [unique, name: 'uk_order_id_bu']
+  }
+}
+
+Table order_item {
+  order_item_id int [pk, increment]
+  order_id int [not null]
+  business_product_id int [not null]
+  quantity int [not null]
+  unit_price decimal(10,2) [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table sale {
+  sale_id int [pk, increment]
+  business_unit_id int [not null]
+  branch_id int [not null]
+  customer_id int
+  employee_id int [not null]
+  sale_date timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  total_amount decimal(12,2) [not null, default: 0.00]
+  sale_status sale_sale_status_enum [not null, default: 'completed']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table sale_item {
+  sale_item_id int [pk, increment]
+  sale_id int [not null]
+  business_product_id int [not null]
+  quantity int [not null]
+  unit_price decimal(10,2) [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table service_invoice {
+  invoice_id int [pk, increment]
+  appointment_id int [not null, unique]
+  invoice_date timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  total_amount decimal(12,2) [not null, default: 0.00]
+  invoice_status service_invoice_invoice_status_enum [not null, default: 'draft']
+  billed_by_employee_id int
+  is_waived tinyint [not null, default: 0]
+  waiver_reason varchar(255)
+  services_subtotal decimal(10,2) [not null, default: 0.00]
+  medications_subtotal decimal(10,2) [not null, default: 0.00]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table invoice_item {
+  invoice_item_id int [pk, increment]
+  invoice_id int [not null]
+  item_type invoice_item_item_type_enum [not null, default: 'SERVICE']
+  performed_service_id int
+  service_id int
+  description varchar(255) [not null, default: '']
+  unit_price decimal(10,2) [not null]
+  quantity int [not null, default: 1]
+  line_total decimal(10,2) [not null, default: 0.00]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table payment {
+  payment_id int [pk, increment]
+  invoice_id int
+  sale_id int
+  order_id int
+  attempt_id bigint
+  original_payment_id int
+  payment_type payment_payment_type_enum [not null, default: 'payment']
+  amount decimal(12,2) [not null]
+  payment_date timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  payment_method varchar(50) [not null, default: 'cash']
+  payment_status payment_payment_status_enum [not null, default: 'pending']
+  provider_name varchar(50)
+  provider_payment_id varchar(191)
+  collection_channel payment_collection_channel_enum
+  collected_by_employee_id int
+  collected_at datetime
+  refund_request_id int
+  refund_execution_notes varchar(255)
+  active_refund_request_key int [unique, note: 'virtual generated']
+  completed_provider_ref varchar(255) [unique, note: 'virtual generated']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (payment_id, order_id) [unique, name: 'uk_payment_id_order']
+  }
+}
+
+Table online_payment_session {
+  session_id bigint [pk, increment]
+  session_token char(64) [not null, unique]
+  target_type online_payment_session_target_type_enum [not null]
+  attempt_id bigint
+  appointment_id int
+  business_unit_id int [not null]
+  customer_id int [not null]
+  payment_method varchar(30) [not null]
+  provider_name varchar(50) [not null]
+  provider_session_id varchar(191) [not null, unique]
+  provider_payment_id varchar(191) [unique]
+  amount decimal(12,2) [not null]
+  currency char(3) [not null, default: 'PHP']
+  session_status online_payment_session_session_status_enum [not null, default: 'pending']
+  active_target_guard varchar(64) [unique, note: 'virtual generated']
+  page_loaded_at datetime
+  expires_at datetime [not null]
+  consumed_at datetime
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table payment_webhook_event {
+  event_id bigint [pk, increment]
+  provider_name varchar(50) [not null]
+  provider_event_id varchar(191) [not null]
+  provider_payment_id varchar(191)
+  attempt_id bigint
+  event_type varchar(80) [not null]
+  processing_status payment_webhook_event_processing_status_enum [not null, default: 'received']
+  payload_json mediumtext
+  processing_notes varchar(255)
+  processed_at datetime
+  created_at datetime [not null]
+
+  indexes {
+    (provider_name, provider_event_id) [unique, name: 'uk_pay_webhook_provider_event']
+  }
+}
+
+Table payment_reconciliation {
+  reconciliation_id bigint [pk, increment]
+  attempt_id bigint [not null, unique]
+  hold_id bigint
+  payment_id int
+  business_unit_id int [not null]
+  customer_id int [not null]
+  provider_name varchar(50)
+  provider_payment_id varchar(191)
+  captured_amount decimal(12,2) [not null]
+  reconciliation_status payment_reconciliation_reconciliation_status_enum [not null, default: 'pending_review']
+  reason varchar(255) [not null]
+  resolved_order_id int
+  resolved_by_user_id int
+  resolved_at datetime
+  resolution_notes text
+  created_at datetime [not null]
+  updated_at datetime [not null]
+}
+
+Table refund_request {
+  refund_request_id int [pk, increment]
+  refund_reference varchar(50) [not null, unique]
+  business_unit_id int [not null]
+  customer_id int [not null]
+  order_id int
+  sale_id int
+  payment_id int
+  channel refund_request_channel_enum [not null, default: 'online']
+  requested_amount decimal(12,2) [not null]
+  approved_amount decimal(12,2)
+  customer_reason text [not null]
+  supporting_evidence text
+  request_status refund_request_request_status_enum [not null, default: 'pending']
+  decided_by_employee_id int
+  decided_at datetime
+  rejection_reason text
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+// ==========================================================================
+// Group: Delivery_COD_Remittance (#0284C7)
+// ==========================================================================
+
+Table zamboanga_barangay {
+  barangay_id int [pk, increment]
+  barangay_name varchar(100) [not null, unique]
+  district zamboanga_barangay_district_enum [not null]
+  latitude decimal(9,6) [not null]
+  longitude decimal(9,6) [not null]
+  is_active tinyint [not null, default: 1]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table business_unit_delivery_barangay {
+  business_unit_id int [not null]
+  barangay_id int [not null]
+  is_active tinyint [not null, default: 1]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (business_unit_id, barangay_id) [pk]
+  }
+}
+
+Table rider_application {
+  application_id int [pk, increment]
+  user_id int [not null]
+  first_name varchar(100)
+  middle_name varchar(100)
+  last_name varchar(100)
+  phone_number varchar(30)
+  license_number varchar(60)
+  vehicle_type varchar(60)
+  plate_number varchar(30)
+  license_image_path varchar(255)
+  notes text
+  status rider_application_status_enum [not null, default: 'PENDING']
+  reviewed_by_user_id int
+  review_notes text
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+  reviewed_at datetime
+}
+
+Table delivery_attempt {
+  attempt_id bigint [pk, increment]
+  order_id int [not null]
+  business_unit_id int [not null]
+  attempt_number tinyint [not null]
+  courier_employee_id int [not null]
+  dispatched_by_user_id int [not null]
+  dispatched_at datetime
+  outcome delivery_attempt_outcome_enum [not null, default: 'in_progress']
+  active_order_id int [unique, note: 'virtual generated']
+  failure_reason varchar(255)
+  failed_at datetime
+  completed_at datetime
+  confirmed_items_match tinyint [not null, default: 0]
+  confirmed_quantities_match tinyint [not null, default: 0]
+  confirmed_no_damage tinyint [not null, default: 0]
+  confirmed_by_employee_id int
+  confirmed_at datetime
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (order_id, attempt_number) [unique, name: 'uk_da_order_attempt_num']
+  }
+}
+
+Table courier_cod_remittance {
+  remittance_id bigint [pk, increment]
+  remittance_reference varchar(50) [not null, unique]
+  business_unit_id int [not null]
+  courier_employee_id int [not null]
+  expected_total decimal(12,2) [not null]
+  remitted_total decimal(12,2) [not null]
+  verified_total decimal(12,2)
+  remittance_status courier_cod_remittance_remittance_status_enum [not null, default: 'submitted']
+  submitted_at datetime [not null]
+  verified_by_employee_id int
+  verified_at datetime
+  notes varchar(500)
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (remittance_id, business_unit_id) [unique, name: 'uk_cod_remit_id_bu']
+  }
+}
+
+Table courier_cod_remittance_allocation {
+  allocation_id bigint [pk, increment]
+  remittance_id bigint [not null]
+  payment_id int [not null]
+  order_id int [not null]
+  business_unit_id int [not null]
+  expected_amount decimal(12,2) [not null]
+  allocated_amount decimal(12,2) [not null]
+  allocation_status courier_cod_remittance_allocation_allocation_status_enum [not null, default: 'active']
+  active_payment_id int [unique, note: 'virtual generated']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (allocation_id, remittance_id, business_unit_id) [unique, name: 'uk_cod_alloc_id_remit_bu']
+    (remittance_id, payment_id) [unique, name: 'uk_cod_alloc_remit_payment']
+  }
+}
+
+Table courier_cod_remittance_receipt_event {
+  receipt_event_id bigint [pk, increment]
+  allocation_id bigint [not null]
+  remittance_id bigint [not null]
+  business_unit_id int [not null]
+  acknowledgment_role courier_cod_remittance_receipt_event_acknowledgment_role_enum [not null]
+  acknowledged_by_employee_id int [not null]
+  acknowledged_by_user_account_id int [not null]
+  acknowledged_at datetime [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (allocation_id, acknowledgment_role) [unique, name: 'uk_cod_receipt_alloc_role']
+  }
+}
+
+Table online_order_remittance_receipt {
+  receipt_id bigint [pk, increment]
+  order_id int [not null, unique]
+  payment_id int [not null, unique]
+  business_unit_id int [not null]
+  acknowledged_by_employee_id int [not null]
+  acknowledged_by_user_account_id int [not null]
+  acknowledged_at datetime [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+// ==========================================================================
+// Group: Migrations_Legacy (#64748B)
+// ==========================================================================
+
+Table schema_migrations {
+  filename varchar(255) [pk]
+  applied_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table legacy_admin_role_migration_audit {
+  archive_id bigint [pk, increment]
+  user_account_id int [not null]
+  email varchar(255) [not null]
+  was_global_system_admin tinyint [not null, default: 0]
+  legacy_role_name varchar(60) [not null]
+  legacy_business_unit_id int [not null]
+  had_other_unit_roles tinyint [not null, default: 0]
+  migration_action varchar(64) [not null]
+  archived_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (user_account_id, legacy_role_name, legacy_business_unit_id) [unique, name: 'uk_legacy_admin_role_archive']
+  }
+}
+
+Table legacy_inventory_manager_role_migration_audit {
+  archive_id bigint [pk, increment]
+  user_account_id int [not null]
+  email varchar(255) [not null]
+  legacy_business_unit_id int [not null]
+  had_other_unit_roles tinyint [not null, default: 0]
+  migration_action varchar(64) [not null]
+  archived_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (user_account_id, legacy_business_unit_id) [unique, name: 'uk_legacy_im_role_archive']
+  }
+}
+
+Table mig_036_grooming_account_role_backup {
+  backup_id int [pk, increment]
+  user_account_id int [not null]
+  role_id int [not null]
+  role_name varchar(100) [not null]
+  business_unit_id int [not null]
+  original_created_at timestamp [not null]
+  migrated_at datetime [not null]
+
+  indexes {
+    (user_account_id, role_id, business_unit_id) [unique, name: 'uq_mig036_ar_orig']
+  }
+}
+
+Table mig_036_grooming_invitation_role_backup {
+  backup_id int [pk, increment]
+  invitation_id bigint [not null]
+  business_unit_id int [not null]
+  role_id int [not null]
+  role_name varchar(100) [not null]
+  migrated_at datetime [not null]
+
+  indexes {
+    (invitation_id, role_id) [unique, name: 'uq_mig036_eir_orig']
+  }
+}
+
+Table mig_036_ownership_manifest {
+  object_type varchar(40) [not null]
+  object_key varchar(128) [not null]
+  created_by_mig_036 tinyint [not null]
+  recorded_at datetime [not null]
+
+  indexes {
+    (object_type, object_key) [pk]
+  }
+}
+
+Table courier_cod_remittance_legacy_auto_verify_setting {
+  business_unit_id int [pk]
+  auto_verify_cod_remittance tinyint [not null]
+  archived_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table courier_cod_remittance_legacy_lifecycle {
+  allocation_id bigint [pk]
+  remittance_id bigint [not null]
+  business_unit_id int [not null]
+  legacy_batch_status courier_cod_remittance_legacy_lifecycle_legacy_batch_status_enum [not null]
+  legacy_handover_status courier_cod_remittance_legacy_lifecycle_legacy_handover_status_enum [not null]
+  legacy_completed_by_employee_id int
+  legacy_completed_at datetime
+  legacy_verification_status courier_cod_remittance_legacy_lifecycle_legacy_verification_status_enum [not null]
+  legacy_verified_by_employee_id int
+  legacy_verified_at datetime
+  legacy_verification_mode courier_cod_remittance_legacy_lifecycle_legacy_verification_mode_enum
+  is_historically_closed tinyint [not null, default: 0]
+  archived_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table courier_cod_remittance_legacy_lifecycle_manifest {
+  allocation_id bigint [pk]
+  remittance_id bigint [not null]
+  business_unit_id int [not null]
+  expected_historically_closed tinyint [not null, default: 0]
+  recorded_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+// ==========================================================================
+// Foreign Key Relationships
+// ==========================================================================
+
+Ref account_role_ibfk_1: account_role.user_account_id > user_account.user_account_id [delete: no action, update: no action]
+Ref account_role_ibfk_2: account_role.role_id > role.role_id [delete: no action, update: no action]
+Ref account_role_ibfk_3: account_role.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref appointment_ibfk_1: appointment.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref appointment_ibfk_2: appointment.branch_id > branch.branch_id [delete: no action, update: no action]
+Ref appointment_ibfk_3: appointment.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref appointment_ibfk_4: appointment.appointment_status_id > appointment_status.appointment_status_id [delete: no action, update: no action]
+Ref fk_appt_cancelled_by_emp: appointment.cancelled_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_appt_cancelled_by_user: appointment.cancelled_by_user_id > user_account.user_account_id [delete: set null, update: restrict]
+Ref fk_appt_checked_in_by_emp: appointment.checked_in_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_appt_checked_in_by_user: appointment.checked_in_by_user_id > user_account.user_account_id [delete: set null, update: restrict]
+Ref fk_appt_completed_by_emp: appointment.completed_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_appt_no_show_by_emp: appointment.no_show_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_appt_started_by_emp: appointment.started_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_agp_appt_unit: appointment_grooming_participant.(appointment_id, business_unit_id) > appointment.(appointment_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_agp_business_unit: appointment_grooming_participant.business_unit_id > business_unit.business_unit_id [delete: restrict, update: restrict]
+Ref fk_agp_emp_unit: appointment_grooming_participant.(employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref appointment_pet_ibfk_1: appointment_pet.appointment_id > appointment.appointment_id [delete: no action, update: no action]
+Ref appointment_pet_ibfk_2: appointment_pet.pet_id > pet.pet_id [delete: no action, update: no action]
+Ref audit_log_ibfk_1: audit_log.actor_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref audit_log_ibfk_2: audit_log.business_unit_id > business_unit.business_unit_id [delete: set null, update: no action]
+Ref branch_ibfk_1: branch.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref business_position_ibfk_1: business_position.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref business_product_ibfk_1: business_product.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref business_product_ibfk_2: business_product.product_id > product.product_id [delete: no action, update: no action]
+Ref business_settings_ibfk_1: business_settings.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_bs_origin_barangay: business_settings.origin_barangay_id > zamboanga_barangay.barangay_id [delete: set null, update: restrict]
+Ref fk_budb_barangay: business_unit_delivery_barangay.barangay_id > zamboanga_barangay.barangay_id [delete: cascade, update: restrict]
+Ref fk_budb_unit: business_unit_delivery_barangay.business_unit_id > business_unit.business_unit_id [delete: cascade, update: restrict]
+Ref cart_ibfk_1: cart.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref cart_ibfk_2: cart.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref cart_item_ibfk_1: cart_item.cart_id > cart.cart_id [delete: no action, update: no action]
+Ref cart_item_ibfk_2: cart_item.business_product_id > business_product.business_product_id [delete: no action, update: no action]
+Ref fk_chk_att_branch: checkout_attempt.branch_id > branch.branch_id [delete: no action, update: no action]
+Ref fk_chk_att_bu: checkout_attempt.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_chk_att_cart: checkout_attempt.cart_id > cart.cart_id [delete: set null, update: no action]
+Ref fk_chk_att_customer: checkout_attempt.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref fk_chk_att_order: checkout_attempt.order_id > customer_order.order_id [delete: no action, update: no action]
+Ref fk_ce_appt_pet_match: clinical_encounter.(appointment_pet_id, appointment_id, pet_id) > appointment_pet.(appointment_pet_id, appointment_id, pet_id) [delete: restrict, update: restrict]
+Ref fk_ce_appt_unit_owner: clinical_encounter.(appointment_id, business_unit_id, customer_id) > appointment.(appointment_id, business_unit_id, customer_id) [delete: restrict, update: restrict]
+Ref fk_ce_attending_emp_unit: clinical_encounter.(attending_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_business_unit: clinical_encounter.business_unit_id > business_unit.business_unit_id [delete: restrict, update: restrict]
+Ref fk_ce_closed_emp_unit: clinical_encounter.(closed_incomplete_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_discharge_emp_unit: clinical_encounter.(discharge_issued_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_examined_emp_unit: clinical_encounter.(examined_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_finalized_emp_unit: clinical_encounter.(finalized_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_intake_emp_unit: clinical_encounter.(intake_recorded_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_locked_emp_unit: clinical_encounter.(locked_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_record_unit_pet_cust: clinical_encounter.(medical_record_id, business_unit_id, pet_id, customer_id) > medical_record.(medical_record_id, business_unit_id, pet_id, customer_id) [delete: restrict, update: restrict]
+Ref fk_cp_added_by: consultation_participants.added_by_user_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_cp_employee: consultation_participants.employee_id > employee.employee_id [delete: restrict, update: restrict]
+Ref fk_cp_encounter_record_unit: consultation_participants.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_cp_record_unit: consultation_participants.(medical_record_id, business_unit_id) > medical_record.(medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_cod_remit_bu: courier_cod_remittance.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_cod_remit_courier: courier_cod_remittance.courier_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_cod_remit_verifier: courier_cod_remittance.verified_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_cod_alloc_bu: courier_cod_remittance_allocation.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_cod_alloc_order: courier_cod_remittance_allocation.order_id > customer_order.order_id [delete: no action, update: no action]
+Ref fk_cod_alloc_order_bu: courier_cod_remittance_allocation.(order_id, business_unit_id) > customer_order.(order_id, business_unit_id) [delete: no action, update: no action]
+Ref fk_cod_alloc_payment: courier_cod_remittance_allocation.payment_id > payment.payment_id [delete: no action, update: no action]
+Ref fk_cod_alloc_payment_order: courier_cod_remittance_allocation.(payment_id, order_id) > payment.(payment_id, order_id) [delete: no action, update: no action]
+Ref fk_cod_alloc_remittance: courier_cod_remittance_allocation.remittance_id > courier_cod_remittance.remittance_id [delete: restrict, update: no action]
+Ref fk_cod_alloc_remittance_bu: courier_cod_remittance_allocation.(remittance_id, business_unit_id) > courier_cod_remittance.(remittance_id, business_unit_id) [delete: restrict, update: no action]
+Ref fk_cod_legacy_av_bu: courier_cod_remittance_legacy_auto_verify_setting.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_cod_legacy_alloc: courier_cod_remittance_legacy_lifecycle.allocation_id > courier_cod_remittance_allocation.allocation_id [delete: restrict, update: no action]
+Ref fk_cod_legacy_bu: courier_cod_remittance_legacy_lifecycle.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_cod_legacy_completed_emp: courier_cod_remittance_legacy_lifecycle.legacy_completed_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_cod_legacy_remit: courier_cod_remittance_legacy_lifecycle.remittance_id > courier_cod_remittance.remittance_id [delete: restrict, update: no action]
+Ref fk_cod_legacy_verified_emp: courier_cod_remittance_legacy_lifecycle.legacy_verified_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_cod_legacy_manifest_alloc: courier_cod_remittance_legacy_lifecycle_manifest.allocation_id > courier_cod_remittance_allocation.allocation_id [delete: restrict, update: no action]
+Ref fk_cod_legacy_manifest_bu: courier_cod_remittance_legacy_lifecycle_manifest.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_cod_legacy_manifest_remit: courier_cod_remittance_legacy_lifecycle_manifest.remittance_id > courier_cod_remittance.remittance_id [delete: restrict, update: no action]
+Ref fk_cod_receipt_alloc_remit_bu: courier_cod_remittance_receipt_event.(allocation_id, remittance_id, business_unit_id) > courier_cod_remittance_allocation.(allocation_id, remittance_id, business_unit_id) [delete: restrict, update: no action]
+Ref fk_cod_receipt_emp: courier_cod_remittance_receipt_event.acknowledged_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_cod_receipt_user: courier_cod_remittance_receipt_event.acknowledged_by_user_account_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref customer_ibfk_1: customer.user_account_id > user_account.user_account_id [delete: no action, update: no action]
+Ref fk_customer_address_barangay: customer.address_barangay_id > zamboanga_barangay.barangay_id [delete: set null, update: restrict]
+Ref fk_cn_customer: customer_notification.customer_id > customer.customer_id [delete: cascade, update: restrict]
+Ref fk_cn_order: customer_notification.order_id > customer_order.order_id [delete: set null, update: restrict]
+Ref fk_cn_unit: customer_notification.business_unit_id > business_unit.business_unit_id [delete: set null, update: restrict]
+Ref customer_order_ibfk_1: customer_order.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref customer_order_ibfk_2: customer_order.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref customer_order_ibfk_3: customer_order.branch_id > branch.branch_id [delete: no action, update: no action]
+Ref fk_co_bm_confirmed_emp: customer_order.bm_confirmed_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_co_delivery_barangay: customer_order.delivery_barangay_id > zamboanga_barangay.barangay_id [delete: set null, update: restrict]
+Ref fk_co_recep_confirmed_emp: customer_order.receptionist_confirmed_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_order_deliv_emp: customer_order.delivery_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_order_dispute_resolved_emp: customer_order.dispute_resolved_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_order_failure_classified_emp: customer_order.failure_classified_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_order_void_removed_by_emp: customer_order.void_removed_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_order_void_removed_by_user: customer_order.void_removed_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_order_voided_by_emp: customer_order.voided_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_order_voided_by_user: customer_order.voided_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref customer_review_ibfk_1: customer_review.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref customer_review_ibfk_2: customer_review.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_da_bu: delivery_attempt.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_da_confirmed_emp: delivery_attempt.confirmed_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_da_courier_emp: delivery_attempt.courier_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_da_dispatched_user: delivery_attempt.dispatched_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_da_order_bu: delivery_attempt.(order_id, business_unit_id) > customer_order.(order_id, business_unit_id) [delete: restrict, update: no action]
+Ref fk_drf_business_unit: diagnostic_report_file.business_unit_id > business_unit.business_unit_id [delete: restrict, update: restrict]
+Ref fk_drf_record_unit_pet: diagnostic_report_file.(medical_record_id, business_unit_id, pet_id) > medical_record.(medical_record_id, business_unit_id, pet_id) [delete: restrict, update: restrict]
+Ref fk_drf_superseded_by: diagnostic_report_file.(superseded_by_file_id, medical_record_id, business_unit_id, report_series_key) > diagnostic_report_file.(report_file_id, medical_record_id, business_unit_id, report_series_key) [delete: restrict, update: restrict]
+Ref fk_drf_uploaded_emp_unit: diagnostic_report_file.(uploaded_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_drf_uploaded_user: diagnostic_report_file.uploaded_by_user_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_dtrf_report_record_unit: diagnostic_test_report_file.(report_file_id, medical_record_id, business_unit_id) > diagnostic_report_file.(report_file_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_dtrf_test_record_unit: diagnostic_test_report_file.(diagnostic_test_id, medical_record_id, business_unit_id) > medical_diagnostic_test.(diagnostic_test_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref employee_ibfk_1: employee.user_account_id > user_account.user_account_id [delete: no action, update: no action]
+Ref fk_employee_business_unit: employee.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_ea_app_emp: employee_attendance.approved_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_ea_app_user: employee_attendance.approved_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_ea_bu: employee_attendance.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_ea_checked_out_by: employee_attendance.checked_out_by > employee.employee_id [delete: restrict, update: no action]
+Ref fk_ea_employee: employee_attendance.employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_ea_req_scope: employee_attendance.(request_id, business_unit_id, employee_id, attendance_date) > employee_attendance_request.(request_id, business_unit_id, employee_id, attendance_date) [delete: restrict, update: no action]
+Ref fk_ear_bu: employee_attendance_request.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_ear_dec_emp: employee_attendance_request.decided_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_ear_dec_user: employee_attendance_request.decided_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_ear_employee: employee_attendance_request.employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_ear_req_user: employee_attendance_request.requested_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_emp_inv_business_unit: employee_invitation.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_emp_inv_creator: employee_invitation.created_by_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref fk_emp_inv_employee: employee_invitation.employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_emp_inv_position: employee_invitation.position_id > business_position.position_id [delete: set null, update: no action]
+Ref fk_emp_inv_replaced: employee_invitation.replaced_invitation_id > employee_invitation.invitation_id [delete: set null, update: no action]
+Ref fk_emp_inv_user: employee_invitation.user_account_id > user_account.user_account_id [delete: no action, update: no action]
+Ref fk_emp_inv_role_invitation: employee_invitation_role.invitation_id > employee_invitation.invitation_id [delete: cascade, update: no action]
+Ref fk_emp_inv_role_role: employee_invitation_role.role_id > role.role_id [delete: no action, update: no action]
+Ref employee_work_status_ibfk_1: employee_work_status.employee_id > employee.employee_id [delete: no action, update: no action]
+Ref inventory_ibfk_1: inventory.business_product_id > business_product.business_product_id [delete: no action, update: no action]
+Ref fk_inv_key_emp: inventory_access_key.created_by_employee_id > employee.employee_id [delete: set null, update: no action]
+Ref fk_inv_key_revoked_by: inventory_access_key.revoked_by_employee_id > employee.employee_id [delete: set null, update: no action]
+Ref fk_inv_key_unit: inventory_access_key.business_unit_id > business_unit.business_unit_id [delete: cascade, update: no action]
+Ref inventory_batch_ibfk_1: inventory_batch.inventory_id > inventory.inventory_id [delete: no action, update: no action]
+Ref fk_inv_hold_attempt: inventory_hold.attempt_id > checkout_attempt.attempt_id [delete: cascade, update: no action]
+Ref fk_inv_hold_bu: inventory_hold.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_inv_hold_customer: inventory_hold.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref fk_inv_hold_order: inventory_hold.converted_order_id > customer_order.order_id [delete: no action, update: no action]
+Ref fk_hold_item_bp: inventory_hold_item.business_product_id > business_product.business_product_id [delete: no action, update: no action]
+Ref fk_hold_item_hold: inventory_hold_item.hold_id > inventory_hold.hold_id [delete: cascade, update: no action]
+Ref fk_hold_item_inv: inventory_hold_item.inventory_id > inventory.inventory_id [delete: set null, update: no action]
+Ref inventory_movement_ibfk_1: inventory_movement.inventory_id > inventory.inventory_id [delete: no action, update: no action]
+Ref inventory_movement_ibfk_2: inventory_movement.batch_id > inventory_batch.batch_id [delete: no action, update: no action]
+Ref inventory_movement_ibfk_3: inventory_movement.sale_item_id > sale_item.sale_item_id [delete: no action, update: no action]
+Ref inventory_movement_ibfk_4: inventory_movement.reservation_id > inventory_reservation.reservation_id [delete: no action, update: no action]
+Ref inventory_reservation_ibfk_1: inventory_reservation.order_item_id > order_item.order_item_id [delete: no action, update: no action]
+Ref inventory_reservation_ibfk_2: inventory_reservation.inventory_id > inventory.inventory_id [delete: no action, update: no action]
+Ref inventory_reservation_ibfk_3: inventory_reservation.batch_id > inventory_batch.batch_id [delete: no action, update: no action]
+Ref fk_ii_service_id: invoice_item.service_id > service.service_id [delete: restrict, update: restrict]
+Ref invoice_item_ibfk_1: invoice_item.invoice_id > service_invoice.invoice_id [delete: no action, update: no action]
+Ref invoice_item_ibfk_2: invoice_item.performed_service_id > performed_service.performed_service_id [delete: no action, update: no action]
+Ref fk_legacy_admin_audit_user: legacy_admin_role_migration_audit.user_account_id > user_account.user_account_id [delete: cascade, update: no action]
+Ref fk_legacy_im_audit_user: legacy_inventory_manager_role_migration_audit.user_account_id > user_account.user_account_id [delete: cascade, update: no action]
+Ref fk_mdt_encounter_record_unit: medical_diagnostic_test.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mdt_ordered_emp_unit: medical_diagnostic_test.(ordered_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mdt_pet: medical_diagnostic_test.pet_id > pet.pet_id [delete: restrict, update: no action]
+Ref fk_mdt_record_unit_pet: medical_diagnostic_test.(medical_record_id, business_unit_id, pet_id) > medical_record.(medical_record_id, business_unit_id, pet_id) [delete: restrict, update: restrict]
+Ref fk_mdt_recorded_emp_unit: medical_diagnostic_test.(result_recorded_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mdt_reviewed_emp_unit: medical_diagnostic_test.(reviewed_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mdt_unit: medical_diagnostic_test.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_mp_collected_emp_unit: medical_prescription.(collected_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mp_customer: medical_prescription.customer_id > customer.customer_id [delete: restrict, update: no action]
+Ref fk_mp_encounter_record_unit: medical_prescription.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mp_pet: medical_prescription.pet_id > pet.pet_id [delete: restrict, update: no action]
+Ref fk_mp_prescriber_emp_unit: medical_prescription.(prescribed_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mp_prescriber_user: medical_prescription.prescribed_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_mp_record_unit_pet_cust: medical_prescription.(medical_record_id, business_unit_id, pet_id, customer_id) > medical_record.(medical_record_id, business_unit_id, pet_id, customer_id) [delete: restrict, update: restrict]
+Ref fk_mp_unit: medical_prescription.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_mr_appt_pet_match: medical_record.(appointment_pet_id, appointment_id, pet_id) > appointment_pet.(appointment_pet_id, appointment_id, pet_id) [delete: restrict, update: restrict]
+Ref fk_mr_appt_unit_owner: medical_record.(appointment_id, business_unit_id, customer_id) > appointment.(appointment_id, business_unit_id, customer_id) [delete: restrict, update: restrict]
+Ref fk_mr_attending_emp_unit: medical_record.(attending_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mr_business_unit: medical_record.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_mr_closed_emp_unit: medical_record.(closed_incomplete_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mr_closed_user: medical_record.closed_incomplete_by_user_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_mr_created_user: medical_record.created_by_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref fk_mr_customer: medical_record.customer_id > customer.customer_id [delete: restrict, update: no action]
+Ref fk_mr_discharge_emp_unit: medical_record.(discharge_issued_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mr_finalized_emp_unit: medical_record.(finalized_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mr_finalized_user: medical_record.finalized_by_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref fk_mr_pet: medical_record.pet_id > pet.pet_id [delete: restrict, update: no action]
+Ref fk_mr_pet_owner: medical_record.(pet_id, customer_id) > pet.(pet_id, customer_id) [delete: restrict, update: restrict]
+Ref fk_mr_revised_emp_unit: medical_record.(last_revised_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mr_revised_user: medical_record.last_revised_by_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref fk_mr_updated_user: medical_record.updated_by_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref fk_mra_employee: medical_record_addenda.employee_id > employee.employee_id [delete: restrict, update: restrict]
+Ref fk_mra_encounter_record_unit: medical_record_addenda.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mra_record_unit: medical_record_addenda.(medical_record_id, business_unit_id) > medical_record.(medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mra_user: medical_record_addenda.user_account_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_mrr_actor_emp_unit: medical_record_revision.(actor_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mrr_actor_user: medical_record_revision.actor_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_mrr_encounter_record_unit: medical_record_revision.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mrr_record_unit: medical_record_revision.(medical_record_id, business_unit_id) > medical_record.(medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mt_admin_emp_unit: medical_treatment.(administered_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mt_encounter_record_unit: medical_treatment.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mt_pet: medical_treatment.pet_id > pet.pet_id [delete: restrict, update: no action]
+Ref fk_mt_record_unit_pet: medical_treatment.(medical_record_id, business_unit_id, pet_id) > medical_record.(medical_record_id, business_unit_id, pet_id) [delete: restrict, update: restrict]
+Ref fk_mt_unit: medical_treatment.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_mig036_ar_role: mig_036_grooming_account_role_backup.role_id > role.role_id [delete: restrict, update: restrict]
+Ref fk_mig036_ar_unit: mig_036_grooming_account_role_backup.business_unit_id > business_unit.business_unit_id [delete: restrict, update: restrict]
+Ref fk_mig036_ar_user: mig_036_grooming_account_role_backup.user_account_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_mig036_eir_inv: mig_036_grooming_invitation_role_backup.invitation_id > employee_invitation.invitation_id [delete: cascade, update: restrict]
+Ref fk_mig036_eir_role: mig_036_grooming_invitation_role_backup.role_id > role.role_id [delete: restrict, update: restrict]
+Ref fk_mig036_eir_unit: mig_036_grooming_invitation_role_backup.business_unit_id > business_unit.business_unit_id [delete: restrict, update: restrict]
+Ref fk_online_remit_receipt_bu: online_order_remittance_receipt.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_online_remit_receipt_emp: online_order_remittance_receipt.acknowledged_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_online_remit_receipt_order_bu: online_order_remittance_receipt.(order_id, business_unit_id) > customer_order.(order_id, business_unit_id) [delete: restrict, update: no action]
+Ref fk_online_remit_receipt_payment_order: online_order_remittance_receipt.(payment_id, order_id) > payment.(payment_id, order_id) [delete: restrict, update: no action]
+Ref fk_online_remit_receipt_user: online_order_remittance_receipt.acknowledged_by_user_account_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_ops_appointment: online_payment_session.appointment_id > appointment.appointment_id [delete: no action, update: no action]
+Ref fk_ops_attempt: online_payment_session.attempt_id > checkout_attempt.attempt_id [delete: no action, update: no action]
+Ref fk_ops_business_unit: online_payment_session.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_ops_customer: online_payment_session.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref operating_hours_ibfk_1: operating_hours.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref order_item_ibfk_1: order_item.order_id > customer_order.order_id [delete: no action, update: no action]
+Ref order_item_ibfk_2: order_item.business_product_id > business_product.business_product_id [delete: no action, update: no action]
+Ref otp_verification_ibfk_1: otp_verification.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_payment_attempt: payment.attempt_id > checkout_attempt.attempt_id [delete: no action, update: no action]
+Ref fk_payment_collected_emp: payment.collected_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_payment_refund_request: payment.refund_request_id > refund_request.refund_request_id [delete: no action, update: no action]
+Ref payment_ibfk_1: payment.invoice_id > service_invoice.invoice_id [delete: no action, update: no action]
+Ref payment_ibfk_2: payment.sale_id > sale.sale_id [delete: no action, update: no action]
+Ref payment_ibfk_3: payment.order_id > customer_order.order_id [delete: no action, update: no action]
+Ref payment_ibfk_4: payment.original_payment_id > payment.payment_id [delete: no action, update: no action]
+Ref fk_pay_recon_attempt: payment_reconciliation.attempt_id > checkout_attempt.attempt_id [delete: no action, update: no action]
+Ref fk_pay_recon_bu: payment_reconciliation.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_pay_recon_customer: payment_reconciliation.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref fk_pay_recon_hold: payment_reconciliation.hold_id > inventory_hold.hold_id [delete: no action, update: no action]
+Ref fk_pay_recon_order: payment_reconciliation.resolved_order_id > customer_order.order_id [delete: no action, update: no action]
+Ref fk_pay_recon_payment: payment_reconciliation.payment_id > payment.payment_id [delete: no action, update: no action]
+Ref fk_pay_recon_user: payment_reconciliation.resolved_by_user_id > user_account.user_account_id [delete: no action, update: no action]
+Ref fk_pay_webhook_attempt: payment_webhook_event.attempt_id > checkout_attempt.attempt_id [delete: no action, update: no action]
+Ref performed_service_ibfk_1: performed_service.requested_pet_service_id > requested_pet_service.requested_pet_service_id [delete: no action, update: no action]
+Ref performed_service_ibfk_2: performed_service.appointment_pet_id > appointment_pet.appointment_pet_id [delete: no action, update: no action]
+Ref performed_service_ibfk_3: performed_service.service_id > service.service_id [delete: no action, update: no action]
+Ref performed_service_ibfk_4: performed_service.performer_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_pspl_actor_emp_unit: performed_service_progress_log.(actor_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_pspl_actor_user: performed_service_progress_log.actor_user_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_pspl_appt_pet_appt: performed_service_progress_log.(appointment_pet_id, appointment_id) > appointment_pet.(appointment_pet_id, appointment_id) [delete: restrict, update: restrict]
+Ref fk_pspl_appt_unit: performed_service_progress_log.(appointment_id, business_unit_id) > appointment.(appointment_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_pspl_business_unit: performed_service_progress_log.business_unit_id > business_unit.business_unit_id [delete: restrict, update: restrict]
+Ref fk_pspl_ps_appt_pet: performed_service_progress_log.(performed_service_id, appointment_pet_id) > performed_service.(performed_service_id, appointment_pet_id) [delete: restrict, update: restrict]
+Ref pet_ibfk_1: pet.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref purchase_order_ibfk_1: purchase_order.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref purchase_order_ibfk_2: purchase_order.created_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref purchase_order_item_ibfk_1: purchase_order_item.purchase_order_id > purchase_order.purchase_order_id [delete: cascade, update: no action]
+Ref purchase_order_item_ibfk_2: purchase_order_item.business_product_id > business_product.business_product_id [delete: no action, update: no action]
+Ref purchase_order_request_ibfk_1: purchase_order_request.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref purchase_order_request_ibfk_2: purchase_order_request.requested_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref purchase_order_request_ibfk_3: purchase_order_request.reviewed_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref purchase_order_request_item_ibfk_1: purchase_order_request_item.request_id > purchase_order_request.request_id [delete: cascade, update: no action]
+Ref purchase_order_request_item_ibfk_2: purchase_order_request_item.business_product_id > business_product.business_product_id [delete: no action, update: no action]
+Ref refund_request_ibfk_1: refund_request.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref refund_request_ibfk_2: refund_request.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref refund_request_ibfk_3: refund_request.order_id > customer_order.order_id [delete: no action, update: no action]
+Ref refund_request_ibfk_4: refund_request.sale_id > sale.sale_id [delete: no action, update: no action]
+Ref refund_request_ibfk_5: refund_request.payment_id > payment.payment_id [delete: no action, update: no action]
+Ref refund_request_ibfk_6: refund_request.decided_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref requested_pet_service_ibfk_1: requested_pet_service.appointment_pet_id > appointment_pet.appointment_pet_id [delete: no action, update: no action]
+Ref requested_pet_service_ibfk_2: requested_pet_service.service_id > service.service_id [delete: no action, update: no action]
+Ref fk_rider_app_reviewer: rider_application.reviewed_by_user_id > user_account.user_account_id [delete: set null, update: restrict]
+Ref fk_rider_app_user: rider_application.user_id > user_account.user_account_id [delete: cascade, update: restrict]
+Ref role_permission_ibfk_1: role_permission.role_id > role.role_id [delete: no action, update: no action]
+Ref role_permission_ibfk_2: role_permission.permission_id > permission.permission_id [delete: no action, update: no action]
+Ref sale_ibfk_1: sale.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref sale_ibfk_2: sale.branch_id > branch.branch_id [delete: no action, update: no action]
+Ref sale_ibfk_3: sale.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref sale_ibfk_4: sale.employee_id > employee.employee_id [delete: no action, update: no action]
+Ref sale_item_ibfk_1: sale_item.sale_id > sale.sale_id [delete: no action, update: no action]
+Ref sale_item_ibfk_2: sale_item.business_product_id > business_product.business_product_id [delete: no action, update: no action]
+Ref fk_si_billed_by_employee: service_invoice.billed_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref service_invoice_ibfk_1: service_invoice.appointment_id > appointment.appointment_id [delete: no action, update: no action]
+Ref stock_adjustment_ibfk_1: stock_adjustment.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref stock_adjustment_ibfk_2: stock_adjustment.business_product_id > business_product.business_product_id [delete: no action, update: no action]
+Ref stock_adjustment_ibfk_3: stock_adjustment.employee_id > employee.employee_id [delete: no action, update: no action]
+Ref stock_receiving_ibfk_1: stock_receiving.purchase_order_id > purchase_order.purchase_order_id [delete: no action, update: no action]
+Ref stock_receiving_ibfk_2: stock_receiving.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref stock_receiving_ibfk_3: stock_receiving.employee_id > employee.employee_id [delete: no action, update: no action]
+Ref stock_receiving_item_ibfk_1: stock_receiving_item.receiving_id > stock_receiving.receiving_id [delete: cascade, update: no action]
+Ref stock_receiving_item_ibfk_2: stock_receiving_item.po_item_id > purchase_order_item.po_item_id [delete: no action, update: no action]
+Ref stock_receiving_item_ibfk_3: stock_receiving_item.business_product_id > business_product.business_product_id [delete: no action, update: no action]
+
+// ==========================================================================
+// Color-Coded Table Groups
+// ==========================================================================
+
+TableGroup Org_RBAC_Auth [color: #2563EB] {
+  user_account
+  role
+  permission
+  role_permission
+  account_role
+  business_unit
+  branch
+  business_position
+  business_settings
+  operating_hours
+  audit_log
+  otp_verification
+  email_otp_send_log
+  email_otp_failure_log
+}
+
+TableGroup Workforce_HR [color: #0D9488] {
+  employee
+  employee_invitation
+  employee_invitation_role
+  employee_attendance
+  employee_attendance_request
+  employee_work_status
+}
+
+TableGroup Customers_Pets [color: #4F46E5] {
+  customer
+  customer_registration_pending
+  pet
+  customer_notification
+  customer_review
+}
+
+TableGroup Appointments_Grooming [color: #9333EA] {
+  service
+  appointment
+  appointment_status
+  appointment_pet
+  appointment_grooming_participant
+  requested_pet_service
+  performed_service
+  performed_service_progress_log
+}
+
+TableGroup Veterinary_Clinical [color: #E11D48] {
+  clinical_encounter
+  consultation_participants
+  medical_record
+  medical_record_addenda
+  medical_record_revision
+  medical_treatment
+  medical_prescription
+  medical_diagnostic_test
+  diagnostic_report_file
+  diagnostic_test_report_file
+}
+
+TableGroup Catalog_Inventory [color: #D97706] {
+  product
+  business_product
+  inventory
+  inventory_batch
+  inventory_movement
+  inventory_hold
+  inventory_hold_item
+  inventory_reservation
+  inventory_access_key
+  stock_adjustment
+  stock_receiving
+  stock_receiving_item
+  purchase_order
+  purchase_order_item
+  purchase_order_request
+  purchase_order_request_item
+}
+
+TableGroup Ecommerce_Sales_Billing [color: #059669] {
+  cart
+  cart_item
+  checkout_attempt
+  customer_order
+  order_item
+  sale
+  sale_item
+  service_invoice
+  invoice_item
+  payment
+  online_payment_session
+  payment_webhook_event
+  payment_reconciliation
+  refund_request
+}
+
+TableGroup Delivery_COD_Remittance [color: #0284C7] {
+  zamboanga_barangay
+  business_unit_delivery_barangay
+  rider_application
+  delivery_attempt
+  courier_cod_remittance
+  courier_cod_remittance_allocation
+  courier_cod_remittance_receipt_event
+  online_order_remittance_receipt
+}
+
+TableGroup Migrations_Legacy [color: #64748B] {
+  schema_migrations
+  legacy_admin_role_migration_audit
+  legacy_inventory_manager_role_migration_audit
+  mig_036_grooming_account_role_backup
+  mig_036_grooming_invitation_role_backup
+  mig_036_ownership_manifest
+  courier_cod_remittance_legacy_auto_verify_setting
+  courier_cod_remittance_legacy_lifecycle
+  courier_cod_remittance_legacy_lifecycle_manifest
+}

@@ -1,0 +1,745 @@
+Project PawCarino_Orders_Billing_Delivery {
+  database_type: 'MySQL'
+  Note: 'PawCarino Feature Diagram 03 — E-Commerce/Sales/Billing and Delivery/COD/Remittance (Full Columns) with External_Refs stubs.'
+}
+
+// ==========================================================================
+// Enum Definitions
+// ==========================================================================
+
+Enum business_product_product_status_enum {
+  "active"
+  "inactive"
+}
+
+Enum checkout_attempt_attempt_status_enum {
+  "initiated"
+  "awaiting_payment"
+  "completed"
+  "expired"
+  "failed"
+  "reconciliation_required"
+}
+
+Enum checkout_attempt_fulfillment_method_enum {
+  "pickup"
+  "delivery"
+}
+
+Enum checkout_attempt_payment_channel_enum {
+  "cod"
+  "online"
+}
+
+Enum courier_cod_remittance_allocation_allocation_status_enum {
+  "active"
+  "released"
+}
+
+Enum courier_cod_remittance_receipt_event_acknowledgment_role_enum {
+  "receptionist"
+  "business_manager"
+}
+
+Enum courier_cod_remittance_remittance_status_enum {
+  "submitted"
+  "received"
+  "completed"
+  "verified"
+  "discrepancy"
+  "cancelled"
+}
+
+Enum customer_order_cod_remittance_stage_enum {
+  "AWAITING_RECEPTIONIST"
+  "AWAITING_BM"
+  "RECEIVED_BY_BM"
+}
+
+Enum customer_order_failure_classification_enum {
+  "customer_caused"
+  "business_caused"
+  "courier_caused"
+  "disputed"
+}
+
+Enum customer_order_fulfillment_method_enum {
+  "pickup"
+  "delivery"
+}
+
+Enum customer_order_order_status_enum {
+  "pending"
+  "confirmed"
+  "processing"
+  "ready_for_pickup"
+  "out_for_delivery"
+  "completed"
+  "cancelled"
+  "delivery_failed"
+  "void"
+}
+
+Enum customer_order_refund_eligibility_enum {
+  "ineligible"
+  "eligible"
+  "manual_review"
+}
+
+Enum delivery_attempt_outcome_enum {
+  "in_progress"
+  "completed"
+  "failed"
+}
+
+Enum invoice_item_item_type_enum {
+  "SERVICE"
+  "MEDICATION"
+}
+
+Enum online_payment_session_session_status_enum {
+  "pending"
+  "completed"
+  "expired"
+  "cancelled"
+  "failed"
+}
+
+Enum online_payment_session_target_type_enum {
+  "order_attempt"
+  "appointment"
+}
+
+Enum payment_collection_channel_enum {
+  "courier_cod"
+  "in_store_pickup"
+  "online_gateway"
+  "in_store_pos"
+}
+
+Enum payment_payment_status_enum {
+  "pending"
+  "completed"
+  "failed"
+  "refunded"
+}
+
+Enum payment_payment_type_enum {
+  "payment"
+  "refund"
+}
+
+Enum refund_request_channel_enum {
+  "online"
+  "walkin"
+}
+
+Enum refund_request_request_status_enum {
+  "pending"
+  "approved"
+  "rejected"
+}
+
+Enum rider_application_status_enum {
+  "PENDING"
+  "APPROVED"
+  "REJECTED"
+}
+
+Enum sale_sale_status_enum {
+  "completed"
+  "voided"
+}
+
+Enum service_invoice_invoice_status_enum {
+  "draft"
+  "issued"
+  "paid"
+  "cancelled"
+}
+
+Enum zamboanga_barangay_district_enum {
+  "District I"
+  "District II"
+}
+
+// ==========================================================================
+// Group: Ecommerce_Sales_Billing (#059669)
+// ==========================================================================
+
+Table product {
+  product_id int [pk, increment]
+  product_name varchar(200) [not null]
+  description text
+  product_category varchar(100)
+  sku varchar(64)
+  image_url varchar(255)
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table business_product {
+  business_product_id int [pk, increment]
+  business_unit_id int [not null]
+  product_id int [not null]
+  selling_price decimal(10,2) [not null]
+  product_status business_product_product_status_enum [not null, default: 'active']
+  requires_batch_tracking tinyint [not null, default: 0]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (business_unit_id, product_id) [unique, name: 'uk_business_product']
+  }
+}
+
+Table cart {
+  cart_id int [pk, increment]
+  customer_id int [not null]
+  business_unit_id int [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (customer_id, business_unit_id) [unique, name: 'uk_customer_cart']
+  }
+}
+
+Table cart_item {
+  cart_item_id int [pk, increment]
+  cart_id int [not null]
+  business_product_id int [not null]
+  quantity int [not null, default: 1]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (cart_id, business_product_id) [unique, name: 'uk_cart_product']
+  }
+}
+
+Table checkout_attempt {
+  attempt_id bigint [pk, increment]
+  attempt_token char(64) [not null, unique]
+  idempotency_key varchar(128) [not null]
+  customer_id int [not null]
+  business_unit_id int [not null]
+  branch_id int [not null]
+  cart_id int
+  payment_channel checkout_attempt_payment_channel_enum [not null]
+  fulfillment_method checkout_attempt_fulfillment_method_enum [not null]
+  delivery_address_line1 varchar(255)
+  delivery_address_line2 varchar(255)
+  delivery_city varchar(100)
+  delivery_province varchar(100)
+  delivery_postal_code varchar(20)
+  delivery_barangay_id int
+  delivery_barangay_name varchar(100)
+  estimated_delivery_km decimal(6,2)
+  notes text
+  subtotal_amount decimal(12,2) [not null, default: 0.00]
+  delivery_fee decimal(12,2) [not null, default: 0.00]
+  expected_amount decimal(12,2) [not null]
+  attempt_status checkout_attempt_attempt_status_enum [not null, default: 'initiated']
+  active_guard_key varchar(64) [unique, note: 'virtual generated']
+  order_id int [unique]
+  provider_name varchar(50)
+  provider_session_id varchar(191)
+  provider_payment_id varchar(191)
+  provider_checkout_url varchar(500)
+  failure_reason varchar(255)
+  created_at datetime [not null]
+  updated_at datetime [not null]
+  completed_at datetime
+
+  indexes {
+    (customer_id, business_unit_id, idempotency_key) [unique, name: 'uk_checkout_attempt_idempotency']
+    (provider_name, provider_payment_id) [unique, name: 'uk_checkout_attempt_provider_payment']
+  }
+}
+
+Table customer_order {
+  order_id int [pk, increment]
+  customer_id int [not null]
+  business_unit_id int [not null]
+  branch_id int [not null]
+  order_date timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  fulfillment_method customer_order_fulfillment_method_enum [not null, default: 'pickup']
+  order_status customer_order_order_status_enum [not null, default: 'pending']
+  total_amount decimal(12,2) [not null, default: 0.00]
+  subtotal_amount decimal(12,2)
+  delivery_fee decimal(12,2) [not null, default: 0.00]
+  delivery_address_line1 varchar(255)
+  delivery_address_line2 varchar(255)
+  delivery_city varchar(100)
+  delivery_province varchar(100)
+  delivery_postal_code varchar(20)
+  delivery_barangay_id int
+  delivery_barangay_name varchar(100)
+  estimated_delivery_km decimal(6,2)
+  notes text
+  delivery_failure_reason varchar(255)
+  delivery_employee_id int
+  delivery_failed_at datetime
+  order_completed_at datetime
+  cod_remittance_stage customer_order_cod_remittance_stage_enum
+  cod_collected_at datetime
+  receptionist_confirmed_by_employee_id int
+  receptionist_confirmed_at datetime
+  bm_confirmed_by_employee_id int
+  bm_confirmed_at datetime
+  rescheduled_date date
+  voided_at datetime
+  voided_by_user_id int
+  voided_by_employee_id int
+  void_removed_at datetime
+  void_removed_by_user_id int
+  void_removed_by_employee_id int
+  failure_classification customer_order_failure_classification_enum
+  refund_eligibility customer_order_refund_eligibility_enum
+  failure_classified_by_employee_id int
+  failure_classified_at datetime
+  dispute_notes varchar(500)
+  dispute_resolved_by_employee_id int
+  dispute_resolved_at datetime
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (order_id, business_unit_id) [unique, name: 'uk_order_id_bu']
+  }
+}
+
+Table order_item {
+  order_item_id int [pk, increment]
+  order_id int [not null]
+  business_product_id int [not null]
+  quantity int [not null]
+  unit_price decimal(10,2) [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table sale {
+  sale_id int [pk, increment]
+  business_unit_id int [not null]
+  branch_id int [not null]
+  customer_id int
+  employee_id int [not null]
+  sale_date timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  total_amount decimal(12,2) [not null, default: 0.00]
+  sale_status sale_sale_status_enum [not null, default: 'completed']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table sale_item {
+  sale_item_id int [pk, increment]
+  sale_id int [not null]
+  business_product_id int [not null]
+  quantity int [not null]
+  unit_price decimal(10,2) [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table service_invoice {
+  invoice_id int [pk, increment]
+  appointment_id int [not null, unique]
+  invoice_date timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  total_amount decimal(12,2) [not null, default: 0.00]
+  invoice_status service_invoice_invoice_status_enum [not null, default: 'draft']
+  billed_by_employee_id int
+  is_waived tinyint [not null, default: 0]
+  waiver_reason varchar(255)
+  services_subtotal decimal(10,2) [not null, default: 0.00]
+  medications_subtotal decimal(10,2) [not null, default: 0.00]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table invoice_item {
+  invoice_item_id int [pk, increment]
+  invoice_id int [not null]
+  item_type invoice_item_item_type_enum [not null, default: 'SERVICE']
+  performed_service_id int
+  service_id int
+  description varchar(255) [not null, default: '']
+  unit_price decimal(10,2) [not null]
+  quantity int [not null, default: 1]
+  line_total decimal(10,2) [not null, default: 0.00]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table payment {
+  payment_id int [pk, increment]
+  invoice_id int
+  sale_id int
+  order_id int
+  attempt_id bigint
+  original_payment_id int
+  payment_type payment_payment_type_enum [not null, default: 'payment']
+  amount decimal(12,2) [not null]
+  payment_date timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  payment_method varchar(50) [not null, default: 'cash']
+  payment_status payment_payment_status_enum [not null, default: 'pending']
+  provider_name varchar(50)
+  provider_payment_id varchar(191)
+  collection_channel payment_collection_channel_enum
+  collected_by_employee_id int
+  collected_at datetime
+  refund_request_id int
+  refund_execution_notes varchar(255)
+  active_refund_request_key int [unique, note: 'virtual generated']
+  completed_provider_ref varchar(255) [unique, note: 'virtual generated']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (payment_id, order_id) [unique, name: 'uk_payment_id_order']
+  }
+}
+
+Table online_payment_session {
+  session_id bigint [pk, increment]
+  session_token char(64) [not null, unique]
+  target_type online_payment_session_target_type_enum [not null]
+  attempt_id bigint
+  appointment_id int
+  business_unit_id int [not null]
+  customer_id int [not null]
+  payment_method varchar(30) [not null]
+  provider_name varchar(50) [not null]
+  provider_session_id varchar(191) [not null, unique]
+  provider_payment_id varchar(191) [unique]
+  amount decimal(12,2) [not null]
+  currency char(3) [not null, default: 'PHP']
+  session_status online_payment_session_session_status_enum [not null, default: 'pending']
+  active_target_guard varchar(64) [unique, note: 'virtual generated']
+  page_loaded_at datetime
+  expires_at datetime [not null]
+  consumed_at datetime
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table refund_request {
+  refund_request_id int [pk, increment]
+  refund_reference varchar(50) [not null, unique]
+  business_unit_id int [not null]
+  customer_id int [not null]
+  order_id int
+  sale_id int
+  payment_id int
+  channel refund_request_channel_enum [not null, default: 'online']
+  requested_amount decimal(12,2) [not null]
+  approved_amount decimal(12,2)
+  customer_reason text [not null]
+  supporting_evidence text
+  request_status refund_request_request_status_enum [not null, default: 'pending']
+  decided_by_employee_id int
+  decided_at datetime
+  rejection_reason text
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+// ==========================================================================
+// Group: Delivery_COD_Remittance (#0284C7)
+// ==========================================================================
+
+Table zamboanga_barangay {
+  barangay_id int [pk, increment]
+  barangay_name varchar(100) [not null, unique]
+  district zamboanga_barangay_district_enum [not null]
+  latitude decimal(9,6) [not null]
+  longitude decimal(9,6) [not null]
+  is_active tinyint [not null, default: 1]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table business_unit_delivery_barangay {
+  business_unit_id int [not null]
+  barangay_id int [not null]
+  is_active tinyint [not null, default: 1]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (business_unit_id, barangay_id) [pk]
+  }
+}
+
+Table rider_application {
+  application_id int [pk, increment]
+  user_id int [not null]
+  first_name varchar(100)
+  middle_name varchar(100)
+  last_name varchar(100)
+  phone_number varchar(30)
+  license_number varchar(60)
+  vehicle_type varchar(60)
+  plate_number varchar(30)
+  license_image_path varchar(255)
+  notes text
+  status rider_application_status_enum [not null, default: 'PENDING']
+  reviewed_by_user_id int
+  review_notes text
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+  reviewed_at datetime
+}
+
+Table delivery_attempt {
+  attempt_id bigint [pk, increment]
+  order_id int [not null]
+  business_unit_id int [not null]
+  attempt_number tinyint [not null]
+  courier_employee_id int [not null]
+  dispatched_by_user_id int [not null]
+  dispatched_at datetime
+  outcome delivery_attempt_outcome_enum [not null, default: 'in_progress']
+  active_order_id int [unique, note: 'virtual generated']
+  failure_reason varchar(255)
+  failed_at datetime
+  completed_at datetime
+  confirmed_items_match tinyint [not null, default: 0]
+  confirmed_quantities_match tinyint [not null, default: 0]
+  confirmed_no_damage tinyint [not null, default: 0]
+  confirmed_by_employee_id int
+  confirmed_at datetime
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (order_id, attempt_number) [unique, name: 'uk_da_order_attempt_num']
+  }
+}
+
+Table courier_cod_remittance {
+  remittance_id bigint [pk, increment]
+  remittance_reference varchar(50) [not null, unique]
+  business_unit_id int [not null]
+  courier_employee_id int [not null]
+  expected_total decimal(12,2) [not null]
+  remitted_total decimal(12,2) [not null]
+  verified_total decimal(12,2)
+  remittance_status courier_cod_remittance_remittance_status_enum [not null, default: 'submitted']
+  submitted_at datetime [not null]
+  verified_by_employee_id int
+  verified_at datetime
+  notes varchar(500)
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (remittance_id, business_unit_id) [unique, name: 'uk_cod_remit_id_bu']
+  }
+}
+
+Table courier_cod_remittance_allocation {
+  allocation_id bigint [pk, increment]
+  remittance_id bigint [not null]
+  payment_id int [not null]
+  order_id int [not null]
+  business_unit_id int [not null]
+  expected_amount decimal(12,2) [not null]
+  allocated_amount decimal(12,2) [not null]
+  allocation_status courier_cod_remittance_allocation_allocation_status_enum [not null, default: 'active']
+  active_payment_id int [unique, note: 'virtual generated']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (allocation_id, remittance_id, business_unit_id) [unique, name: 'uk_cod_alloc_id_remit_bu']
+    (remittance_id, payment_id) [unique, name: 'uk_cod_alloc_remit_payment']
+  }
+}
+
+Table courier_cod_remittance_receipt_event {
+  receipt_event_id bigint [pk, increment]
+  allocation_id bigint [not null]
+  remittance_id bigint [not null]
+  business_unit_id int [not null]
+  acknowledgment_role courier_cod_remittance_receipt_event_acknowledgment_role_enum [not null]
+  acknowledged_by_employee_id int [not null]
+  acknowledged_by_user_account_id int [not null]
+  acknowledged_at datetime [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (allocation_id, acknowledgment_role) [unique, name: 'uk_cod_receipt_alloc_role']
+  }
+}
+
+Table online_order_remittance_receipt {
+  receipt_id bigint [pk, increment]
+  order_id int [not null, unique]
+  payment_id int [not null, unique]
+  business_unit_id int [not null]
+  acknowledged_by_employee_id int [not null]
+  acknowledged_by_user_account_id int [not null]
+  acknowledged_at datetime [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+// ==========================================================================
+// Group: External_Refs (#94A3B8) — Referenced External Stubs
+// ==========================================================================
+
+Table business_unit {
+  business_unit_id int [pk, increment]
+}
+
+Table branch {
+  branch_id int [pk, increment]
+}
+
+Table customer {
+  customer_id int [pk, increment]
+}
+
+Table employee {
+  employee_id int [pk, increment]
+}
+
+Table user_account {
+  user_account_id int [pk, increment]
+}
+
+Table appointment {
+  appointment_id int [pk, increment]
+}
+
+Table service {
+  service_id int [pk, increment]
+}
+
+Table performed_service {
+  performed_service_id int [pk, increment]
+}
+// ==========================================================================
+// Foreign Key Relationships
+// ==========================================================================
+
+Ref business_product_ibfk_1: business_product.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref business_product_ibfk_2: business_product.product_id > product.product_id [delete: no action, update: no action]
+Ref fk_budb_barangay: business_unit_delivery_barangay.barangay_id > zamboanga_barangay.barangay_id [delete: cascade, update: restrict]
+Ref fk_budb_unit: business_unit_delivery_barangay.business_unit_id > business_unit.business_unit_id [delete: cascade, update: restrict]
+Ref cart_ibfk_1: cart.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref cart_ibfk_2: cart.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref cart_item_ibfk_1: cart_item.cart_id > cart.cart_id [delete: no action, update: no action]
+Ref cart_item_ibfk_2: cart_item.business_product_id > business_product.business_product_id [delete: no action, update: no action]
+Ref fk_chk_att_branch: checkout_attempt.branch_id > branch.branch_id [delete: no action, update: no action]
+Ref fk_chk_att_bu: checkout_attempt.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_chk_att_cart: checkout_attempt.cart_id > cart.cart_id [delete: set null, update: no action]
+Ref fk_chk_att_customer: checkout_attempt.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref fk_chk_att_order: checkout_attempt.order_id > customer_order.order_id [delete: no action, update: no action]
+Ref fk_cod_remit_bu: courier_cod_remittance.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_cod_remit_courier: courier_cod_remittance.courier_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_cod_remit_verifier: courier_cod_remittance.verified_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_cod_alloc_bu: courier_cod_remittance_allocation.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_cod_alloc_order: courier_cod_remittance_allocation.order_id > customer_order.order_id [delete: no action, update: no action]
+Ref fk_cod_alloc_order_bu: courier_cod_remittance_allocation.(order_id, business_unit_id) > customer_order.(order_id, business_unit_id) [delete: no action, update: no action]
+Ref fk_cod_alloc_payment: courier_cod_remittance_allocation.payment_id > payment.payment_id [delete: no action, update: no action]
+Ref fk_cod_alloc_payment_order: courier_cod_remittance_allocation.(payment_id, order_id) > payment.(payment_id, order_id) [delete: no action, update: no action]
+Ref fk_cod_alloc_remittance: courier_cod_remittance_allocation.remittance_id > courier_cod_remittance.remittance_id [delete: restrict, update: no action]
+Ref fk_cod_alloc_remittance_bu: courier_cod_remittance_allocation.(remittance_id, business_unit_id) > courier_cod_remittance.(remittance_id, business_unit_id) [delete: restrict, update: no action]
+Ref fk_cod_receipt_alloc_remit_bu: courier_cod_remittance_receipt_event.(allocation_id, remittance_id, business_unit_id) > courier_cod_remittance_allocation.(allocation_id, remittance_id, business_unit_id) [delete: restrict, update: no action]
+Ref fk_cod_receipt_emp: courier_cod_remittance_receipt_event.acknowledged_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_cod_receipt_user: courier_cod_remittance_receipt_event.acknowledged_by_user_account_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref customer_order_ibfk_1: customer_order.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref customer_order_ibfk_2: customer_order.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref customer_order_ibfk_3: customer_order.branch_id > branch.branch_id [delete: no action, update: no action]
+Ref fk_co_bm_confirmed_emp: customer_order.bm_confirmed_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_co_delivery_barangay: customer_order.delivery_barangay_id > zamboanga_barangay.barangay_id [delete: set null, update: restrict]
+Ref fk_co_recep_confirmed_emp: customer_order.receptionist_confirmed_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_order_deliv_emp: customer_order.delivery_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_order_dispute_resolved_emp: customer_order.dispute_resolved_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_order_failure_classified_emp: customer_order.failure_classified_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_order_void_removed_by_emp: customer_order.void_removed_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_order_void_removed_by_user: customer_order.void_removed_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_order_voided_by_emp: customer_order.voided_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_order_voided_by_user: customer_order.voided_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_da_bu: delivery_attempt.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_da_confirmed_emp: delivery_attempt.confirmed_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_da_courier_emp: delivery_attempt.courier_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_da_dispatched_user: delivery_attempt.dispatched_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_da_order_bu: delivery_attempt.(order_id, business_unit_id) > customer_order.(order_id, business_unit_id) [delete: restrict, update: no action]
+Ref fk_ii_service_id: invoice_item.service_id > service.service_id [delete: restrict, update: restrict]
+Ref invoice_item_ibfk_1: invoice_item.invoice_id > service_invoice.invoice_id [delete: no action, update: no action]
+Ref invoice_item_ibfk_2: invoice_item.performed_service_id > performed_service.performed_service_id [delete: no action, update: no action]
+Ref fk_online_remit_receipt_bu: online_order_remittance_receipt.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_online_remit_receipt_emp: online_order_remittance_receipt.acknowledged_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_online_remit_receipt_order_bu: online_order_remittance_receipt.(order_id, business_unit_id) > customer_order.(order_id, business_unit_id) [delete: restrict, update: no action]
+Ref fk_online_remit_receipt_payment_order: online_order_remittance_receipt.(payment_id, order_id) > payment.(payment_id, order_id) [delete: restrict, update: no action]
+Ref fk_online_remit_receipt_user: online_order_remittance_receipt.acknowledged_by_user_account_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_ops_appointment: online_payment_session.appointment_id > appointment.appointment_id [delete: no action, update: no action]
+Ref fk_ops_attempt: online_payment_session.attempt_id > checkout_attempt.attempt_id [delete: no action, update: no action]
+Ref fk_ops_business_unit: online_payment_session.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_ops_customer: online_payment_session.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref order_item_ibfk_1: order_item.order_id > customer_order.order_id [delete: no action, update: no action]
+Ref order_item_ibfk_2: order_item.business_product_id > business_product.business_product_id [delete: no action, update: no action]
+Ref fk_payment_attempt: payment.attempt_id > checkout_attempt.attempt_id [delete: no action, update: no action]
+Ref fk_payment_collected_emp: payment.collected_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_payment_refund_request: payment.refund_request_id > refund_request.refund_request_id [delete: no action, update: no action]
+Ref payment_ibfk_1: payment.invoice_id > service_invoice.invoice_id [delete: no action, update: no action]
+Ref payment_ibfk_2: payment.sale_id > sale.sale_id [delete: no action, update: no action]
+Ref payment_ibfk_3: payment.order_id > customer_order.order_id [delete: no action, update: no action]
+Ref payment_ibfk_4: payment.original_payment_id > payment.payment_id [delete: no action, update: no action]
+Ref refund_request_ibfk_1: refund_request.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref refund_request_ibfk_2: refund_request.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref refund_request_ibfk_3: refund_request.order_id > customer_order.order_id [delete: no action, update: no action]
+Ref refund_request_ibfk_4: refund_request.sale_id > sale.sale_id [delete: no action, update: no action]
+Ref refund_request_ibfk_5: refund_request.payment_id > payment.payment_id [delete: no action, update: no action]
+Ref refund_request_ibfk_6: refund_request.decided_by_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_rider_app_reviewer: rider_application.reviewed_by_user_id > user_account.user_account_id [delete: set null, update: restrict]
+Ref fk_rider_app_user: rider_application.user_id > user_account.user_account_id [delete: cascade, update: restrict]
+Ref sale_ibfk_1: sale.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref sale_ibfk_2: sale.branch_id > branch.branch_id [delete: no action, update: no action]
+Ref sale_ibfk_3: sale.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref sale_ibfk_4: sale.employee_id > employee.employee_id [delete: no action, update: no action]
+Ref sale_item_ibfk_1: sale_item.sale_id > sale.sale_id [delete: no action, update: no action]
+Ref sale_item_ibfk_2: sale_item.business_product_id > business_product.business_product_id [delete: no action, update: no action]
+Ref fk_si_billed_by_employee: service_invoice.billed_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref service_invoice_ibfk_1: service_invoice.appointment_id > appointment.appointment_id [delete: no action, update: no action]
+
+// ==========================================================================
+// Color-Coded Table Groups
+// ==========================================================================
+
+TableGroup Ecommerce_Sales_Billing [color: #059669] {
+  product
+  business_product
+  cart
+  cart_item
+  checkout_attempt
+  customer_order
+  order_item
+  sale
+  sale_item
+  service_invoice
+  invoice_item
+  payment
+  online_payment_session
+  refund_request
+}
+
+TableGroup Delivery_COD_Remittance [color: #0284C7] {
+  zamboanga_barangay
+  business_unit_delivery_barangay
+  rider_application
+  delivery_attempt
+  courier_cod_remittance
+  courier_cod_remittance_allocation
+  courier_cod_remittance_receipt_event
+  online_order_remittance_receipt
+}
+
+TableGroup External_Refs [color: #94A3B8] {
+  business_unit
+  branch
+  customer
+  employee
+  user_account
+  appointment
+  service
+  performed_service
+}

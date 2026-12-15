@@ -1,0 +1,805 @@
+Project PawCarino_Booking_Clinical {
+  database_type: 'MySQL'
+  Note: 'PawCarino Feature Diagram 02 — Appointments/Grooming and Veterinary Clinical Workflows (Full Columns) with External_Refs stubs.'
+}
+
+// ==========================================================================
+// Enum Definitions
+// ==========================================================================
+
+Enum appointment_appointment_type_enum {
+  "medical"
+  "grooming"
+}
+
+Enum clinical_encounter_assessment_stage_enum {
+  "PRELIMINARY"
+  "INTERIM"
+  "CONFIRMED"
+}
+
+Enum clinical_encounter_encounter_type_enum {
+  "INITIAL"
+  "SAME_DAY_RETURN"
+  "REVISIT"
+}
+
+Enum clinical_encounter_finalization_type_enum {
+  "VETERINARIAN"
+  "NURSE_PROCEDURE"
+}
+
+Enum clinical_encounter_intake_status_enum {
+  "DRAFT"
+  "COMPLETED"
+  "SKIPPED"
+}
+
+Enum clinical_encounter_visit_status_enum {
+  "IN_PROGRESS"
+  "AWAITING_TEST_RESULTS"
+  "FINALIZED"
+  "CLOSED_INCOMPLETE"
+}
+
+Enum medical_diagnostic_test_status_enum {
+  "PENDING"
+  "IN_PROGRESS"
+  "RESULTS_SUBMITTED"
+  "COMPLETED"
+  "CANCELLED"
+}
+
+Enum medical_diagnostic_test_test_category_enum {
+  "BLOOD_WORK"
+  "URINALYSIS"
+  "IMAGING"
+  "CYTOLOGY"
+  "PARASITOLOGY"
+  "MICROBIOLOGY"
+  "CARDIOLOGY"
+  "OTHER"
+}
+
+Enum medical_diagnostic_test_testing_location_enum {
+  "IN_HOUSE"
+  "EXTERNAL_REFERRAL"
+}
+
+Enum medical_prescription_collection_status_enum {
+  "EXTERNAL_OR_UNFULFILLED"
+  "PENDING_CLINIC_PICKUP"
+  "COLLECTED"
+}
+
+Enum medical_prescription_rx_status_enum {
+  "ACTIVE"
+  "COMPLETED"
+  "DISCONTINUED"
+}
+
+Enum medical_record_assessment_stage_enum {
+  "PRELIMINARY"
+  "INTERIM"
+  "CONFIRMED"
+}
+
+Enum medical_record_finalization_type_enum {
+  "VETERINARIAN"
+  "NURSE_PROCEDURE"
+}
+
+Enum medical_record_record_status_enum {
+  "IN_PROGRESS"
+  "AWAITING_TEST_RESULTS"
+  "FINALIZED"
+  "REVISED"
+  "CLOSED_INCOMPLETE"
+}
+
+Enum medical_record_revision_assessment_stage_enum {
+  "PRELIMINARY"
+  "INTERIM"
+  "CONFIRMED"
+}
+
+Enum medical_record_revision_event_type_enum {
+  "ASSESSMENT_TAB"
+  "FINALIZED"
+  "REVISED"
+  "POST_FINALIZATION_ADDENDUM"
+  "CLOSED_INCOMPLETE"
+  "REOPENED"
+}
+
+Enum medical_treatment_status_enum {
+  "PLANNED"
+  "IN_PROGRESS"
+  "ADMINISTERED"
+  "DISCONTINUED"
+}
+
+Enum medical_treatment_treatment_type_enum {
+  "PROCEDURE"
+  "MEDICATION_ADMINISTERED"
+  "VACCINATION"
+  "FLUID_THERAPY"
+  "WOUND_CARE"
+  "DENTAL"
+  "SURGICAL"
+  "OTHER"
+}
+
+Enum performed_service_performed_status_enum {
+  "pending"
+  "in_progress"
+  "completed"
+  "cancelled"
+}
+
+Enum performed_service_progress_log_new_status_enum {
+  "pending"
+  "in_progress"
+  "completed"
+  "cancelled"
+}
+
+Enum performed_service_progress_log_previous_status_enum {
+  "pending"
+  "in_progress"
+  "completed"
+  "cancelled"
+}
+
+Enum requested_pet_service_request_status_enum {
+  "pending"
+  "approved"
+  "declined"
+}
+
+Enum service_grooming_category_enum {
+  "Bathing & Brushing"
+  "Styling"
+  "Wellness"
+  "Specialized"
+}
+
+Enum service_service_category_enum {
+  "medical"
+  "grooming"
+}
+
+Enum service_service_status_enum {
+  "active"
+  "inactive"
+}
+
+// ==========================================================================
+// Group: Appointments_Grooming (#9333EA)
+// ==========================================================================
+
+Table service {
+  service_id int [pk, increment]
+  service_name varchar(200) [not null]
+  service_category service_service_category_enum [not null]
+  requires_veterinarian tinyint [not null, default: 1]
+  grooming_category service_grooming_category_enum
+  description text
+  base_price decimal(10,2) [not null]
+  estimated_duration_minutes int [not null, default: 30]
+  additional_duration_rate decimal(10,2) [not null, default: 0.00]
+  additional_employee_fee decimal(10,2) [not null, default: 0.00]
+  service_status service_service_status_enum [not null, default: 'active']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table appointment {
+  appointment_id int [pk, increment]
+  business_unit_id int [not null]
+  branch_id int [not null]
+  customer_id int [not null]
+  appointment_status_id int [not null]
+  appointment_type appointment_appointment_type_enum [not null]
+  is_walk_in tinyint [not null, default: 0]
+  walk_in_arrived_at datetime
+  walk_in_claimed_at datetime
+  walk_in_claimed_by_employee_id int
+  preferred_date date [not null]
+  preferred_time time
+  appointment_begin datetime
+  appointment_end datetime
+  proposed_start_at datetime
+  proposed_end_at datetime
+  proposal_expires_at datetime
+  counter_proposal_count tinyint [not null, default: 0]
+  expiration_reason varchar(255)
+  confirmed_at datetime
+  checked_in_at datetime
+  checked_in_by_user_id int
+  checked_in_by_employee_id int
+  started_at datetime
+  started_by_employee_id int
+  completed_at datetime
+  completed_by_employee_id int
+  cancellation_reason varchar(100)
+  cancelled_by_user_id int
+  cancelled_by_employee_id int
+  cancelled_at datetime
+  no_show_at datetime
+  no_show_by_employee_id int
+  no_show_reason varchar(255)
+  notes text
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (appointment_id, business_unit_id) [unique, name: 'uq_appt_id_unit']
+    (appointment_id, business_unit_id, customer_id) [unique, name: 'uq_appt_id_unit_customer']
+  }
+}
+
+Table appointment_status {
+  appointment_status_id int [pk, increment]
+  status_name varchar(50) [not null, unique]
+  description varchar(255)
+  sort_order int [not null, default: 0]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table appointment_pet {
+  appointment_pet_id int [pk, increment]
+  appointment_id int [not null]
+  pet_id int [not null]
+
+  indexes {
+    (appointment_id, pet_id) [unique, name: 'uk_appointment_pet']
+    (appointment_pet_id, appointment_id) [unique, name: 'uq_appt_pet_id_appt']
+    (appointment_pet_id, appointment_id, pet_id) [unique, name: 'uq_appt_pet_id_appt_pet']
+  }
+}
+
+Table appointment_grooming_participant {
+  participant_id bigint [pk, increment]
+  appointment_id int [not null]
+  business_unit_id int [not null, default: 3]
+  employee_id int [not null]
+  position_snapshot varchar(100) [not null]
+  first_participated_at datetime [not null]
+  last_participated_at datetime [not null]
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (appointment_id, employee_id) [unique, name: 'uq_agp_appt_employee']
+  }
+}
+
+Table requested_pet_service {
+  requested_pet_service_id int [pk, increment]
+  appointment_pet_id int [not null]
+  service_id int [not null]
+  requested_price decimal(10,2) [not null]
+  request_status requested_pet_service_request_status_enum [not null, default: 'pending']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (appointment_pet_id, service_id) [unique, name: 'uk_pet_service']
+  }
+}
+
+Table performed_service {
+  performed_service_id int [pk, increment]
+  requested_pet_service_id int
+  appointment_pet_id int [not null]
+  service_id int [not null]
+  performed_price decimal(10,2) [not null]
+  quantity int [not null, default: 1]
+  performed_status performed_service_performed_status_enum [not null, default: 'pending']
+  performer_employee_id int
+  notes text
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (performed_service_id, appointment_pet_id) [unique, name: 'uq_ps_id_appt_pet']
+  }
+}
+
+Table performed_service_progress_log {
+  progress_log_id bigint [pk, increment]
+  performed_service_id int [not null]
+  appointment_pet_id int [not null]
+  appointment_id int [not null]
+  business_unit_id int [not null, default: 3]
+  previous_status performed_service_progress_log_previous_status_enum
+  new_status performed_service_progress_log_new_status_enum [not null]
+  actor_user_id int [not null]
+  actor_employee_id int
+  actor_position_snapshot varchar(100)
+  is_correction tinyint [not null, default: 0]
+  correction_reason varchar(500)
+  notes text
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+// ==========================================================================
+// Group: Veterinary_Clinical (#E11D48)
+// ==========================================================================
+
+Table clinical_encounter {
+  encounter_id int [pk, increment]
+  medical_record_id int [not null]
+  business_unit_id int [not null, default: 2]
+  pet_id int [not null]
+  customer_id int [not null]
+  appointment_id int
+  appointment_pet_id int
+  encounter_type clinical_encounter_encounter_type_enum [not null, default: 'INITIAL']
+  visit_number int [not null, default: 1]
+  encounter_started_at datetime [not null]
+  visit_status clinical_encounter_visit_status_enum [not null, default: 'IN_PROGRESS']
+  care_track varchar(32) [not null, default: 'STANDARD_CONSULTATION']
+  attending_employee_id int
+  assessment_stage clinical_encounter_assessment_stage_enum [not null, default: 'PRELIMINARY']
+  chief_complaint varchar(500)
+  initial_assessment_completed_at datetime
+  is_locked tinyint [not null, default: 0]
+  locked_at datetime
+  locked_by_employee_id int
+  presenting_complaint text
+  symptom_onset varchar(255)
+  medical_history text
+  current_medications text
+  known_allergies text
+  additional_details text
+  weight_kg decimal(6,2)
+  temperature_c decimal(4,1)
+  heart_rate_bpm smallint
+  respiratory_rate_rpm smallint
+  hydration_status varchar(80)
+  crt_seconds varchar(40)
+  mucous_membranes varchar(80)
+  body_condition_score tinyint
+  weight_omitted_reason varchar(255)
+  temperature_omitted_reason varchar(255)
+  heart_rate_omitted_reason varchar(255)
+  respiratory_rate_omitted_reason varchar(255)
+  nursing_observations text
+  intake_status clinical_encounter_intake_status_enum [not null, default: 'DRAFT']
+  intake_recorded_by_employee_id int
+  intake_completed_at datetime
+  vet_exam_findings text
+  examined_by_employee_id int
+  examined_at datetime
+  soap_assessment text
+  soap_plan text
+  declined_diagnostics_notes text
+  home_care_instructions text
+  warning_signs text
+  follow_up_instructions text
+  recommended_follow_up_date date
+  revisit_required tinyint [not null, default: 0]
+  discharge_issued_by_employee_id int
+  discharge_issued_at datetime
+  finalized_at datetime
+  finalized_by_employee_id int
+  finalized_by_role varchar(32)
+  finalized_by_user_id int
+  finalization_type clinical_encounter_finalization_type_enum
+  has_post_finalization_addendum tinyint [not null, default: 0]
+  closed_incomplete_at datetime
+  closed_incomplete_by_employee_id int
+  closed_incomplete_by_user_id int
+  closed_incomplete_reason varchar(500)
+  created_by_user_id int
+  updated_by_user_id int
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (encounter_id, medical_record_id, business_unit_id) [unique, name: 'uq_ce_id_record_unit']
+  }
+}
+
+Table consultation_participants {
+  id int [pk, increment]
+  medical_record_id int [not null]
+  encounter_id int
+  business_unit_id int [not null, default: 2]
+  employee_id int [not null]
+  added_by_user_id int
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (encounter_id, employee_id) [unique, name: 'uk_cp_enc_emp']
+  }
+}
+
+Table medical_record {
+  medical_record_id int [pk, increment]
+  record_number varchar(32) [not null, unique]
+  business_unit_id int [not null, default: 2]
+  appointment_id int
+  appointment_pet_id int
+  pet_id int [not null, unique]
+  customer_id int [not null]
+  attending_employee_id int
+  consultation_date date [not null]
+  encounter_started_at datetime [not null]
+  initial_assessment_completed_at datetime
+  record_status medical_record_record_status_enum [not null, default: 'IN_PROGRESS']
+  assessment_stage medical_record_assessment_stage_enum [not null, default: 'PRELIMINARY']
+  weight_kg decimal(6,2)
+  temperature_c decimal(4,1)
+  heart_rate_bpm smallint
+  respiratory_rate_rpm smallint
+  hydration_status varchar(80)
+  crt_seconds varchar(40)
+  mucous_membranes varchar(80)
+  body_condition_score tinyint
+  physical_notes text
+  chief_complaint varchar(255)
+  soap_subjective text
+  soap_objective text
+  soap_assessment text
+  soap_plan text
+  declined_diagnostics_notes text
+  revision_count int [not null, default: 0]
+  has_post_finalization_addendum tinyint [not null, default: 0]
+  finalized_at datetime
+  finalized_by_employee_id int
+  finalized_by_user_id int
+  finalization_type medical_record_finalization_type_enum
+  last_revised_at datetime
+  last_revised_by_employee_id int
+  last_revised_by_user_id int
+  closed_incomplete_at datetime
+  closed_incomplete_by_employee_id int
+  closed_incomplete_by_user_id int
+  closed_incomplete_reason varchar(500)
+  home_care_instructions text
+  warning_signs text
+  follow_up_instructions text
+  recommended_follow_up_date date
+  revisit_required tinyint [not null, default: 0]
+  discharge_issued_by_employee_id int
+  discharge_issued_at datetime
+  created_by_user_id int
+  updated_by_user_id int
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (medical_record_id, business_unit_id) [unique, name: 'uq_mr_id_unit']
+    (medical_record_id, business_unit_id, pet_id) [unique, name: 'uq_mr_id_unit_pet']
+    (medical_record_id, business_unit_id, pet_id, customer_id) [unique, name: 'uq_mr_id_unit_pet_cust']
+  }
+}
+
+Table medical_record_addenda {
+  id int [pk, increment]
+  medical_record_id int [not null]
+  encounter_id int
+  business_unit_id int [not null, default: 2]
+  employee_id int
+  user_account_id int
+  author_role varchar(40) [not null]
+  note_body text [not null]
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table medical_record_revision {
+  revision_id int [pk, increment]
+  medical_record_id int [not null]
+  business_unit_id int [not null, default: 2]
+  encounter_id int
+  revision_number int [not null]
+  event_type medical_record_revision_event_type_enum [not null]
+  assessment_stage medical_record_revision_assessment_stage_enum
+  revision_reason varchar(500) [not null]
+  snapshot_json json [not null]
+  changed_fields_json json
+  actor_employee_id int
+  actor_user_id int [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (medical_record_id, revision_number) [unique, name: 'uq_mrr_record_rev']
+  }
+}
+
+Table medical_treatment {
+  treatment_id int [pk, increment]
+  medical_record_id int [not null]
+  encounter_id int
+  business_unit_id int [not null, default: 2]
+  pet_id int [not null]
+  treatment_type medical_treatment_treatment_type_enum [not null, default: 'PROCEDURE']
+  treatment_name varchar(200) [not null]
+  dosage_or_details varchar(255)
+  route varchar(80)
+  batch_lot_number varchar(80)
+  status medical_treatment_status_enum [not null, default: 'ADMINISTERED']
+  administered_by_employee_id int
+  administered_at datetime
+  clinical_notes text
+  owner_consent_logged tinyint [not null, default: 0]
+  is_locked tinyint [not null, default: 0]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table medical_prescription {
+  prescription_id int [pk, increment]
+  prescription_number varchar(32) [not null, unique]
+  medical_record_id int [not null]
+  encounter_id int
+  business_unit_id int [not null, default: 2]
+  pet_id int [not null]
+  customer_id int [not null]
+  prescribed_by_employee_id int
+  prescribed_by_user_id int [not null]
+  medication_name varchar(200) [not null]
+  strength varchar(80)
+  dosage varchar(120) [not null]
+  route varchar(60) [not null, default: 'Oral (PO)']
+  frequency varchar(120) [not null]
+  duration varchar(120) [not null]
+  quantity varchar(80)
+  refills_allowed tinyint [not null, default: 0]
+  is_clinic_pickup_only tinyint [not null, default: 0]
+  instructions text [not null]
+  rx_status medical_prescription_rx_status_enum [not null, default: 'ACTIVE']
+  collection_status medical_prescription_collection_status_enum [not null, default: 'EXTERNAL_OR_UNFULFILLED']
+  collected_at datetime
+  collected_by_employee_id int
+  status_reason varchar(255)
+  issued_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table medical_diagnostic_test {
+  diagnostic_test_id int [pk, increment]
+  medical_record_id int [not null]
+  encounter_id int
+  business_unit_id int [not null, default: 2]
+  pet_id int [not null]
+  test_name varchar(200) [not null]
+  test_category medical_diagnostic_test_test_category_enum [not null, default: 'BLOOD_WORK']
+  referral_reference_code varchar(40)
+  testing_location medical_diagnostic_test_testing_location_enum [not null, default: 'IN_HOUSE']
+  suggested_facility_name varchar(200)
+  suggested_facility_address varchar(300)
+  prep_instructions text
+  status medical_diagnostic_test_status_enum [not null, default: 'PENDING']
+  ordered_by_employee_id int
+  ordered_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+  result_summary text
+  reference_range varchar(255)
+  clinical_interpretation text
+  is_abnormal tinyint [not null, default: 0]
+  result_recorded_by_employee_id int
+  result_recorded_at datetime
+  reviewed_by_employee_id int
+  reviewed_at datetime
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (diagnostic_test_id, medical_record_id, business_unit_id) [unique, name: 'uq_mdt_id_record_unit']
+  }
+}
+
+Table diagnostic_report_file {
+  report_file_id int [pk, increment]
+  medical_record_id int [not null]
+  business_unit_id int [not null, default: 2]
+  pet_id int [not null]
+  report_series_key varchar(64) [not null]
+  version_number int [not null]
+  is_active tinyint [not null, default: 1]
+  superseded_by_file_id int
+  superseded_reason varchar(500)
+  file_path varchar(500) [not null]
+  original_filename varchar(255) [not null]
+  mime_type varchar(120) [not null]
+  file_size_bytes bigint [not null]
+  external_facility_name varchar(200)
+  result_reported_date date
+  uploaded_by_employee_id int
+  uploaded_by_user_id int [not null]
+  uploaded_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (report_file_id, medical_record_id, business_unit_id) [unique, name: 'uq_drf_id_record_unit']
+    (report_file_id, medical_record_id, business_unit_id, report_series_key) [unique, name: 'uq_drf_id_record_unit_series']
+    (medical_record_id, report_series_key, version_number) [unique, name: 'uq_drf_record_series_ver']
+  }
+}
+
+Table diagnostic_test_report_file {
+  diagnostic_test_id int [not null]
+  report_file_id int [not null]
+  medical_record_id int [not null]
+  business_unit_id int [not null, default: 2]
+  linked_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (diagnostic_test_id, report_file_id) [pk]
+  }
+}
+
+// ==========================================================================
+// Group: External_Refs (#94A3B8) — Referenced External Stubs
+// ==========================================================================
+
+Table business_unit {
+  business_unit_id int [pk, increment]
+}
+
+Table branch {
+  branch_id int [pk, increment]
+}
+
+Table customer {
+  customer_id int [pk, increment]
+}
+
+Table pet {
+  pet_id int [pk, increment]
+  customer_id int [not null]
+
+  indexes {
+    (pet_id, customer_id) [unique, name: 'uq_pet_id_customer']
+  }
+}
+
+Table employee {
+  employee_id int [pk, increment]
+  business_unit_id int
+
+  indexes {
+    (employee_id, business_unit_id) [unique, name: 'uq_employee_id_unit']
+  }
+}
+
+Table user_account {
+  user_account_id int [pk, increment]
+}
+// ==========================================================================
+// Foreign Key Relationships
+// ==========================================================================
+
+Ref appointment_ibfk_1: appointment.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref appointment_ibfk_2: appointment.branch_id > branch.branch_id [delete: no action, update: no action]
+Ref appointment_ibfk_3: appointment.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref appointment_ibfk_4: appointment.appointment_status_id > appointment_status.appointment_status_id [delete: no action, update: no action]
+Ref fk_appt_cancelled_by_emp: appointment.cancelled_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_appt_cancelled_by_user: appointment.cancelled_by_user_id > user_account.user_account_id [delete: set null, update: restrict]
+Ref fk_appt_checked_in_by_emp: appointment.checked_in_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_appt_checked_in_by_user: appointment.checked_in_by_user_id > user_account.user_account_id [delete: set null, update: restrict]
+Ref fk_appt_completed_by_emp: appointment.completed_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_appt_no_show_by_emp: appointment.no_show_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_appt_started_by_emp: appointment.started_by_employee_id > employee.employee_id [delete: set null, update: restrict]
+Ref fk_agp_appt_unit: appointment_grooming_participant.(appointment_id, business_unit_id) > appointment.(appointment_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_agp_business_unit: appointment_grooming_participant.business_unit_id > business_unit.business_unit_id [delete: restrict, update: restrict]
+Ref fk_agp_emp_unit: appointment_grooming_participant.(employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref appointment_pet_ibfk_1: appointment_pet.appointment_id > appointment.appointment_id [delete: no action, update: no action]
+Ref appointment_pet_ibfk_2: appointment_pet.pet_id > pet.pet_id [delete: no action, update: no action]
+Ref fk_ce_appt_pet_match: clinical_encounter.(appointment_pet_id, appointment_id, pet_id) > appointment_pet.(appointment_pet_id, appointment_id, pet_id) [delete: restrict, update: restrict]
+Ref fk_ce_appt_unit_owner: clinical_encounter.(appointment_id, business_unit_id, customer_id) > appointment.(appointment_id, business_unit_id, customer_id) [delete: restrict, update: restrict]
+Ref fk_ce_attending_emp_unit: clinical_encounter.(attending_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_business_unit: clinical_encounter.business_unit_id > business_unit.business_unit_id [delete: restrict, update: restrict]
+Ref fk_ce_closed_emp_unit: clinical_encounter.(closed_incomplete_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_discharge_emp_unit: clinical_encounter.(discharge_issued_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_examined_emp_unit: clinical_encounter.(examined_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_finalized_emp_unit: clinical_encounter.(finalized_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_intake_emp_unit: clinical_encounter.(intake_recorded_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_locked_emp_unit: clinical_encounter.(locked_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_ce_record_unit_pet_cust: clinical_encounter.(medical_record_id, business_unit_id, pet_id, customer_id) > medical_record.(medical_record_id, business_unit_id, pet_id, customer_id) [delete: restrict, update: restrict]
+Ref fk_cp_added_by: consultation_participants.added_by_user_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_cp_employee: consultation_participants.employee_id > employee.employee_id [delete: restrict, update: restrict]
+Ref fk_cp_encounter_record_unit: consultation_participants.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_cp_record_unit: consultation_participants.(medical_record_id, business_unit_id) > medical_record.(medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_drf_business_unit: diagnostic_report_file.business_unit_id > business_unit.business_unit_id [delete: restrict, update: restrict]
+Ref fk_drf_record_unit_pet: diagnostic_report_file.(medical_record_id, business_unit_id, pet_id) > medical_record.(medical_record_id, business_unit_id, pet_id) [delete: restrict, update: restrict]
+Ref fk_drf_superseded_by: diagnostic_report_file.(superseded_by_file_id, medical_record_id, business_unit_id, report_series_key) > diagnostic_report_file.(report_file_id, medical_record_id, business_unit_id, report_series_key) [delete: restrict, update: restrict]
+Ref fk_drf_uploaded_emp_unit: diagnostic_report_file.(uploaded_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_drf_uploaded_user: diagnostic_report_file.uploaded_by_user_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_dtrf_report_record_unit: diagnostic_test_report_file.(report_file_id, medical_record_id, business_unit_id) > diagnostic_report_file.(report_file_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_dtrf_test_record_unit: diagnostic_test_report_file.(diagnostic_test_id, medical_record_id, business_unit_id) > medical_diagnostic_test.(diagnostic_test_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mdt_encounter_record_unit: medical_diagnostic_test.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mdt_ordered_emp_unit: medical_diagnostic_test.(ordered_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mdt_pet: medical_diagnostic_test.pet_id > pet.pet_id [delete: restrict, update: no action]
+Ref fk_mdt_record_unit_pet: medical_diagnostic_test.(medical_record_id, business_unit_id, pet_id) > medical_record.(medical_record_id, business_unit_id, pet_id) [delete: restrict, update: restrict]
+Ref fk_mdt_recorded_emp_unit: medical_diagnostic_test.(result_recorded_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mdt_reviewed_emp_unit: medical_diagnostic_test.(reviewed_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mdt_unit: medical_diagnostic_test.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_mp_collected_emp_unit: medical_prescription.(collected_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mp_customer: medical_prescription.customer_id > customer.customer_id [delete: restrict, update: no action]
+Ref fk_mp_encounter_record_unit: medical_prescription.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mp_pet: medical_prescription.pet_id > pet.pet_id [delete: restrict, update: no action]
+Ref fk_mp_prescriber_emp_unit: medical_prescription.(prescribed_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mp_prescriber_user: medical_prescription.prescribed_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_mp_record_unit_pet_cust: medical_prescription.(medical_record_id, business_unit_id, pet_id, customer_id) > medical_record.(medical_record_id, business_unit_id, pet_id, customer_id) [delete: restrict, update: restrict]
+Ref fk_mp_unit: medical_prescription.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_mr_appt_pet_match: medical_record.(appointment_pet_id, appointment_id, pet_id) > appointment_pet.(appointment_pet_id, appointment_id, pet_id) [delete: restrict, update: restrict]
+Ref fk_mr_appt_unit_owner: medical_record.(appointment_id, business_unit_id, customer_id) > appointment.(appointment_id, business_unit_id, customer_id) [delete: restrict, update: restrict]
+Ref fk_mr_attending_emp_unit: medical_record.(attending_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mr_business_unit: medical_record.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_mr_closed_emp_unit: medical_record.(closed_incomplete_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mr_closed_user: medical_record.closed_incomplete_by_user_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_mr_created_user: medical_record.created_by_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref fk_mr_customer: medical_record.customer_id > customer.customer_id [delete: restrict, update: no action]
+Ref fk_mr_discharge_emp_unit: medical_record.(discharge_issued_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mr_finalized_emp_unit: medical_record.(finalized_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mr_finalized_user: medical_record.finalized_by_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref fk_mr_pet: medical_record.pet_id > pet.pet_id [delete: restrict, update: no action]
+Ref fk_mr_pet_owner: medical_record.(pet_id, customer_id) > pet.(pet_id, customer_id) [delete: restrict, update: restrict]
+Ref fk_mr_revised_emp_unit: medical_record.(last_revised_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mr_revised_user: medical_record.last_revised_by_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref fk_mr_updated_user: medical_record.updated_by_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref fk_mra_employee: medical_record_addenda.employee_id > employee.employee_id [delete: restrict, update: restrict]
+Ref fk_mra_encounter_record_unit: medical_record_addenda.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mra_record_unit: medical_record_addenda.(medical_record_id, business_unit_id) > medical_record.(medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mra_user: medical_record_addenda.user_account_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_mrr_actor_emp_unit: medical_record_revision.(actor_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mrr_actor_user: medical_record_revision.actor_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_mrr_encounter_record_unit: medical_record_revision.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mrr_record_unit: medical_record_revision.(medical_record_id, business_unit_id) > medical_record.(medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mt_admin_emp_unit: medical_treatment.(administered_by_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mt_encounter_record_unit: medical_treatment.(encounter_id, medical_record_id, business_unit_id) > clinical_encounter.(encounter_id, medical_record_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_mt_pet: medical_treatment.pet_id > pet.pet_id [delete: restrict, update: no action]
+Ref fk_mt_record_unit_pet: medical_treatment.(medical_record_id, business_unit_id, pet_id) > medical_record.(medical_record_id, business_unit_id, pet_id) [delete: restrict, update: restrict]
+Ref fk_mt_unit: medical_treatment.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref performed_service_ibfk_1: performed_service.requested_pet_service_id > requested_pet_service.requested_pet_service_id [delete: no action, update: no action]
+Ref performed_service_ibfk_2: performed_service.appointment_pet_id > appointment_pet.appointment_pet_id [delete: no action, update: no action]
+Ref performed_service_ibfk_3: performed_service.service_id > service.service_id [delete: no action, update: no action]
+Ref performed_service_ibfk_4: performed_service.performer_employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_pspl_actor_emp_unit: performed_service_progress_log.(actor_employee_id, business_unit_id) > employee.(employee_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_pspl_actor_user: performed_service_progress_log.actor_user_id > user_account.user_account_id [delete: restrict, update: restrict]
+Ref fk_pspl_appt_pet_appt: performed_service_progress_log.(appointment_pet_id, appointment_id) > appointment_pet.(appointment_pet_id, appointment_id) [delete: restrict, update: restrict]
+Ref fk_pspl_appt_unit: performed_service_progress_log.(appointment_id, business_unit_id) > appointment.(appointment_id, business_unit_id) [delete: restrict, update: restrict]
+Ref fk_pspl_business_unit: performed_service_progress_log.business_unit_id > business_unit.business_unit_id [delete: restrict, update: restrict]
+Ref fk_pspl_ps_appt_pet: performed_service_progress_log.(performed_service_id, appointment_pet_id) > performed_service.(performed_service_id, appointment_pet_id) [delete: restrict, update: restrict]
+Ref requested_pet_service_ibfk_1: requested_pet_service.appointment_pet_id > appointment_pet.appointment_pet_id [delete: no action, update: no action]
+Ref requested_pet_service_ibfk_2: requested_pet_service.service_id > service.service_id [delete: no action, update: no action]
+
+// ==========================================================================
+// Color-Coded Table Groups
+// ==========================================================================
+
+TableGroup Appointments_Grooming [color: #9333EA] {
+  service
+  appointment
+  appointment_status
+  appointment_pet
+  appointment_grooming_participant
+  requested_pet_service
+  performed_service
+  performed_service_progress_log
+}
+
+TableGroup Veterinary_Clinical [color: #E11D48] {
+  clinical_encounter
+  consultation_participants
+  medical_record
+  medical_record_addenda
+  medical_record_revision
+  medical_treatment
+  medical_prescription
+  medical_diagnostic_test
+  diagnostic_report_file
+  diagnostic_test_report_file
+}
+
+TableGroup External_Refs [color: #94A3B8] {
+  business_unit
+  branch
+  customer
+  pet
+  employee
+  user_account
+}

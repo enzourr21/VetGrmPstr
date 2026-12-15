@@ -1,0 +1,532 @@
+Project PawCarino_Org_RBAC_HR_Customers {
+  database_type: 'MySQL'
+  Note: 'PawCarino Feature Diagram 01 — Org/RBAC/Auth, Workforce/HR, and Customers/Pets (Full Columns) with External_Refs stubs.'
+}
+
+// ==========================================================================
+// Enum Definitions
+// ==========================================================================
+
+Enum branch_branch_status_enum {
+  "active"
+  "inactive"
+}
+
+Enum business_position_position_status_enum {
+  "active"
+  "inactive"
+}
+
+Enum business_unit_business_unit_status_enum {
+  "active"
+  "inactive"
+}
+
+Enum customer_customer_status_enum {
+  "active"
+  "inactive"
+}
+
+Enum employee_attendance_attendance_status_enum {
+  "free"
+  "occupied_on_duty"
+}
+
+Enum employee_attendance_check_out_type_enum {
+  "MANUAL_EARLY"
+  "AUTO"
+}
+
+Enum employee_attendance_request_request_status_enum {
+  "pending"
+  "approved"
+  "rejected"
+}
+
+Enum employee_attendance_source_enum {
+  "manager_approved"
+  "manager_self_confirm"
+}
+
+Enum employee_employee_status_enum {
+  "active"
+  "inactive"
+}
+
+Enum employee_invitation_email_submission_status_enum {
+  "pending"
+  "submitted"
+  "failed"
+}
+
+Enum employee_invitation_status_enum {
+  "pending"
+  "accepted"
+  "revoked"
+  "expired"
+}
+
+Enum employee_work_status_work_status_enum {
+  "On Duty"
+  "Free"
+  "Not Present"
+}
+
+Enum pet_pet_status_enum {
+  "active"
+  "inactive"
+  "deceased"
+}
+
+Enum pet_sex_enum {
+  "male"
+  "female"
+  "unknown"
+}
+
+Enum user_account_account_status_enum {
+  "active"
+  "inactive"
+  "suspended"
+}
+
+// ==========================================================================
+// Group: Org_RBAC_Auth (#2563EB)
+// ==========================================================================
+
+Table user_account {
+  user_account_id int [pk, increment]
+  email varchar(255) [not null, unique]
+  username varchar(100) [unique]
+  password_hash varchar(255) [not null]
+  account_status user_account_account_status_enum [not null, default: 'active']
+  is_super_admin tinyint [not null, default: 0]
+  email_verified_at timestamp
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table role {
+  role_id int [pk, increment]
+  role_name varchar(100) [not null, unique]
+  description varchar(255)
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table permission {
+  permission_id int [pk, increment]
+  permission_code varchar(100) [not null, unique]
+  description varchar(255)
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table role_permission {
+  role_id int [not null]
+  permission_id int [not null]
+
+  indexes {
+    (role_id, permission_id) [pk]
+  }
+}
+
+Table account_role {
+  account_role_id int [pk, increment]
+  user_account_id int [not null]
+  role_id int [not null]
+  business_unit_id int [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (user_account_id, role_id, business_unit_id) [unique, name: 'uk_account_role']
+  }
+}
+
+Table business_unit {
+  business_unit_id int [pk, increment]
+  business_unit_name varchar(100) [not null, unique]
+  business_unit_status business_unit_business_unit_status_enum [not null, default: 'active']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table branch {
+  branch_id int [pk, increment]
+  business_unit_id int [not null]
+  branch_name varchar(150) [not null]
+  address_line1 varchar(255)
+  address_line2 varchar(255)
+  city varchar(100)
+  province varchar(100)
+  postal_code varchar(20)
+  phone varchar(30)
+  email varchar(255)
+  branch_status branch_branch_status_enum [not null, default: 'active']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (business_unit_id, branch_name) [unique, name: 'uk_branch_name_unit']
+  }
+}
+
+Table business_position {
+  position_id int [pk, increment]
+  business_unit_id int [not null]
+  position_name varchar(100) [not null]
+  description varchar(255)
+  position_status business_position_position_status_enum [not null, default: 'active']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (business_unit_id, position_name) [unique, name: 'uk_unit_position']
+  }
+}
+
+Table business_settings {
+  setting_id int [pk, increment]
+  business_unit_id int [not null, unique]
+  business_name varchar(150) [not null]
+  business_email varchar(255) [not null]
+  vet_lab_receiving_email varchar(255)
+  vet_lost_to_followup_days smallint [not null, default: 14]
+  contact_number varchar(30) [not null]
+  max_appointment_overlap_minutes int [not null, default: 15]
+  min_appointment_start_gap_minutes int [not null, default: 15]
+  cod_enabled tinyint [not null, default: 1]
+  delivery_fee decimal(10,2)
+  origin_barangay_id int
+  road_detour_factor decimal(4,2) [not null, default: 1.25]
+  same_barangay_delivery_fee decimal(10,2) [not null, default: 25.00]
+  delivery_base_fee decimal(10,2) [not null, default: 10.00]
+  delivery_base_distance_km decimal(6,2) [not null, default: 0.13]
+  delivery_rate_tier1_per_km decimal(10,2) [not null, default: 30.00]
+  delivery_rate_tier2_per_km decimal(10,2) [not null, default: 9.00]
+  delivery_rate_tier3_per_km decimal(10,2) [not null, default: 14.00]
+  gcash_mobile varchar(30)
+  gcash_verified tinyint [not null, default: 0]
+  gcash_enabled tinyint [not null, default: 0]
+  maya_mobile varchar(30)
+  maya_verified tinyint [not null, default: 0]
+  maya_enabled tinyint [not null, default: 0]
+  created_at timestamp [default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [default: `CURRENT_TIMESTAMP`]
+  timezone varchar(64) [not null, default: 'Asia/Manila']
+}
+
+Table operating_hours {
+  hours_id int [pk, increment]
+  business_unit_id int [not null]
+  day_of_week tinyint [not null]
+  day_name varchar(20) [not null]
+  is_open tinyint [not null, default: 1]
+  open_time time [default: '08:00:00']
+  close_time time [default: '19:00:00']
+  created_at timestamp [default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (business_unit_id, day_of_week) [unique, name: 'uq_unit_day']
+  }
+}
+
+Table audit_log {
+  log_id bigint [pk, increment]
+  actor_user_id int
+  business_unit_id int
+  action_code varchar(100) [not null]
+  target_type varchar(60)
+  target_id int
+  affected_employee_id int
+  summary varchar(500) [not null]
+  old_value varchar(255)
+  new_value varchar(255)
+  ip_address varchar(45)
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+// ==========================================================================
+// Group: Workforce_HR (#0D9488)
+// ==========================================================================
+
+Table employee {
+  employee_id int [pk, increment]
+  user_account_id int [not null, unique]
+  business_unit_id int
+  first_name varchar(100) [not null]
+  last_name varchar(100) [not null]
+  position varchar(100) [not null]
+  phone varchar(30)
+  employee_status employee_employee_status_enum [not null, default: 'active']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (employee_id, business_unit_id) [unique, name: 'uq_employee_id_unit']
+  }
+}
+
+Table employee_invitation {
+  invitation_id bigint [pk, increment]
+  user_account_id int
+  employee_id int
+  business_unit_id int [not null]
+  invited_email varchar(255) [not null]
+  active_pending_email varchar(255) [unique, note: 'stored generated']
+  first_name varchar(100) [not null]
+  last_name varchar(100) [not null]
+  username varchar(100)
+  active_pending_username varchar(100) [unique, note: 'stored generated']
+  phone varchar(30)
+  position_id int
+  position_name varchar(100) [not null]
+  token_hash char(64) [not null, unique]
+  status employee_invitation_status_enum [not null, default: 'pending']
+  expires_at datetime [not null]
+  accepted_at datetime
+  revoked_at datetime
+  revoke_reason varchar(100)
+  replaced_invitation_id bigint
+  email_submission_status employee_invitation_email_submission_status_enum [not null, default: 'pending']
+  email_submitted_at datetime
+  email_failed_at datetime
+  email_error varchar(255)
+  created_by_user_id int
+  is_legacy_quarantined tinyint [not null, default: 0]
+  created_at datetime [not null]
+  updated_at datetime [not null]
+}
+
+Table employee_invitation_role {
+  invitation_id bigint [not null]
+  role_id int [not null]
+
+  indexes {
+    (invitation_id, role_id) [pk]
+  }
+}
+
+Table employee_attendance {
+  attendance_id bigint [pk, increment]
+  employee_id int [not null]
+  business_unit_id int [not null]
+  attendance_date date [not null]
+  attendance_status employee_attendance_attendance_status_enum [not null, default: 'free']
+  source employee_attendance_source_enum [not null, default: 'manager_approved']
+  request_id bigint [unique]
+  submitted_interface varchar(64)
+  attributed_role varchar(100)
+  checked_in_at datetime [not null]
+  check_out_time datetime
+  check_out_type employee_attendance_check_out_type_enum
+  checked_out_by int
+  check_out_reason varchar(255)
+  approved_by_user_id int [not null]
+  approved_by_employee_id int
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (employee_id, business_unit_id, attendance_date) [unique, name: 'uk_ea_emp_bu_date']
+  }
+}
+
+Table employee_attendance_request {
+  request_id bigint [pk, increment]
+  employee_id int [not null]
+  business_unit_id int [not null]
+  attendance_date date [not null]
+  request_status employee_attendance_request_request_status_enum [not null, default: 'pending']
+  requested_by_user_id int [not null]
+  requested_at datetime [not null]
+  request_note varchar(255)
+  submitted_interface varchar(64)
+  attributed_role varchar(100)
+  decided_by_user_id int
+  decided_by_employee_id int
+  decided_at datetime
+  decision_note varchar(255)
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (employee_id, business_unit_id, attendance_date) [unique, name: 'uk_ear_emp_bu_date']
+    (request_id, business_unit_id, employee_id, attendance_date) [unique, name: 'uk_ear_id_bu_emp_date']
+  }
+}
+
+Table employee_work_status {
+  status_id int [pk, increment]
+  employee_id int [not null, unique]
+  work_status employee_work_status_work_status_enum [not null, default: 'Free']
+  updated_at timestamp [default: `CURRENT_TIMESTAMP`]
+}
+
+// ==========================================================================
+// Group: Customers_Pets (#4F46E5)
+// ==========================================================================
+
+Table customer {
+  customer_id int [pk, increment]
+  user_account_id int [not null, unique]
+  first_name varchar(100) [not null]
+  middle_name varchar(100)
+  last_name varchar(100) [not null]
+  phone varchar(30)
+  address_line1 varchar(255)
+  address_line2 varchar(255)
+  city varchar(100)
+  province varchar(100)
+  postal_code varchar(20)
+  address_barangay_id int
+  address_barangay_name varchar(100)
+  address_street varchar(255)
+  address_unit varchar(120)
+  gcash_mobile varchar(30)
+  gcash_verified tinyint [not null, default: 0]
+  maya_mobile varchar(30)
+  maya_verified tinyint [not null, default: 0]
+  customer_status customer_customer_status_enum [not null, default: 'active']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table pet {
+  pet_id int [pk, increment]
+  customer_id int [not null]
+  pet_name varchar(100) [not null]
+  species varchar(50) [not null]
+  breed varchar(100)
+  sex pet_sex_enum [not null, default: 'unknown']
+  date_of_birth date
+  weight_kg decimal(6,2)
+  color_markings varchar(255)
+  image_url varchar(255)
+  notes text
+  pet_status pet_pet_status_enum [not null, default: 'active']
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (pet_id, customer_id) [unique, name: 'uq_pet_id_customer']
+  }
+}
+
+Table customer_notification {
+  notification_id int [pk, increment]
+  customer_id int [not null]
+  order_id int
+  business_unit_id int
+  type varchar(50) [not null]
+  title varchar(150) [not null]
+  message text [not null]
+  is_read tinyint [not null, default: 0]
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table customer_review {
+  review_id int [pk, increment]
+  customer_id int [not null]
+  business_unit_id int
+  rating tinyint [not null]
+  review_title varchar(150) [not null]
+  comment text [not null]
+  created_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+// ==========================================================================
+// Group: External_Refs (#94A3B8) — Referenced External Stubs
+// ==========================================================================
+
+Table zamboanga_barangay {
+  barangay_id int [pk, increment]
+}
+
+Table customer_order {
+  order_id int [pk, increment]
+}
+// ==========================================================================
+// Foreign Key Relationships
+// ==========================================================================
+
+Ref account_role_ibfk_1: account_role.user_account_id > user_account.user_account_id [delete: no action, update: no action]
+Ref account_role_ibfk_2: account_role.role_id > role.role_id [delete: no action, update: no action]
+Ref account_role_ibfk_3: account_role.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref audit_log_ibfk_1: audit_log.actor_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref audit_log_ibfk_2: audit_log.business_unit_id > business_unit.business_unit_id [delete: set null, update: no action]
+Ref branch_ibfk_1: branch.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref business_position_ibfk_1: business_position.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref business_settings_ibfk_1: business_settings.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_bs_origin_barangay: business_settings.origin_barangay_id > zamboanga_barangay.barangay_id [delete: set null, update: restrict]
+Ref customer_ibfk_1: customer.user_account_id > user_account.user_account_id [delete: no action, update: no action]
+Ref fk_customer_address_barangay: customer.address_barangay_id > zamboanga_barangay.barangay_id [delete: set null, update: restrict]
+Ref fk_cn_customer: customer_notification.customer_id > customer.customer_id [delete: cascade, update: restrict]
+Ref fk_cn_order: customer_notification.order_id > customer_order.order_id [delete: set null, update: restrict]
+Ref fk_cn_unit: customer_notification.business_unit_id > business_unit.business_unit_id [delete: set null, update: restrict]
+Ref customer_review_ibfk_1: customer_review.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref customer_review_ibfk_2: customer_review.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref employee_ibfk_1: employee.user_account_id > user_account.user_account_id [delete: no action, update: no action]
+Ref fk_employee_business_unit: employee.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_ea_app_emp: employee_attendance.approved_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_ea_app_user: employee_attendance.approved_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_ea_bu: employee_attendance.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_ea_checked_out_by: employee_attendance.checked_out_by > employee.employee_id [delete: restrict, update: no action]
+Ref fk_ea_employee: employee_attendance.employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_ea_req_scope: employee_attendance.(request_id, business_unit_id, employee_id, attendance_date) > employee_attendance_request.(request_id, business_unit_id, employee_id, attendance_date) [delete: restrict, update: no action]
+Ref fk_ear_bu: employee_attendance_request.business_unit_id > business_unit.business_unit_id [delete: restrict, update: no action]
+Ref fk_ear_dec_emp: employee_attendance_request.decided_by_employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_ear_dec_user: employee_attendance_request.decided_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_ear_employee: employee_attendance_request.employee_id > employee.employee_id [delete: restrict, update: no action]
+Ref fk_ear_req_user: employee_attendance_request.requested_by_user_id > user_account.user_account_id [delete: restrict, update: no action]
+Ref fk_emp_inv_business_unit: employee_invitation.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref fk_emp_inv_creator: employee_invitation.created_by_user_id > user_account.user_account_id [delete: set null, update: no action]
+Ref fk_emp_inv_employee: employee_invitation.employee_id > employee.employee_id [delete: no action, update: no action]
+Ref fk_emp_inv_position: employee_invitation.position_id > business_position.position_id [delete: set null, update: no action]
+Ref fk_emp_inv_replaced: employee_invitation.replaced_invitation_id > employee_invitation.invitation_id [delete: set null, update: no action]
+Ref fk_emp_inv_user: employee_invitation.user_account_id > user_account.user_account_id [delete: no action, update: no action]
+Ref fk_emp_inv_role_invitation: employee_invitation_role.invitation_id > employee_invitation.invitation_id [delete: cascade, update: no action]
+Ref fk_emp_inv_role_role: employee_invitation_role.role_id > role.role_id [delete: no action, update: no action]
+Ref employee_work_status_ibfk_1: employee_work_status.employee_id > employee.employee_id [delete: no action, update: no action]
+Ref operating_hours_ibfk_1: operating_hours.business_unit_id > business_unit.business_unit_id [delete: no action, update: no action]
+Ref pet_ibfk_1: pet.customer_id > customer.customer_id [delete: no action, update: no action]
+Ref role_permission_ibfk_1: role_permission.role_id > role.role_id [delete: no action, update: no action]
+Ref role_permission_ibfk_2: role_permission.permission_id > permission.permission_id [delete: no action, update: no action]
+
+// ==========================================================================
+// Color-Coded Table Groups
+// ==========================================================================
+
+TableGroup Org_RBAC_Auth [color: #2563EB] {
+  user_account
+  role
+  permission
+  role_permission
+  account_role
+  business_unit
+  branch
+  business_position
+  business_settings
+  operating_hours
+  audit_log
+}
+
+TableGroup Workforce_HR [color: #0D9488] {
+  employee
+  employee_invitation
+  employee_invitation_role
+  employee_attendance
+  employee_attendance_request
+  employee_work_status
+}
+
+TableGroup Customers_Pets [color: #4F46E5] {
+  customer
+  pet
+  customer_notification
+  customer_review
+}
+
+TableGroup External_Refs [color: #94A3B8] {
+  zamboanga_barangay
+  customer_order
+}
