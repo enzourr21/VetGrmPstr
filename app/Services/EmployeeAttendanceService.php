@@ -60,10 +60,6 @@ final class EmployeeAttendanceService
      * @var array<string, array{business_unit_id:int, role_label:string}>
      */
     public const OPERATIONAL_INTERFACES = [
-        'delivery-personnel' => [
-            'business_unit_id' => 1,
-            'role_label' => 'Delivery Personnel',
-        ],
         'petstore-receptionist' => [
             'business_unit_id' => 1,
             'role_label' => 'Receptionist',
@@ -1523,6 +1519,44 @@ final class EmployeeAttendanceService
     }
 
     /**
+     * SQL predicate fragment excluding cross-unit Delivery Personnel accounts (who do not use
+     * branch shift attendance) and any legacy attendance rows attributed to Delivery Personnel.
+     */
+    private static function excludeDeliveryPersonnelSql(string $empAlias = 'e', ?string $attrAlias = null): string
+    {
+        $sql = " AND NOT (
+                     (
+                         LOWER(TRIM(COALESCE({$empAlias}.position, ''))) = 'delivery personnel'
+                         OR EXISTS (
+                             SELECT 1
+                             FROM account_role ar_dp
+                             JOIN role r_dp ON r_dp.role_id = ar_dp.role_id
+                             WHERE ar_dp.user_account_id = {$empAlias}.user_account_id
+                               AND r_dp.role_name = 'DELIVERY_PERSONNEL'
+                         )
+                     )
+                     AND NOT EXISTS (
+                         SELECT 1
+                         FROM account_role ar_br
+                         JOIN role r_br ON r_br.role_id = ar_br.role_id
+                         WHERE ar_br.user_account_id = {$empAlias}.user_account_id
+                           AND r_br.role_name IN (
+                               'BUSINESS_MANAGER', 'RECEPTIONIST',
+                               'VETERINARIAN_WORKSPACE', 'VETERINARIAN',
+                               'VETERINARY_NURSE_WORKSPACE', 'NURSE',
+                               'VETERINARY_TECHNICIAN_WORKSPACE', 'TECHNICIAN',
+                               'SALON_WORKER'
+                           )
+                     )
+                 )";
+        if ($attrAlias !== null) {
+            $sql .= " AND COALESCE({$attrAlias}.submitted_interface, '') <> 'delivery-personnel'
+                      AND LOWER(TRIM(COALESCE({$attrAlias}.attributed_role, ''))) <> 'delivery personnel'";
+        }
+        return $sql;
+    }
+
+    /**
      * Load a business unit's attendance overview for the Business Manager / System Administrator page.
      *
      * @return array<string,mixed>
@@ -1535,6 +1569,8 @@ final class EmployeeAttendanceService
 
         $window = self::resolveBusinessUnitWindow($this->db, $businessUnitId, $now);
         $businessDate = $window['business_date'];
+        $excludeDpReq = self::excludeDeliveryPersonnelSql('e', 'ear');
+        $excludeDpRoster = self::excludeDeliveryPersonnelSql('e', 'ea');
 
         $pendingStmt = $this->db->prepare(
             "SELECT ear.*,
@@ -1545,6 +1581,7 @@ final class EmployeeAttendanceService
              JOIN user_account ua ON ua.user_account_id = e.user_account_id
              WHERE ear.business_unit_id = ?
                AND ear.request_status = 'pending'
+               {$excludeDpReq}
              ORDER BY ear.attendance_date DESC, ear.requested_at ASC, ear.request_id ASC"
         );
         $pendingStmt->execute([$businessUnitId]);
@@ -1576,6 +1613,7 @@ final class EmployeeAttendanceService
              LEFT JOIN user_account dua ON dua.user_account_id = ear.decided_by_user_id
              WHERE ear.business_unit_id = ?
                AND ear.request_status IN ('approved', 'rejected')
+               {$excludeDpReq}
              ORDER BY ear.decided_at DESC, ear.request_id DESC
              LIMIT 25"
         );
@@ -1589,7 +1627,8 @@ final class EmployeeAttendanceService
         unset($decRow);
 
         // Active employees belonging to this business unit (matching the Employee Roster)
-        // plus any employee who has an approved attendance record today in this unit.
+        // plus any employee who has an approved attendance record today in this unit,
+        // excluding cross-unit Delivery Personnel accounts.
         $rosterStmt = $this->db->prepare(
             "SELECT e.employee_id, e.user_account_id, e.first_name, e.last_name, e.position,
                     ua.email AS employee_email,
@@ -1610,11 +1649,14 @@ final class EmployeeAttendanceService
                    AND ear.business_unit_id = ?
                    AND ear.attendance_date = ?
              WHERE (
-                     e.business_unit_id = ?
-                     AND e.employee_status = 'active'
-                     AND ua.account_status = 'active'
+                     (
+                       e.business_unit_id = ?
+                       AND e.employee_status = 'active'
+                       AND ua.account_status = 'active'
+                     )
+                     OR ea.attendance_id IS NOT NULL
                    )
-                OR ea.attendance_id IS NOT NULL
+               {$excludeDpRoster}
              ORDER BY (ea.attendance_id IS NOT NULL AND ea.check_out_time IS NULL) DESC,
                       e.last_name ASC, e.first_name ASC"
         );
@@ -1674,6 +1716,22 @@ final class EmployeeAttendanceService
         if ($stmt->fetchColumn() === false) {
             throw new RuntimeException(
                 'Attendance check-in requires an active account and active employee assignment in this business unit.',
+                self::ERR_FORBIDDEN
+            );
+        }
+
+        // Cross-unit Delivery Personnel accounts without a branch-bound shift role do not submit attendance.
+        $dpCheck = $this->db->prepare(
+            "SELECT 1
+             FROM employee e
+             WHERE e.employee_id = ?
+               AND NOT (1 = 1 " . self::excludeDeliveryPersonnelSql('e', null) . ")
+             LIMIT 1"
+        );
+        $dpCheck->execute([$employeeId]);
+        if ($dpCheck->fetchColumn() !== false) {
+            throw new RuntimeException(
+                'Delivery Personnel do not participate in branch shift attendance.',
                 self::ERR_FORBIDDEN
             );
         }

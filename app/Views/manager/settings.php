@@ -46,11 +46,12 @@ $renderChevron = static function (): string {
     </button>
   </div>
 
-  <div class="settings-accordion-body"
+  <div class="settings-accordion-body<?= $profOpen ? ' is-open' : '' ?>"
        id="settings-panel-profile"
        role="region"
        aria-labelledby="settings-trigger-profile"
-       <?= $profOpen ? '' : 'hidden' ?>>
+       <?= $profOpen ? '' : 'inert' ?>>
+    <div class="settings-accordion-inner"><div class="settings-accordion-content">
     <form method="post" action="/manager/settings/profile<?= $unitQuery ?>" data-async-mutate data-async-pending="Saving...">
       <?= \App\Core\CSRF::field() ?>
       <div class="async-form-errors" data-async-form-errors hidden></div>
@@ -76,6 +77,7 @@ $renderChevron = static function (): string {
         <button type="submit" class="btn primary" style="height: 40px; padding: 0 1.25rem; font-weight: 600;">Save Profile Settings</button>
       </div>
     </form>
+    </div></div>
   </div>
 </section>
 
@@ -96,11 +98,12 @@ $renderChevron = static function (): string {
     </button>
   </div>
 
-  <div class="settings-accordion-body"
+  <div class="settings-accordion-body<?= $hoursOpen ? ' is-open' : '' ?>"
        id="settings-panel-hours"
        role="region"
        aria-labelledby="settings-trigger-hours"
-       <?= $hoursOpen ? '' : 'hidden' ?>>
+       <?= $hoursOpen ? '' : 'inert' ?>>
+    <div class="settings-accordion-inner"><div class="settings-accordion-content">
     <form method="post" action="/manager/settings/hours<?= $unitQuery ?>" data-async-mutate data-async-pending="Updating...">
       <?= \App\Core\CSRF::field() ?>
       <div class="async-form-errors" data-async-form-errors hidden></div>
@@ -194,6 +197,7 @@ $renderChevron = static function (): string {
         <button type="submit" class="btn primary" style="height: 40px; padding: 0 1.25rem; font-weight: 600;">Update Operating Hours</button>
       </div>
     </form>
+    </div></div>
   </div>
 </section>
 
@@ -215,11 +219,12 @@ $renderChevron = static function (): string {
     </button>
   </div>
 
-  <div class="settings-accordion-body"
+  <div class="settings-accordion-body<?= $schedOpen ? ' is-open' : '' ?>"
        id="settings-panel-scheduling"
        role="region"
        aria-labelledby="settings-trigger-scheduling"
-       <?= $schedOpen ? '' : 'hidden' ?>>
+       <?= $schedOpen ? '' : 'inert' ?>>
+    <div class="settings-accordion-inner"><div class="settings-accordion-content">
     <form method="post" action="/manager/settings/overlap<?= $unitQuery ?>" id="appointment-overlap-form" data-async-mutate data-async-pending="Saving...">
       <?= \App\Core\CSRF::field() ?>
       <div class="async-form-errors" data-async-form-errors hidden></div>
@@ -272,6 +277,7 @@ $renderChevron = static function (): string {
         </button>
       </div>
     </form>
+    </div></div>
   </div>
 </section>
 <?php endif; ?>
@@ -293,11 +299,12 @@ $renderChevron = static function (): string {
     </button>
   </div>
 
-  <div class="settings-accordion-body"
+  <div class="settings-accordion-body<?= $txOpen ? ' is-open' : '' ?>"
        id="settings-panel-transaction"
        role="region"
        aria-labelledby="settings-trigger-transaction"
-       <?= $txOpen ? '' : 'hidden' ?>>
+       <?= $txOpen ? '' : 'inert' ?>>
+    <div class="settings-accordion-inner"><div class="settings-accordion-content">
     <div class="settings-gateways-grid">
       <!-- GCASH ONLINE PAYMENT (SIMULATED) -->
       <div class="settings-gateway-card" id="gcash-settings-card">
@@ -326,14 +333,24 @@ $renderChevron = static function (): string {
             </button>
           </form>
 
-          <details class="settings-gateway-otp">
-            <summary class="caption muted" style="cursor: pointer; font-weight: 600; font-size: 0.8rem; display: flex; justify-content: space-between; align-items: center;">
-              <span>Merchant Mobile OTP Setup (Optional)</span>
+          <div class="settings-gateway-otp" data-brgy-accordion>
+            <button type="button"
+                    class="brgy-accordion-trigger caption muted"
+                    id="gcash-otp-trigger"
+                    aria-expanded="false"
+                    aria-controls="gcash-otp-panel"
+                    data-brgy-accordion-trigger
+                    style="font-weight: 600; font-size: 0.8rem;">
+              <span style="display: inline-flex; align-items: center; gap: 0.45rem;">
+                <svg class="brgy-accordion-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                <span>Merchant Mobile OTP Setup (Optional)</span>
+              </span>
               <span class="status <?= !empty($settings['gcash_verified']) ? 'ok' : 'neutral' ?>" id="gcash-badge">
                 <?= !empty($settings['gcash_verified']) ? 'Verified' : 'Unverified' ?>
               </span>
-            </summary>
-
+            </button>
+            <div class="brgy-accordion-panel" id="gcash-otp-panel" role="region" aria-labelledby="gcash-otp-trigger" data-brgy-accordion-panel inert>
+              <div class="brgy-accordion-inner">
             <form method="post" action="<?= e($paymentSettingAction) ?>" id="gcash-setup-form" data-async-mutate data-async-pending="Confirming..." style="margin-top: 0.85rem;">
               <?= \App\Core\CSRF::field() ?>
               <div class="async-form-errors" data-async-form-errors hidden></div>
@@ -367,7 +384,9 @@ $renderChevron = static function (): string {
                 </button>
               </div>
             </form>
-          </details>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -398,14 +417,24 @@ $renderChevron = static function (): string {
             </button>
           </form>
 
-          <details class="settings-gateway-otp">
-            <summary class="caption muted" style="cursor: pointer; font-weight: 600; font-size: 0.8rem; display: flex; justify-content: space-between; align-items: center;">
-              <span>Merchant Mobile OTP Setup (Optional)</span>
+          <div class="settings-gateway-otp" data-brgy-accordion>
+            <button type="button"
+                    class="brgy-accordion-trigger caption muted"
+                    id="maya-otp-trigger"
+                    aria-expanded="false"
+                    aria-controls="maya-otp-panel"
+                    data-brgy-accordion-trigger
+                    style="font-weight: 600; font-size: 0.8rem;">
+              <span style="display: inline-flex; align-items: center; gap: 0.45rem;">
+                <svg class="brgy-accordion-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                <span>Merchant Mobile OTP Setup (Optional)</span>
+              </span>
               <span class="status <?= !empty($settings['maya_verified']) ? 'ok' : 'neutral' ?>" id="maya-badge">
                 <?= !empty($settings['maya_verified']) ? 'Verified' : 'Unverified' ?>
               </span>
-            </summary>
-
+            </button>
+            <div class="brgy-accordion-panel" id="maya-otp-panel" role="region" aria-labelledby="maya-otp-trigger" data-brgy-accordion-panel inert>
+              <div class="brgy-accordion-inner">
             <form method="post" action="<?= e($paymentSettingAction) ?>" id="maya-setup-form" data-async-mutate data-async-pending="Confirming..." style="margin-top: 0.85rem;">
               <?= \App\Core\CSRF::field() ?>
               <div class="async-form-errors" data-async-form-errors hidden></div>
@@ -438,7 +467,9 @@ $renderChevron = static function (): string {
                 </button>
               </div>
             </form>
-          </details>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -471,6 +502,7 @@ $renderChevron = static function (): string {
         </div>
       </div>
     </div>
+    </div></div>
   </div>
 </section>
 
@@ -502,11 +534,12 @@ $renderChevron = static function (): string {
     </button>
   </div>
 
-  <div class="settings-accordion-body"
+  <div class="settings-accordion-body<?= $delivOpen ? ' is-open' : '' ?>"
        id="settings-panel-delivery"
        role="region"
        aria-labelledby="settings-trigger-delivery"
-       <?= $delivOpen ? '' : 'hidden' ?>>
+       <?= $delivOpen ? '' : 'inert' ?>>
+    <div class="settings-accordion-inner"><div class="settings-accordion-content">
     <form method="post" action="<?= e($deliverySettingAction) ?>" id="delivery-coverage-form" data-async-mutate data-async-pending="Saving...">
       <?= \App\Core\CSRF::field() ?>
       <div class="async-form-errors" data-async-form-errors hidden></div>
@@ -570,6 +603,7 @@ $renderChevron = static function (): string {
         <button type="submit" class="btn primary" style="height: 40px; padding: 0 1.25rem; font-weight: 600;">Save Delivery Settings</button>
       </div>
     </form>
+    </div></div>
   </div>
 </section>
 
@@ -591,11 +625,12 @@ $renderChevron = static function (): string {
     </button>
   </div>
 
-  <div class="settings-accordion-body"
+  <div class="settings-accordion-body<?= $vetClinOpen ? ' is-open' : '' ?>"
        id="settings-panel-vet-clinical"
        role="region"
        aria-labelledby="settings-trigger-vet-clinical"
-       <?= $vetClinOpen ? '' : 'hidden' ?>>
+       <?= $vetClinOpen ? '' : 'inert' ?>>
+    <div class="settings-accordion-inner"><div class="settings-accordion-content">
     <?php
       $clinicalSettingsRedirect = (!empty($isSuper) && !empty($_SERVER['REQUEST_URI']) && str_contains((string)$_SERVER['REQUEST_URI'], '/manager/units/'))
           ? '/manager/units/2/settings'
@@ -618,6 +653,7 @@ $renderChevron = static function (): string {
         <button type="submit" class="btn primary" style="height: 40px; padding: 0 1.25rem; font-weight: 600;">Save Clinical Settings</button>
       </div>
     </form>
+    </div></div>
   </div>
 </section>
 <?php endif; ?>
@@ -639,11 +675,12 @@ $renderChevron = static function (): string {
     </button>
   </div>
 
-  <div class="settings-accordion-body"
+  <div class="settings-accordion-body<?= $policiesOpen ? ' is-open' : '' ?>"
        id="settings-panel-policies"
        role="region"
        aria-labelledby="settings-trigger-policies"
-       <?= $policiesOpen ? '' : 'hidden' ?>>
+       <?= $policiesOpen ? '' : 'inert' ?>>
+    <div class="settings-accordion-inner"><div class="settings-accordion-content">
     <div class="settings-policies-grid">
       <?php if ((int)$unitId === \App\Models\Units::vetClinicId()): ?>
         <article style="background: var(--surface-subtle, #f8fafc); border: 1px solid var(--line, #e2e8f0); border-radius: var(--radius-md, 8px); padding: 1rem 1.15rem; display: flex; flex-direction: column; gap: 0.35rem;">
@@ -743,6 +780,7 @@ $renderChevron = static function (): string {
         </article>
       <?php endif; ?>
     </div>
+    </div></div>
   </div>
 </section>
 
@@ -802,6 +840,7 @@ $renderChevron = static function (): string {
       var willOpen = trig.getAttribute('aria-expanded') !== 'true';
       trig.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
       pnl.classList.toggle('is-open', willOpen);
+      pnl.inert = !willOpen;
     });
   });
 
@@ -815,7 +854,8 @@ $renderChevron = static function (): string {
     var panel = panelId ? document.getElementById(panelId) : null;
     trigger.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     if (panel) {
-      panel.hidden = !expanded;
+      panel.classList.toggle('is-open', expanded);
+      panel.inert = !expanded;
     }
   }
 

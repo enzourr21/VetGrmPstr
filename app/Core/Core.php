@@ -277,7 +277,7 @@ final class Router
 
         // Only gate operational staff routes (Business Manager /manager/* and System Admin /sysadmin/*, /system-admin/*, /super-admin/* remain exempt)
         $operationalUnitId = null;
-        if (str_starts_with($path, '/petstore/receptionist') || str_starts_with($path, '/delivery')) {
+        if (str_starts_with($path, '/petstore/receptionist')) {
             $operationalUnitId = 1;
         } elseif (
             str_starts_with($path, '/vetclinic/receptionist')
@@ -333,8 +333,6 @@ final class Router
             $detectedIface = null;
             if (str_starts_with($path, '/petstore/receptionist')) {
                 $detectedIface = 'petstore-receptionist';
-            } elseif (str_starts_with($path, '/delivery')) {
-                $detectedIface = 'delivery-personnel';
             } elseif (str_starts_with($path, '/grooming/receptionist')) {
                 $detectedIface = 'grooming-receptionist';
             } elseif (str_starts_with($path, '/vetclinic/receptionist')) {

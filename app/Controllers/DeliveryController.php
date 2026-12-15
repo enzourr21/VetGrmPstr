@@ -12,6 +12,7 @@ use App\Models\EmployeeDirectory;
 use App\Models\Units;
 use App\Services\CodRemittanceService;
 use App\Services\DeliveryAttemptService;
+use App\Services\DeliveryEarningsService;
 use App\Services\OrderPaymentService;
 use App\Services\OrderReservationService;
 use RuntimeException;
@@ -140,7 +141,6 @@ final class DeliveryController extends Controller
         if (!$auth['is_courier'] || $auth['emp_id'] <= 0) {
             $this->forbidden('Operational courier actions require an active Pet Store Delivery Personnel role assignment.');
         }
-        $this->requireAttendanceForBusinessAction((int)$auth['emp_id'], (int)$auth['unit_id']);
         return $auth;
     }
 
@@ -304,6 +304,34 @@ final class DeliveryController extends Controller
         }
 
         $this->render('delivery/history', $viewData);
+    }
+
+    /**
+     * Dedicated Delivery Personnel Earnings & Performance page (GET /delivery/earnings).
+     */
+    public function earnings(): void
+    {
+        $auth = $this->requireDeliveryViewer('/delivery/earnings');
+        $period = DeliveryEarningsService::normalizePeriod((string)($_GET['period'] ?? '30d'));
+        $rawUnit = (string)($_GET['unit'] ?? $_GET['unit_id'] ?? $_GET['business_unit_id'] ?? 'all');
+        $unitFilter = DeliveryEarningsService::normalizeUnitFilter($rawUnit);
+        $page = \App\Core\Pagination::parsePage($_GET['page'] ?? 1);
+
+        $service = new DeliveryEarningsService($this->db);
+        $earningsData = $service->getEarningsDashboard(
+            (int)$auth['emp_id'],
+            !empty($auth['is_super']),
+            $period,
+            $unitFilter,
+            $page,
+            6
+        );
+
+        $this->render('delivery/earnings', [
+            'title' => 'Earnings · Delivery Portal',
+            'isSuper' => !empty($auth['is_super']),
+            'earnings' => $earningsData,
+        ]);
     }
 
     /**

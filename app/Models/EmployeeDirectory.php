@@ -48,6 +48,35 @@ final class EmployeeDirectory
 
         return "CASE
             WHEN {$inactiveCond} THEN 'Inactive'
+            WHEN (
+                LOWER(TRIM(COALESCE({$empAlias}.position, ''))) = 'delivery personnel'
+                OR EXISTS (
+                    SELECT 1 FROM account_role ar_dp
+                    JOIN role r_dp ON r_dp.role_id = ar_dp.role_id
+                    WHERE ar_dp.user_account_id = {$empAlias}.user_account_id
+                      AND r_dp.role_name = 'DELIVERY_PERSONNEL'
+                )
+            ) AND NOT EXISTS (
+                SELECT 1 FROM account_role ar_br
+                JOIN role r_br ON r_br.role_id = ar_br.role_id
+                WHERE ar_br.user_account_id = {$empAlias}.user_account_id
+                  AND r_br.role_name IN (
+                      'BUSINESS_MANAGER', 'RECEPTIONIST',
+                      'VETERINARIAN_WORKSPACE', 'VETERINARIAN',
+                      'VETERINARY_NURSE_WORKSPACE', 'NURSE',
+                      'VETERINARY_TECHNICIAN_WORKSPACE', 'TECHNICIAN',
+                      'SALON_WORKER'
+                  )
+            ) THEN (
+                CASE
+                    WHEN EXISTS (
+                        SELECT 1 FROM delivery_attempt da_b
+                        WHERE da_b.courier_employee_id = {$empAlias}.employee_id
+                          AND da_b.outcome = 'in_progress'
+                    ) THEN 'Busy'
+                    ELSE 'Free'
+                END
+            )
             WHEN {$attAlias}.attendance_id IS NULL THEN 'Off Duty'
             WHEN {$attAlias}.attendance_status = 'occupied_on_duty'
                  OR ({$empAlias}.business_unit_id = 2 AND EXISTS (

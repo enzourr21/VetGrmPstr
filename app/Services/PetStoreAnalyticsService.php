@@ -269,14 +269,46 @@ final class PetStoreAnalyticsService
              ) t
              GROUP BY t.product_name
              ORDER BY total_revenue DESC, units_sold DESC
-             LIMIT 8"
+             LIMIT 6"
         );
         $topStmt->execute([$businessUnitId, $startUtc, $endUtc, $businessUnitId, $startUtc, $endUtc]);
         $topProducts = $topStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
 
-        // 4. Payment Method Split (COD vs Online) for completed orders in the selected period
+        if (count($topProducts) < 6) {
+            $needed = 6 - count($topProducts);
+            $existingNames = array_map(static fn(array $r): string => (string)$r['product_name'], $topProducts);
+            $notInSql = '';
+            $fillParams = [$businessUnitId];
+            if ($existingNames !== []) {
+                $ph = implode(',', array_fill(0, count($existingNames), '?'));
+                $notInSql = " AND p.product_name NOT IN ({$ph})";
+                array_push($fillParams, ...$existingNames);
+            }
+            $fillStmt = $db->prepare(
+                "SELECT p.product_name, 0 AS units_sold, 0.00 AS total_revenue
+                 FROM business_product bp
+                 JOIN product p ON p.product_id = bp.product_id
+                 WHERE bp.business_unit_id = ?
+                   AND bp.product_status = 'active'
+                   {$notInSql}
+                 ORDER BY p.product_name ASC
+                 LIMIT {$needed}"
+            );
+            $fillStmt->execute($fillParams);
+            $extraRows = $fillStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+            foreach ($extraRows as $er) {
+                $topProducts[] = $er;
+            }
+        }
+
+        // 4. Payment Method Split (COD, GCash, Maya) for completed orders in the selected period
         $payStmt = $db->prepare(
-            "SELECT CASE WHEN LOWER(TRIM(COALESCE(p.payment_method, ''))) IN ('cod', 'cash') THEN 'cod' ELSE 'online' END AS pay_bucket,
+            "SELECT CASE
+                        WHEN LOWER(TRIM(COALESCE(p.payment_method, ''))) IN ('cod', 'cash') THEN 'cod'
+                        WHEN LOWER(TRIM(COALESCE(p.payment_method, ''))) = 'gcash' THEN 'gcash'
+                        WHEN LOWER(TRIM(COALESCE(p.payment_method, ''))) = 'maya' THEN 'maya'
+                        ELSE 'other'
+                    END AS pay_bucket,
                     COUNT(*) AS order_cnt,
                     COALESCE(SUM(COALESCE(NULLIF(co.subtotal_amount, 0), GREATEST(0, co.total_amount - COALESCE(co.delivery_fee, 0)))), 0) AS rev_amt
              FROM customer_order co
@@ -301,21 +333,44 @@ final class PetStoreAnalyticsService
         $payStmt->execute([$businessUnitId, $startUtc, $endUtc]);
         $codCnt = 0;
         $codRev = 0.0;
-        $onlineCnt = 0;
-        $onlineRev = 0.0;
+        $gcashCnt = 0;
+        $gcashRev = 0.0;
+        $mayaCnt = 0;
+        $mayaRev = 0.0;
         foreach ($payStmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $pr) {
-            if (($pr['pay_bucket'] ?? '') === 'cod') {
-                $codCnt = (int)($pr['order_cnt'] ?? 0);
-                $codRev = round((float)($pr['rev_amt'] ?? 0), 2);
-            } else {
-                $onlineCnt = (int)($pr['order_cnt'] ?? 0);
-                $onlineRev = round((float)($pr['rev_amt'] ?? 0), 2);
+            $bkt = (string)($pr['pay_bucket'] ?? '');
+            $cnt = (int)($pr['order_cnt'] ?? 0);
+            $rev = round((float)($pr['rev_amt'] ?? 0), 2);
+            if ($bkt === 'cod') {
+                $codCnt = $cnt;
+                $codRev = $rev;
+            } elseif ($bkt === 'gcash') {
+                $gcashCnt = $cnt;
+                $gcashRev = $rev;
+            } elseif ($bkt === 'maya') {
+                $mayaCnt = $cnt;
+                $mayaRev = $rev;
             }
         }
-        $payTotalRev = round($codRev + $onlineRev, 2);
-        $payTotalCnt = $codCnt + $onlineCnt;
-        $codPct = $payTotalRev > 0 ? round(($codRev / $payTotalRev) * 100, 1) : ($payTotalCnt > 0 ? round(($codCnt / $payTotalCnt) * 100, 1) : 0.0);
-        $onlinePct = $payTotalRev > 0 ? round(100.0 - $codPct, 1) : ($payTotalCnt > 0 ? round(100.0 - $codPct, 1) : 0.0);
+        $onlineCnt = $gcashCnt + $mayaCnt;
+        $onlineRev = round($gcashRev + $mayaRev, 2);
+        $payTotalRev = round($codRev + $gcashRev + $mayaRev, 2);
+        $payTotalCnt = $codCnt + $gcashCnt + $mayaCnt;
+
+        $calcPct = static function (float $rev, int $cnt) use ($payTotalRev, $payTotalCnt): float {
+            if ($payTotalRev > 0) {
+                return round(($rev / $payTotalRev) * 100, 1);
+            }
+            if ($payTotalCnt > 0) {
+                return round(($cnt / $payTotalCnt) * 100, 1);
+            }
+            return 0.0;
+        };
+
+        $codPct = $calcPct($codRev, $codCnt);
+        $gcashPct = $calcPct($gcashRev, $gcashCnt);
+        $mayaPct = $calcPct($mayaRev, $mayaCnt);
+        $onlinePct = round($gcashPct + $mayaPct, 1);
 
         return [
             'days' => $days,
@@ -335,6 +390,12 @@ final class PetStoreAnalyticsService
                 'cod_count' => $codCnt,
                 'cod_revenue' => $codRev,
                 'cod_pct' => $codPct,
+                'gcash_count' => $gcashCnt,
+                'gcash_revenue' => $gcashRev,
+                'gcash_pct' => $gcashPct,
+                'maya_count' => $mayaCnt,
+                'maya_revenue' => $mayaRev,
+                'maya_pct' => $mayaPct,
                 'online_count' => $onlineCnt,
                 'online_revenue' => $onlineRev,
                 'online_pct' => $onlinePct,

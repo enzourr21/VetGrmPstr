@@ -28,7 +28,6 @@ $employeeStatusActionBase = (string)($employeeStatusActionBase ?? '/manager/empl
           <th class="emp-col-nowrap">Position</th>
           <th>Email</th>
           <th class="emp-col-nowrap">Work Status</th>
-          <th class="emp-col-nowrap">Account Status</th>
         </tr>
       </thead>
       <tbody>
@@ -61,11 +60,6 @@ $employeeStatusActionBase = (string)($employeeStatusActionBase ?? '/manager/empl
             <td class="emp-col-nowrap">
               <span class="status <?= $wsBadgeClass ?>">
                 <?= e($ws) ?>
-              </span>
-            </td>
-            <td class="emp-col-nowrap">
-              <span class="status <?= $isEmpActive ? 'ok' : 'err' ?>">
-                <?= $isEmpActive ? 'Active' : 'Inactive' ?>
               </span>
             </td>
           </tr>
@@ -144,7 +138,7 @@ $employeeStatusActionBase = (string)($employeeStatusActionBase ?? '/manager/empl
           <strong><?= e(date('F j, Y', strtotime((string)$emp['created_at']))) ?></strong>
         </div>
         <div class="row" style="justify-content: space-between;">
-          <span class="caption">Employment Status:</span>
+          <span class="caption">Account Status:</span>
           <?php $modalEmpActive = ((string)($emp['employee_status'] ?? 'active') === 'active'); ?>
           <span class="status <?= $modalEmpActive ? 'ok' : 'err' ?>"><?= e(ucfirst((string)$emp['employee_status'])) ?></span>
         </div>

@@ -95,7 +95,7 @@ if ($isSignedIn && $baseContext === 'employee') {
 if (
     str_starts_with($curPath, '/petstore/receptionist')
     || str_starts_with($curPath, '/delivery')
-    || (str_starts_with($curPath, '/staff/attendance') && in_array($activeWorkspaceInterface, ['petstore-receptionist', 'delivery-personnel'], true))
+    || (str_starts_with($curPath, '/staff/attendance') && $activeWorkspaceInterface === 'petstore-receptionist')
 ) {
     $activeUnitId = 1;
 } elseif (
@@ -215,13 +215,7 @@ $dpNavPending = 0.0;
 $dpNavEarnings = 0.0;
 if ($inStaffWorkspace && !$isIsolatedChrome && !$isAuthSignInOrOut && !$isTempInv) {
     $navHandoverEmpId = (int)($switcherCtx['employee_id'] ?? \App\Core\Session::get('employee_id', 0));
-    if (
-        str_starts_with($curPath, '/delivery')
-        || (str_starts_with($curPath, '/staff/attendance') && (
-            $activeWorkspaceInterface === 'delivery-personnel'
-            || ($activeWorkspaceInterface === '' && !$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasRoleAnywhere($switcherCtx, 'DELIVERY_PERSONNEL'))
-        ))
-    ) {
+    if (str_starts_with($curPath, '/delivery')) {
         $showDpCurrencyBar = true;
         try {
             $dpNavMetrics = (new \App\Services\CodRemittanceService(\App\Core\Database::pdo()))->getDpSummaryMetrics($navHandoverEmpId, $isSuperAdmin);
@@ -518,9 +512,10 @@ if ($isVetWorkspace) {
       <?php if ($showDpCurrencyBar): ?>
         <div class="dp-currency-bar" role="group" aria-label="Delivery balance and earnings">
           <div class="dp-currency-item">
-            <span class="dp-currency-seg dp-currency-pending <?= $dpNavPending > 0 ? 'has-balance' : '' ?>"
-                  tabindex="0"
-                  aria-describedby="dp-currency-pop-pending">
+            <a href="/delivery/earnings#pending-handover"
+               class="dp-currency-seg dp-currency-pending <?= $dpNavPending > 0 ? 'has-balance' : '' ?>"
+               title="Pending COD Remittance"
+               aria-describedby="dp-currency-pop-pending">
               <svg class="dp-currency-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M5 18V5h5a4 4 0 0 1 0 8H5"></path>
                 <line x1="3" y1="7.5" x2="14" y2="7.5"></line>
@@ -529,16 +524,17 @@ if ($isVetWorkspace) {
                 <polyline points="15 17 18 20 21 17"></polyline>
               </svg>
               <span class="dp-currency-val tabular" data-async-stat="dp_nav_pending"><?= number_format($dpNavPending, 2) ?></span>
-            </span>
+            </a>
             <div class="dp-currency-popover" id="dp-currency-pop-pending" role="tooltip">
-              <div class="dp-currency-pop-title" style="color: #b45309;">Pending Remittance</div>
-              <p class="dp-currency-pop-desc">Total COD cash collected from your completed deliveries that still needs to be handed over to a Receptionist.</p>
+              <div class="dp-currency-pop-title" style="color: #b45309;">Pending COD Remittance</div>
+              <p class="dp-currency-pop-desc">Total COD cash collected from your completed deliveries that still needs to be handed over to a Receptionist. Click to view breakdown by branch.</p>
             </div>
           </div>
           <div class="dp-currency-item">
-            <span class="dp-currency-seg dp-currency-earnings"
-                  tabindex="0"
-                  aria-describedby="dp-currency-pop-earnings">
+            <a href="/delivery/earnings"
+               class="dp-currency-seg dp-currency-earnings"
+               title="All-Time Delivery Fee Earnings"
+               aria-describedby="dp-currency-pop-earnings">
               <svg class="dp-currency-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M5 18V5h5a4 4 0 0 1 0 8H5"></path>
                 <line x1="3" y1="7.5" x2="14" y2="7.5"></line>
@@ -547,10 +543,10 @@ if ($isVetWorkspace) {
                 <polyline points="15 14.5 18 11.5 21 14.5"></polyline>
               </svg>
               <span class="dp-currency-val tabular" data-async-stat="dp_nav_earnings"><?= number_format($dpNavEarnings, 2) ?></span>
-            </span>
+            </a>
             <div class="dp-currency-popover" id="dp-currency-pop-earnings" role="tooltip">
-              <div class="dp-currency-pop-title" style="color: #15803d;">All-Time Earnings</div>
-              <p class="dp-currency-pop-desc">Total delivery fees you have earned across all completed deliveries.</p>
+              <div class="dp-currency-pop-title" style="color: #15803d;">All-Time Delivery Fee Earnings</div>
+              <p class="dp-currency-pop-desc">Total delivery fees you have earned across all completed deliveries. Click to view your Earnings dashboard.</p>
             </div>
           </div>
         </div>
@@ -862,13 +858,7 @@ if ($isVetWorkspace) {
         <span>Attendance</span>
       </a>
 
-  <?php elseif (
-      str_starts_with($curPath, '/delivery')
-      || (str_starts_with($curPath, '/staff/attendance') && (
-          $activeWorkspaceInterface === 'delivery-personnel'
-          || ($activeWorkspaceInterface === '' && !$isSuperAdmin && !$hasBmRole && is_array($switcherCtx) && \App\Services\InterfaceSwitcherService::hasRoleAnywhere($switcherCtx, 'DELIVERY_PERSONNEL'))
-      ))
-  ): ?>
+  <?php elseif (str_starts_with($curPath, '/delivery')): ?>
       <a href="/delivery/orders" class="has-nav-icon <?= str_starts_with($curPath, '/delivery/orders') ? 'is-current' : '' ?>">
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="3" width="15" height="13"></rect><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon><circle cx="5.5" cy="18.5" r="2.5"></circle><circle cx="18.5" cy="18.5" r="2.5"></circle></svg>
         <span>Deliveries</span>
@@ -877,9 +867,9 @@ if ($isVetWorkspace) {
         <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
         <span>History</span>
       </a>
-      <a href="/staff/attendance" class="has-nav-icon <?= str_starts_with($curPath, '/staff/attendance') ? 'is-current' : '' ?>">
-        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
-        <span>Attendance</span>
+      <a href="/delivery/earnings" class="has-nav-icon <?= str_starts_with($curPath, '/delivery/earnings') ? 'is-current' : '' ?>">
+        <svg class="nav-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+        <span>Earnings</span>
       </a>
 
   <?php elseif (str_starts_with($curPath, '/staff') || $curPath === '/workspace'): ?>

@@ -211,17 +211,28 @@ final class ManagerController extends Controller
         // Pet Store BM1 Sales & Order Analytics Overview (No Inventory Management widgets)
         $rangeDays = ((int)($_GET['range'] ?? 7) === 30) ? 30 : 7;
         $analytics = \App\Services\PetStoreAnalyticsService::getOverviewAnalytics($this->db, (int)$unitId, $rangeDays);
+        $unitQuery = ($isSuper && isset($_GET['unit_id']) && ctype_digit((string)$_GET['unit_id'])) ? '?unit_id=' . (int)$_GET['unit_id'] : '';
 
-        $this->render('manager/overview', [
+        $overviewData = [
             'title' => "$unitName · Business Manager Overview",
             'activeTab' => 'overview',
             'unitId' => $unitId,
             'unitName' => $unitName,
+            'unitQuery' => $unitQuery,
             'isSuper' => $isSuper,
             'allUnits' => $isSuper ? Units::all() : [],
             'rangeDays' => $rangeDays,
             'analytics' => $analytics,
-        ]);
+        ];
+
+        if ((string)($_GET['ajax'] ?? '') === '1') {
+            header('Content-Type: text/html; charset=UTF-8');
+            header('Cache-Control: no-store, no-cache, must-revalidate');
+            echo $this->renderPartialToString('manager/_overview_analytics', $overviewData);
+            exit;
+        }
+
+        $this->render('manager/overview', $overviewData);
     }
 
     /**
@@ -5633,7 +5644,7 @@ final class ManagerController extends Controller
         $isInventoryManagerOnly = false;
 
         $ordersTab = strtolower(trim((string)($_GET['tab'] ?? 'queue')));
-        if (!in_array($ordersTab, ['queue', 'delivery', 'pickup'], true)) {
+        if (!in_array($ordersTab, ['queue', 'delivery', 'pickup', 'voided'], true)) {
             $ordersTab = 'queue';
         }
 
@@ -5644,9 +5655,10 @@ final class ManagerController extends Controller
 
         $statusFilter = strtolower(trim((string)($_GET['status'] ?? 'all')));
         $allowedByTab = [
-            'queue' => ['all', 'pending', 'cancelled', 'void'],
+            'queue' => ['all', 'pending', 'cancelled'],
             'delivery' => ['all', 'pending', 'ready', 'out_for_delivery', 'delivery_failed', 'pending_remittance', 'completed'],
             'pickup' => ['all', 'pending', 'ready', 'ready_for_pickup', 'completed'],
+            'voided' => ['all'],
         ];
         if (!in_array($statusFilter, $allowedByTab[$ordersTab], true)) {
             $statusFilter = 'all';
@@ -5662,13 +5674,15 @@ final class ManagerController extends Controller
                        p.payment_method,
                        CASE WHEN COALESCE(ps.has_refunded, 0) = 1 THEN 'refunded' ELSE p.payment_status END AS payment_status,
                        CONCAT(deliv_emp.first_name, ' ', deliv_emp.last_name) AS delivery_employee_name,
-                       CONCAT(rec_emp.first_name, ' ', rec_emp.last_name) AS receptionist_confirmed_by_name
+                       CONCAT(rec_emp.first_name, ' ', rec_emp.last_name) AS receptionist_confirmed_by_name,
+                       CONCAT(void_emp.first_name, ' ', void_emp.last_name) AS voided_by_name
                 FROM customer_order co
                 JOIN customer c ON c.customer_id = co.customer_id
                 LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
                 {$this->paymentSummaryJoinSql('order_id', 'co')}
                 LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
                 LEFT JOIN employee rec_emp ON rec_emp.employee_id = co.receptionist_confirmed_by_employee_id
+                LEFT JOIN employee void_emp ON void_emp.employee_id = co.voided_by_employee_id
                 WHERE co.business_unit_id = ?";
         $params = [$unitId];
 
@@ -5677,10 +5691,8 @@ final class ManagerController extends Controller
                 $sql .= " AND co.order_status = 'pending'";
             } elseif ($statusFilter === 'cancelled') {
                 $sql .= " AND co.order_status = 'cancelled'";
-            } elseif ($statusFilter === 'void') {
-                $sql .= " AND co.order_status = 'void' AND co.void_removed_at IS NULL";
             } else {
-                $sql .= " AND (co.order_status IN ('pending', 'cancelled') OR (co.order_status = 'void' AND co.void_removed_at IS NULL))";
+                $sql .= " AND co.order_status IN ('pending', 'cancelled')";
             }
         } elseif ($ordersTab === 'delivery') {
             $sql .= " AND co.fulfillment_method = 'delivery' AND co.order_status NOT IN ('cancelled', 'void')";
@@ -5692,6 +5704,8 @@ final class ManagerController extends Controller
                 $sql .= " AND co.order_status = ?";
                 $params[] = $statusFilter;
             }
+        } elseif ($ordersTab === 'voided') {
+            $sql .= " AND co.order_status = 'void' AND co.void_removed_at IS NULL";
         } else { // pickup
             $sql .= " AND co.fulfillment_method = 'pickup' AND co.order_status NOT IN ('cancelled', 'void')";
             if ($statusFilter === 'ready') {
@@ -5727,9 +5741,10 @@ final class ManagerController extends Controller
             $sql .= " ORDER BY CASE co.order_status
                         WHEN 'pending' THEN 1
                         WHEN 'cancelled' THEN 2
-                        WHEN 'void' THEN 3
-                        ELSE 4
+                        ELSE 3
                       END ASC, co.order_date DESC, co.order_id DESC";
+        } elseif ($ordersTab === 'voided') {
+            $sql .= " ORDER BY COALESCE(co.voided_at, co.order_date) DESC, co.order_id DESC";
         } else {
             $sql .= " ORDER BY co.order_date DESC, co.order_id DESC";
         }
@@ -5738,9 +5753,10 @@ final class ManagerController extends Controller
         $orders = $stmt->fetchAll();
 
         $countSql = "SELECT
-                        COALESCE(SUM(CASE WHEN (co.order_status IN ('pending', 'cancelled') OR (co.order_status = 'void' AND co.void_removed_at IS NULL)) THEN 1 ELSE 0 END), 0) AS cnt_queue,
+                        COALESCE(SUM(CASE WHEN co.order_status IN ('pending', 'cancelled') THEN 1 ELSE 0 END), 0) AS cnt_queue,
                         COALESCE(SUM(CASE WHEN co.fulfillment_method = 'delivery' AND co.order_status NOT IN ('cancelled', 'void') THEN 1 ELSE 0 END), 0) AS cnt_delivery,
-                        COALESCE(SUM(CASE WHEN co.fulfillment_method = 'pickup' AND co.order_status NOT IN ('cancelled', 'void') THEN 1 ELSE 0 END), 0) AS cnt_pickup
+                        COALESCE(SUM(CASE WHEN co.fulfillment_method = 'pickup' AND co.order_status NOT IN ('cancelled', 'void') THEN 1 ELSE 0 END), 0) AS cnt_pickup,
+                        COALESCE(SUM(CASE WHEN co.order_status = 'void' AND co.void_removed_at IS NULL THEN 1 ELSE 0 END), 0) AS cnt_voided
                      FROM customer_order co
                      JOIN customer c ON c.customer_id = co.customer_id
                      LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
@@ -5773,12 +5789,13 @@ final class ManagerController extends Controller
             'queue' => (int)($cntRow['cnt_queue'] ?? 0),
             'delivery' => (int)($cntRow['cnt_delivery'] ?? 0),
             'pickup' => (int)($cntRow['cnt_pickup'] ?? 0),
+            'voided' => (int)($cntRow['cnt_voided'] ?? 0),
         ];
 
         $attemptService = new DeliveryAttemptService($this->db);
         $deliveryOrderIds = [];
         foreach ($orders as $row) {
-            if (($row['fulfillment_method'] ?? '') === 'delivery') {
+            if (($row['fulfillment_method'] ?? '') === 'delivery' || ($row['order_status'] ?? '') === 'void') {
                 $deliveryOrderIds[] = (int)$row['order_id'];
             }
         }
@@ -5801,7 +5818,7 @@ final class ManagerController extends Controller
             $ordAttempts = $attemptsByOrder[$oid] ?? [];
             $order['bm_remit_meta'] = \App\Services\CodRemittanceService::resolveRoleDisplay($order['cod_remittance_stage'] ?? null, 'bm');
             $order['remittable_amount'] = \App\Services\CodRemittanceService::resolveRemittableAmount($order);
-            if (($order['fulfillment_method'] ?? '') === 'delivery') {
+            if (($order['fulfillment_method'] ?? '') === 'delivery' || ($order['order_status'] ?? '') === 'void') {
                 $order = array_merge($order, DeliveryAttemptService::summarizeAttemptState($order, $ordAttempts));
             }
         }
@@ -5809,60 +5826,18 @@ final class ManagerController extends Controller
 
         $orders = (new OrderCancellationService($this->db))->hydrateOrders($orders, (int)$unitId);
 
-        // Authorized Business Managers and System Administrators may view and remove unremoved voided deliveries for their unit.
         $canViewVoidedOrders = true;
         $canRemoveVoidedOrders = $isSuper || $attemptService->userHasBusinessManagerRole((int)$uid, (int)$unitId);
-        $voidedOrders = [];
-        if ($canViewVoidedOrders) {
-            $voidStmt = $this->db->prepare(
-                "SELECT co.*, CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
-                        ua.email AS customer_email, c.phone AS customer_phone,
-                        p.payment_method,
-                        CASE WHEN COALESCE(ps.has_refunded, 0) = 1 THEN 'refunded' ELSE p.payment_status END AS payment_status,
-                        CONCAT(deliv_emp.first_name, ' ', deliv_emp.last_name) AS delivery_employee_name,
-                        CONCAT(void_emp.first_name, ' ', void_emp.last_name) AS voided_by_name
-                 FROM customer_order co
-                 JOIN customer c ON c.customer_id = co.customer_id
-                 LEFT JOIN user_account ua ON ua.user_account_id = c.user_account_id
-                 {$this->paymentSummaryJoinSql('order_id', 'co')}
-                 LEFT JOIN employee deliv_emp ON deliv_emp.employee_id = co.delivery_employee_id
-                 LEFT JOIN employee void_emp ON void_emp.employee_id = co.voided_by_employee_id
-                 WHERE co.business_unit_id = ?
-                   AND co.fulfillment_method = 'delivery'
-                   AND co.order_status = 'void'
-                   AND co.void_removed_at IS NULL
-                 ORDER BY co.voided_at DESC, co.order_id DESC"
-            );
-            $voidStmt->execute([(int)$unitId]);
-            $voidedOrders = $voidStmt->fetchAll() ?: [];
-            if ($voidedOrders) {
-                $voidAttMap = $attemptService->fetchAttemptsByOrderIds(array_column($voidedOrders, 'order_id'), (int)$unitId);
-                foreach ($voidedOrders as &$vo) {
-                    $vid = (int)$vo['order_id'];
-                    $itStmt = $this->db->prepare(
-                        "SELECT oi.order_item_id, oi.quantity, oi.unit_price,
-                                p.product_name, p.sku
-                         FROM order_item oi
-                         JOIN business_product bp ON bp.business_product_id = oi.business_product_id
-                         JOIN product p ON p.product_id = bp.product_id
-                         WHERE oi.order_id = ?
-                         ORDER BY oi.order_item_id"
-                    );
-                    $itStmt->execute([$vid]);
-                    $vo['items'] = $itStmt->fetchAll();
-                    $vo = array_merge($vo, DeliveryAttemptService::summarizeAttemptState($vo, $voidAttMap[$vid] ?? []));
-                }
-                unset($vo);
-            }
-        }
+        $unitQuery = ($isSuper && isset($_GET['unit_id']) && ctype_digit((string)$_GET['unit_id'])) ? '?unit_id=' . (int)$_GET['unit_id'] : '';
 
-        $this->render('manager/orders', [
+        $viewData = [
             'title' => "Orders · $unitName",
             'activeTab' => 'orders',
             'ordersTab' => $ordersTab,
             'tabCounts' => $tabCounts,
             'unitId' => $unitId,
             'unitName' => $unitName,
+            'unitQuery' => $unitQuery,
             'isSuper' => $isSuper,
             'isInventoryManagerOnly' => $isInventoryManagerOnly,
             'orders' => $orders,
@@ -5871,10 +5846,21 @@ final class ManagerController extends Controller
             'canViewVoidedOrders' => $canViewVoidedOrders,
             'canRemoveVoidedOrders' => $canRemoveVoidedOrders,
             'canManageVoidedOrders' => $canRemoveVoidedOrders,
-            'voidedOrders' => $voidedOrders,
             'statusFilter' => $statusFilter,
             'searchQuery' => $q,
-        ]);
+        ];
+
+        if ((string)($_GET['ajax'] ?? '') === '1') {
+            $html = $this->renderPartialToString('manager/_orders_results', $viewData);
+            $this->respondJsonPayload([
+                'ok' => true,
+                'tab' => $ordersTab,
+                'tab_counts' => $tabCounts,
+                'html' => $html,
+            ], 200);
+        }
+
+        $this->render('manager/orders', $viewData);
     }
 
     public function removeVoidedOrder(int $id): void

@@ -295,10 +295,7 @@ final class InterfaceSwitcherService
                 'url' => '/switch-interface?target=delivery',
                 'hasUnits' => false,
                 'units' => [],
-                'active' => $activeContext !== 'customer' && (
-                    str_starts_with($curPath, '/delivery')
-                    || (str_starts_with($curPath, '/staff/attendance') && $activeWorkspaceInterface === 'delivery-personnel')
-                ),
+                'active' => $activeContext !== 'customer' && str_starts_with($curPath, '/delivery'),
             ];
         }
 

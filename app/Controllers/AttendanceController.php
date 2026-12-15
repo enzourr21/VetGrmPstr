@@ -21,8 +21,47 @@ final class AttendanceController extends Controller
         'vetclinic-vet-nurse',
         'vetclinic-vet-assistant',
         'grooming-receptionist',
-        'delivery-personnel',
     ];
+
+    /**
+     * Determine whether the authenticated session is operating as Delivery Personnel
+     * (who do not use branch shift attendance).
+     */
+    private function isDeliveryPersonnelSession(int $uid, ?string $explicitInterface = null): bool
+    {
+        $iface = strtolower(trim((string)($explicitInterface ?? Session::get('active_workspace_interface', ''))));
+        if ($iface === 'delivery-personnel') {
+            return true;
+        }
+        if ($this->isSuperAdmin()) {
+            return false;
+        }
+
+        $switcherCtx = InterfaceSwitcherService::loadContext($this->db, $uid);
+        if (!InterfaceSwitcherService::hasRoleAnywhere($switcherCtx, 'DELIVERY_PERSONNEL')) {
+            return false;
+        }
+
+        // If the user also holds a branch-bound shift role, allow attendance when operating that branch role.
+        $branchRoles = [
+            'BUSINESS_MANAGER',
+            'RECEPTIONIST',
+            'VETERINARIAN_WORKSPACE',
+            'VETERINARIAN',
+            'VETERINARY_NURSE_WORKSPACE',
+            'NURSE',
+            'VETERINARY_TECHNICIAN_WORKSPACE',
+            'TECHNICIAN',
+            'SALON_WORKER',
+        ];
+        foreach ($branchRoles as $roleName) {
+            if (InterfaceSwitcherService::hasRoleAnywhere($switcherCtx, $roleName)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private function flash(string $type, string $message): void
     {
@@ -185,7 +224,6 @@ final class AttendanceController extends Controller
         $switcherCtx = InterfaceSwitcherService::loadContext($this->db, $uid);
         return InterfaceSwitcherService::hasAnyRoleInUnit($switcherCtx, $businessUnitId, [
             'RECEPTIONIST',
-            'DELIVERY_PERSONNEL',
             'VETERINARIAN_WORKSPACE',
             'VETERINARIAN',
             'VETERINARY_NURSE_WORKSPACE',
@@ -205,8 +243,12 @@ final class AttendanceController extends Controller
             $this->redirectUnauthenticated('/staff/login', true, '/staff/attendance');
         }
 
+        $queryIface = isset($_GET['interface']) ? trim((string)$_GET['interface']) : null;
+        if ($this->isDeliveryPersonnelSession((int)$uid, $queryIface !== '' ? $queryIface : null)) {
+            $this->redirect('/delivery/orders');
+        }
+
         if ($this->isSuperAdmin()) {
-            $queryIface = isset($_GET['interface']) ? trim((string)$_GET['interface']) : null;
             $sysCtx = $this->resolveSystemAdminOperationalContext((int)$uid, $queryIface);
             if ($sysCtx === null) {
                 $this->render('staff/attendance', [
@@ -279,16 +321,20 @@ final class AttendanceController extends Controller
             $this->redirectUnauthenticated('/staff/login', true, '/staff/attendance');
         }
 
+        $postedInterface = trim((string)($_POST['submitted_interface'] ?? ''));
+        if ($this->isDeliveryPersonnelSession((int)$uid, $postedInterface !== '' ? $postedInterface : null)) {
+            $this->forbidden('Delivery Personnel do not submit branch shift attendance.');
+        }
+
         $note = trim((string)($_POST['request_note'] ?? ''));
 
         if ($this->isSuperAdmin()) {
-            $postedInterface = trim((string)($_POST['submitted_interface'] ?? ''));
             $sysCtx = $this->resolveSystemAdminOperationalContext(
                 (int)$uid,
                 $postedInterface !== '' ? $postedInterface : null
             );
             if ($sysCtx === null) {
-                $this->flash('error', 'Switch to an operational interface (such as Delivery Personnel or Receptionist) before submitting an attendance request.');
+                $this->flash('error', 'Switch to a branch operational interface (such as Receptionist or Veterinarian) before submitting an attendance request.');
                 $this->redirect('/staff/attendance');
             }
             Session::set('active_workspace_interface', $sysCtx['interface_key']);

@@ -274,6 +274,7 @@ $r->get('/petstore/receptionist/employees/suggestions', 'PetStoreReceptionistCon
 // Pet Store Delivery Personnel Interface
 $r->get('/delivery/orders', 'DeliveryController', 'orders');
 $r->get('/delivery/history', 'DeliveryController', 'history');
+$r->get('/delivery/earnings', 'DeliveryController', 'earnings');
 $r->get('/delivery/remittances', 'DeliveryController', 'remittances');
 $r->get('/delivery/employees', 'DeliveryController', 'employees');
 $r->get('/delivery/employees/suggestions', 'DeliveryController', 'employeeSuggestions');
